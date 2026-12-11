@@ -1,0 +1,10 @@
+# Index other machines' folders soon after login, then every hour.
+[Unit]
+Description=Reflex: index folders on other machines hourly
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

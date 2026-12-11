@@ -4632,7 +4632,10 @@
       if (seq !== nsFoldersSeq) return
       nsFoldersLoading = false
       foldersCache = res.folders || []
-      if (!foldersCache.some((f) => f.path === selectedFolder)) {
+      const customPath = customFolderPath(query, mScope)
+      if (customPath) {
+        selectedFolder = customPath
+      } else if (!foldersCache.some((f) => f.path === selectedFolder)) {
         selectedFolder = foldersCache[0]?.path || ''
       }
       if (!$('newSheet').hidden && newSheetTab === 'spawn') {
@@ -4718,7 +4721,7 @@
       const folderHeadingSuffix = mScope && mScope !== '.' ? ` · @${esc(mScope)}` : showMachines ? ' · This Mac' : ''
       body.innerHTML = `${machinePickerHtml}
         <h3>Project folder${folderHeadingSuffix}</h3>
-        <input class="field" id="nsFolderQuery" placeholder="Search folders${mScope && mScope !== '.' ? ` on @${esc(mScope)}` : ''}…" value="${esc(prevFolderQuery)}" autocomplete="off">
+        <input class="field" id="nsFolderQuery" placeholder="Search folders or type a /path${mScope && mScope !== '.' ? ` on @${esc(mScope)}` : ''}…" value="${esc(prevFolderQuery)}" autocomplete="off">
         <div class="folder-list" id="nsFolders">${renderFolderItems(foldersCache, prevFolderQuery, mScope)}</div>
         <h3>Agent</h3>
         <div class="filters" id="nsHarnesses">${choices
@@ -4733,12 +4736,25 @@
       folderQueryEl?.addEventListener('input', async (e) => {
         const seq = ++nsFoldersSeq
         const q = e.target.value
+        const curScope = selectedNewMachine
+        const customPath = customFolderPath(q, curScope)
+        if (customPath) {
+          selectedFolder = customPath
+          if (startBtnEl) startBtnEl.disabled = false
+          const foldersEl = body.querySelector?.('#nsFolders')
+          if (foldersEl) foldersEl.innerHTML = renderFolderItems(foldersCache, q, curScope)
+        }
         try {
-          const curScope = selectedNewMachine
           const mParam = curScope ? `&machine=${encodeURIComponent(curScope)}` : ''
           const res = await api(`/api/folders?q=${encodeURIComponent(q)}${mParam}`)
           if (seq !== nsFoldersSeq) return
           foldersCache = res.folders || []
+          if (customPath) {
+            selectedFolder = customPath
+          } else if (!foldersCache.some((f) => f.path === selectedFolder)) {
+            selectedFolder = foldersCache[0]?.path || ''
+          }
+          if (startBtnEl) startBtnEl.disabled = !selectedFolder
           const foldersEl = body.querySelector?.('#nsFolders')
           if (foldersEl) foldersEl.innerHTML = renderFolderItems(foldersCache, q, curScope)
         } catch {}
@@ -4824,33 +4840,48 @@
     })
   }
 
+  function customFolderPath(query, mScope = selectedNewMachine) {
+    const raw = String(query || '').trim()
+    if (!raw.startsWith('/')) return ''
+    const norm = raw.length > 1 ? raw.replace(/\/+$/, '') : raw
+    if (!norm) return ''
+    return mScope && mScope !== '.' ? `${mScope}:${norm}` : norm
+  }
+
   function renderFolderItems(list, query = '', mScope = selectedNewMachine) {
     const q = String(query || '').trim()
+    const customPath = customFolderPath(q, mScope)
+    const customDisplay = customPath && mScope && mScope !== '.' ? customPath.slice(mScope.length + 1) : customPath
+    const hasExactCustom = Boolean(customPath) && list.some((f) => f.path === customPath)
+    const customRow =
+      customPath && !hasExactCustom
+        ? `<button type="button" class="folder-item" data-pick-folder="${esc(customPath)}" aria-selected="${customPath === selectedFolder}">
+            <b class="folder-title"><span>Use ${esc(leaf(customDisplay) || customDisplay)}</span>${mScope && mScope !== '.' ? `<span class="mchip">@${esc(mScope)}</span>` : ''}</b>
+            <span>${esc(customDisplay)}</span>
+          </button>`
+        : ''
     if (!list.length) {
+      if (customRow) return customRow
       if (nsFoldersLoading) {
         return `<div style="padding:14px;text-align:center;color:var(--ink2);font-size:13px">Loading folders${mScope && mScope !== '.' ? ` on @${esc(mScope)}` : ''}…</div>`
       }
-      if (q.startsWith('/')) {
-        const customPath = mScope && mScope !== '.' ? `${mScope}:${q}` : q
-        return `<button type="button" class="folder-item" data-pick-folder="${esc(customPath)}" aria-selected="${customPath === selectedFolder}">
-          <b class="folder-title"><span>Use ${esc(leaf(q))}</span>${mScope && mScope !== '.' ? `<span class="mchip">@${esc(mScope)}</span>` : ''}</b>
-          <span>${esc(q)}</span>
-        </button>`
-      }
       return `<div style="padding:14px;text-align:center;color:var(--ink2);font-size:13px">${
-        mScope && mScope !== '.' && !q ? `No indexed folders on @${esc(mScope)} yet — type a path like /Users/…` : 'No matching folders'
+        mScope && mScope !== '.' && !q ? `No indexed folders on @${esc(mScope)} yet — type a path like /home/…` : 'No matching folders'
       }</div>`
     }
-    return list
-      .slice(0, 24)
-      .map((f) => {
-        const fm = pathMachine(f.path)
-        return `<button type="button" class="folder-item" data-pick-folder="${esc(f.path)}" aria-selected="${f.path === selectedFolder}">
-          <b class="folder-title"><span>${esc(f.name || leaf(f.path))}</span>${fm ? `<span class="mchip">@${esc(fm)}</span>` : ''}</b>
-          <span>${esc(f.short || f.path)}${f.branch ? ` · ${esc(f.branch)}` : ''}</span>
-        </button>`
-      })
-      .join('')
+    return (
+      customRow +
+      list
+        .slice(0, 24)
+        .map((f) => {
+          const fm = pathMachine(f.path)
+          return `<button type="button" class="folder-item" data-pick-folder="${esc(f.path)}" aria-selected="${f.path === selectedFolder}">
+            <b class="folder-title"><span>${esc(f.name || leaf(f.path))}</span>${fm ? `<span class="mchip">@${esc(fm)}</span>` : ''}</b>
+            <span>${esc(f.short || f.path)}${f.branch ? ` · ${esc(f.branch)}` : ''}</span>
+          </button>`
+        })
+        .join('')
+    )
   }
 
   // ---------- Global Ask Composer (with @machine / /harness autocomplete & realtime Jev candidates) ----------

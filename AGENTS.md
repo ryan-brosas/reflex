@@ -1,0 +1,75 @@
+# AGENTS.md
+
+Guidance for coding agents working in this repository.
+
+## Project Focus
+
+This fork owns the **Linux / Omarchy integration** for Reflex (upstream macOS app + daemon at `monotykamary/reflex`).
+
+Before changing architecture or terminology, read:
+- `linux/docs/adr/0001-native-shell-plugin.md` — everyday Linux bar/Peek surfaces live in the native Omarchy QML plugin (`linux/plugin/reflex.rail`); inbox, feed, and settings use the existing `web/` UI via `reflex-web`; `reflexd` stays the single state owner.
+- `linux/docs/adr/0002-settings-not-daemon-edits.md` — keep `daemon/` unchanged for Linux defaults. Pass Linux paths, sockets, credentials, and scan behavior through `linux/systemd/`, `linux/bin/`, and `linux/install.sh`.
+- `linux/GLOSSARY.md` — canonical UI and doc terms (`Agent`, `hc`, `Machine`, `Hub`, `Rail`, `Bead`, `Waiting`, `Peek`, `Ask bar`).
+
+## Repository Layout
+
+- `linux/install.sh` — builds `reflexd` for Linux x64, installs binaries/scripts/web UI to `~/.local/share/reflex` and `~/.local/bin`, installs user systemd units, registers the Omarchy web app, and syncs the rail plugin.
+- `linux/check.sh` — single verification entrypoint run locally and in CI.
+- `linux/bin/` — Linux wrappers and helpers:
+  - `reflex` — points shared `scripts/reflex.sh` at `~/.local/share/reflex` (including inside `~/.reflex/profiles/*` homes).
+  - `reflex-scan` — wraps `scripts/reflex-scan.sh`; when `REFLEX_ROOTS` is unset or `auto`, dynamically discovers `$HOME` and mounted drives under `/mnt/*`, `/media/*`, `/media/$USER/*`, `/run/media/$USER/*` (default depth 5) and keeps existing local non-git folders from `usage.tsv` indexed.
+  - `reflex-machines.sh` — scans connected remote `hc` machines hourly and asks `reflexd` to merge.
+  - `reflex-web` — opens/focuses the web UI using a single-use auth grant (no token in URLs or `.desktop` launchers).
+  - `reflex-decision-key` — stores and tests the TypeSafe Jev key in the desktop keyring (`secret-tool`).
+  - `reflex-attach` — opens/focuses one terminal per `hc` pane after validating the pane ID.
+  - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match.
+- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`.
+- `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
+- `linux/tests/` — hermetic shell tests (`test-*.sh`) and live stack E2E (`e2e/rail.sh`).
+- `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal or zero unless fixing an upstream bug.
+- `web/` — shared browser UI served by `reflexd` (inbox, feed, settings, New Session folder picker).
+- `scripts/` — shared POSIX scripts (`reflex-scan.sh`, `reflex.sh`, `reflex-feed.sh`, `reflex-gate.sh`).
+
+## Local Setup & Runtime
+
+- Install or update the live stack on this machine:
+  ```sh
+  ./linux/install.sh
+  ```
+- Private user config lives in `~/.local/share/reflex/reflexd.env` (mode `0600`). Restart after editing:
+  ```sh
+  systemctl --user restart reflexd
+  ```
+- Default `REFLEX_ROOTS=auto` scans `$HOME` and all readable mounts under `/mnt`, `/media`, and `/run/media/$USER`. Set `REFLEX_ROOTS=/dir1:/dir2` in `reflexd.env` to narrow it.
+
+## Checks & Lints
+
+Run the full check suite before committing or pushing:
+```sh
+./linux/check.sh
+```
+
+Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify`, JSON/manifest validation, `omarchy plugin validate` when installed, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, `scripts/test-session-folders.sh`, and rail `bun test`):
+```sh
+./linux/check.sh --linux-only
+```
+
+Daemon-only checks:
+```sh
+cd daemon && bun run check && bun run build:linux
+```
+
+Live Omarchy stack E2E (requires running `reflexd`, `hc`, and Omarchy shell):
+```sh
+./linux/tests/e2e/rail.sh
+```
+
+CI runs `.github/workflows/ci.yml` on `ubuntu-latest` (`linux` and `daemon` jobs).
+
+## Conventions & Guardrails
+
+- **Shell scripts**: write POSIX `#!/bin/sh` where possible (Bash only when arrays/bashisms are required, e.g., `reflex-decision-key`). Every script in `linux/` must pass `shellcheck` with zero warnings and avoid `eval` on untrusted paths or pane IDs.
+- **Secrets**: never put `REFLEX_TOKEN` in URLs, CLI argv, `.desktop` files, systemd unit files, or logs. Pass tokens to `curl` via stdin (`-H @-`) and store Jev keys in `secret-tool` only.
+- **QML / Rail logic**: keep pure logic in `Rail.js` with unit coverage in `linux/plugin/reflex.rail/tests/rail.test.mjs`. Keep `Rail.js` starting with `.pragma library` (Qt QML requirement).
+- **Daemon boundary**: honor ADR 0002 — prefer `linux/` wrappers and unit config over editing `daemon/src/`.
+- **Git hygiene**: work on feature branches off `main`; never commit `.pi/`, `build/`, `.env`, or `~/.local/share/reflex` runtime files. Include `Why:` and `Proof:` in commit messages.

@@ -1,0 +1,80 @@
+#!/bin/bash
+# reflex-decision-key: store the Ask bar's decision-model key, then prove it.
+#
+# The Ask bar routes each task through the decision model (TypeSafe Jev, set
+# in reflexd.service). reflexd fetches the key from your keyring when it needs
+# it, with `secret-tool lookup service dev.reflex.jev`. This script puts the
+# key there: it is read hidden from your terminal and handed to secret-tool on
+# stdin, never written to a file, an argument or the screen. Then one live call
+# through reflexd checks that the key works. Safe to rerun: a new key replaces
+# the old one, and reflexd restarts, because its warm Jev session keeps the
+# key it first read.
+#
+#   reflex-decision-key           enter or replace the key, then check it
+#   reflex-decision-key --check   only check the stored key
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+attrs=(service dev.reflex.jev)
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+port=$(setting REFLEX_PORT)
+base=http://127.0.0.1:${port:-47823}
+
+if ! command -v secret-tool > /dev/null 2>&1; then
+  echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
+  exit 1
+fi
+
+if [ "${1:-}" != --check ]; then
+  echo "Reflex decision key: the TypeSafe API key the Ask bar uses to route tasks."
+  echo "Get one from your TypeSafe account (https://typesafe.ai; look for API keys)."
+  stored=
+  if secret-tool lookup "${attrs[@]}" > /dev/null 2>&1; then
+    stored=1
+    echo "A key is already stored. Paste a new one to replace it, or press Enter to keep it."
+  fi
+  IFS= read -rsp 'Paste the key (hidden), then press Enter: ' key
+  echo
+  key=${key//[[:space:]]/}
+  if [ -z "$key" ]; then
+    if [ -z "$stored" ]; then
+      echo "Nothing entered, so nothing was stored."
+      exit 1
+    fi
+    echo "Kept the stored key."
+  elif printf '%s' "$key" | secret-tool store --label='Reflex decision key' "${attrs[@]}"; then
+    echo "Stored in your keyring."
+    if systemctl --user is-active --quiet reflexd 2> /dev/null; then
+      echo "Restarting reflexd so it reads the new key..."
+      systemctl --user restart reflexd
+      i=0
+      until curl -fs -m 2 -o /dev/null "$base/api/health" 2> /dev/null; do
+        i=$((i + 1))
+        [ "$i" -lt 30 ] || break
+        sleep 0.5
+      done
+    fi
+  else
+    echo "secret-tool could not store the key. Is your keyring unlocked?"
+    exit 1
+  fi
+  unset key
+fi
+
+# The token goes to curl on stdin, never in its arguments.
+echo "Checking the key with one call through reflexd..."
+out=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+  curl -sS -m 60 -H @- "$base/api/decision/ping" 2> /dev/null)
+if [ -z "$out" ]; then
+  echo "reflexd is not running. Start it: systemctl --user start reflexd"
+  exit 1
+fi
+if [ "$(jq -r '.ok' <<< "$out" 2> /dev/null)" = true ]; then
+  echo "ok: the decision model answered in $(jq -r '.ms' <<< "$out") ms. The Ask bar can route tasks."
+  exit 0
+fi
+echo "The check failed: $(jq -r '.error // "no answer"' <<< "$out" 2> /dev/null)"
+echo "Rerun to enter a different key: $0"
+exit 1

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "reflex.rail",
+  "name": "Reflex",
+  "version": "0.1.0",
+  "author": "Reflex",
+  "license": "MIT",
+  "description": "Your coding agents as beads in the bar, from reflexd.",
+  "kinds": ["service", "bar-widget"],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Reflex",
+    "description": "One bead per coding agent: blue working, amber waiting on you, green done.",
+    "category": "AI",
+    "aliases": ["reflex", "agents", "rail"],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

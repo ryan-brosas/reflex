@@ -1,0 +1,484 @@
+import QtQuick
+import QtWebSockets
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import "Rail.js" as Rail
+
+// One per shell: the link to reflexd and the rail's model, shared by the bar
+// widget on every monitor (bar.shell.serviceFor("reflex.rail")).
+//
+// reflexd pushes its whole state over /ws/state when anything changes, so
+// nothing here polls. The timers are the reconnect backoff, which runs only
+// while the link is down, and the 15 s hold on the last beads, which
+// runs only after it went down. The WebSocket URL carries the token, so
+// it is never logged and errors are redacted before they are kept.
+Item {
+  id: root
+
+  property var shell: null
+
+  // The content hash reflex-rail-sync stamped beside this file: proof the
+  // running code is the code installed (Quickshell keeps old code across a
+  // plugin reload, so a sync restarts the shell and waits for this).
+  readonly property string pluginDir: String(Qt.resolvedUrl(".")).replace(/^[a-z]+:\/\//, "")
+  property string build: ""
+
+  FileView {
+    path: root.pluginDir + ".build"
+    printErrors: false
+    onLoaded: root.build = text().trim().slice(0, 64)
+  }
+
+  readonly property string dataDir: Quickshell.env("REFLEX_DATA") || (Quickshell.env("HOME") + "/.local/share/reflex")
+  property string token: ""
+  property int port: 47823
+
+  property var agentState: null
+  property var order: []
+  property bool connected: false
+  property int failures: 0
+  property int reconnects: 0
+  property int messages: 0
+  property string lastError: ""
+  // When the last state arrived (Date.now()), so a tooltip can add the time
+  // since to reflexd's own clock.
+  property real receivedAt: 0
+  // The beads last drawn before the link went down ({beads, more}), shown
+  // dimmed until live agents replace them or hold runs out.
+  property var held: null
+  // Bar copies that draw the rail: screen name -> beads drawn.
+  property var screens: ({})
+
+  readonly property var view: Rail.view(agentState, order, connected, held)
+
+  // A bead's terminal: reflex-attach focuses the window showing
+  // it, or opens one. An argv, never a shell; the pane is checked here and
+  // again there. Clicks and `omarchy-shell reflex.rail open <pane>` both
+  // come here.
+  readonly property string attachBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-attach"
+  property int opened: 0
+
+  function open(pane) {
+    if (!Rail.validPane(pane)) return false
+    Util.execArgv([attachBin, pane])
+    opened++
+    return true
+  }
+
+  // Peek: one card at a time, drawn by the bar copy on
+  // peekScreen. peekPhase: "" closed, "ask", "sending", "sent", "failed";
+  // peekFailure: "moved" (the question went before the answer did) or
+  // "send" (the answer did not go; peekDetail says why). peekShown is the
+  // PeekView on the card: live while asking, frozen once a key is pressed.
+  property string peekPane: ""
+  property string peekScreen: ""
+  property string peekPhase: ""
+  property string peekFailure: ""
+  property string peekDetail: ""
+  property var peekSent: null
+  property var peekShown: null
+  property bool peekFocused: false
+  property int peekDispatch: -1
+  property int answered: 0
+  // Peeks opened, by what opened them: a bead click, a notification's
+  // Answer, or `omarchy-shell reflex.rail peek`.
+  property var peeked: ({ click: 0, notice: 0, ipc: 0 })
+  readonly property var peekLive: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
+
+  onPeekLiveChanged: {
+    if (peekPhase !== "ask") return
+    if (peekLive) peekShown = peekLive
+    else failPeek(connected ? "moved" : "send", connected ? "" : "down")
+  }
+
+  function openPeek(pane, screen, from) {
+    var v = Rail.peek(agentState, pane)
+    if (!v || !connected) return false
+    if (peeked.hasOwnProperty(from)) {
+      var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
+      n[from]++
+      peeked = n
+    }
+    afterSent.stop()
+    receiptWait.stop()
+    peekPhase = ""
+    peekPane = pane
+    peekScreen = String(screen || "")
+    peekFailure = ""
+    peekDetail = ""
+    peekSent = null
+    peekDispatch = -1
+    peekShown = v
+    peekPhase = "ask"
+    return true
+  }
+
+  // A pane's mark now ("stopped" once it has gone), for the card's header
+  // after the question has gone.
+  function liveMark(pane) {
+    for (var i = 0; i < view.beads.length; i++) if (view.beads[i].pane === pane) return view.beads[i].mark
+    return "stopped"
+  }
+
+  function closePeek() {
+    afterSent.stop()
+    receiptWait.stop()
+    peekPhase = ""
+    peekPane = ""
+    peekShown = null
+    peekSent = null
+    peekDispatch = -1
+  }
+
+  function failPeek(failure, detail) {
+    receiptWait.stop()
+    peekFailure = failure
+    peekDetail = Rail.clip(Rail.redact(detail, token), 160)
+    peekPhase = "failed"
+  }
+
+  function sentPeek() {
+    receiptWait.stop()
+    answered++
+    peekPhase = "sent"
+    afterSent.restart()
+  }
+
+  // 1-9 or ⇥ on the card. reflexd's choices go to POST /api/answer and count
+  // as sent once its receipt says the key was pressed; pi's arrow lists go
+  // straight to hc as up/down/enter (Rail.choice allows nothing else).
+  function answer(key) {
+    if (peekPhase !== "ask" || !peekShown) return "closed"
+    var o = Rail.choice(peekShown, key)
+    if (!o) return "no such choice"
+    peekSent = { key: o.key, label: o.label }
+    peekPhase = "sending"
+    if (peekShown.via === "keys") {
+      press.command = ["hc", "keys", peekShown.pane].concat(o.keys)
+      press.running = true
+      return "ok"
+    }
+    post("/api/answer", { item: peekShown.itemId, key: o.key, pane: peekShown.pane }, function (status, v) {
+      if (peekPhase !== "sending") return
+      if (status === 200 && v && typeof v.id === "number") {
+        peekDispatch = v.id
+        receiptWait.restart()
+        checkReceipt()
+      } else if (v && /^no such (item|option)$/.test(String(v.error || ""))) {
+        failPeek("moved", "")
+      } else {
+        failPeek("send", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))
+      }
+    })
+    return "ok"
+  }
+
+  function checkReceipt() {
+    if (peekPhase !== "sending" || peekDispatch < 0 || !agentState || !Array.isArray(agentState.receipts)) return
+    for (var i = 0; i < agentState.receipts.length; i++) {
+      var r = agentState.receipts[i]
+      if (!r || r.id !== peekDispatch) continue
+      if (r.ok) sentPeek()
+      else failPeek("send", String(r.detail || ""))
+      return
+    }
+  }
+
+  onAgentStateChanged: checkReceipt()
+
+  // A JSON POST to reflexd with the token in a header, never in the URL.
+  function post(path, body, done) {
+    var x = new XMLHttpRequest()
+    x.onreadystatechange = function () {
+      if (x.readyState !== XMLHttpRequest.DONE) return
+      var v = null
+      try { v = JSON.parse(x.responseText) } catch (e) {}
+      done(x.status, v)
+    }
+    x.open("POST", "http://127.0.0.1:" + port + path)
+    x.setRequestHeader("Content-Type", "application/json")
+    x.setRequestHeader("X-Reflex-Token", token)
+    x.send(JSON.stringify(body))
+  }
+
+  Process {
+    id: press
+    stderr: StdioCollector { id: pressErr }
+    onExited: function (code) {
+      if (root.peekPhase !== "sending") return
+      if (code === 0) root.sentPeek()
+      else root.failPeek("send", pressErr.text.trim().split("\n")[0] || ("hc keys exited " + code))
+    }
+  }
+
+  // reflexd queues an answer for its undo time (0 here) before pressing it;
+  // with no receipt after 5 s it is queued, which counts as sent.
+  Timer {
+    id: receiptWait
+    interval: 5000
+    onTriggered: if (root.peekPhase === "sending") root.sentPeek()
+  }
+
+  // "Sent" shows briefly, then the card closes and the bead turns blue.
+  Timer {
+    id: afterSent
+    interval: 900
+    onTriggered: root.closePeek()
+  }
+
+  // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
+  // esc closes. The card and `omarchy-shell reflex.rail peekKey` both come here.
+  function peekKey(key) {
+    if (peekPhase === "") return "closed"
+    if (key === "esc") {
+      closePeek()
+      return "ok"
+    }
+    if (key === "enter") {
+      var pane = peekPane
+      closePeek()
+      return open(pane) ? "ok" : "refused"
+    }
+    if (key === "tab") return answer("\u21e5")
+    return /^[1-9]$/.test(key) ? answer(key) : "no such key"
+  }
+
+  // Waits: a new one bumps its bead once and sends one
+  // Omarchy notification, "pi is waiting · herdr" over its question, whose
+  // Answer opens Peek. Nothing takes focus. The waits in the first listing
+  // since the link came up (shell start, reconnect, reflexd restart) are
+  // taken as known, silently: settled is false until a listing has agents,
+  // as a restarted reflexd lists none for its first seconds.
+  property var waits: ({})
+  property bool settled: false
+  // pane -> when its wait arrived (Date.now()); a bead built within the bump
+  // picks it up where it is.
+  property var bumps: ({})
+  property int arrivals: 0
+  property int announced: 0
+  property string noticeError: ""
+  property var notices: []
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  function arrive(s) {
+    var r = Rail.arrivals(s, waits, !settled)
+    waits = r.known
+    if (s.agents.length > 0) settled = true
+    if (!r.fresh.length) return
+    var now = Date.now()
+    var next = {}
+    for (var k in bumps) if (now - bumps[k] < 5000) next[k] = bumps[k]
+    var words = { waiting: strings.t("notice.waiting"), noQuestion: strings.t("peek.noQuestion") }
+    for (var i = 0; i < r.fresh.length; i++) {
+      next[r.fresh[i]] = now
+      arrivals++
+      var n = Rail.notice(s, r.fresh[i], words)
+      // An argv, never a shell. Agent text is the headline and description
+      // only; the pane, checked, goes after --with, where the script keeps
+      // untrusted words (omarchy-notification-send).
+      if (n) notices = notices.concat([[
+        "omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient",
+        n.title, n.body,
+        "--action", strings.t("notice.answer"), "omarchy-shell", "reflex.rail", "peekHere", "--with", n.pane
+      ]])
+    }
+    bumps = next
+    sendNotice()
+  }
+
+  // One at a time, in order.
+  function sendNotice() {
+    if (notifier.running || notices.length === 0) return
+    notifier.command = notices[0]
+    notices = notices.slice(1)
+    notifier.running = true
+  }
+
+  Process {
+    id: notifier
+    stderr: StdioCollector { id: notifierErr }
+    onExited: function (code) {
+      if (code === 0) root.announced++
+      else root.noticeError = Rail.clip(notifierErr.text.trim().split("\n")[0] || ("exited " + code), 160)
+      Qt.callLater(root.sendNotice)
+    }
+  }
+
+  function report(screen, count) {
+    var next = {}
+    for (var k in screens) if (k !== screen) next[k] = screens[k]
+    if (count >= 0) next[screen] = count
+    screens = next
+  }
+
+  function receive(message) {
+    var s = Rail.parseState(message)
+    if (!s) return
+    messages++
+    receivedAt = Date.now()
+    // A reflexd still starting lists no agents: keep the held beads and
+    // their order until it lists some.
+    if (held && s.agents.length === 0) {
+      agentState = s
+      return
+    }
+    held = null
+    hold.stop()
+    order = Rail.order(order, s.agents)
+    agentState = s
+    arrive(s)
+  }
+
+  function connect() {
+    retry.stop()
+    socket.active = false
+    if (token === "") {
+      lastError = "no token in " + dataDir + "/reflexd.env"
+      return
+    }
+    socket.url = "ws://127.0.0.1:" + port + "/ws/state?t=" + encodeURIComponent(token)
+    socket.active = true
+  }
+
+  function lost(reason) {
+    if (retry.running) return
+    // Hold from the first failure only: every retry fails again while
+    // reflexd is down, and must not push the 15 s out.
+    if (!held && !view.stale && view.beads.length + view.more > 0) {
+      held = { beads: view.beads, more: view.more }
+      hold.restart()
+    }
+    if (connected) reconnects++
+    connected = false
+    settled = false
+    agentState = null
+    lastError = Rail.redact(reason, token)
+    failures++
+    retry.interval = Rail.backoff(failures)
+    retry.start()
+  }
+
+  function dump() {
+    return JSON.stringify({
+      build: build,
+      connected: connected,
+      failures: failures,
+      reconnects: reconnects,
+      messages: messages,
+      lastError: lastError,
+      retrying: retry.running,
+      beads: view.beads,
+      more: view.more,
+      down: view.down,
+      stale: view.stale,
+      holding: hold.running,
+      opened: opened,
+      answered: answered,
+      peeked: peeked,
+      waits: Object.keys(waits),
+      settled: settled,
+      arrivals: arrivals,
+      announced: announced,
+      noticeError: noticeError,
+      peek: peekPhase === "" ? null : {
+        pane: peekPane,
+        screen: peekScreen,
+        phase: peekPhase,
+        failure: peekFailure,
+        detail: peekDetail,
+        focused: peekFocused,
+        sent: peekSent,
+        view: peekShown ? {
+          itemId: peekShown.itemId,
+          head: peekShown.head,
+          question: peekShown.question,
+          via: peekShown.via,
+          options: peekShown.options.map(function (o) { return o.key + " " + o.label })
+        } : null
+      },
+      inboxCount: view.inboxCount,
+      screens: screens
+    })
+  }
+
+  FileView {
+    id: envFile
+    path: root.dataDir + "/reflexd.env"
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      var e = Rail.parseEnv(text())
+      if (e.token === root.token && e.port === root.port && (root.connected || retry.running)) return
+      root.token = e.token
+      root.port = e.port
+      root.failures = 0
+      root.connect()
+    }
+    onLoadFailed: {
+      root.token = ""
+      root.connect()
+    }
+    onFileChanged: reload()
+  }
+
+  WebSocket {
+    id: socket
+    active: false
+    onTextMessageReceived: function (message) { root.receive(message) }
+    onStatusChanged: function (status) {
+      if (status === WebSocket.Open) {
+        root.connected = true
+        root.settled = false
+        root.failures = 0
+        root.lastError = ""
+        retry.stop()
+        // Give a restarted reflexd its own 15 s to list agents again.
+        if (root.held) hold.restart()
+      } else if (status === WebSocket.Error) {
+        root.lost(socket.errorString)
+      } else if (status === WebSocket.Closed && socket.active) {
+        root.lost("closed")
+      }
+    }
+  }
+
+  Timer {
+    id: retry
+    repeat: false
+    onTriggered: root.connect()
+  }
+
+  Timer {
+    id: hold
+    interval: 15000
+    repeat: false
+    onTriggered: root.held = null
+  }
+
+  ShellIpc {
+    target: "reflex.rail"
+
+    function dump(): string { return root.dump() }
+    function open(pane: string): string { return root.open(pane) ? "ok" : "refused" }
+    // Peek on a monitor ("" for the focused one), and a key on it, for the
+    // notification action (slice 5) and the e2e test.
+    function peek(pane: string, screen: string): string {
+      return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
+    }
+    function peekKey(key: string): string { return root.peekKey(key) }
+    // A wait notification's Answer: Peek on the focused monitor; with no
+    // question left to answer, the agent's terminal.
+    function peekHere(pane: string): string {
+      if (root.openPeek(pane, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "notice")) return "ok"
+      return root.open(pane) ? "terminal" : "refused"
+    }
+    function reconnect(): void {
+      root.failures = 0
+      root.connect()
+    }
+  }
+}

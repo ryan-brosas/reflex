@@ -704,6 +704,10 @@ sleep 30
 `,
     )
     chmodSync(fakeVoxl, 0o755)
+    // Stub pactl so Linux runners without a live PulseAudio/PipeWire daemon test the audio-enabled branch hermetically.
+    const fakePactl = join(binDir, 'pactl')
+    writeFileSync(fakePactl, '#!/bin/sh\nexit 0\n')
+    chmodSync(fakePactl, 0o755)
 
     const proc = Bun.spawn(
       ['/bin/sh', '-c', REMOTE_VOXL_LAUNCHER, 'reflex-voxl', '45123', 'Mini — Reflex', '0'],

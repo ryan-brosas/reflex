@@ -1,0 +1,11 @@
+# Index the folders on your other hc machines for the Ask bar (see
+# linux/bin/reflex-machines.sh). Started by reflex-machines.timer.
+[Unit]
+Description=Reflex: index folders on other machines
+After=reflexd.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex-machines.sh
