@@ -24,9 +24,10 @@ Environment=REFLEX_ROOTS=%h/VCS
 Environment=REFLEX_THRESHOLD=6000
 Environment=REFLEX_UNDO_MS=0
 Environment=REFLEX_GATE_MODE=off
-# The decision model's key comes from your keyring when needed, never a file.
+# The decision model's key comes from your keyring when needed, never a file:
+# reflex-decision-key puts it there. Jev wants the command as a JSON argv.
 Environment=DECISION_PROVIDER=typesafe
-Environment="JEV_CREDENTIAL_COMMAND=secret-tool lookup service dev.reflex.jev"
+Environment='JEV_CREDENTIAL_COMMAND=["secret-tool","lookup","service","dev.reflex.jev"]'
 EnvironmentFile=%h/.local/share/reflex/reflexd.env
 # Start herdr-core if it is stopped; a running core is left alone.
 ExecStartPre=-/bin/sh -c 'exec hc server start'
