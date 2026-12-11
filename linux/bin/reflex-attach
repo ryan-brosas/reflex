@@ -1,9 +1,10 @@
 #!/bin/sh
 # reflex-attach: open a bead's terminal. Focuses the window that
 # already shows the agent's hc terminal; otherwise opens one in the default
-# terminal (xdg-terminal-exec) running `hc attach <pane>`. The bar runs it
-# with the pane as one argv word, never through a shell, and the pane is
-# checked again here (as Rail.js does): only t7-style addresses, here or
+# terminal (xdg-terminal-exec) running `hc attach <pane>` in a small shim that
+# says when another window holds the pane and offers to take it over. The bar
+# runs it with the pane as one argv word, never through a shell, and the pane
+# is checked again here (as Rail.js does): only t7-style addresses, here or
 # machine/t7, reach hc.
 #
 #   reflex-attach t7
@@ -67,7 +68,12 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock > /dev/null 2>&1; then
 fi
 
 # A terminal that has finished or gone would flash a window that closes at
-# once: say so instead.
+# once: say so instead. And herdr-core itself missing or stopped says so, not
+# the pane (CoreLink.swift: "herdr-core isn't running or isn't installed").
+if ! command -v hc > /dev/null 2>&1; then
+  say "herdr-core isn't running or isn't installed"
+  exit 1
+fi
 info=$(hc get "$pane" --json 2> /dev/null)
 state=$(printf '%s' "$info" | jq -r '.state // empty' 2> /dev/null)
 if [ "$state" != live ]; then
@@ -75,12 +81,63 @@ if [ "$state" != live ]; then
     msg="$pane has finished"
   else
     msg=$(printf '%s' "$info" | jq -r '.error.message // empty' 2> /dev/null | head -n 1 | cut -c1-200)
+    # Nothing about the pane at all: herdr-core's own word (server_not_running,
+    # a refused or missing socket, on stderr), which blames the core, not the agent.
+    if [ -z "$msg" ]; then
+      err=$(hc get "$pane" --json 2>&1)
+      case $err in
+        *server_not_running* | *"connection refused"* | *"onnection reset"* | *"not running"* | \
+          *"No such file"* | *"no such file"* | *"cannot connect"*)
+          msg="herdr-core isn't running or isn't installed" ;;
+      esac
+    fi
   fi
   say "${msg:-cannot reach $pane}"
   exit 1
 fi
 
-setsid -f xdg-terminal-exec --app-id="$class" --title="$pane" -- hc attach "$pane" < /dev/null > /dev/null 2>&1
+# herdr gives a terminal one attached client, and hc attach then exits at once,
+# so a window opened on a pane another window holds would come and go with
+# hc's error in it. The shim keeps the window, says which it is, and offers the
+# takeover where hc has one, as the Mac's attach script does
+# (AgentPopout.swift:411). hc's stderr goes to a file so the shim can read it;
+# a failed attach still prints it.
+# shellcheck disable=SC2016 # $pane and the rest expand in the window, not here
+shim='
+pane=$1
+err=$(mktemp "${TMPDIR:-/tmp}/reflex-attach.XXXXXX") || exit 1
+hc attach "$pane" 2> "$err"; rc=$?
+if [ "$rc" = 0 ]; then rm -f "$err"; exit 0; fi
+# A client that just ended still holds the pane for a moment, and herdr also
+# refuses an attach while a read is in flight (reflexd probes the screen when
+# it lists agents), so ask twice more over 0.4 s before calling the pane held
+# by another window, as the Mac attach script does, AgentPopout.swift:429-433.
+i=0
+while [ "$i" -lt 2 ] && grep -q "already has an attached client" "$err"; do
+  i=$((i + 1))
+  sleep 0.2
+  hc attach "$pane" 2> "$err"; rc=$?
+  if [ "$rc" = 0 ]; then rm -f "$err"; exit 0; fi
+done
+if grep -q -e "already has an attached client" -e "taken over" "$err"; then
+  rm -f "$err"
+  msg="$pane is open in another window"
+  printf "Reflex: %s. herdr gives a terminal one attached client.\n" "$msg"
+  command -v omarchy-notification-send > /dev/null 2>&1 && omarchy-notification-send Reflex "$msg" > /dev/null 2>&1
+  if [ -t 0 ] && hc attach --help 2>&1 | grep -q takeover; then
+    printf "Press Enter to take it over in this window, or close this window to leave it.\n"
+    read -r _ || exit 1
+    exec hc attach --takeover "$pane"
+  fi
+  printf "Close this window to leave it where it is.\n"
+  exit 1
+fi
+cat "$err" >&2
+rm -f "$err"
+exit "$rc"
+'
+setsid -f xdg-terminal-exec --app-id="$class" --title="$pane" -- \
+  sh -c "$shim" reflex-attach "$pane" < /dev/null > /dev/null 2>&1
 
 # Hold the lock until the window shows, so the next click focuses it.
 i=0
