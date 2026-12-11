@@ -267,8 +267,9 @@ Row      + kind command { token: "/pi" | "/new" | "@vps", apply: Tokens part }
          + kind newFolder { id "new", path: <parent>/<name>, name }
 Enter    + { act: apply, apply } | { act: name, name } | { act: badName }
          start gets isNew
-Service  harnesses: config choices that are plain kinds and on PATH (one
-         `sh -c 'command -v'` with the names as argv, when choices change);
+Service  harnesses: config choices kept as specs; a profile rides on its
+         harness being on PATH (one `sh -c 'command -v'` with the kind as
+         argv, when choices change);
          machines: [{name, state}]; newParent from reflexd.env
          REFLEX_NEW_ROOT, else the first explicit REFLEX_ROOTS entry, else
          $HOME.

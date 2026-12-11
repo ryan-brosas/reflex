@@ -174,28 +174,64 @@ function machinesOf(v) {
   return out
 }
 
-// /api/config's harness choices as plain kinds (a profile's "claude[tom]"
-// is left out, D57), the default among them.
-var KIND = /^[a-z][a-z0-9-]{0,31}$/
+// A harness spec: a kind, plus the profile it starts in when the harness
+// has one ("claude[tom]"). /api/config's default and choices are specs
+// whenever ~/.reflex/profiles has a profile, and a session started under
+// one starts in that profile, so a spec is kept whole, never cut to its
+// kind (Mac Profiles.split, the web app's splitHarnessSpec). A profile is
+// [a-z0-9._-] in reflex.sh and nothing here caps it shorter than 64.
+var SPEC = /^[a-z][a-z0-9-]{0,31}(\[[^\[\]]{1,64}\])?$/
+
+function validSpec(s) {
+  return SPEC.test(String(s === undefined || s === null ? "" : s))
+}
+
+// "claude[tom]" -> claude and tom; "claude" -> claude and "".
+function splitSpec(s) {
+  var v = String(s === undefined || s === null ? "" : s)
+  var open = v.indexOf("[")
+  if (open < 1 || v.charAt(v.length - 1) !== "]") return { kind: v, profile: "" }
+  return { kind: v.slice(0, open), profile: v.slice(open + 1, v.length - 1) }
+}
+
+// /api/spawn's body for a start (Service.startIn): its folder, the kind and
+// the profile it starts in when it has one, and the words. On another
+// machine a start with your default harness takes that machine's own
+// default profile, so the profile stays here and reflexd resolves it
+// there, as the web app's New Session does. A harness you chose yourself
+// with a /harness token is yours, so its profile goes along (manual, as
+// the web app's selectedHarnessManual).
+function spawnBody(cwd, kind, dflt, text, manual) {
+  var sp = splitSpec(kind)
+  var body = { cwd: String(cwd), kind: sp.kind, text: String(text) }
+  var profile = machineOfPath(cwd) !== "" && !manual && String(kind) === String(dflt || "") ? "" : sp.profile
+  if (profile !== "") body.profile = String(profile)
+  return body
+}
+
+// /api/config's harness choices as specs, the default among them.
 function kindsOf(v) {
   var list = v && Array.isArray(v.choices) ? v.choices : []
   var out = []
-  for (var i = 0; i < list.length && out.length < 16; i++) if (typeof list[i] === "string" && KIND.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
-  if (v && typeof v.harness === "string" && KIND.test(v.harness) && out.indexOf(v.harness) < 0) out.unshift(v.harness)
+  for (var i = 0; i < list.length && out.length < 16; i++) if (typeof list[i] === "string" && SPEC.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
+  if (v && typeof v.harness === "string" && SPEC.test(v.harness) && out.indexOf(v.harness) < 0) out.unshift(v.harness)
   return out
 }
 
 // The one command that finds which kinds are on PATH: the names go as
-// arguments, never into the script.
+// arguments, never into the script. A profile is looked for by its
+// harness's own name ("claude[tom]" is the claude program).
 function pathCheck(kinds) {
-  var ks = (Array.isArray(kinds) ? kinds : []).filter(function (k) { return KIND.test(String(k)) })
+  var ks = (Array.isArray(kinds) ? kinds : []).filter(function (k) { return validSpec(k) })
+    .map(function (k) { return splitSpec(k).kind })
   return ["sh", "-c", "for h do command -v \"$h\" >/dev/null 2>&1 && printf '%s\\n' \"$h\"; done", "sh"].concat(ks)
 }
 
-// The kinds the check printed, in the kinds' order.
+// The specs whose kind the check printed, in their order: a profile rides
+// on its harness being on PATH.
 function onPath(kinds, stdout) {
   var found = setOf(String(stdout || "").split("\n").map(function (l) { return l.trim() }))
-  return (Array.isArray(kinds) ? kinds : []).filter(function (k) { return found[k] === true })
+  return (Array.isArray(kinds) ? kinds : []).filter(function (k) { return validSpec(k) && found[splitSpec(k).kind] === true })
 }
 
 // The machine "@word" names: its name, or the start of one.
@@ -210,7 +246,8 @@ function machineNamed(machines, word) {
 
 // The commands "/" lists: your default harness first, the others on PATH
 // in config order, then /new (not under a machine token: a new folder is
-// made here). /resume waits for a Linux session index (D61).
+// made here). A harness may be a spec ("/claude[tom]"), which starts its
+// session in that profile. /resume waits for a Linux session index (D61).
 // o: { harnesses, harness (the default), machine }.
 function commands(o) {
   var dflt = o.harness || "pi"
@@ -253,7 +290,8 @@ function tokenOf(text, o) {
   if (!sl) return null
   var cs = commands({ harnesses: o.harnesses, harness: o.harness, machine: k.machine })
   for (var i = 0; i < cs.length; i++) {
-    if (cs[i].token !== "/" + sl[1].toLowerCase()) continue
+    // Lowercased kinds, but a profile keeps its own case ("claude[Tom]").
+    if (cs[i].token.toLowerCase() !== "/" + sl[1].toLowerCase()) continue
     if (cs[i].apply.harness) k.harness = cs[i].apply.harness
     if (cs[i].apply.newFolder) k.newFolder = true
     return { tokens: k, rest: "" }
@@ -261,11 +299,17 @@ function tokenOf(text, o) {
   return null
 }
 
-// The sessions a token leaves: that machine's, that harness's.
+// The sessions a token leaves: that machine's, that harness's. A profile's
+// token leaves only that profile's sessions, a bare harness any of its
+// kind's, as reflexd's /api/candidates scopes them.
 function scoped(list, tokens) {
   var k = tokensOf(tokens)
+  var want = splitSpec(k.harness)
   return (Array.isArray(list) ? list : []).filter(function (s) {
-    return (!k.machine || s.machine === k.machine) && (!k.harness || s.kind === k.harness)
+    if (k.machine && s.machine !== k.machine) return false
+    if (!k.harness) return true
+    if (s.kind !== want.kind) return false
+    return want.profile === "" || s.profile === want.profile
   })
 }
 
@@ -375,6 +419,9 @@ function sessions(state, ord, recents, home) {
       pane: a.pane,
       machine: machine,
       kind: kind,
+      // Scoped by this, not by the spec below: that one is clipped for the
+      // row and a long profile would lose its "]" to the clip.
+      profile: Rail.clip(a.profile ? String(a.profile) : "", 64),
       spec: Rail.clip(spec(kind, a.profile ? String(a.profile) : ""), 40),
       folder: Rail.clip(Rail.folderOf(cwd), 48),
       title: Rail.clip(String(a.title || "").replace(/\s+/g, " ").trim(), 160),
@@ -597,7 +644,7 @@ function rows(o, words) {
   var out
   if (o.mode === "commands") {
     var q = commandQuery(o.request) || ""
-    out = commands(o).filter(function (c) { return q === "" || c.token.slice(1).indexOf(q) === 0 }).map(function (c) { return commandRow(c, o, w) })
+    out = commands(o).filter(function (c) { return q === "" || c.token.slice(1).toLowerCase().indexOf(q) === 0 }).map(function (c) { return commandRow(c, o, w) })
   } else if (o.mode === "machines") {
     var mq = machineQuery(o.request) || ""
     out = (Array.isArray(o.machines) ? o.machines : []).filter(function (m) { return mq === "" || m.name.toLowerCase().indexOf(mq) === 0 })
@@ -868,7 +915,7 @@ function parseDraft(text) {
   if (!v || typeof v !== "object" || typeof v.text !== "string") return null
   var t = v.text.trim()
   if (t === "" || t.length > MAX_DRAFT) return null
-  var h = typeof v.harness === "string" && KIND.test(v.harness) ? v.harness : ""
+  var h = typeof v.harness === "string" && validSpec(v.harness) ? v.harness : ""
   var m = typeof v.machine === "string" && MACHINE_NAME.test(v.machine) ? v.machine : ""
   return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m }
 }
@@ -1033,6 +1080,7 @@ if (typeof module !== "undefined") {
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
     lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,
     startedAgent: startedAgent, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
+    splitSpec: splitSpec, validSpec: validSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
