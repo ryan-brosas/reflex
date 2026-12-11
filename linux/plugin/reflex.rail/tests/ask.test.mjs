@@ -767,6 +767,54 @@ test("draft: the last request you didn't send, its summary, saved and read back"
   expect(Ask.footer({ ...f, lastToken: "/claude" }, en).hints.some((h) => h.key === "backspace")).toBe(true)
 })
 
+test("the bar opens with what it was left holding; a lookup lasts 90 s", () => {
+  // A request waits until you send it or Esc lets it go, however long you were away.
+  expect(Ask.keepOnOpen({ text: words, tokens: tok(), leftAt: 1000, now: 1000 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: words, tokens: tok(), leftAt: 1000, now: 1e12 })).toBe(true)
+  // Trimmed as the request is: "why? " is still a question, however late.
+  expect(Ask.keepOnOpen({ text: "why? ", tokens: tok(), leftAt: 1000, now: 1000 + Ask.LEFT_MS * 10 })).toBe(true)
+  // /new and a harness ask, so they are requests too.
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ harness: "claude" }), leftAt: 0, now: 0 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ newFolder: true }), leftAt: 0, now: 0 })).toBe(true)
+  // A lookup is only worth 90 s after you left it.
+  expect(Ask.keepOnOpen({ text: "@vps", tokens: tok(), leftAt: 1000, now: 1000 + Ask.LEFT_MS - 1 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "@vps", tokens: tok(), leftAt: 1000, now: 1000 + Ask.LEFT_MS })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "reflex", tokens: tok(), leftAt: 1000, now: 1000 + Ask.LEFT_MS * 4 })).toBe(false)
+  // Never left, or nothing in it: a fresh bar.
+  expect(Ask.keepOnOpen({ text: "reflex", tokens: tok(), leftAt: 0, now: 5 })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "  ", tokens: tok(), leftAt: 1, now: 2 })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok(), leftAt: 1, now: 2 })).toBe(false)
+  expect(plain(Ask.keepOnOpen({}))).toBe(false)
+})
+
+test("↑↓: the caret first, then the rows, and an arrow the list took keeps it", () => {
+  const ids = ["s:a", "s:b", "s:c"]
+  const middle = Ask.caretKey("one\ntwo\nthree", 8)
+  const step = (over = {}) => plain(Ask.arrowStep({ delta: 1, edge: false, here: middle, arrowAt: "", ids, selection: "s:a", ...over }))
+  // A middle line: the arrow stays in the text.
+  expect(step()).toEqual({ take: false, arrowAt: "" })
+  // On the last line ↓ takes the list, remembering where the caret was.
+  expect(step({ edge: true })).toEqual({ take: true, arrowAt: middle })
+  // ↓ ↓ ↑: the caret has not moved, so the list keeps it and comes back a row.
+  expect(step({ delta: -1, arrowAt: middle, selection: "s:b" })).toEqual({ take: true, arrowAt: middle })
+  // The caret moved since: back into the text, and the memory goes.
+  expect(step({ delta: -1, arrowAt: middle, here: Ask.caretKey("one\ntwo\nthree", 5), selection: "s:b" }))
+    .toEqual({ take: false, arrowAt: "" })
+  // The list at its end that way: the key is the field's again.
+  expect(step({ arrowAt: middle, selection: "s:c" })).toEqual({ take: false, arrowAt: "" })
+  // On an edge line with the list at its end: taken, and the memory kept.
+  expect(step({ edge: true, arrowAt: middle, selection: "s:c" })).toEqual({ take: true, arrowAt: middle })
+  // One line: the arrows are the list's from the start.
+  expect(step({ edge: true, here: Ask.caretKey("one", 3) })).toEqual({ take: true, arrowAt: Ask.caretKey("one", 3) })
+  // No rows: nothing to take, and no memory.
+  expect(plain(Ask.arrowStep({ delta: 1, edge: true, here: middle, arrowAt: "", ids: [], selection: "" })))
+    .toEqual({ take: true, arrowAt: "" })
+  // The caret's place is part of the key: same words, another place, another key.
+  expect(Ask.caretKey("one", 3)).not.toBe(Ask.caretKey("one", 2))
+  expect(Ask.caretKey("one", undefined)).toBe(Ask.caretKey("one", 0))
+  expect(Ask.caretKey(null, -1)).toBe(Ask.caretKey("", 0))
+})
+
 test("the pick button: only when scrolled past TypeSafe's pick for these words", () => {
   const rows = [{ id: "s:t7", title: "Ask bar designs" }, { id: "s:t5", title: "captain" }, { id: "f:/p/reflex", title: "reflex" }]
   const o = { scrolled: true, fresh: true, pick: "s:t7", ids: rows.map((r) => r.id), firstShown: 1, rows, unsure: false }
