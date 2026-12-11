@@ -197,7 +197,9 @@ Item {
 
   function settle() {
     var s = Ask.settle({ selection: selection, userPicked: userPicked, ids: ids, mode: mode, text: request, front: front, pick: pick })
-    if (!s.userPicked) held = null
+    // held feeds rows, and this runs while rows is being set: let go of it
+    // after, or the binding re-enters itself.
+    if (!s.userPicked && held !== null) Qt.callLater(dropHeld)
     quiet = !s.userPicked && pick !== "" && s.selection === pick && s.selection !== selection && scrolled
     userPicked = s.userPicked
     selection = s.selection
@@ -210,12 +212,16 @@ Item {
     if (i >= 0) list.positionViewAtIndex(i, ListView.Contain)
   }
 
+  function dropHeld() { if (!userPicked) held = null }
+
   // A row chosen by you: TypeSafe stops moving the selection, and the list
-  // holds its order.
+  // holds its order. Chosen before held is set: the rows that held makes
+  // settle with your pick, and keep held.
   function choose(id) {
-    if (!userPicked) held = ids.slice()
+    var order = userPicked ? null : ids.slice()
     selection = id
     userPicked = true
+    if (order) held = order
     disarm()
     if (naming) stopNaming()
   }
@@ -773,6 +779,7 @@ Item {
       rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "" } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
+      held: held !== null,
       armed: armed,
       closing: closing,
       folders: localFolders.length,

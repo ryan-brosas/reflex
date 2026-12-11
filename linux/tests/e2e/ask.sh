@@ -33,6 +33,7 @@ ok() { passed=$((passed + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1"; [ -s "$w/dump" ] && echo "     ask: $(jq -c .ask "$w/dump" 2> /dev/null)"; }
 
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
+since=$(date '+%Y-%m-%d %H:%M:%S')
 # Your own unsent request (ctrl+z): the run's requests replace it; put back
 # at the end.
 draft=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/reflex-ask-draft.json}
@@ -259,7 +260,7 @@ until_ask 3 --arg id "s:$agent" '.ask.revealed and .ask.rows[0].id == $id and .a
 # Arrows move the selection; a new list keeps a row you chose until it goes.
 two=$(jq -r '.ask.rows[2].id' "$w/dump")
 omarchy-shell reflex.rail askKey down > /dev/null
-until_ask 1 --arg id "$two" '.ask.selected == $id and .ask.userPicked' && ok "down: the next row, chosen by you" || bad "down did not move"
+until_ask 1 --arg id "$two" '.ask.selected == $id and .ask.userPicked and .ask.held' && ok "down: the next row, chosen by you, the order held" || bad "down did not move, or let go of the order"
 omarchy-shell reflex.rail askKey up > /dev/null
 omarchy-shell reflex.rail askKey up > /dev/null
 omarchy-shell reflex.rail askKey up > /dev/null
@@ -725,6 +726,10 @@ fi
 
 # 9. The rail is still there and still connected.
 dump && jq -e '.connected and (.beads | length) > 0' "$w/dump" > /dev/null && ok "rail still connected, $(jq '.beads | length' "$w/dump") beads" || bad "rail lost"
+# Binding loops in the plugin's own bindings (Omarchy's OverlayWindow has
+# its own scaleReady one, in its menu too).
+loops=$(journalctl --user --since "$since" --no-pager -o cat 2> /dev/null | grep 'reflex\.rail/' | grep 'Binding loop' | grep -vc 'property "scaleReady"')
+[ "$loops" = 0 ] && ok "no binding loop in the plugin this run" || bad "$loops binding loop warnings in the plugin; journalctl --user --since '$since' | grep 'Binding loop'"
 
 echo "e2e ask: $passed passed, $failed failed"
 [ "$failed" = 0 ]
