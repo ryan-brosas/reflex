@@ -127,7 +127,9 @@ Item {
   }
 
   // The Ask bar's calls to reflexd. The default harness (what a new session
-  // starts with) comes from /api/config each time the link comes up.
+  // starts with) comes from /api/config each time the link comes up. It may
+  // be a profile's spec ("claude[tom]"), and then a new session starts in
+  // that profile, not in your own login.
   property string harness: "pi"
 
   // The commands "/" lists: config's harnesses that are on PATH here (one
@@ -141,7 +143,7 @@ Item {
   function readConfig() {
     getJson("/api/config", function (status, v) {
       if (status !== 200 || !v) return
-      if (typeof v.harness === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(v.harness)) root.harness = v.harness
+      if (typeof v.harness === "string" && Ask.validSpec(v.harness)) root.harness = v.harness
       root.machineList = Ask.machinesOf(v)
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
@@ -203,12 +205,14 @@ Item {
   // few seconds; a failure lands in the inbox. Until its agent shows, the
   // rail draws it as a starting bead. Its terminal opens when you asked
   // (open) or when it stops to ask you something first (Ask.startStep).
+  // manual: the harness came from a /harness token, so its profile is
+  // yours to keep even on another machine (Ask.spawnBody).
   property var starts: ({})
   property int started: 0
 
-  function startIn(cwd, kind, text, open, done) {
-    if (!Ask.validPath(cwd) || !/^[a-z][a-z0-9-]{0,31}$/.test(String(kind))) return done(-1, "refused")
-    post("/api/spawn", { cwd: cwd, kind: kind, text: String(text) }, function (status, v) {
+  function startIn(cwd, kind, text, open, manual, done) {
+    if (!Ask.validPath(cwd) || !Ask.validSpec(kind)) return done(-1, "refused")
+    post("/api/spawn", Ask.spawnBody(cwd, kind, harness, text, !!manual), function (status, v) {
       if (status === 200 && v && typeof v.id === "number") {
         var next = {}
         for (var k in starts) next[k] = starts[k]

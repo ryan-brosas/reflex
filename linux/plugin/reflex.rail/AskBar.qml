@@ -583,7 +583,9 @@ Item {
     phase = "sending"
     phaseLabel = label
     failure = ""
-    service.startIn(path, kind, text, openAfter, function (id, error) {
+    // kind is the token's spec when there is one; manual says so, and a
+    // profile you chose goes with the start even on another machine.
+    service.startIn(path, kind, text, openAfter, tokHarness !== "", function (id, error) {
       if (tk !== root.ticket) return
       if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
       if (isNew) root.service.reindexSoon()

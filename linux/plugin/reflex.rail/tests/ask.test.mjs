@@ -87,7 +87,7 @@ test("sessions: recent first, then waiting, working, done, idle, then the rail's
 test("sessions: what a row is made of", () => {
   const s = Ask.sessions(state, ord, [], "/home/me")
   const t9 = s.find((x) => x.pane === "t9")
-  expect(plain(t9)).toMatchObject({ machine: "", kind: "claude", spec: "claude[tom]", folder: ".hermes", title: "", place: "~/.hermes", mark: "waiting" })
+  expect(plain(t9)).toMatchObject({ machine: "", kind: "claude", profile: "tom", spec: "claude[tom]", folder: ".hermes", title: "", place: "~/.hermes", mark: "waiting" })
   const vps = s.find((x) => x.pane === "vps/t3")
   expect(plain(vps)).toMatchObject({ machine: "vps", folder: "vps-hermes-migration", place: "vps: /root/vps-hermes-migration" })
   expect(Ask.label(t9)).toBe("claude[tom] \u00b7 .hermes")
@@ -393,7 +393,7 @@ test("recents: touched first, once, sixty at most; saved and read back", () => {
 
 const config = {
   ok: true, harness: "pi", defaultMachine: "",
-  choices: ["claude", "codex", "agy", "pi", "claude[tom]", "amp", "Bad", "a;rm -rf ~", 7],
+  choices: ["claude", "codex", "agy", "pi", "amp", "Bad", "a;rm -rf ~", 7],
   machines: ["vps", "-x", "vps", "work.lan"], machineStates: { vps: "connected", "work.lan": "asleep" }
 }
 const machines = Ask.machinesOf(config)
@@ -414,6 +414,80 @@ test("config: plain kinds, checked machines, and which kinds are on PATH", () =>
   // Kept in the kinds' order; what the check did not print is left out.
   expect(harnesses).toEqual(["claude", "codex", "pi"])
   expect(Ask.onPath(["pi"], "")).toEqual([])
+})
+
+// A default harness may be a profile's spec: ~/.reflex/profiles has
+// claude/tom and its defaults say "claude tom", so reflexd's /api/config
+// answers harness "claude[tom]" and its choices are specs. A session
+// started from the bar must then start in tom, as the Mac's does.
+test("a profile's default: a spec kept whole, a token, a start in its profile", () => {
+  const cfg = { ok: true, harness: "claude[tom]", choices: ["claude[tom]", "pi", "pi[work]", "Bad", "Claude[tom]", "claude[]", "claude[tom"] }
+  // The spec is kept whole; anything that is no spec is no choice.
+  expect(Ask.kindsOf(cfg)).toEqual(["claude[tom]", "pi", "pi[work]"])
+  expect(Ask.kindsOf({ harness: "claude[tom]", choices: ["pi"] })).toEqual(["claude[tom]", "pi"])
+  expect(Ask.validSpec("claude[tom]")).toBe(true)
+  expect(Ask.validSpec("pi")).toBe(true)
+  // reflex.sh keeps profile names to [a-z0-9._-]; 64 of them is still one.
+  expect(Ask.validSpec("claude[" + "a".repeat(64) + "]")).toBe(true)
+  for (const bad of ["Claude", "-x", "", null, undefined, "claude[", "claude[tom", "claude[]", "claude[a]b]", "claude[" + "a".repeat(65) + "]", "a;rm -rf ~", "claude\ntom"])
+    expect([bad, Ask.validSpec(bad)]).toEqual([bad, false])
+  expect(plain(Ask.splitSpec("claude[tom]"))).toEqual({ kind: "claude", profile: "tom" })
+  expect(plain(Ask.splitSpec("pi"))).toEqual({ kind: "pi", profile: "" })
+  expect(plain(Ask.splitSpec(""))).toEqual({ kind: "", profile: "" })
+  // The PATH check asks for the harness's own name; its profiles ride on it.
+  const ks = Ask.kindsOf(cfg)
+  expect(Ask.pathCheck(ks).slice(3)).toEqual(["sh", "claude", "pi", "pi"])
+  const hs = Ask.onPath(ks, "claude\npi\n")
+  expect(hs).toEqual(["claude[tom]", "pi", "pi[work]"])
+  expect(Ask.onPath(ks, "pi\n")).toEqual(["pi", "pi[work]"])
+  // "/" lists them, the default first, and picking one is that harness.
+  const cmds = plain(Ask.rows({ mode: "commands", request: "/", harnesses: hs, harness: "claude[tom]", kind: "claude[tom]" }, en))
+  expect(cmds.map((r) => r.id)).toEqual(["c:/claude[tom]", "c:/pi", "c:/pi[work]", "c:/new"])
+  expect(cmds.map((r) => r.detail)).toEqual([
+    "Start new sessions with claude[tom] (your default)", "Start new sessions with pi instead of claude[tom]",
+    "Start new sessions with pi[work] instead of claude[tom]", "Start in a new project folder"
+  ])
+  expect(plain(Ask.rows({ mode: "commands", request: "/pi[work]", harnesses: hs, harness: "claude[tom]", kind: "claude[tom]" }, en)).map((r) => r.id)).toEqual(["c:/pi[work]"])
+  // A profile keeps its own case, and the list matches it lowercased too.
+  const mixed = Ask.kindsOf({ harness: "claude[Tom]", choices: ["claude[Tom]"] })
+  expect(plain(Ask.rows({ mode: "commands", request: "/claude[tom]", harnesses: mixed, harness: "claude[Tom]" }, en)).map((r) => r.id)).toEqual(["c:/claude[Tom]"])
+  const plan = plain(Ask.enterPlan({ phase: "typing", mode: "commands", request: "/", selected: cmds[2] }))
+  expect(plan).toEqual({ act: "apply", apply: { harness: "pi[work]" } })
+  // Typing it makes the same token: the whole spec, not its kind.
+  const o = (over = {}) => ({ tokens: tok(), harnesses: hs, harness: "claude[tom]", machines, ...over })
+  expect(plain(Ask.tokenOf("/claude[tom] ", o()))).toEqual({ tokens: tok({ harness: "claude[tom]" }), rest: "" })
+  expect(plain(Ask.tokenOf("/pi[work] ", o({ tokens: tok({ machine: "vps" }) })).tokens)).toEqual(tok({ machine: "vps", harness: "pi[work]" }))
+  expect(Ask.tokenOf("/claude ", o())).toBe(null)
+  expect(Ask.lastToken(tok({ harness: "claude[tom]" }))).toBe("/claude[tom]")
+  expect(Ask.modeOf("", tok({ harness: "claude[tom]" }))).toBe("ask")
+  expect(Ask.placeholder(tok({ harness: "claude[tom]" }), en)).toBe("Ask a new claude[tom] session, or your agents\u2026")
+  // A folder says the spec a session there would start in, as the Mac's does.
+  const f = Ask.folders(folderList)[0]
+  const row = plain(Ask.rows({ mode: "search", request: "reflex", sessions: [], folders: [f], kind: "claude[tom]" }, en))
+  expect([row[0].detail, row[0].label]).toEqual(["new claude[tom] \u00b7 /mnt/hdd2/projects/reflex", "claude[tom] in reflex"])
+  // That token's sessions: only tom's, not every claude one.
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  expect(Ask.scoped(s, tok({ harness: "claude[tom]" })).map((x) => x.pane)).toEqual(["t9"])
+  expect(Ask.scoped(s, tok({ harness: "claude[mono]" }))).toEqual([])
+  expect(Ask.scoped(s, tok({ harness: "claude" })).map((x) => x.pane)).toEqual(["t9"])
+  // A profile longer than the row's shown spec still scopes: it is a field,
+  // not read back out of the clipped "kind[profile]" the row shows.
+  const fat = "a".repeat(40)
+  const ls = Ask.sessions({ agents: [agent("t4", "idle", { kind: "pi-fabric", profile: fat })] }, [], [], "/home/me")
+  expect(Ask.scoped(ls, tok({ harness: "pi-fabric[" + fat + "]" })).map((x) => x.pane)).toEqual(["t4"])
+  // The body /api/spawn gets (Service.startIn): kind and profile.
+  expect(plain(Ask.spawnBody("/mnt/hdd2/projects/reflex", "claude[tom]", "claude[tom]", words))).toEqual({ cwd: "/mnt/hdd2/projects/reflex", kind: "claude", profile: "tom", text: words })
+  expect(plain(Ask.spawnBody("/mnt/hdd2/projects/reflex", "pi", "claude[tom]", "x"))).toEqual({ cwd: "/mnt/hdd2/projects/reflex", kind: "pi", text: "x" })
+  // Another machine: your default's profile stays here, reflexd's there.
+  expect(plain(Ask.spawnBody("vps:/home/u/jev-fabric", "claude[tom]", "claude[tom]", ""))).toEqual({ cwd: "vps:/home/u/jev-fabric", kind: "claude", text: "" })
+  expect(plain(Ask.spawnBody("vps:/home/u/jev-fabric", "claude[mono]", "claude[tom]", ""))).toEqual({ cwd: "vps:/home/u/jev-fabric", kind: "claude", profile: "mono", text: "" })
+  // A harness you chose with a /harness token is yours (manual): its
+  // profile goes along even when it is your default.
+  expect(plain(Ask.spawnBody("vps:/home/u/jev-fabric", "claude[tom]", "claude[tom]", "", true))).toEqual({ cwd: "vps:/home/u/jev-fabric", kind: "claude", profile: "tom", text: "" })
+  expect(plain(Ask.spawnBody("/mnt/hdd2/projects/reflex", "claude[tom]", "claude[tom]", "", true))).toEqual({ cwd: "/mnt/hdd2/projects/reflex", kind: "claude", profile: "tom", text: "" })
+  // A draft keeps the spec, so ctrl+z brings back the profile too.
+  const d = Ask.draftOf({ mode: "ask", request: words, phase: "typing", tokens: tok({ harness: "claude[tom]" }) })
+  expect(plain(Ask.parseDraft(JSON.stringify(d)))).toEqual({ text: words, harness: "claude[tom]", machine: "", newFolder: false })
 })
 
 test("modes: / lists commands, @ machines, a token asks", () => {

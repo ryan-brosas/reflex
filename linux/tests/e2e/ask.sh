@@ -481,12 +481,12 @@ get /api/config > "$w/config"
 dump
 asked7=$(jq '.ask.asked' "$w/dump")
 # The commands, worked out here: your default first, then config's other
-# plain kinds that are on PATH, then /new.
+# choices (a kind, or a kind's spec) whose harness is on PATH, then /new.
 dflt=$(jq -r .harness "$w/config")
 want="c:/$dflt"
-for k in $(jq -r '.choices[] | strings | select(test("^[a-z][a-z0-9-]{0,31}$"))' "$w/config" | awk '!seen[$0]++'); do
+for k in $(jq -r '.choices[] | strings | select(test("^[a-z][a-z0-9-]{0,31}(\\[[^\\]]{1,64}\\])?$"))' "$w/config" | awk '!seen[$0]++'); do
   [ "$k" = "$dflt" ] && continue
-  command -v "$k" > /dev/null 2>&1 && want="$want c:/$k"
+  command -v "${k%%\[*}" > /dev/null 2>&1 && want="$want c:/$k"
 done
 want="$want c:/new"
 h2=$(echo "$want" | awk '{print $2}' | sed 's|^c:/||')
@@ -641,7 +641,7 @@ printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- -
 #     Mac, though Enter was plain; until its agent shows, the rail draws it
 #     as a starting bead. Claude is never trusted here, so it never reads the
 #     request. Skipped without claude on PATH.
-if dump && jq -e '.harnesses | index("claude")' "$w/dump" > /dev/null; then
+if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null; then
   newdir="$parent/e2e-scratch-$$-x"
   opens=$(jq .startOpens "$w/dump")
   until_ask 2 '.ask.open' > /dev/null || omarchy-shell reflex.rail ask > /dev/null
