@@ -1,0 +1,93 @@
+#!/bin/sh
+# reflex-attach: open a bead's terminal. Focuses the window that
+# already shows the agent's hc terminal; otherwise opens one in the default
+# terminal (xdg-terminal-exec) running `hc attach <pane>`. The bar runs it
+# with the pane as one argv word, never through a shell, and the pane is
+# checked again here (as Rail.js does): only t7-style addresses, here or
+# machine/t7, reach hc.
+#
+#   reflex-attach t7
+#   reflex-attach vps/t7
+#
+# The window's class is reflex.<pane>, matched exactly. Not
+# omarchy-launch-or-focus: it matches a regex on class and title, so "t7"
+# would also find any window whose title says t7.
+set -u
+pane=${1:-}
+wait_s=${REFLEX_ATTACH_WAIT:-5}
+
+say() {
+  echo "reflex-attach: $1" >&2
+  if command -v omarchy-notification-send > /dev/null 2>&1; then
+    omarchy-notification-send Reflex "$1" > /dev/null 2>&1
+  fi
+  return 0
+}
+
+valid() {
+  case $1 in
+    '' | *[!A-Za-z0-9._:/-]* | *..*) return 1 ;;
+  esac
+  # No newline can get here, so grep sees one line.
+  printf '%s\n' "$1" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?'
+}
+
+if ! valid "$pane"; then
+  echo "reflex-attach: not a terminal address" >&2
+  exit 2
+fi
+class=reflex.$pane
+
+window() {
+  hyprctl clients -j 2> /dev/null |
+    jq -r --arg c "$class" 'first(.[] | select(.class == $c) | .address) // empty' 2> /dev/null |
+    grep -Ex '0x[0-9a-f]+' | head -n 1
+}
+
+focus() {
+  hyprctl dispatch "hl.dsp.focus({ window = \"address:$1\" })" > /dev/null 2>&1 ||
+    hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
+}
+
+w=$(window)
+if [ -n "$w" ]; then
+  focus "$w"
+  exit 0
+fi
+
+# A second click while the first window is still opening does nothing.
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock > /dev/null 2>&1; then
+  exec 9> "$XDG_RUNTIME_DIR/reflex-attach.$(printf '%s' "$pane" | tr / @).lock"
+  flock -n 9 || exit 0
+  w=$(window)
+  if [ -n "$w" ]; then
+    focus "$w"
+    exit 0
+  fi
+fi
+
+# A terminal that has finished or gone would flash a window that closes at
+# once: say so instead.
+info=$(hc get "$pane" --json 2> /dev/null)
+state=$(printf '%s' "$info" | jq -r '.state // empty' 2> /dev/null)
+if [ "$state" != live ]; then
+  if [ "$state" = finished ]; then
+    msg="$pane has finished"
+  else
+    msg=$(printf '%s' "$info" | jq -r '.error.message // empty' 2> /dev/null | head -n 1 | cut -c1-200)
+  fi
+  say "${msg:-cannot reach $pane}"
+  exit 1
+fi
+
+setsid -f xdg-terminal-exec --app-id="$class" --title="$pane" -- hc attach "$pane" < /dev/null > /dev/null 2>&1
+
+# Hold the lock until the window shows, so the next click focuses it.
+i=0
+while [ "$i" -lt $((wait_s * 10)) ]; do
+  [ -n "$(window)" ] && exit 0
+  sleep 0.1
+  i=$((i + 1))
+done
+say "no terminal window opened for $pane"
+exit 1

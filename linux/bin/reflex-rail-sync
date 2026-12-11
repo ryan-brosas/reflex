@@ -1,0 +1,59 @@
+#!/bin/sh
+# reflex-rail-sync: put the checkout's Reflex bar plugin into the running
+# Omarchy shell, and prove it is the code running.
+#
+# Copies linux/plugin/reflex.rail (without its tests) to
+# ~/.config/omarchy/plugins/reflex.rail, stamps a content hash in .build,
+# and, when the code changed, restarts the shell: Quickshell keeps a plugin's
+# old code across a plugin reload, so a restart is the one way to fresh code.
+# Then waits until the plugin answers over IPC with that hash. Also puts the
+# checkout's reflex-attach, which a bead click runs, in Reflex's bin. Used by
+# install.sh, the e2e test and while developing (the rail is dogfooded).
+#
+#   reflex-rail-sync            install, restart if changed, wait
+#   reflex-rail-sync --no-wait  install only (no shell running yet)
+set -eu
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+src=$repo/linux/plugin/reflex.rail
+plugins=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins
+dest=$plugins/reflex.rail
+
+hash=$(cd "$src" && find . -path ./tests -prune -o -type f -print | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
+had=$(cat "$dest/.build" 2> /dev/null || true)
+
+if [ "$hash" != "$had" ] || [ -L "$dest" ]; then
+  mkdir -p "$plugins"
+  rm -rf "$dest.new"
+  mkdir "$dest.new"
+  cp -R "$src/." "$dest.new"
+  rm -rf "$dest.new/tests"
+  printf '%s\n' "$hash" > "$dest.new/.build"
+  rm -rf "$dest"
+  mv "$dest.new" "$dest"
+  echo "reflex-rail-sync: installed $hash"
+fi
+
+share=$HOME/.local/share/reflex
+if [ -d "$share/bin" ] && ! cmp -s "$repo/linux/bin/reflex-attach" "$share/bin/reflex-attach"; then
+  install -m 755 "$repo/linux/bin/reflex-attach" "$share/bin/reflex-attach"
+  echo "reflex-rail-sync: installed reflex-attach"
+fi
+
+[ "${1:-}" = --no-wait ] && exit 0
+command -v omarchy-shell > /dev/null 2>&1 || exit 0
+omarchy-shell shell ping > /dev/null 2>&1 || exit 0
+
+live() { omarchy-shell reflex.rail dump 2> /dev/null | jq -r '.build // empty' 2> /dev/null; }
+if [ "$(live)" != "$hash" ]; then
+  omarchy-restart-shell > /dev/null 2>&1
+fi
+i=0
+until [ "$(live)" = "$hash" ]; do
+  i=$((i + 1))
+  [ "$i" -lt 60 ] || {
+    echo "reflex-rail-sync: the shell is not running $hash; is reflex.rail on the bar? (omarchy plugin enable reflex.rail --section right --index 0)" >&2
+    exit 1
+  }
+  sleep 0.5
+done
+echo "reflex-rail-sync: running $hash"
