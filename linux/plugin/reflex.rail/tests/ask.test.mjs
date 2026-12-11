@@ -221,7 +221,8 @@ test("rows: ask lists sessions by TypeSafe's weight, then folders, its pick on t
   const fp = Ask.rows({ ...o, pick: "f:/mnt/hdd2/projects/streamvault" }, en)
   expect(fp.map((r) => r.id).slice(0, 2)).toEqual(["f:/mnt/hdd2/projects/streamvault", "s:t7"])
   expect(fp.map((r) => r.header).slice(0, 3)).toEqual(["TypeSafe\u2019s pick", "Sessions", ""])
-  // A pick with no row (a new folder, until slice 4) puts nothing on top.
+  // A pick with no row (a new folder, with nowhere set for new folders)
+  // puts nothing on top.
   const np = Ask.rows({ ...o, pick: "new" }, en)
   expect(np[0].id).toBe("s:t7")
   expect(np[0].header).toBe("Sessions")
@@ -331,7 +332,7 @@ test("footer: hints, no match, the close warning, and what Enter does", () => {
   // Just opened: hints, and nothing on the right until you type.
   expect(plain(Ask.footer({ mode: "search", text: "", count: 3, selected: row, armed: "", problem: "" }, en))).toEqual({
     tone: "plain", icon: "", status: "", meta: "", enter: "",
-    hints: [{ key: "enter", what: "open" }, { key: "ctrl+shift+backspace", what: "close" }, { key: "", what: "type a request to send it" }]
+    hints: [{ key: "enter", what: "open" }, { key: "ctrl+shift+backspace", what: "close" }, { key: "", what: "type a request to send it" }, { key: "/", what: "commands" }]
   })
   expect(Ask.footer({ mode: "search", text: "captain", count: 1, selected: row, armed: "", problem: "" }, en).enter).toBe("Open terminal")
   expect(plain(Ask.footer({ mode: "search", text: "zzz", count: 0, selected: null, armed: "", problem: "" }, en))).toEqual({
@@ -342,7 +343,7 @@ test("footer: hints, no match, the close warning, and what Enter does", () => {
   expect(Ask.footer({ mode: "search", text: "x", count: 1, selected: row, armed: "", problem: "Couldn't close it" }, en).status).toBe("Couldn't close it")
   // Ask, before TypeSafe answers: choose, send & open; Enter sends to the row.
   expect(plain(Ask.footer({ mode: "ask", text: "fix the rail now", count: 3, selected: row, armed: "", problem: "" }, en))).toEqual({
-    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "ctrl+enter", what: "send & open" }], enter: "Send to pi"
+    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "ctrl+enter", what: "send & open" }, { key: "/", what: "commands" }], enter: "Send to pi"
   })
   expect(Ask.footer({ mode: "ask", text: "a\nb c d", count: 3, selected: row, multiline: true }, en).hints[0].key).toBe("tab")
   const folder = { id: "f:/p/reflex", kind: "folder", path: "/p/reflex", title: "reflex" }
@@ -386,4 +387,217 @@ test("recents: touched first, once, sixty at most; saved and read back", () => {
   expect(Ask.paneOfApp("reflex.-x")).toBe("")
   expect(Ask.paneOfApp("Alacritty")).toBe("")
   expect(Ask.paneOfApp(null)).toBe("")
+})
+
+// Slice 4: tokens, commands, machines and a new folder (board 6, states 5-7).
+
+const config = {
+  ok: true, harness: "pi", defaultMachine: "",
+  choices: ["claude", "codex", "agy", "pi", "claude[tom]", "amp", "Bad", "a;rm -rf ~", 7],
+  machines: ["vps", "-x", "vps", "work.lan"], machineStates: { vps: "connected", "work.lan": "asleep" }
+}
+const machines = Ask.machinesOf(config)
+const harnesses = Ask.onPath(Ask.kindsOf(config), "claude\ncodex\npi\n")
+const tok = (over = {}) => ({ machine: "", harness: "", newFolder: false, ...over })
+
+test("config: plain kinds, checked machines, and which kinds are on PATH", () => {
+  expect(Ask.kindsOf(config)).toEqual(["claude", "codex", "agy", "pi", "amp"])
+  // The default is always among them.
+  expect(Ask.kindsOf({ harness: "opencode", choices: ["pi"] })).toEqual(["opencode", "pi"])
+  expect(Ask.kindsOf(null)).toEqual([])
+  expect(plain(machines)).toEqual([{ name: "vps", state: "connected" }, { name: "work.lan", state: "asleep" }])
+  // The names go to sh as arguments, never into its script; bad ones not at all.
+  const argv = Ask.pathCheck(["pi", "claude", "a;rm -rf ~", "$(x)"])
+  expect(argv.slice(0, 2)).toEqual(["sh", "-c"])
+  expect(argv[2]).toBe("for h do command -v \"$h\" >/dev/null 2>&1 && printf '%s\\n' \"$h\"; done")
+  expect(argv.slice(3)).toEqual(["sh", "pi", "claude"])
+  // Kept in the kinds' order; what the check did not print is left out.
+  expect(harnesses).toEqual(["claude", "codex", "pi"])
+  expect(Ask.onPath(["pi"], "")).toEqual([])
+})
+
+test("modes: / lists commands, @ machines, a token asks", () => {
+  expect(Ask.modeOf("/")).toBe("commands")
+  expect(Ask.modeOf("/cl")).toBe("commands")
+  expect(Ask.commandQuery("/CL")).toBe("cl")
+  expect(Ask.modeOf("/fix the rail")).toBe("ask")
+  expect(Ask.modeOf("@")).toBe("machines")
+  expect(Ask.machineQuery("@VP")).toBe("vp")
+  expect(Ask.modeOf("@vps reflex")).toBe("search")
+  expect(Ask.modeOf("", tok({ harness: "claude" }))).toBe("ask")
+  expect(Ask.modeOf("reflex", tok({ newFolder: true }))).toBe("ask")
+  expect(Ask.modeOf("reflex", tok({ machine: "vps" }))).toBe("search")
+  expect(Ask.modeOf("/", tok({ harness: "claude" }))).toBe("commands")
+})
+
+test("tokens: a finished /word or a leading @word becomes one; backspace takes the last off", () => {
+  const o = (over = {}) => ({ tokens: tok(), harnesses, harness: "pi", machines, ...over })
+  expect(plain(Ask.tokenOf("/claude ", o()))).toEqual({ tokens: tok({ harness: "claude" }), rest: "" })
+  expect(plain(Ask.tokenOf("/CODEX ", o()))).toEqual({ tokens: tok({ harness: "codex" }), rest: "" })
+  expect(plain(Ask.tokenOf("/new ", o()))).toEqual({ tokens: tok({ newFolder: true }), rest: "" })
+  // Not on PATH, not finished, not the whole field, or no such command.
+  for (const t of ["/amp ", "/claude", "/claude x", "/claude  ", "/resume ", "/nope ", " /claude "]) expect([t, Ask.tokenOf(t, o())]).toEqual([t, null])
+  // A machine by name or the start of one, with the words after it.
+  expect(plain(Ask.tokenOf("@vps ", o()))).toEqual({ tokens: tok({ machine: "vps" }), rest: "" })
+  expect(plain(Ask.tokenOf("@WO fix the rail  ", o()))).toEqual({ tokens: tok({ machine: "work.lan" }), rest: "fix the rail" })
+  expect(Ask.tokenOf("@nope x", o())).toBe(null)
+  expect(Ask.tokenOf("@vps", o())).toBe(null)
+  // Tokens add up; a machine ends /new (a new folder is made here only),
+  // and under one /new is no command.
+  expect(plain(Ask.tokenOf("/claude ", o({ tokens: tok({ machine: "vps" }) })).tokens)).toEqual(tok({ machine: "vps", harness: "claude" }))
+  expect(plain(Ask.tokenOf("@vps ", o({ tokens: tok({ harness: "codex", newFolder: true }) })).tokens)).toEqual(tok({ machine: "vps", harness: "codex" }))
+  expect(Ask.tokenOf("/new ", o({ tokens: tok({ machine: "vps" }) }))).toBe(null)
+  // Backspace: /new, then the harness, then the machine.
+  let k = tok({ machine: "vps", harness: "claude", newFolder: true })
+  const seen = []
+  while (k) { seen.push(Ask.lastToken(k)); k = Ask.dropToken(k) }
+  expect(seen).toEqual(["/new", "/claude", "@vps", ""])
+})
+
+test("commands and machines: the board's list, your default first", () => {
+  const cmds = plain(Ask.rows({ mode: "commands", request: "/", harnesses, harness: "pi" }, en))
+  expect(cmds.map((r) => r.id)).toEqual(["c:/pi", "c:/claude", "c:/codex", "c:/new"])
+  expect(cmds.map((r) => r.header)).toEqual(["Commands", "", "", ""])
+  expect(cmds.map((r) => r.detail)).toEqual([
+    "Start new sessions with pi (your default)", "Start new sessions with claude instead of pi",
+    "Start new sessions with codex instead of pi", "Start in a new project folder"
+  ])
+  expect(cmds[1]).toMatchObject({ kind: "command", icon: "command", title: "/claude", apply: { harness: "claude" }, pick: false })
+  expect(Ask.rows({ mode: "commands", request: "/C", harnesses, harness: "pi" }, en).map((r) => r.id)).toEqual(["c:/claude", "c:/codex"])
+  expect(Ask.rows({ mode: "commands", request: "/zz", harnesses, harness: "pi" }, en)).toEqual([])
+  // Under a machine there is no /new.
+  expect(Ask.rows({ mode: "commands", request: "/n", harnesses, harness: "pi", machine: "vps" }, en)).toEqual([])
+  const ms = plain(Ask.rows({ mode: "machines", request: "@", machines }, en))
+  expect(ms.map((r) => [r.id, r.header, r.icon])).toEqual([["c:@vps", "Machines", "machine"], ["c:@work.lan", "", "machine"]])
+  expect(ms.map((r) => r.detail)).toEqual([
+    "Only vps\u2019s sessions and folders; new sessions start there",
+    "Only work.lan\u2019s sessions and folders; new sessions start there \u00b7 asleep"
+  ])
+  expect(Ask.rows({ mode: "machines", request: "@w", machines }, en).map((r) => r.id)).toEqual(["c:@work.lan"])
+  // Enter takes the command: it becomes a token.
+  const plan = (mode, selected) => plain(Ask.enterPlan({ phase: "typing", mode, request: "/", selected }))
+  expect(plan("commands", cmds[1])).toEqual({ act: "apply", apply: { harness: "claude" } })
+  expect(plan("machines", ms[0])).toEqual({ act: "apply", apply: { machine: "vps" } })
+  // No TypeSafe call for either list.
+  expect(Ask.wantsAnswer(Ask.modeOf("/claude"), "/claude")).toBe(false)
+  expect(Ask.wantsAnswer(Ask.modeOf("@vps"), "@vps")).toBe(false)
+})
+
+test("a machine token: its sessions, its folders before you type, no new folder", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const vps = Ask.scoped(s, tok({ machine: "vps" }))
+  expect(vps.map((x) => x.pane)).toEqual(["vps/t3"])
+  expect(Ask.scoped(s, tok({ harness: "claude" })).map((x) => x.pane)).toEqual(["t9"])
+  expect(Ask.scoped(s, tok()).length).toBe(5)
+  const vf = Ask.folders(folderList).filter((f) => f.machine === "vps")
+  const rows = plain(Ask.rows({ mode: "search", request: "", sessions: vps, folders: vf, machine: "vps", kind: "pi" }, en))
+  expect(rows.map((r) => [r.id, r.header])).toEqual([["s:vps/t3", "Open a session"], ["f:vps:/home/u/jev-fabric", "Start in a folder"]])
+  // With no token and nothing typed, no folders (board 1).
+  expect(Ask.rows({ mode: "search", request: "", sessions: [], folders: vf, kind: "pi" }, en)).toEqual([])
+  // Asking on vps: no new folder, and TypeSafe's "nothing fits" is no new folder either.
+  const ask = Ask.rows({ mode: "ask", request: words, sessions: vps, folders: vf, machine: "vps", parent: "/mnt/hdd2/projects" }, en)
+  expect(ask.some((r) => r.kind === "newFolder")).toBe(false)
+  expect(Ask.placeholder(tok({ machine: "vps" }), en)).toBe("Search or ask on vps\u2026")
+  expect(Ask.placeholder(tok({ machine: "vps", harness: "claude" }), en)).toBe("Ask a new claude session, or your agents\u2026")
+  expect(Ask.placeholder(tok({ harness: "claude", newFolder: true }), en)).toBe("What\u2019s the new project for?")
+  expect(Ask.placeholder(tok(), en)).toBe("Search sessions, or ask your agents\u2026")
+})
+
+test("new folder: a row after the folders; /new is the row alone, on top, yours", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const local = Ask.folders(folderList)
+  const o = { mode: "ask", request: "a status page for the vps", sessions: s, folders: local, kind: "pi", home: "/home/me", parent: "/mnt/hdd2/projects" }
+  const rows = plain(Ask.rows(o, en))
+  const last = rows[rows.length - 1]
+  expect(last).toEqual({
+    id: "new", kind: "newFolder", name: "status-page-vps", path: "/mnt/hdd2/projects/status-page-vps",
+    title: "New folder \u201cstatus-page-vps\u201d", detail: "new pi \u00b7 /mnt/hdd2/projects/status-page-vps", chip: "", mark: "",
+    bp: null, pick: false, label: "pi in status-page-vps", header: "Other"
+  })
+  // Nowhere to put it, or nothing typed: no row.
+  expect(Ask.rows({ ...o, parent: "" }, en).some((r) => r.id === "new")).toBe(false)
+  expect(Ask.rows({ ...o, request: "" }, en).some((r) => r.id === "new")).toBe(false)
+  // TypeSafe finds nothing close: the new folder is its guess, on top.
+  const weak = { ok: true, ms: 200, decision: { decision: "choose" }, ranked: [{ bp: 900, action: { type: "prompt", pane: "t7" } }] }
+  const pick = Ask.pickOf({ mode: "ask", request: o.request, answer: weak, answerText: o.request, indexed: true, machine: "" })
+  expect(pick).toBe("new")
+  const guess = Ask.rows({ ...o, pick, unsure: true }, en)
+  expect([guess[0].id, guess[0].header, guess[0].pick, guess[1].header]).toEqual(["new", "TypeSafe\u2019s best guess", true, "Sessions"])
+  // /new: the row alone, under Other, no pill, whatever TypeSafe says.
+  const forced = { ...o, newFolder: true, pick: Ask.pickOf({ mode: "ask", request: o.request, newFolder: true, machine: "" }) }
+  expect(forced.pick).toBe("new")
+  expect(plain(Ask.rows(forced, en)).map((r) => [r.id, r.header, r.pick])).toEqual([["new", "Other", false]])
+  expect(Ask.rows({ ...forced, request: "" }, en)).toEqual([])
+  // /new makes no TypeSafe call: the pick is yours.
+  expect(Ask.wantsAnswer("ask", o.request, tok({ newFolder: true }))).toBe(false)
+  expect(Ask.wantsAnswer("ask", o.request, tok({ harness: "claude" }))).toBe(true)
+})
+
+test("new folder: its name from your words, cleaned as you type, checked before it is made", () => {
+  expect(Ask.suggestedName("a status page for the vps")).toBe("status-page-vps")
+  expect(Ask.suggestedName("make me a new project")).toBe("new-project")
+  expect(Ask.suggestedName("")).toBe("new-project")
+  expect(Ask.suggestedName("e2e scratch 2391467, reflex")).toBe("e2e-scratch-2391467")
+  expect(Ask.suggestedName("Rust TUI: herdr's rail")).toBe("rust-tui-herdr")
+  expect(Ask.suggestedName("x".repeat(80)).length).toBe(64)
+  expect(Ask.cleanName("my app")).toBe("my-app")
+  expect(Ask.cleanName("a/b")).toBe("a-b")
+  expect(Ask.cleanName("rm -rf ~; $(x)")).toBe("rm--rf--x")
+  expect(Ask.cleanName("\u540d\u524d")).toBe("")
+  const table = [["status-page", true], ["ok.v2_x-y", true], ["_x", true], ["7", true], ["x".repeat(64), true],
+    ["", false], [".hidden", false], ["..", false], ["..-x", false], ["-rf", false], ["a b", false], ["a/b", false], ["x".repeat(65), false]]
+  for (const [name, ok] of table) expect([name, Ask.validName(name)]).toEqual([name, ok])
+  // Where new folders go: REFLEX_NEW_ROOT, else the first of REFLEX_ROOTS, else home.
+  expect(Ask.newParent("/mnt/hdd2/projects/", "auto", "/home/me")).toBe("/mnt/hdd2/projects")
+  expect(Ask.newParent("", "/src:/work", "/home/me")).toBe("/src")
+  expect(Ask.newParent("", "auto", "/home/me")).toBe("/home/me")
+  expect(Ask.newParent("relative", "auto:x", "/home/me")).toBe("/home/me")
+  expect(Ask.newParent("/", "", "")).toBe("")
+  // Read from reflexd.env, last wins, quoted or not; commented out is unset.
+  const env = "# REFLEX_NEW_ROOT=/nope\nREFLEX_TOKEN=rx1\nREFLEX_ROOTS=auto\nREFLEX_NEW_ROOT='/old'\nREFLEX_NEW_ROOT=\"/mnt/hdd2/projects\"\n"
+  expect(plain(Ask.envPaths(env))).toEqual({ newRoot: "/mnt/hdd2/projects", roots: "auto" })
+  expect(plain(Ask.envPaths("REFLEX_ROOTS=/src:/work\n"))).toEqual({ newRoot: "", roots: "/src:/work" })
+  expect(plain(Ask.envPaths(null))).toEqual({ newRoot: "", roots: "" })
+})
+
+test("new folder: Enter names it, Enter again makes it and starts there with your request", () => {
+  const row = Ask.newRow({ request: "a status page for the vps", parent: "/mnt/hdd2/projects", kind: "claude" }, en)
+  const base = { phase: "typing", mode: "ask", request: "a status page for the vps", selected: row, userPicked: false, thinking: false, wants: false, kind: "claude", parent: "/mnt/hdd2/projects" }
+  const plan = (over) => plain(Ask.enterPlan({ ...base, ...over }))
+  expect(plan({})).toEqual({ act: "name", name: "status-page-vps" })
+  expect(plan({ naming: true, name: "status-page" })).toEqual({
+    act: "start", path: "/mnt/hdd2/projects/status-page", text: "a status page for the vps", open: false,
+    label: "new folder \u00b7 claude in status-page", isNew: true
+  })
+  for (const name of ["", ".x", "-rf", "a/b", ".."]) expect([name, plan({ naming: true, name }).act]).toEqual([name, "badName"])
+  expect(plan({ naming: true, name: "ok", parent: "" }).act).toBe("badName")
+  // Sending: nothing.
+  expect(plan({ phase: "sending", naming: true, name: "ok" }).act).toBe("none")
+})
+
+test("footer: commands, machines, naming and a token with nothing typed (board 6)", () => {
+  const cmds = Ask.rows({ mode: "commands", request: "/", harnesses, harness: "pi" }, en)
+  expect(plain(Ask.footer({ mode: "commands", text: "/", count: 4, selected: cmds[0] }, en))).toEqual({
+    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "@", what: "machines" }], enter: "Use /pi"
+  })
+  const ms = Ask.rows({ mode: "machines", request: "@", machines }, en)
+  expect(plain(Ask.footer({ mode: "machines", text: "@", count: 2, selected: ms[0] }, en))).toEqual({
+    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "/", what: "commands" }], enter: "Use @vps"
+  })
+  const s = Ask.rows({ mode: "search", request: "", sessions: Ask.scoped(Ask.sessions(state, ord, [], "/home/me"), tok({ machine: "vps" })), folders: [] }, en)
+  expect(plain(Ask.footer({ mode: "search", text: "", count: 1, selected: s[0], lastToken: "@vps" }, en)).hints).toEqual([
+    { key: "enter", what: "open" }, { key: "backspace", what: "drop @vps" }, { key: "/", what: "commands" }
+  ])
+  expect(plain(Ask.footer({ mode: "ask", text: "", count: 0, selected: null, lastToken: "/new" }, en)).hints).toEqual([
+    { key: "backspace", what: "drop /new" }, { key: "/", what: "commands" }
+  ])
+  const row = Ask.newRow({ request: "a status page", parent: "/p", kind: "pi" }, en)
+  expect(Ask.footer({ mode: "ask", text: "a status page", count: 1, selected: row }, en).enter).toBe("Name the new folder")
+  expect(plain(Ask.footer({ mode: "ask", text: "a status page", count: 1, selected: row, naming: true }, en))).toEqual({
+    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "esc", what: "keep looking" }], enter: "Create folder and start"
+  })
+  // A bad name: the reason, in amber, and nothing on the right.
+  expect(plain(Ask.footer({ mode: "ask", text: "a status page", count: 1, selected: row, naming: true, problem: en["ask.badName"] }, en))).toMatchObject({
+    tone: "urgent", icon: "warn", status: en["ask.badName"], enter: ""
+  })
 })

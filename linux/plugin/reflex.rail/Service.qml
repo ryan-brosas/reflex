@@ -97,11 +97,45 @@ Item {
   // starts with) comes from /api/config each time the link comes up.
   property string harness: "pi"
 
+  // The commands "/" lists: config's harnesses that are on PATH here (one
+  // check each time the choices change); the machines "@" lists; where a
+  // new folder goes (reflexd.env).
+  property var harnesses: []
+  property var machineList: []
+  property string newParent: ""
+  property string checkedKinds: ""
+
   function readConfig() {
     getJson("/api/config", function (status, v) {
-      if (status === 200 && v && typeof v.harness === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(v.harness)) root.harness = v.harness
+      if (status !== 200 || !v) return
+      if (typeof v.harness === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(v.harness)) root.harness = v.harness
+      root.machineList = Ask.machinesOf(v)
+      var kinds = Ask.kindsOf(v)
+      if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
+      root.checkedKinds = JSON.stringify(kinds)
+      pathProbe.kinds = kinds
+      pathProbe.command = Ask.pathCheck(kinds)
+      pathProbe.running = true
     })
   }
+
+  Process {
+    id: pathProbe
+    property var kinds: []
+    stdout: StdioCollector {
+      onStreamFinished: root.harnesses = Ask.onPath(pathProbe.kinds, this.text)
+    }
+  }
+
+  // A new folder is in a root: the index finds it on its next run (the
+  // Mac asks 4 s after the start).
+  Timer {
+    id: reindexLater
+    interval: 4000
+    onTriggered: root.post("/api/reindex", {}, function () {})
+  }
+
+  function reindexSoon() { reindexLater.restart() }
 
   // The index's folders for q: every machine's (machine ""), this one's
   // ("."), or one machine's. done(list) with Ask.folders' rows, or null.
@@ -112,8 +146,11 @@ Item {
 
   // One TypeSafe call (paid): reflexd ranks where the request could go.
   // done(answer): its reply, or { ok: false, error } in plain words.
-  function candidates(text, done) {
-    post("/api/candidates", { text: String(text) }, function (status, v) {
+  function candidates(text, harness, machine, done) {
+    var body = { text: String(text) }
+    if (harness) body.harness = String(harness)
+    if (machine) body.machine = String(machine)
+    post("/api/candidates", body, function (status, v) {
       if (status === 200 && v && typeof v.ok === "boolean") done(v)
       else done({ ok: false, error: Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160) })
     })
@@ -565,6 +602,9 @@ Item {
       frontPane: frontPane,
       closed: closed,
       harness: harness,
+      harnesses: harnesses,
+      machines: machineList,
+      newParent: newParent,
       bumped: Object.keys(bumps),
       starting: Object.keys(starts).length,
       started: started,
@@ -578,6 +618,8 @@ Item {
     watchChanges: true
     printErrors: false
     onLoaded: {
+      var paths = Ask.envPaths(text())
+      root.newParent = Ask.newParent(paths.newRoot, paths.roots, Quickshell.env("HOME") || "")
       var e = Rail.parseEnv(text())
       if (e.token === root.token && e.port === root.port && (root.connected || retry.running)) return
       root.token = e.token

@@ -46,13 +46,23 @@ focus_window() {
 
 agent=""
 agent2=""
+agent3=""
+newdir=""
+# The new folder section 7 makes: removed only if it is the one it named.
+rm_newdir() {
+  case "$newdir" in
+    */e2e-scratch-[0-9]*-x) [ -d "$newdir" ] && rm -r -- "$newdir" ;;
+  esac
+  newdir=""
+}
 cleanup() {
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
-  for p in $agent $agent2; do
+  for p in $agent $agent2 $agent3; do
     hc kill "$p" > /dev/null 2>&1
     hc rm "$p" > /dev/null 2>&1
     for a in $(wins_of "$p"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
   done
+  rm_newdir
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
   focus_window "$start_window"
   rm -rf "$w"
@@ -429,7 +439,154 @@ hc kill "$agent2" > /dev/null 2>&1
 hc rm "$agent2" > /dev/null 2>&1
 agent2=""
 
-# 7. The rail is still there and still connected.
+# 7. Tokens (board 6, states 5-7). None of this asks TypeSafe. Starting
+#    pi in the new folder sends it this run's words: one call of pi's own
+#    model, then the agent is closed and the folder removed.
+get() { printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port$1" 2> /dev/null; }
+get /api/config > "$w/config"
+dump
+asked7=$(jq '.ask.asked' "$w/dump")
+# The commands, worked out here: your default first, then config's other
+# plain kinds that are on PATH, then /new.
+dflt=$(jq -r .harness "$w/config")
+want="c:/$dflt"
+for k in $(jq -r '.choices[] | strings | select(test("^[a-z][a-z0-9-]{0,31}$"))' "$w/config" | awk '!seen[$0]++'); do
+  [ "$k" = "$dflt" ] && continue
+  command -v "$k" > /dev/null 2>&1 && want="$want c:/$k"
+done
+want="$want c:/new"
+h2=$(echo "$want" | awk '{print $2}' | sed 's|^c:/||')
+focus_monitor "$start_monitor"
+omarchy-shell reflex.rail ask > /dev/null 2>&1
+until_ask 3 '.ask.revealed' > /dev/null
+omarchy-shell reflex.rail askType / > /dev/null
+if until_ask 2 --arg want "$want" --arg d "$dflt" '.ask.mode == "commands" and ([.ask.rows[].id] | join(" ")) == $want and .ask.rows[0].header == "Commands" and .ask.selected == "c:/" + $d and .ask.footer.enter == "Use /" + $d'; then
+  shot ask-commands.png
+  ok "\"/\": $(jq '.ask.rows | length' "$w/dump") commands, /$dflt first and selected, then the others on PATH, then /new"
+else bad "commands: want $want"; fi
+omarchy-shell reflex.rail askType "$(printf %s "$h2" | cut -c1-2)" > /dev/null
+prefix=$(printf %s "$h2" | cut -c1-2)
+wantp=$(for c in $want; do case "$c" in "c:/$prefix"*) printf '%s ' "$c" ;; esac; done | sed 's/ $//')
+until_ask 2 --arg want "$wantp" '([.ask.rows[].id] | join(" ")) == $want' && ok "\"/$prefix\": $wantp" || bad "\"/$prefix\" should list $wantp"
+
+# Taking /h2: a token; ask mode; only h2's sessions, as reflexd has them.
+r=$(omarchy-shell reflex.rail askEnterOn "c:/$h2" 2> /dev/null)
+state
+if [ "$r" = applied ] && until_ask 2 --arg h "$h2" --slurpfile s "$w/state" '
+  .ask.tokens == {machine: "", harness: $h, newFolder: false} and .ask.chars == 0 and .ask.mode == "ask"
+  and .ask.placeholder == "Ask a new \($h) session, or your agents\u2026"
+  and ([.ask.rows[] | select(.kind == "session") | .id] | sort) == ([$s[0].agents[] | select(.kind == $h) | "s:" + .pane] | sort)
+  and .ask.footer.hints[1].key == "backspace"'; then
+  ok "/$h2 is a token: $(jq '[.ask.rows[] | select(.kind == "session")] | length' "$w/dump") of its sessions, placeholder and hints as board 6"
+else bad "/$h2 said '$r'"; fi
+r=$(omarchy-shell reflex.rail askKey backspace 2> /dev/null)
+[ "$r" = dropped ] && until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: false} and .ask.mode == "search"' &&
+  ok "backspace on the empty field took /$h2 off" || bad "backspace said '$r'"
+omarchy-shell reflex.rail askType "/$h2 " > /dev/null
+until_ask 2 --arg h "$h2" '.ask.tokens.harness == $h and .ask.chars == 0' && ok "typing \"/$h2 \" makes the same token" || bad "typed /$h2 made no token"
+omarchy-shell reflex.rail askKey backspace > /dev/null
+
+# @machine: its sessions and, before you type, its folders as reflexd has
+# them; no /new under it.
+m1=$(jq -r '.machines[0] // empty' "$w/config")
+if [ -n "$m1" ]; then
+  omarchy-shell reflex.rail askType @ > /dev/null
+  wantm=$(jq -r '[.machines[] | "c:@" + .] | join(" ")' "$w/config")
+  until_ask 2 --arg want "$wantm" '.ask.mode == "machines" and ([.ask.rows[].id] | join(" ")) == $want and .ask.rows[0].header == "Machines"' &&
+    ok "\"@\": $wantm" || bad "\"@\" should list $wantm"
+  omarchy-shell reflex.rail askType "$m1 " > /dev/null
+  get "/api/folders?q=&machine=$m1" > "$w/mfolders"
+  state
+  if until_ask 3 --arg m "$m1" --slurpfile f "$w/mfolders" --slurpfile s "$w/state" '
+    .ask.tokens.machine == $m and .ask.placeholder == "Search or ask on \($m)\u2026"
+    and ([.ask.rows[] | select(.kind == "folder") | .id]) == ([$f[0].folders[].path | "f:" + .][:5])
+    and ([.ask.rows[] | select(.kind == "session") | .id] | sort) == ([$s[0].agents[] | select(.pane | startswith($m + "/")) | "s:" + .pane] | sort)
+    and all(.ask.rows[]; .chip == $m)
+    and ([.ask.footer.hints[].what] | index("drop @" + $m)) != null'; then
+    shot ask-machine.png
+    ok "@$m1: its $(jq '[.ask.rows[] | select(.kind == "session")] | length' "$w/dump") sessions and $(jq '[.ask.rows[] | select(.kind == "folder")] | length' "$w/dump") folders as reflexd has them, every row wears $m1"
+  else bad "@$m1 rows disagree with /api/folders?machine=$m1 or /api/state"; fi
+  omarchy-shell reflex.rail askType / > /dev/null
+  until_ask 2 '.ask.mode == "commands" and all(.ask.rows[]; .id != "c:/new")' && ok "under @$m1, no /new" || bad "/new offered under @$m1"
+  omarchy-shell reflex.rail askKey esc > /dev/null
+  omarchy-shell reflex.rail askKey backspace > /dev/null
+  until_ask 2 '.ask.tokens.machine == ""' > /dev/null || bad "@$m1 did not come off"
+else
+  echo "note: reflexd knows no other machine; @ checks skipped"
+fi
+
+# /new: the new folder alone, under Other, named from your words; Enter
+# names it in place, Enter again makes it and starts pi there.
+parent=$(jq -r .newParent "$w/dump")
+nreq="e2e scratch $$ reflex, reply ok and stop"
+newdir="$parent/e2e-scratch-$$-x"
+omarchy-shell reflex.rail askType "/new " > /dev/null
+omarchy-shell reflex.rail askType "$nreq" > /dev/null
+if [ -e "$newdir" ]; then
+  bad "$newdir is there already"
+  newdir=""
+elif until_ask 2 --arg p "$parent" --arg n "e2e-scratch-$$" '
+  .ask.tokens.newFolder and .ask.mode == "ask" and ([.ask.rows[] | [.id, .header, .pick]]) == [["new", "Other", false]]
+  and .ask.rows[0].path == $p + "/" + $n and .ask.footer.enter == "Name the new folder"
+  and .ask.placeholder == "What\u2019s the new project for?"'; then
+  ok "/new: the new folder alone, \"e2e-scratch-$$\" in $parent"
+else bad "/new rows"; fi
+sleep 1.2
+dump
+jq -e --argjson a "$asked7" '.ask.asked == $a' "$w/dump" > /dev/null && ok "/new asked TypeSafe nothing after 1.2 s" || bad "/new asked TypeSafe"
+r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+if [ "$r" = naming ] && until_ask 2 --arg n "e2e-scratch-$$" '.ask.naming and .ask.newName == $n and .ask.nameFocused and .ask.footer.enter == "Create folder and start" and .ask.footer.hints[0].key == "esc"'; then
+  ok "Enter: the name in place, focused, \"Create folder and start\""
+else bad "Enter on the new folder said '$r'"; fi
+omarchy-shell reflex.rail askType " x" > /dev/null
+until_ask 2 --arg n "e2e-scratch-$$-x" '.ask.newName == $n' && ok "typing into the name: \" x\" became \"-x\"" || bad "name: $(jq -r .ask.newName "$w/dump")"
+shot ask-naming.png
+r=$(omarchy-shell reflex.rail askKey esc 2> /dev/null)
+until_ask 2 '.ask.naming == false and .ask.tokens.newFolder and .ask.chars > 0 and .ask.focused' && ok "esc leaves the name, keeps the request" || bad "esc while naming said '$r'"
+omarchy-shell reflex.rail askKey enter > /dev/null
+omarchy-shell reflex.rail askType "-x" > /dev/null
+state
+jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
+r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+label="new folder · $dflt in e2e-scratch-$$-x"
+if [ "$r" = starting ] && until_ask 5 --arg l "Starting $label" '.ask.phase == "sent" and .ask.phaseLabel == $l'; then
+  ok "Enter again: $(jq -r .ask.phaseLabel "$w/dump")"
+else bad "Enter to make it said '$r'"; fi
+i=0
+until [ -d "$newdir" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+[ -d "$newdir" ] && ok "reflexd made $newdir" || bad "no $newdir"
+i=0
+while [ "$i" -lt 80 ]; do
+  if state; then
+    agent3=$(jq -r --arg d "$newdir" '[.agents[] | select(.cwd == $d) | .pane][0] // empty' "$w/state")
+    [ -n "$agent3" ] && break
+  fi
+  sleep 0.25
+  i=$((i + 1))
+done
+if [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before"; then
+  ok "$dflt started there: $agent3 ($(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .kind' "$w/state"))"
+else bad "no agent in $newdir"; fi
+if [ -n "$agent3" ]; then
+  i=0
+  until hc read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" || [ "$i" -ge 60 ]; do sleep 0.25; i=$((i + 1)); done
+  hc read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" && ok "the request is on $agent3's screen" || bad "request not on $agent3's screen"
+  [ -z "$(wins_of "$agent3")" ] && ok "Enter (not ctrl+enter): no terminal opened" || bad "a terminal opened for $agent3"
+  hc kill "$agent3" > /dev/null 2>&1
+  hc rm "$agent3" > /dev/null 2>&1
+  agent3=""
+fi
+until_ask 2 '.ask.open == false' > /dev/null
+dump
+jq -e --argjson a "$asked7" '.ask.asked == $a' "$w/dump" > /dev/null && ok "tokens and the new folder: no TypeSafe call" || bad "section 7 asked TypeSafe $(($(jq '.ask.asked' "$w/dump") - asked7)) times"
+# The bar asks reflexd to index 4 s after a new folder; once it has gone,
+# index again so it is forgotten.
+sleep 4.5
+rm_newdir
+printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$port/api/reindex" > /dev/null 2>&1
+[ ! -e "$parent/e2e-scratch-$$-x" ] && ok "cleaned up: agent closed, folder removed, reindexed" || bad "$parent/e2e-scratch-$$-x is still there"
+
+# 8. The rail is still there and still connected.
 dump && jq -e '.connected and (.beads | length) > 0' "$w/dump" > /dev/null && ok "rail still connected, $(jq '.beads | length' "$w/dump") beads" || bad "rail lost"
 
 echo "e2e ask: $passed passed, $failed failed"

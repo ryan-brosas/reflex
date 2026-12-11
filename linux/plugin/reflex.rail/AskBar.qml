@@ -57,36 +57,57 @@ Item {
     var keys = ["working", "waiting", "done", "idle", "stopped", "ask.openSession", "ask.sessions", "ask.open", "ask.close",
       "ask.choose", "ask.openTerminal", "ask.noMatch", "ask.closeAgain", "ask.startFolder", "ask.pick", "ask.bestGuess",
       "ask.sendTo", "ask.startIn", "ask.reading", "ask.indexing", "ask.typesafe", "ask.notSure", "ask.notAnswering",
-      "ask.sendOpen", "ask.typeRequest"]
+      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
+      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
+      "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
   }
 
   readonly property string home: Quickshell.env("HOME") || ""
-  readonly property string kind: service ? service.harness : "pi"
+  // Tokens before the text (board 6): a machine (@vps), a harness
+  // (/claude), a new folder (/new). Picking one asks for the list again.
+  property string tokMachine: ""
+  property string tokHarness: ""
+  property bool tokNew: false
+  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew })
+  // What new sessions start with: the /harness token, else your default.
+  readonly property string kind: tokHarness !== "" ? tokHarness : (service ? service.harness : "pi")
+  // Where a new folder goes (reflexd.env). Not "parent": Item's own.
+  readonly property string newParent: service ? service.newParent : ""
+  // Naming a new folder in place. The rows hold still meanwhile: a state
+  // update would rebuild the row, and its field, under your caret.
+  property bool naming: false
+  property string newName: ""
+  property var frozen: null
+  property var nameInput: null
   readonly property bool indexing: !!(service && service.agentState && service.agentState.folders === 0)
 
   // While open: what you typed, the rows it gives, and the selection, which
   // only you and TypeSafe's pick move (Ask.settle). Closed, rows is empty
   // and nothing derives.
   readonly property string request: field.text.trim()
-  readonly property string mode: Ask.modeOf(request)
-  readonly property var listed: opened && service ? Ask.sessions(service.agentState, service.order, service.recents, home) : []
+  readonly property string mode: Ask.modeOf(request, tokens)
+  readonly property bool listing: mode === "commands" || mode === "machines"
+  readonly property var listed: opened && service ? Ask.scoped(Ask.sessions(service.agentState, service.order, service.recents, home), tokens) : []
   // The index's folders for these words (this machine's for a request,
   // every machine's for a lookup), and TypeSafe's answer for answerText.
   property var localFolders: []
   property var answer: null
   property string answerText: ""
   readonly property bool fresh: answer !== null && request !== "" && answerText === request
-  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: "" }) : ""
+  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew }) : ""
   readonly property bool sure: Ask.confident({ answer: answer, answerText: answerText, request: request }, rawPick)
   // The order when you last chose a row yourself: an answer landing after
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
-  readonly property var rows: opened ? Ask.rows({
+  readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
     mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
-    kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held
+    kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
+    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi",
+    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent
   }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })
   readonly property string pick: {
@@ -142,7 +163,8 @@ Item {
   readonly property var foot: Ask.footer({
     phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
-    indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind
+    indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
+    lastToken: Ask.lastToken(tokens)
   }, words)
 
   onRowsChanged: {
@@ -169,6 +191,65 @@ Item {
     selection = id
     userPicked = true
     disarm()
+    if (naming) stopNaming()
+  }
+
+  // A token picked or typed: the field keeps what came after it.
+  function applyTokens(k, rest) {
+    if (naming) stopNaming()
+    tokMachine = k.machine
+    tokHarness = k.harness
+    tokNew = k.newFolder
+    field.text = rest
+    field.cursorPosition = field.length
+    userPicked = false
+    schedule()
+    settle()
+    field.forceActiveFocus()
+  }
+
+  // Backspace on an empty field takes the last token off.
+  function dropToken() {
+    if (field.text !== "") return false
+    var k = Ask.dropToken(tokens)
+    if (!k) return false
+    applyTokens(k, "")
+    return true
+  }
+
+  // Enter on the new folder: its name in place, the request's words to
+  // start with; Enter again makes it.
+  function startNaming(name) {
+    frozen = rows
+    newName = name
+    naming = true
+    problem = ""
+    Qt.callLater(focusName)
+  }
+
+  function focusName() {
+    var i = ids.indexOf("new")
+    if (!naming || i < 0) return
+    list.positionViewAtIndex(i, ListView.Contain)
+    var item = list.itemAtIndex(i)
+    if (!item || !item.nameField) return
+    nameInput = item.nameField
+    nameInput.text = newName
+    nameInput.cursorPosition = nameInput.length
+    nameInput.forceActiveFocus()
+  }
+
+  function stopNaming() {
+    naming = false
+    frozen = null
+    nameInput = null
+    problem = ""
+    field.forceActiveFocus()
+  }
+
+  function rename(typed) {
+    newName = Ask.cleanName(typed)
+    problem = ""
   }
 
   function disarm() {
@@ -192,6 +273,12 @@ Item {
 
   function open() {
     stopAll()
+    naming = false
+    frozen = null
+    nameInput = null
+    tokMachine = ""
+    tokHarness = ""
+    tokNew = false
     field.text = ""
     selection = ""
     userPicked = false
@@ -223,9 +310,10 @@ Item {
     return opened ? "open" : "closed"
   }
 
-  // Esc clears what you typed, then closes.
+  // Esc leaves naming, then clears what you typed, then closes.
   function clearOrClose() {
-    if (field.text !== "") {
+    if (naming) stopNaming()
+    else if (field.text !== "") {
       ticket++
       field.text = ""
     } else close()
@@ -252,10 +340,14 @@ Item {
     var gen = generation
     var words = request
     var m = mode
-    service.folders(words, m === "search" ? "" : ".", function (list) {
+    // Commands and machines are lists of their own: no folders, no call.
+    if (m === "commands" || m === "machines") return
+    // A machine token: its folders. Else a request starts here, a lookup
+    // finds every machine's.
+    service.folders(words, tokMachine !== "" ? tokMachine : m === "search" ? "" : ".", function (list) {
       if (root.generation === gen && list !== null) root.localFolders = list
     })
-    if (!Ask.wantsAnswer(m, words)) return
+    if (!Ask.wantsAnswer(m, words, tokens)) return
     var r = Ask.recall(answers, keyFor(words), Date.now())
     if (r) return land(r, words)
     askPause.restart()
@@ -268,7 +360,7 @@ Item {
 
   function keyFor(words) {
     var agents = service && service.agentState && Array.isArray(service.agentState.agents) ? service.agentState.agents : []
-    return Ask.answerKey("", "", agents.map(function (a) { return String(a && a.pane) }), words)
+    return Ask.answerKey(tokHarness, tokMachine, agents.map(function (a) { return String(a && a.pane) }), words)
   }
 
   function startThinking() {
@@ -295,7 +387,7 @@ Item {
     asking = gen
     startThinking()
     asked++
-    service.candidates(words, function (v) {
+    service.candidates(words, tokHarness, tokMachine, function (v) {
       root.asking = -1
       root.answers = Ask.remember(root.answers, key, v, Date.now())
       if (root.generation === gen) root.land(v, words)
@@ -323,8 +415,29 @@ Item {
     catchUp()
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
-      wants: Ask.wantsAnswer(mode, request), answerText: answerText, kind: kind
+      wants: Ask.wantsAnswer(mode, request, tokens), answerText: answerText, kind: kind, naming: naming, name: newName,
+      parent: newParent
     })
+    if (plan.act === "apply") {
+      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
+      if (plan.apply.machine) {
+        k.machine = plan.apply.machine
+        k.newFolder = false
+      }
+      if (plan.apply.harness) k.harness = plan.apply.harness
+      if (plan.apply.newFolder) k.newFolder = true
+      applyTokens(k, "")
+      return "applied"
+    }
+    if (plan.act === "name") {
+      startNaming(plan.name)
+      return "naming"
+    }
+    if (plan.act === "badName") {
+      problem = t("ask.badName")
+      nudge()
+      return "bad name"
+    }
     if (plan.act === "open") {
       if (!service || !service.open(plan.pane)) return "refused"
       close()
@@ -344,7 +457,11 @@ Item {
       return "sending"
     }
     if (plan.act === "start") {
-      startIn(plan.path, plan.text, plan.open || !!openAfter, plan.label)
+      if (naming) {
+        naming = false
+        nameInput = null
+      }
+      startIn(plan.path, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
       return "starting"
     }
     return "nothing"
@@ -369,7 +486,7 @@ Item {
     })
   }
 
-  function startIn(path, text, openAfter, label) {
+  function startIn(path, text, openAfter, label, isNew) {
     askPause.stop()
     sendWhenReady = false
     var tk = ++ticket
@@ -379,6 +496,7 @@ Item {
     service.startIn(path, kind, text, openAfter, function (id, error) {
       if (tk !== root.ticket) return
       if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      if (isNew) root.service.reindexSoon()
       root.done(Rail.fill(root.t("ask.starting"), { label: label }))
     })
   }
@@ -515,6 +633,15 @@ Item {
     if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
     if (name === Ask.CLOSE_KEY) return closeSelected()
+    // Backspace: on an empty field the last token goes; else (for the e2e)
+    // the last character.
+    if (name === "backspace") {
+      if (naming) return "naming"
+      if (dropToken()) return "dropped"
+      if (field.length === 0) return "nothing"
+      field.remove(field.length - 1, field.length)
+      return "ok"
+    }
     var m = /^ctrl\+([1-9])$/.exec(name)
     if (m) return pickRow(Number(m[1]))
     return "no such key"
@@ -524,6 +651,11 @@ Item {
   function typeIn(text) {
     if (!opened) return "closed"
     if (busy) return "busy"
+    if (naming) {
+      if (!nameInput) return "no name field"
+      nameInput.insert(nameInput.length, String(text))
+      return "ok"
+    }
     field.insert(field.length, String(text))
     return "ok"
   }
@@ -556,8 +688,15 @@ Item {
       focused: field.activeFocus,
       chars: field.length,
       mode: mode,
+      tokens: tokens,
+      placeholder: Ask.placeholder(tokens, words),
+      naming: naming,
+      newName: newName,
+      nameFocused: !!(nameInput && nameInput.activeFocus),
+      parent: newParent,
+      problem: problem,
       front: front,
-      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick } }),
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "" } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
       armed: armed,
@@ -665,7 +804,7 @@ Item {
 
             Text {
               anchors.fill: parent
-              visible: root.mode === "search"
+              visible: root.mode === "search" || root.mode === "machines"
               horizontalAlignment: Text.AlignHCenter
               verticalAlignment: Text.AlignVCenter
               textFormat: Text.PlainText
@@ -676,7 +815,7 @@ Item {
             }
 
             Shape {
-              visible: root.mode === "ask"
+              visible: root.mode === "ask" || root.mode === "commands"
               x: 2
               y: 6
               width: 16
@@ -690,9 +829,48 @@ Item {
             }
           }
 
+          // The tokens, as on the board: @vps teal, /claude violet, /new green.
+          Row {
+            id: tokenRow
+            anchors.left: glyph.right
+            anchors.leftMargin: 10
+            y: 4
+            height: 20
+            spacing: 6
+            visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew
+
+            Repeater {
+              model: {
+                var out = []
+                if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine") })
+                if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet })
+                if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done") })
+                return out
+              }
+
+              Rectangle {
+                required property var modelData
+                width: tokenText.implicitWidth + 16
+                height: 20
+                color: root.fade(modelData.tone, 0.24)
+
+                Text {
+                  id: tokenText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: parent.modelData.text
+                  color: parent.modelData.tone
+                  font.family: root.fontFamily
+                  font.pixelSize: 12
+                  font.bold: true
+                }
+              }
+            }
+          }
+
           TextEdit {
             id: field
-            anchors.left: glyph.right
+            anchors.left: tokenRow.visible ? tokenRow.right : glyph.right
             anchors.leftMargin: 10
             anchors.right: trailing.visible ? trailing.left : parent.right
             anchors.rightMargin: trailing.visible ? 10 : 0
@@ -713,6 +891,17 @@ Item {
             }
 
             onTextChanged: {
+              // "/claude ", "/new ", or a leading "@vps ": a token.
+              var tk = root.service ? Ask.tokenOf(text, {
+                tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness, machines: root.service.machineList
+              }) : null
+              if (tk) {
+                root.applyTokens(tk.tokens, tk.rest)
+                return
+              }
+              // "@": the machines as reflexd has them now.
+              if (text === "@" && root.service) root.service.readConfig()
+              if (root.naming) root.stopNaming()
               root.disarm()
               root.problem = ""
               if (root.phase === "failed") root.phase = "typing"
@@ -752,6 +941,9 @@ Item {
               } else if (ctrl && !shift && (k === Qt.Key_N || k === Qt.Key_P)) {
                 root.act(k === Qt.Key_N ? "ctrl+n" : "ctrl+p")
                 event.accepted = true
+              } else if (k === Qt.Key_Backspace && !ctrl && !shift && field.length === 0) {
+                // Backspace on an empty field: the last token goes.
+                if (root.dropToken()) event.accepted = true
               } else if (ctrl && shift && k === Qt.Key_Backspace) {
                 // A held key repeats: never let a repeat be the second press.
                 if (!event.isAutoRepeat) root.act(Ask.CLOSE_KEY)
@@ -770,7 +962,7 @@ Item {
             visible: field.length === 0 && field.preeditText === ""
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            text: root.t("ask.placeholder")
+            text: Ask.placeholder(root.tokens, root.words)
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: 16
@@ -890,6 +1082,8 @@ Item {
             required property var modelData
             required property int index
             readonly property bool chosen: root.selected !== null && root.selected.id === modelData.id
+            readonly property bool isNaming: root.naming && modelData.kind === "newFolder"
+            property alias nameField: nameEdit
             x: 6
             width: ListView.view.width - 12
             height: head.height + body.height
@@ -962,6 +1156,71 @@ Item {
                   font.family: root.fontFamily
                   font.pixelSize: 14
                 }
+
+                // A new folder: a folder with a plus, green (board 7).
+                Item {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "newFolder"
+                  width: 16
+                  height: 14
+
+                  Text {
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: "\uf07b"
+                    color: Rail.colour("done")
+                    font.family: root.fontFamily
+                    font.pixelSize: 14
+                  }
+
+                  Shape {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: 1
+                    width: 8
+                    height: 8
+                    preferredRendererType: Shape.CurveRenderer
+                    ShapePath {
+                      strokeColor: root.background
+                      strokeWidth: 1.6
+                      fillColor: "transparent"
+                      capStyle: ShapePath.RoundCap
+                      PathSvg { path: "M4 1.2V6.8M1.2 4H6.8" }
+                    }
+                  }
+                }
+
+                // A command: a slash in a circle, violet (board 5).
+                Shape {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "command" && entry.modelData.icon !== "machine"
+                  width: 16
+                  height: 16
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeColor: root.violet
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    PathAngleArc { centerX: 8; centerY: 8; radiusX: 6.5; radiusY: 6.5; startAngle: 0; sweepAngle: 360 }
+                  }
+                  ShapePath {
+                    strokeColor: root.violet
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    PathSvg { path: "M4.9 11.1L11.1 4.9" }
+                  }
+                }
+
+                // A machine: a screen, teal (nf-fa-desktop).
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "command" && entry.modelData.icon === "machine"
+                  textFormat: Text.PlainText
+                  text: "\uf108"
+                  color: Rail.colour("machine")
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
               }
 
               Column {
@@ -975,16 +1234,87 @@ Item {
                   spacing: 6
 
                   Text {
-                    width: Math.min(implicitWidth, parent.width - (chip.visible ? chip.width + 6 : 0))
+                    width: Math.min(implicitWidth, parent.width - (chip.visible ? chip.width + 6 : 0) - (nameBox.visible ? nameBox.width + 6 : 0))
                     height: 18
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    text: entry.modelData.title
+                    text: entry.isNaming ? root.t("ask.newFolderShort") : entry.modelData.title
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: 13
                     font.bold: true
+                  }
+
+                  // The new folder's name, edited in place (board 7).
+                  Rectangle {
+                    id: nameBox
+                    visible: entry.isNaming
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(Math.max(nameEdit.contentWidth + 16, 64), 360)
+                    height: 20
+                    color: root.fade(root.foreground, 0.1)
+
+                    TextInput {
+                      id: nameEdit
+                      anchors.fill: parent
+                      anchors.leftMargin: 7
+                      anchors.rightMargin: 7
+                      verticalAlignment: TextInput.AlignVCenter
+                      clip: true
+                      maximumLength: 64
+                      color: root.foreground
+                      selectionColor: root.fade(root.foreground, 0.25)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: 13
+                      font.bold: true
+                      cursorDelegate: Rectangle {
+                        width: 2
+                        color: root.foreground
+                        visible: nameEdit.activeFocus
+                      }
+
+                      // Spaces and / become -, anything else a folder name
+                      // can't have goes, as you type.
+                      onTextChanged: {
+                        if (!entry.isNaming) return
+                        var clean = Ask.cleanName(text)
+                        if (clean !== text) {
+                          text = clean
+                          return
+                        }
+                        root.rename(text)
+                      }
+
+                      Keys.priority: Keys.BeforeItem
+                      Keys.onPressed: function (event) {
+                        var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                        var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+                        var k = event.key
+                        if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                          event.accepted = true
+                        } else if (k === Qt.Key_Escape) {
+                          root.act("esc")
+                          event.accepted = true
+                        } else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+                          root.act(ctrl ? "ctrl+enter" : "enter")
+                          event.accepted = true
+                        } else if ((k === Qt.Key_Up || k === Qt.Key_Down) && !ctrl && !shift) {
+                          root.move(k === Qt.Key_Up ? -1 : 1)
+                          event.accepted = true
+                        } else if (k === Qt.Key_Tab && !ctrl) {
+                          root.act("tab")
+                          event.accepted = true
+                        } else if (k === Qt.Key_Backtab) {
+                          root.act("backtab")
+                          event.accepted = true
+                        } else if (ctrl && !shift && k >= Qt.Key_1 && k <= Qt.Key_9) {
+                          root.act("ctrl+" + (k - Qt.Key_0))
+                          event.accepted = true
+                        }
+                      }
+                    }
                   }
 
                   // Another machine's session or folder wears its name.
@@ -1015,7 +1345,7 @@ Item {
                   verticalAlignment: Text.AlignVCenter
                   textFormat: Text.PlainText
                   elide: Text.ElideMiddle
-                  text: entry.modelData.detail
+                  text: entry.isNaming ? root.t("ask.namingDetail") : entry.modelData.detail
                   color: root.secondary
                   font.family: root.fontFamily
                   // 11.5 px; pixelSize takes whole pixels only.

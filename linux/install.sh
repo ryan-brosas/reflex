@@ -77,6 +77,9 @@ if [ ! -f "$envfile" ]; then
       echo "REFLEX_ROOTS=${REFLEX_ROOTS:-auto}"
       echo "# The agent new tasks start with: pi, claude, codex, opencode, ..."
       echo "# REFLEX_HARNESS=pi"
+      echo "# Where the Ask bar makes new project folders. Unset: the first folder"
+      echo "# in REFLEX_ROOTS, or your home with auto."
+      echo "# REFLEX_NEW_ROOT=/path/to/projects"
     } > "$envfile"
   )
   echo "Wrote $envfile"

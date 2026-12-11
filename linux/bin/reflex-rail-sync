@@ -66,11 +66,14 @@ live() { omarchy-shell reflex.rail dump 2> /dev/null | jq -r '.build // empty' 2
 # for reflex.rail since the mark, without colour.
 esc=$(printf '\033')
 mark() { cursor=$(journalctl --user -n 0 --show-cursor --no-pager 2> /dev/null | sed -n 's/^-- cursor: //p') || cursor=""; }
+journal() { journalctl --user --after-cursor="$cursor" --no-pager -o cat 2> /dev/null | sed "s/$esc\[[0-9;]*m//g"; }
 failed() {
   [ -n "$cursor" ] || return 1
-  journalctl --user --after-cursor="$cursor" --no-pager -o cat 2> /dev/null |
-    sed "s/$esc\[[0-9;]*m//g" | grep 'load failed for reflex\.rail' | sort -u | head -n 3 | cut -c1-240 | grep .
+  journal | grep 'load failed for reflex\.rail' | sort -u | head -n 3 | cut -c1-240 | grep .
 }
+# why: the failure and the QML errors behind it ("Type AskBar unavailable"
+# alone does not say which line of AskBar.qml).
+why() { journal | grep -E 'load failed for reflex\.rail|plugins/reflex\.rail/[A-Za-z]+\.qml:[0-9]+:[0-9]+: ' | sort -u | head -n 6 | cut -c1-240; }
 # answers <hash>: true once the shell runs that build; false when it fails
 # to load, or after $wait_s.
 answers() {
@@ -95,7 +98,7 @@ fi
 
 if failed > /dev/null; then
   echo "reflex-rail-sync: $hash did not load:" >&2
-  failed | sed 's/^ */  /' >&2
+  why | sed 's/^ */  /' >&2
 else
   echo "reflex-rail-sync: $hash did not load in ${wait_s} s" >&2
 fi
