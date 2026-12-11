@@ -430,6 +430,24 @@
   let armedMenuCloseTimer = null
   const closingPanes = new Set()
 
+  // The open agent list keeps its rows steady (Mac EdgeStrip SteadyRows): the
+  // order is set when the list first has rows, then only extended; a pane a
+  // slow poll left out stays dimmed for a moment instead of vanishing.
+  const AGENT_GONE_GRACE = 6000
+  let agentRowOrder = []
+  let agentRowInfo = Object.create(null)
+  const agentGoneAt = new Map()
+  let agentGoneTimer = null
+
+  // The list sorts afresh each time it opens.
+  function forgetAgentRows() {
+    agentRowOrder = []
+    agentRowInfo = Object.create(null)
+    agentGoneAt.clear()
+    clearTimeout(agentGoneTimer)
+    agentGoneTimer = null
+  }
+
   const seen = new Set()
   const fresh = (k) => (seen.has(k) ? '' : (seen.add(k), ' new'))
   const leaf = (p) => {
@@ -440,8 +458,9 @@
   const norm = (s) => (word[s] ? s : 'idle')
   const asks = (i) => i.options && i.options.length > 0
   const ago = (ms) => {
-    const s = Math.max(0, Math.round(((state?.now ?? Date.now()) - ms) / 1000))
-    return s < 10 ? 'now' : s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'
+    // Mac InboxView agoString: whole seconds, "now" only under five, then 5m, 3h, 2d.
+    const s = Math.max(0, Math.floor(((state?.now ?? Date.now()) - ms) / 1000))
+    return s < 5 ? 'now' : s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'
   }
   const glyph = (s) => `<span class="g ${s}"><i></i></span>`
   const chev = `<svg class="chev" viewBox="0 0 8 13" fill="none"><path d="m1.5 1.5 5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
@@ -574,7 +593,8 @@
       }
     }
     flush()
-    return out.slice(-2).join(' ')
+    // Mac InboxText.gist: the last three paragraphs, one per line.
+    return out.slice(-3).join('\n')
   }
 
   function setThemeColor() {
@@ -1697,6 +1717,9 @@
     const harnesses = [...new Set(s.agents.map((a) => baseHarness(a.kind)).filter(Boolean))].sort()
     if (filterHarness !== 'all' && !harnesses.includes(filterHarness)) filterHarness = 'all'
     if (filterMachine !== 'all' && filterMachine !== 'local' && !machines.includes(filterMachine)) filterMachine = 'all'
+    // The state chips only exist past eight agents (Mac EdgeStrip dotLimit);
+    // never leave a filter on that has no chip left to clear it.
+    if (filterStatus !== 'all' && (s.agents.length <= 8 || !s.agents.some((a) => norm(a.status) === filterStatus))) filterStatus = 'all'
 
     const profileOf = (a) => {
       if (a.profile) return a.profile
@@ -1707,7 +1730,9 @@
     // Agents list (hierarchical)
     const order = {blocked: 0, working: 1, done: 2, idle: 3}
     const qLower = searchQuery.trim().toLowerCase()
-    const filtered = s.agents.filter((a) => {
+    // One predicate for the live agents and for one last seen in a poll, so a
+    // row kept a moment after the poll dropped it obeys the same filter.
+    const matches = (a) => {
       const m = machineOf(a)
       const hk = baseHarness(a.kind)
       if (filterHarness !== 'all' && hk !== filterHarness) return false
@@ -1719,7 +1744,8 @@
         if (!hay.includes(qLower)) return false
       }
       return true
-    })
+    }
+    const filtered = s.agents.filter(matches)
 
     const hasActiveFilter = !!qLower || filterHarness !== 'all' || filterMachine !== 'all' || filterStatus !== 'all'
     const showSearch = s.agents.length > 0
@@ -1739,19 +1765,52 @@
           filtersHtml += `<button type="button" class="pill" data-fmachine="${esc(m)}" aria-pressed="${filterMachine === m}">${esc(m)}</button>`
         }
       }
-      if (s.agents.length > 2) {
-        for (const [k, lbl] of [
-          ['working', 'Working'],
-          ['blocked', 'Needs you'],
-          ['done', 'Done'],
-        ]) {
-          filtersHtml += `<button type="button" class="pill" data-fstatus="${k}" aria-pressed="${filterStatus === k}">${lbl}</button>`
+      // Mac EdgeStrip: past eight agents the strip narrows the list by state,
+      // each chip counted ("All 14", "Working 3", "Needs you 1", "Idle 8").
+      if (s.agents.length > 8) {
+        filtersHtml += `<button type="button" class="pill" data-fstatus="all" aria-pressed="${filterStatus === 'all'}">All ${s.agents.length}</button>`
+        for (const k of ['blocked', 'working', 'done', 'idle']) {
+          const n = s.agents.filter((a) => norm(a.status) === k).length
+          if (n > 0) filtersHtml += `<button type="button" class="pill" data-fstatus="${k}" aria-pressed="${filterStatus === k}">${word[k]} ${n}</button>`
         }
       }
     }
 
-    const sorted = [...filtered].sort((a, b) => order[norm(a.status)] - order[norm(b.status)])
-    const listed = new Set(sorted.map((a) => a.pane))
+    // The open list keeps its rows where they are (Mac EdgeStrip SteadyRows):
+    // sorted when it first has rows, then left alone except for new rows going
+    // last, and a pane the poll left out stays dimmed for a few seconds rather
+    // than disappearing under the pointer. Panes you closed leave at once.
+    const now = Date.now()
+    const live = new Map()
+    for (const a of s.agents) if (!live.has(a.pane)) live.set(a.pane, a)
+    for (const pane of agentRowOrder) {
+      if (live.has(pane) || closingPanes.has(pane)) agentGoneAt.delete(pane)
+      else if (!agentGoneAt.has(pane)) agentGoneAt.set(pane, now)
+    }
+    const held = new Set()
+    for (const [pane, at] of [...agentGoneAt]) {
+      if (now - at > AGENT_GONE_GRACE) agentGoneAt.delete(pane)
+      else held.add(pane)
+    }
+    const ranked = [...live.values()].sort((a, b) => order[norm(a.status)] - order[norm(b.status)])
+    const rowPanes = agentRowOrder.filter((p) => live.has(p) || held.has(p))
+    if (!rowPanes.length) rowPanes.push(...ranked.map((a) => a.pane))
+    else for (const a of ranked) if (!rowPanes.includes(a.pane)) rowPanes.push(a.pane)
+    agentRowOrder = rowPanes.slice()
+    for (const p of Object.keys(agentRowInfo)) if (!rowPanes.includes(p)) delete agentRowInfo[p]
+    for (const [p, a] of live) agentRowInfo[p] = a
+    clearTimeout(agentGoneTimer)
+    agentGoneTimer = null
+    if (held.size) {
+      const nextAt = Math.min(...[...held].map((p) => (agentGoneAt.get(p) || now) + AGENT_GONE_GRACE))
+      agentGoneTimer = setTimeout(() => {
+        agentGoneTimer = null
+        if (activeTab === 'agents') render()
+      }, Math.max(200, nextAt - Date.now() + 25))
+    }
+
+    const shown = rowPanes.map((p) => agentRowInfo[p]).filter((a) => a && matches(a))
+    const listed = new Set(shown.map((a) => a.pane))
     const up = (a) => (a.parent && a.parent !== a.pane && listed.has(a.parent) ? a.parent : null)
     const agents = []
     const depth = {}
@@ -1761,10 +1820,10 @@
       placed.add(a.pane)
       agents.push(a)
       depth[a.pane] = Math.min(d, 3)
-      sorted.filter((c) => up(c) === a.pane).forEach((c) => put(c, d + 1))
+      shown.filter((c) => up(c) === a.pane).forEach((c) => put(c, d + 1))
     }
-    sorted.filter((a) => !up(a)).forEach((a) => put(a, 0))
-    sorted.forEach((a) => put(a, 0))
+    shown.filter((a) => !up(a)).forEach((a) => put(a, 0))
+    shown.forEach((a) => put(a, 0))
 
     let bodyHtml = `<div class="section"><div class="label">Agents ${agents.length ? `<span class="n">${agents.length}</span>` : ''}<button type="button" class="act" data-new-session>+ New / Resume</button></div>`
     bodyHtml += agents.length
@@ -1775,15 +1834,20 @@
             const prof = profileOf(a)
             const hk = baseHarness(a.kind) || a.kind
             const armed = armedClosePane === a.pane
-            return `<div class="row agent-row${fresh('a' + a.pane)}${depth[a.pane] ? ' sub' : ''}" data-open="${esc(a.pane)}" role="button" tabindex="0"${depth[a.pane] ? ` style="--in:${14 + 22 * depth[a.pane]}px"` : ''}>
+            const gone = held.has(a.pane)
+            const rowAttrs = gone ? ' aria-disabled="true"' : ` data-open="${esc(a.pane)}" role="button" tabindex="0"`
+            const rowClose = gone
+              ? ''
+              : `<button type="button" class="row-close${armed ? ' armed' : ''}" data-close-pane="${esc(a.pane)}" aria-label="${armed ? 'Confirm close session' : 'Close session'}" title="${armed ? 'Tap again to close session' : 'Close session'}">${armed ? 'Close' : xIcon}</button>
+              ${chev}`
+            return `<div class="row agent-row${gone ? ' gone' : fresh('a' + a.pane)}${depth[a.pane] ? ' sub' : ''}"${rowAttrs}${depth[a.pane] ? ` style="--in:${14 + 22 * depth[a.pane]}px"` : ''}>
               ${glyph(norm(a.status))}
               ${harnessLogoTile(a.kind)}
               <div class="text">
                 <div class="t1"><span>${esc(a.title || `${hk} · ${leaf(a.cwd)}`)}</span>${prof ? `<span class="pchip">${esc(prof)}</span>` : ''}${m ? `<span class="mchip">${esc(m)}</span>` : ''}</div>
                 <div class="t2">${esc(hk)} · ${esc(leaf(a.cwd))} · ${word[norm(a.status)]}</div>
               </div>
-              <button type="button" class="row-close${armed ? ' armed' : ''}" data-close-pane="${esc(a.pane)}" aria-label="${armed ? 'Confirm close session' : 'Close session'}" title="${armed ? 'Tap again to close session' : 'Close session'}">${armed ? 'Close' : xIcon}</button>
-              ${chev}
+              ${rowClose}
             </div>`
           })
           .join('') +
@@ -2323,7 +2387,7 @@
     h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
       <div class="pref-row signout-row">
-        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on your Mac to pair again.</span></div>
+        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (on a Mac: Desktops on the rail → Pair QR).</span></div>
         <button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign Out" title="Sign Out">
           <svg class="signout-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           <span class="signout-label">Sign Out</span>
@@ -3142,7 +3206,7 @@
               <span class="feed-urgent-dot" title="Live prompt"></span>
             </div>
             <h3 class="reel-title">${esc(item.title || item.agent || 'Waiting on you')}</h3>
-            ${g ? `<div class="reel-desc">${esc(g)}</div>` : ''}
+            ${g ? `<div class="reel-desc reel-gist">${esc(g)}</div>` : ''}
           </div>
           ${
             pend
@@ -3252,12 +3316,14 @@
     if (feedLoading && !feedData) {
       return `<div class="reel-empty"><b>Loading your feed…</b><span>Fetching decisions, reviews, and media from your agents.</span></div>`
     }
-    const emptyTitle = feedSubTab === 'resolved' ? 'No resolved items yet' : 'All caught up'
-    const emptySub =
-      feedSubTab === 'resolved'
-        ? 'Answered decisions and completed reviews show up here.'
-        : 'When an agent needs a decision or shares an image/video preview via reflex post, it appears here.'
-    return `<div class="reel-empty"><b>${esc(emptyTitle)}</b><span>${esc(emptySub)}</span></div>`
+    // Mac InboxView emptyStage: a title and a hint per tab.
+    const emptyCopy =
+      feedSubTab === 'forYou'
+        ? ['All clear', 'Nothing needs you right now. Agents can post decisions, images, video, or audio via `reflex post`.']
+        : feedSubTab === 'all'
+          ? ['No board posts yet', 'Posts across your sessions, projects, and machines appear here.']
+          : ['Nothing resolved yet', 'Posts across your sessions, projects, and machines appear here.']
+    return `<div class="reel-empty"><b>${esc(emptyCopy[0])}</b><span>${esc(emptyCopy[1])}</span></div>`
   }
 
   function updateStoryBar(reel, idx, fraction) {
@@ -4252,14 +4318,15 @@
 
   function render(force = false) {
     syncNavChrome()
+    if (activeTab !== 'agents' && agentRowOrder.length) forgetAgentRows()
     const shell = $('shell')
     if (!authed) {
       agentsMounted = false
       teardownFeed()
-      shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with your Mac'}</b>${
+      shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with Reflex'}</b>${
         pairError
-          ? 'Each code works once, for ten minutes. Make a new one on your Mac: open Desktops on the rail → Pair QR.'
-          : 'On your Mac, open Desktops on the rail → Pair QR, and scan the QR code.'
+          ? 'Each code works once, for ten minutes. Make a new one on the computer running Reflex (on a Mac: Desktops on the rail → Pair QR).'
+          : 'On the computer running Reflex, scan a fresh QR code to pair (on a Mac: Desktops on the rail → Pair QR).'
       }</div></div>`
       return
     }
@@ -5169,7 +5236,7 @@
     } else {
       body = `<div class="ask-live-empty">${
         mode === 'machine'
-          ? 'No matching machines — check Reflex → Settings → Machines on your Mac.'
+          ? 'No matching machines — add one with `hc machine add <host>` in a terminal.'
           : 'No matching agents.'
       }</div>`
     }
@@ -5843,36 +5910,59 @@
     fileInp.value = ''
   })
 
+  // The reel you are on: the open one, else the first.
+  function activeFeedReel() {
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    return track?.querySelector?.(`.reel[data-reel-id="${CSS.escape ? CSS.escape(feedActiveReelId) : feedActiveReelId}"]`) || track?.querySelector?.('.reel') || null
+  }
+
+  // Where a drag or drop lands: anywhere on a post's card is that post's reply
+  // (Mac InboxView .onDrop covers the whole reel, reply field included).
+  function feedDropTarget(el) {
+    const reel = el?.closest?.('.reel[data-post-id]')
+    if (reel) return {el: reel, postId: reel.dataset.postId || ''}
+    return null
+  }
+
+  function clearFeedDropOver() {
+    for (const el of document.querySelectorAll('.reel.drop-over')) el.classList?.remove('drop-over')
+  }
+
   document.addEventListener('paste', (e) => {
     const inp = e.target?.closest?.('[data-feed-draft]')
-    if (!inp) return
     const items = Array.from(e.clipboardData?.items || [])
     const imgFiles = items.filter((it) => it.kind === 'file' && it.type?.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean)
     if (!imgFiles.length) return
+    // Mac: a pasted image goes to the reel you are looking at, no focus needed.
+    const postId = inp?.dataset?.feedDraft || activeFeedReel()?.dataset?.postId || ''
+    if (!postId) return
     e.preventDefault()
-    void attachImagesToFeedReply(inp.dataset.feedDraft, imgFiles)
+    void attachImagesToFeedReply(postId, imgFiles)
   })
 
   document.addEventListener('dragover', (e) => {
-    const form = e.target?.closest?.('[data-feed-reply-form]')
-    if (!form) return
+    const drop = feedDropTarget(e.target)
+    if (!drop) return
     e.preventDefault()
-    form.classList?.add('drop-over')
+    drop.el.classList?.add('drop-over')
   })
 
   document.addEventListener('dragleave', (e) => {
-    const form = e.target?.closest?.('[data-feed-reply-form]')
-    if (form) form.classList?.remove('drop-over')
+    const drop = feedDropTarget(e.target)
+    if (drop) drop.el.classList?.remove('drop-over')
+    if (!e.relatedTarget?.closest?.('.reel')) clearFeedDropOver()
   })
 
   document.addEventListener('drop', (e) => {
-    const form = e.target?.closest?.('[data-feed-reply-form]')
-    if (!form) return
-    form.classList?.remove('drop-over')
+    const drop = feedDropTarget(e.target)
+    if (!drop) return
+    // Take the drop before filtering: a non-image file is ignored, never
+    // handed to the browser to navigate to.
+    e.preventDefault()
+    clearFeedDropOver()
     const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type?.startsWith('image/'))
     if (!files.length) return
-    e.preventDefault()
-    void attachImagesToFeedReply(form.dataset.feedReplyForm, files)
+    void attachImagesToFeedReply(drop.postId, files)
   })
 
   document.addEventListener('submit', (e) => {
@@ -5968,7 +6058,9 @@
           e.preventDefault()
           const dir = e.key === 'ArrowRight' ? 1 : -1
           const cur = Math.round((car.scrollLeft || 0) / car.clientWidth)
-          car.scrollTo?.({left: Math.max(0, cur + dir) * car.clientWidth, behavior: 'smooth'})
+          // The Mac reel wraps: past the last slide comes the first.
+          const n = car.children?.length || 0
+          car.scrollTo?.({left: (n > 0 ? (cur + dir + n) % n : Math.max(0, cur + dir)) * car.clientWidth, behavior: 'smooth'})
           return
         }
       }
