@@ -15,8 +15,10 @@ import "Rail.js" as Rail
 // mapped and nothing here runs. No scrim, as on the board: the screen stays
 // as it was, and a click anywhere outside the bar closes it.
 //
-// Slice 2: search. Live sessions, most recent first; a few words find one,
-// Enter opens its terminal. Sending comes next.
+// A few words search: live sessions and folders, Enter opens the terminal
+// or starts a session there. A sentence asks: the local list at once,
+// TypeSafe's ranking after a pause (one paid call, see Ask.js), its pick on
+// top; Enter sends to the selected row, or starts pi in a folder with it.
 Item {
   id: root
 
@@ -32,6 +34,8 @@ Item {
   readonly property color secondary: fade(foreground, 0.75)
   readonly property color muted: fade(foreground, 0.44)
   readonly property color dim: fade(foreground, 0.52)
+  readonly property color violet: Rail.colour("route")
+  readonly property color amber: Rail.colour("waiting")
   // 2 px as on the board, not Style.space(2): Style.space draws less at
   // this bar's font size.
   property var borderSpec: Border.surfaceSpec("menu", "border", border, 2)
@@ -49,22 +53,47 @@ Item {
 
   function t(key) { return strings ? strings.t(key) : key }
 
-  readonly property var words: ({
-    working: t("working"), waiting: t("waiting"), done: t("done"), idle: t("idle"), stopped: t("stopped"),
-    "ask.openSession": t("ask.openSession"), "ask.sessions": t("ask.sessions"), "ask.open": t("ask.open"),
-    "ask.close": t("ask.close"), "ask.choose": t("ask.choose"), "ask.openTerminal": t("ask.openTerminal"),
-    "ask.noMatch": t("ask.noMatch"), "ask.closeAgain": t("ask.closeAgain")
-  })
+  readonly property var words: {
+    var keys = ["working", "waiting", "done", "idle", "stopped", "ask.openSession", "ask.sessions", "ask.open", "ask.close",
+      "ask.choose", "ask.openTerminal", "ask.noMatch", "ask.closeAgain", "ask.startFolder", "ask.pick", "ask.bestGuess",
+      "ask.sendTo", "ask.startIn", "ask.reading", "ask.indexing", "ask.typesafe", "ask.notSure", "ask.notAnswering",
+      "ask.sendOpen", "ask.typeRequest"]
+    var out = {}
+    for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
+    return out
+  }
 
   readonly property string home: Quickshell.env("HOME") || ""
+  readonly property string kind: service ? service.harness : "pi"
+  readonly property bool indexing: !!(service && service.agentState && service.agentState.folders === 0)
 
   // While open: what you typed, the rows it gives, and the selection, which
-  // only you move (Ask.settle). Closed, rows is empty and nothing derives.
+  // only you and TypeSafe's pick move (Ask.settle). Closed, rows is empty
+  // and nothing derives.
   readonly property string request: field.text.trim()
   readonly property string mode: Ask.modeOf(request)
   readonly property var listed: opened && service ? Ask.sessions(service.agentState, service.order, service.recents, home) : []
-  readonly property var rows: opened ? Ask.rows(mode, request, listed, words) : []
+  // The index's folders for these words (this machine's for a request,
+  // every machine's for a lookup), and TypeSafe's answer for answerText.
+  property var localFolders: []
+  property var answer: null
+  property string answerText: ""
+  readonly property bool fresh: answer !== null && request !== "" && answerText === request
+  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: "" }) : ""
+  readonly property bool sure: Ask.confident({ answer: answer, answerText: answerText, request: request }, rawPick)
+  // The order when you last chose a row yourself: an answer landing after
+  // that adds its weights but moves nothing under you, until you type.
+  property var held: null
+  readonly property var rows: opened ? Ask.rows({
+    mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
+    kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held
+  }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })
+  readonly property string pick: {
+    for (var i = 0; i < rows.length; i++) if (rows[i].pick) return rows[i].id
+    return ""
+  }
+  readonly property bool unsure: pick !== "" && !sure
   property string selection: ""
   property bool userPicked: false
   // The terminal in front when the bar opened, for the alt+tab rule.
@@ -81,9 +110,39 @@ Item {
   property string armedLabel: ""
   property string problem: ""
   property int closing: 0
+
+  // Asking TypeSafe: one call in flight (asking, its generation), a pause
+  // that came meanwhile (queued), answers from the last minute. asked counts
+  // the calls made (each is paid), reads the times the line ran.
+  property bool thinking: false
+  property int generation: 0
+  property int asking: -1
+  property bool queued: false
+  property var answers: ({})
+  property int asked: 0
+  property int reads: 0
+  // Enter before TypeSafe read these words: send when it has, if it is sure.
+  property bool sendWhenReady: false
+  property bool waitOpen: false
+  property int nudges: 0
+
+  // Sending: typing, sending, sent (closes 0.7 s later), failed. A send that
+  // finishes after the bar was cleared or closed belongs to an old ticket
+  // and changes nothing here.
+  property string phase: "typing"
+  property string phaseLabel: ""
+  property string failure: ""
+  property int ticket: 0
+  property int pendingId: -1
+  property string pendingPane: ""
+  property bool pendingOpen: false
+  property int sent: 0
+  readonly property bool busy: phase === "sending" || phase === "sent"
+
   readonly property var foot: Ask.footer({
-    mode: mode, text: request, count: rows.length, selected: selected,
-    armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1
+    phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
+    armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
+    indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind
   }, words)
 
   onRowsChanged: {
@@ -92,7 +151,8 @@ Item {
   }
 
   function settle() {
-    var s = Ask.settle({ selection: selection, userPicked: userPicked, ids: ids, mode: mode, text: request, front: front })
+    var s = Ask.settle({ selection: selection, userPicked: userPicked, ids: ids, mode: mode, text: request, front: front, pick: pick })
+    if (!s.userPicked) held = null
     userPicked = s.userPicked
     selection = s.selection
   }
@@ -102,26 +162,58 @@ Item {
     if (i >= 0) list.positionViewAtIndex(i, ListView.Contain)
   }
 
+  // A row chosen by you: TypeSafe stops moving the selection, and the list
+  // holds its order.
+  function choose(id) {
+    if (!userPicked) held = ids.slice()
+    selection = id
+    userPicked = true
+    disarm()
+  }
+
   function disarm() {
     armed = ""
     armedLabel = ""
     disarming.stop()
   }
 
+  function stopAll() {
+    listPause.stop()
+    askPause.stop()
+    receiptWait.stop()
+    sentClose.stop()
+    generation++
+    ticket++
+    queued = false
+    thinking = false
+    sendWhenReady = false
+    pendingId = -1
+  }
+
   function open() {
+    stopAll()
     field.text = ""
     selection = ""
     userPicked = false
+    held = null
     problem = ""
+    phase = "typing"
+    phaseLabel = ""
+    failure = ""
+    answer = null
+    answerText = ""
+    localFolders = []
     disarm()
     front = service ? service.frontPane : ""
     opened = true
+    schedule()
     settle()
     Qt.callLater(function () { field.forceActiveFocus() })
   }
 
   function close() {
     opened = false
+    stopAll()
     disarm()
   }
 
@@ -133,37 +225,248 @@ Item {
 
   // Esc clears what you typed, then closes.
   function clearOrClose() {
-    if (field.text !== "") field.text = ""
-    else close()
+    if (field.text !== "") {
+      ticket++
+      field.text = ""
+    } else close()
   }
 
   function move(delta) {
     if (!rows.length) return
-    selection = Ask.move(ids, selected ? selected.id : "", delta)
-    userPicked = true
-    disarm()
+    choose(Ask.move(ids, selected ? selected.id : "", delta))
   }
 
-  // Enter on the selected row. Search: a session's terminal (reflex-attach
-  // focuses the window showing it, or opens one), and the bar closes.
-  function submit() {
-    var r = selected
-    if (!r) return "nothing"
-    if (mode === "search" && r.kind === "session") {
-      if (!service || !service.open(r.pane)) return "refused"
+  // The list for the words as they are now: folders from the index at once;
+  // TypeSafe after a pause, from memory if it read these words in the last
+  // minute. Typing is not TypeSafe reading: the line waits for a call.
+  function schedule() {
+    listPause.stop()
+    askPause.stop()
+    queued = false
+    thinking = false
+    generation++
+    held = null
+    answer = null
+    answerText = ""
+    if (!opened || !service) return
+    var gen = generation
+    var words = request
+    var m = mode
+    service.folders(words, m === "search" ? "" : ".", function (list) {
+      if (root.generation === gen && list !== null) root.localFolders = list
+    })
+    if (!Ask.wantsAnswer(m, words)) return
+    var r = Ask.recall(answers, keyFor(words), Date.now())
+    if (r) return land(r, words)
+    askPause.restart()
+  }
+
+  // Enter acts on the list for what is typed now, not 90 ms ago.
+  function catchUp() {
+    if (listPause.running) schedule()
+  }
+
+  function keyFor(words) {
+    var agents = service && service.agentState && Array.isArray(service.agentState.agents) ? service.agentState.agents : []
+    return Ask.answerKey("", "", agents.map(function (a) { return String(a && a.pane) }), words)
+  }
+
+  function startThinking() {
+    if (!thinking) reads++
+    thinking = true
+  }
+
+  // TypeSafe's answer for the words as they are: remembered, asked now, or
+  // asked when the call in flight comes back.
+  function askNow() {
+    // Sending or sent: the words have gone; a ranking now is money for
+    // nothing.
+    if (busy) return
+    var gen = generation
+    var words = request
+    var key = keyFor(words)
+    var r = Ask.recall(answers, key, Date.now())
+    if (r) return land(r, words)
+    if (asking >= 0) {
+      if (asking !== gen) queued = true
+      startThinking()
+      return
+    }
+    asking = gen
+    startThinking()
+    asked++
+    service.candidates(words, function (v) {
+      root.asking = -1
+      root.answers = Ask.remember(root.answers, key, v, Date.now())
+      if (root.generation === gen) root.land(v, words)
+      else if (root.queued) {
+        root.queued = false
+        root.askNow()
+      } else root.thinking = false
+    })
+  }
+
+  function land(r, words) {
+    thinking = false
+    answer = r
+    answerText = words
+    settle()
+    if (sendWhenReady) {
+      sendWhenReady = false
+      if (sure) submit(waitOpen)
+      else nudge()
+    }
+  }
+
+  // Enter (or ctrl+enter, open: send, then show its terminal).
+  function submit(openAfter) {
+    catchUp()
+    var plan = Ask.enterPlan({
+      phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
+      wants: Ask.wantsAnswer(mode, request), answerText: answerText, kind: kind
+    })
+    if (plan.act === "open") {
+      if (!service || !service.open(plan.pane)) return "refused"
       close()
       return "opened"
     }
-    return "not yet"
+    if (plan.act === "wait") {
+      sendWhenReady = true
+      waitOpen = !!openAfter
+      if (askPause.running) {
+        askPause.stop()
+        askNow()
+      }
+      return "waiting"
+    }
+    if (plan.act === "send") {
+      sendTo(plan.pane, plan.text, plan.label, !!openAfter)
+      return "sending"
+    }
+    if (plan.act === "start") {
+      startIn(plan.path, plan.text, plan.open || !!openAfter, plan.label)
+      return "starting"
+    }
+    return "nothing"
+  }
+
+  function sendTo(pane, text, label, openAfter) {
+    askPause.stop()
+    sendWhenReady = false
+    var tk = ++ticket
+    phase = "sending"
+    phaseLabel = label
+    failure = ""
+    service.touch(pane)
+    service.sendPrompt(pane, text, label, function (id, error) {
+      if (tk !== root.ticket) return
+      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      root.pendingId = id
+      root.pendingPane = pane
+      root.pendingOpen = openAfter
+      receiptWait.restart()
+      root.checkReceipt()
+    })
+  }
+
+  function startIn(path, text, openAfter, label) {
+    askPause.stop()
+    sendWhenReady = false
+    var tk = ++ticket
+    phase = "sending"
+    phaseLabel = label
+    failure = ""
+    service.startIn(path, kind, text, openAfter, function (id, error) {
+      if (tk !== root.ticket) return
+      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      root.done(Rail.fill(root.t("ask.starting"), { label: label }))
+    })
+  }
+
+  // A prompt runs at once: its receipt says it was typed, or why not.
+  function checkReceipt() {
+    if (phase !== "sending" || pendingId < 0 || !service || !service.agentState || !Array.isArray(service.agentState.receipts)) return
+    var rs = service.agentState.receipts
+    for (var i = 0; i < rs.length; i++) {
+      if (!rs[i] || rs[i].id !== pendingId) continue
+      if (rs[i].ok) delivered()
+      else fail(String(rs[i].detail || ""))
+      return
+    }
+  }
+
+  function delivered() {
+    receiptWait.stop()
+    var pane = pendingPane
+    pendingId = -1
+    service.bump(pane)
+    if (pendingOpen) service.open(pane)
+    done(phaseLabel)
+  }
+
+  function done(label) {
+    phase = "sent"
+    phaseLabel = label
+    sent++
+    sentClose.restart()
+  }
+
+  function fail(message) {
+    receiptWait.stop()
+    pendingId = -1
+    phase = "failed"
+    failure = Rail.clip(Rail.redact(message, service ? service.token : ""), 200)
+    nudge()
+  }
+
+  function nudge() {
+    nudges++
+    shake.restart()
+  }
+
+  Connections {
+    target: root.service
+    function onAgentStateChanged() { root.checkReceipt() }
+  }
+
+  Timer {
+    id: listPause
+    interval: 90
+    onTriggered: root.schedule()
+  }
+
+  Timer {
+    id: askPause
+    interval: Ask.ASK_PAUSE_MS
+    onTriggered: root.askNow()
+  }
+
+  // No receipt in 3 s: it is queued, which counts as sent (as on the Mac).
+  Timer {
+    id: receiptWait
+    interval: 3000
+    onTriggered: if (root.phase === "sending" && root.pendingId >= 0) root.delivered()
+  }
+
+  Timer {
+    id: sentClose
+    interval: 700
+    onTriggered: if (root.phase === "sent") root.close()
   }
 
   // ctrl+1..9: that row, deliberately.
   function pickRow(n) {
     if (n < 1 || n > rows.length) return "no such row"
-    selection = rows[n - 1].id
-    userPicked = true
-    disarm()
-    return submit()
+    choose(rows[n - 1].id)
+    return submit(false)
+  }
+
+  // The e2e's Enter on one row by id: nothing if that row is not listed.
+  function enterOn(id, openAfter) {
+    if (!opened) return "closed"
+    if (ids.indexOf(String(id)) < 0) return "no such row"
+    choose(String(id))
+    return submit(!!openAfter)
   }
 
   // A click selects; a double click is Enter. Ignored just after the rows
@@ -171,10 +474,8 @@ Item {
   function click(id, count) {
     field.forceActiveFocus()
     if (Date.now() - reorderedAt < 350) return
-    selection = id
-    userPicked = true
-    disarm()
-    if (count >= 2) submit()
+    choose(id)
+    if (count >= 2) submit(false)
   }
 
   // Twice within 3 s on the same session: reflexd closes its pane, which
@@ -208,7 +509,9 @@ Item {
   function act(name) {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
-    if (name === "enter") return submit()
+    if (name === "enter") return submit(false)
+    // Send, then open the terminal (in a lookup Enter already opens it).
+    if (name === "ctrl+enter") return submit(mode !== "search")
     if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
     if (name === Ask.CLOSE_KEY) return closeSelected()
@@ -220,6 +523,7 @@ Item {
   // For the e2e: text as if typed, and a key as if pressed.
   function typeIn(text) {
     if (!opened) return "closed"
+    if (busy) return "busy"
     field.insert(field.length, String(text))
     return "ok"
   }
@@ -237,6 +541,7 @@ Item {
   }
 
   function dump() {
+    var a = answer
     return {
       open: opened,
       visible: window.visible,
@@ -252,11 +557,36 @@ Item {
       chars: field.length,
       mode: mode,
       front: front,
-      rows: rows.map(function (r) { return { id: r.id, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark } }),
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
       armed: armed,
       closing: closing,
+      folders: localFolders.length,
+      thinking: thinking,
+      asked: asked,
+      reads: reads,
+      remembered: Object.keys(answers).length,
+      fresh: fresh,
+      answer: a ? {
+        ok: a.ok === true,
+        ms: typeof a.ms === "number" ? a.ms : null,
+        error: a.ok ? "" : Rail.clip(String(a.error || ""), 120),
+        decision: a.decision ? { decision: String(a.decision.decision || ""), action: a.decision.action || null } : null,
+        ranked: Array.isArray(a.ranked) ? a.ranked.map(function (x) { return { bp: x.bp, type: x.action ? x.action.type : "", pane: x.action && x.action.pane ? x.action.pane : "", cwd: x.action && x.action.cwd ? x.action.cwd : "" } }) : []
+      } : null,
+      answerText: answerText,
+      pick: pick,
+      rawPick: rawPick,
+      sure: sure,
+      unsure: unsure,
+      waiting: sendWhenReady,
+      nudges: nudges,
+      phase: phase,
+      phaseLabel: phaseLabel,
+      failure: failure,
+      sent: sent,
+      kind: kind,
       footer: foot
     }
   }
@@ -278,7 +608,9 @@ Item {
       width: root.spot.width
       spacing: 10
 
-      // The field: mode glyph, then what you type (board 6).
+      // The field: mode glyph, what you type, then a spinner while sending
+      // and a check once sent (board 6). The violet line along its bottom
+      // runs while TypeSafe reads.
       BorderSurface {
         id: surface
         width: parent.width
@@ -290,6 +622,17 @@ Item {
         bottomPadding: 16
         leftPadding: 18
         rightPadding: 18
+        transform: Translate { id: shakeBy }
+
+        // A request it can't act on yet: a short shake (the Mac's nudge).
+        SequentialAnimation {
+          id: shake
+          NumberAnimation { target: shakeBy; property: "x"; to: -7; duration: 60 }
+          NumberAnimation { target: shakeBy; property: "x"; to: 7; duration: 90 }
+          NumberAnimation { target: shakeBy; property: "x"; to: -5; duration: 80 }
+          NumberAnimation { target: shakeBy; property: "x"; to: 4; duration: 70 }
+          NumberAnimation { target: shakeBy; property: "x"; to: 0; duration: 60 }
+        }
 
         // A click on the bar stays in it.
         MouseArea {
@@ -304,11 +647,21 @@ Item {
           width: surface.width - surface.contentLeftInset - surface.contentRightInset
           height: Math.max(28, field.contentHeight)
 
-          // Search: a magnifier (nf-oct-search). Ask: the board's sparkle.
+          // Search: a magnifier (nf-oct-search). Ask: the board's sparkle,
+          // which pulses while TypeSafe reads.
           Item {
             id: glyph
             width: 20
             height: 28
+            opacity: 1
+
+            SequentialAnimation on opacity {
+              running: root.thinking && root.opened
+              loops: Animation.Infinite
+              onRunningChanged: if (!running) glyph.opacity = 1
+              NumberAnimation { to: 0.35; duration: 500; easing.type: Easing.InOutQuad }
+              NumberAnimation { to: 1; duration: 500; easing.type: Easing.InOutQuad }
+            }
 
             Text {
               anchors.fill: parent
@@ -341,11 +694,13 @@ Item {
             id: field
             anchors.left: glyph.right
             anchors.leftMargin: 10
-            anchors.right: parent.right
+            anchors.right: trailing.visible ? trailing.left : parent.right
+            anchors.rightMargin: trailing.visible ? 10 : 0
             anchors.verticalCenter: parent.verticalCenter
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
-            color: root.foreground
+            readOnly: root.busy
+            color: root.busy ? root.muted : root.foreground
             selectionColor: root.fade(root.foreground, 0.25)
             selectedTextColor: root.foreground
             font.family: root.fontFamily
@@ -354,12 +709,17 @@ Item {
             cursorDelegate: Rectangle {
               width: 2
               color: root.foreground
-              visible: field.activeFocus
+              visible: field.activeFocus && !root.busy
             }
 
             onTextChanged: {
               root.disarm()
               root.problem = ""
+              if (root.phase === "failed") root.phase = "typing"
+              root.held = null
+              // Cleared: at once. Typing: the list catches up after a pause.
+              if (text === "") root.schedule()
+              else listPause.restart()
             }
 
             Keys.priority: Keys.BeforeItem
@@ -376,7 +736,7 @@ Item {
               } else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
                 // Shift+Enter is a new line; Enter acts on the selected row.
                 if (shift) return
-                if (!ctrl) root.act("enter")
+                root.act(ctrl ? "ctrl+enter" : "enter")
                 event.accepted = true
               } else if ((k === Qt.Key_Up || k === Qt.Key_Down) && !shift && !ctrl) {
                 var delta = k === Qt.Key_Up ? -1 : 1
@@ -415,15 +775,93 @@ Item {
             font.family: root.fontFamily
             font.pixelSize: 16
           }
+
+          // Sending: a spinner. Sent: a green check.
+          Item {
+            id: trailing
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20
+            height: 28
+            visible: root.busy
+
+            Shape {
+              id: spinner
+              anchors.centerIn: parent
+              width: 16
+              height: 16
+              visible: root.phase === "sending"
+              preferredRendererType: Shape.CurveRenderer
+              ShapePath {
+                strokeColor: root.fade(root.foreground, 0.16)
+                strokeWidth: 1.8
+                fillColor: "transparent"
+                PathAngleArc { centerX: 8; centerY: 8; radiusX: 6; radiusY: 6; startAngle: 0; sweepAngle: 360 }
+              }
+              ShapePath {
+                strokeColor: root.secondary
+                strokeWidth: 1.8
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                PathAngleArc { centerX: 8; centerY: 8; radiusX: 6; radiusY: 6; startAngle: -90; sweepAngle: 105 }
+              }
+              RotationAnimator on rotation {
+                from: 0
+                to: 360
+                duration: 900
+                loops: Animation.Infinite
+                running: spinner.visible && root.opened
+              }
+            }
+
+            Check {
+              anchors.centerIn: parent
+              visible: root.phase === "sent"
+              cut: root.background
+            }
+          }
+        }
+
+        // TypeSafe reading: a violet shimmer over the field's bottom edge,
+        // taking no room (Mac ThinkingLine: 40% wide, 0.9 s, eased).
+        Item {
+          id: thinkingLine
+          x: 2 + 24
+          y: surface.height - 2 - 2
+          width: surface.width - 2 * (2 + 24)
+          height: 2
+          clip: true
+          visible: root.thinking
+
+          Rectangle {
+            id: shimmer
+            width: thinkingLine.width * 0.4
+            height: 2
+            gradient: Gradient {
+              orientation: Gradient.Horizontal
+              GradientStop { position: 0; color: root.fade(root.violet, 0) }
+              GradientStop { position: 0.5; color: root.fade(root.violet, 0.9) }
+              GradientStop { position: 1; color: root.fade(root.violet, 0) }
+            }
+            NumberAnimation on x {
+              from: -thinkingLine.width * 0.4
+              to: thinkingLine.width
+              duration: 900
+              easing.type: Easing.InOutQuad
+              loops: Animation.Infinite
+              running: thinkingLine.visible && root.opened
+            }
+          }
         }
       }
 
       // The list and its footer (board 6): rows up to 340 tall, then it
       // scrolls; the footer says what the keys do and what Enter will do.
+      // Sending and sent, the list gives way to where it is going.
       BorderSurface {
         id: listSurface
         width: parent.width
-        height: contentTopInset + list.height + footer.height + contentBottomInset
+        height: contentTopInset + list.height + phaseRow.height + footer.height + contentBottomInset
         radius: Style.cornerRadius
         color: root.background
         borderSpec: root.borderSpec
@@ -438,7 +876,8 @@ Item {
           x: listSurface.contentLeftInset
           y: listSurface.contentTopInset
           width: listSurface.width - listSurface.contentLeftInset - listSurface.contentRightInset
-          height: count > 0 ? Math.min(contentHeight + topMargin + bottomMargin, 340) : 0
+          height: count > 0 && !root.busy ? Math.min(contentHeight + topMargin + bottomMargin, 340) : 0
+          visible: height > 0
           topMargin: 6
           bottomMargin: 6
           clip: true
@@ -455,16 +894,16 @@ Item {
             width: ListView.view.width - 12
             height: head.height + body.height
 
-            // A group's header: 8 above, 4 below, small caps.
+            // A group's header: 8 above (12 after rows), 4 below, small caps.
             Item {
               id: head
               width: parent.width
-              height: entry.modelData.header !== "" ? 26 : 0
+              height: entry.modelData.header !== "" ? (entry.index === 0 ? 26 : 30) : 0
               visible: height > 0
 
               Text {
                 x: 10
-                y: 8
+                y: parent.height - 18
                 width: parent.width - 20
                 height: 14
                 verticalAlignment: Text.AlignVCenter
@@ -494,7 +933,7 @@ Item {
                 onDoubleClicked: root.click(entry.modelData.id, 2)
               }
 
-              // The session's bead, as on the rail.
+              // A session's bead, as on the rail; a folder's folder.
               Item {
                 id: icon
                 x: 10
@@ -504,6 +943,7 @@ Item {
 
                 Bead {
                   anchors.centerIn: parent
+                  visible: entry.modelData.kind === "session"
                   width: 12
                   height: 12
                   mark: entry.modelData.mark
@@ -511,11 +951,22 @@ Item {
                   foreground: root.foreground
                   ground: root.background
                 }
+
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "folder"
+                  textFormat: Text.PlainText
+                  // nf-fa-folder
+                  text: "\uf07b"
+                  color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
               }
 
               Column {
                 x: icon.x + icon.width + 10
-                width: slot.x - 10 - 36 - 10 - x
+                width: right.x - 10 - x
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 1
 
@@ -536,7 +987,7 @@ Item {
                     font.bold: true
                   }
 
-                  // Another machine's session wears its name (board 6).
+                  // Another machine's session or folder wears its name.
                   Rectangle {
                     id: chip
                     visible: entry.modelData.chip !== ""
@@ -572,22 +1023,150 @@ Item {
                 }
               }
 
-              // ctrl+1..9 on the selected (or hovered) row; past 9 the slot
-              // stays, empty, so the columns line up.
-              Text {
-                id: slot
-                x: parent.width - 10 - width
-                width: 44
+              // TypeSafe's pick (violet, or amber when it is a guess), its
+              // weight, and ctrl+1..9 on the selected (or hovered) row. Past
+              // 9 the slot stays, empty, so the columns line up.
+              Row {
+                id: right
+                anchors.right: parent.right
+                anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                textFormat: Text.PlainText
-                text: entry.index < 9 ? "ctrl " + (entry.index + 1) : ""
-                visible: entry.chosen || hover.containsMouse
-                color: root.muted
-                font.family: root.fontFamily
-                font.pointSize: 10.5 * 0.75
-                font.bold: true
+                spacing: 10
+
+                Rectangle {
+                  id: pill
+                  visible: entry.modelData.pick
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: pillRow.implicitWidth + 14
+                  height: 18
+                  color: root.fade(root.unsure ? root.amber : root.violet, 0.14)
+
+                  Row {
+                    id: pillRow
+                    anchors.centerIn: parent
+                    spacing: 4
+
+                    Shape {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: 9
+                      height: 9
+                      preferredRendererType: Shape.CurveRenderer
+                      ShapePath {
+                        strokeWidth: -1
+                        fillColor: root.unsure ? root.amber : root.violet
+                        PathSvg { path: "M4.5 0.84C4.78 2.93 6.08 4.22 8.16 4.5C6.08 4.78 4.78 6.08 4.5 8.16C4.22 6.08 2.93 4.78 0.84 4.5C2.93 4.22 4.22 2.93 4.5 0.84Z" }
+                      }
+                    }
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: root.unsure ? root.t("ask.pillGuess") : root.t("ask.pillPick")
+                      color: root.unsure ? root.amber : root.violet
+                      font.family: root.fontFamily
+                      font.pointSize: 10.5 * 0.75
+                      font.bold: true
+                    }
+                  }
+                }
+
+                Text {
+                  width: 36
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  // Under 1% is no weight worth showing (the board leaves it blank).
+                  text: typeof entry.modelData.bp === "number" && entry.modelData.bp >= 100 ? Math.floor(entry.modelData.bp / 100) + "%" : ""
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: 11
+                }
+
+                Text {
+                  width: 44
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  text: entry.index < 9 ? "ctrl " + (entry.index + 1) : ""
+                  opacity: entry.chosen || hover.containsMouse ? 1 : 0
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pointSize: 10.5 * 0.75
+                  font.bold: true
+                }
               }
+            }
+          }
+        }
+
+        // Sending / Sent, and where it is going (board 6, states 8 and 9).
+        Item {
+          id: phaseRow
+          x: listSurface.contentLeftInset
+          y: list.y + list.height
+          width: list.width
+          height: root.busy ? 46 : 0
+          visible: height > 0
+
+          Row {
+            x: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 10
+
+            Item {
+              width: 17
+              height: 18
+              anchors.verticalCenter: parent.verticalCenter
+
+              Shape {
+                anchors.centerIn: parent
+                width: 16
+                height: 16
+                visible: root.phase === "sending"
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                  strokeColor: Rail.colour("working")
+                  strokeWidth: 1.6
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  PathSvg { path: "M3.5 3V7.5C3.5 8.6 4.4 9.5 5.5 9.5H12.5" }
+                }
+                ShapePath {
+                  strokeColor: Rail.colour("working")
+                  strokeWidth: 1.6
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  joinStyle: ShapePath.RoundJoin
+                  PathSvg { path: "M10 6.8L12.7 9.5L10 12.2" }
+                }
+              }
+
+              Check {
+                anchors.centerIn: parent
+                visible: root.phase === "sent"
+                cut: root.background
+              }
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.phase === "sent" ? root.t("ask.sent") : root.t("ask.sending")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: 13
+              font.bold: true
+            }
+
+            Text {
+              width: Math.min(implicitWidth, phaseRow.width - 120)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              text: root.phaseLabel
+              color: root.secondary
+              font.family: root.fontFamily
+              font.pixelSize: 13
             }
           }
         }
@@ -597,7 +1176,7 @@ Item {
         Rectangle {
           id: footer
           x: listSurface.contentLeftInset
-          y: list.y + list.height
+          y: phaseRow.y + phaseRow.height
           width: list.width
           height: 38
           color: root.fade(root.foreground, 0.03)
@@ -605,14 +1184,14 @@ Item {
           Rectangle {
             width: parent.width
             height: 1
-            visible: list.height > 0
+            visible: list.height + phaseRow.height > 0
             color: root.fade(root.foreground, 0.12)
           }
 
           Row {
             id: left
             x: 16
-            width: parent.width - 32 - (right.visible ? right.width + 12 : 0)
+            width: parent.width - 32 - (enterSide.visible ? enterSide.width + 12 : 0)
             anchors.verticalCenter: parent.verticalCenter
             spacing: 12
             clip: true
@@ -631,7 +1210,7 @@ Item {
                 // nf-fa-warning; nf-oct-search.
                 text: root.foot.icon === "warn" ? "\uf071" : "\uf422"
                 // Amber, as the board's warnings: this theme's urgent is grey.
-                color: root.foot.tone === "urgent" ? Rail.colour("waiting") : root.muted
+                color: root.foot.tone === "urgent" ? root.amber : root.muted
                 font.family: root.fontFamily
                 font.pixelSize: 12
               }
@@ -643,10 +1222,22 @@ Item {
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 text: root.foot.status
-                color: root.foot.tone === "urgent" ? root.foreground : root.secondary
+                color: root.foot.tone === "urgent" ? root.amber : root.secondary
                 font.family: root.fontFamily
                 font.pixelSize: 12
               }
+            }
+
+            // "263 ms": how long TypeSafe took.
+            Text {
+              visible: root.foot.meta !== ""
+              height: 16
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              text: root.foot.meta
+              color: root.muted
+              font.family: root.fontFamily
+              font.pixelSize: 12
             }
 
             Repeater {
@@ -657,6 +1248,7 @@ Item {
                 spacing: 4
 
                 Text {
+                  visible: parent.modelData.key !== ""
                   height: 16
                   verticalAlignment: Text.AlignVCenter
                   textFormat: Text.PlainText
@@ -681,7 +1273,7 @@ Item {
           }
 
           Row {
-            id: right
+            id: enterSide
             visible: root.foot.enter !== ""
             anchors.right: parent.right
             anchors.rightMargin: 16
@@ -720,6 +1312,28 @@ Item {
           }
         }
       }
+    }
+  }
+
+  // The board's green check: a disc with the check cut in the surface's
+  // colour (cut: an inline component does not see root).
+  component Check: Shape {
+    property color cut: "black"
+    width: 17
+    height: 17
+    preferredRendererType: Shape.CurveRenderer
+    ShapePath {
+      strokeWidth: -1
+      fillColor: Rail.colour("done")
+      PathAngleArc { centerX: 8.5; centerY: 8.5; radiusX: 7.5; radiusY: 7.5; startAngle: 0; sweepAngle: 360 }
+    }
+    ShapePath {
+      strokeColor: cut
+      strokeWidth: 1.7
+      fillColor: "transparent"
+      capStyle: ShapePath.RoundCap
+      joinStyle: ShapePath.RoundJoin
+      PathSvg { path: "M5.2 8.7L7.4 10.9L11.8 6.3" }
     }
   }
 }

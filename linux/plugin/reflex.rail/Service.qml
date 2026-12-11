@@ -93,6 +93,97 @@ Item {
     onLoaded: root.recents = Ask.parseRecents(text())
   }
 
+  // The Ask bar's calls to reflexd. The default harness (what a new session
+  // starts with) comes from /api/config each time the link comes up.
+  property string harness: "pi"
+
+  function readConfig() {
+    getJson("/api/config", function (status, v) {
+      if (status === 200 && v && typeof v.harness === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(v.harness)) root.harness = v.harness
+    })
+  }
+
+  // The index's folders for q: every machine's (machine ""), this one's
+  // ("."), or one machine's. done(list) with Ask.folders' rows, or null.
+  function folders(q, machine, done) {
+    var path = "/api/folders?q=" + encodeURIComponent(String(q || "")) + (machine ? "&machine=" + encodeURIComponent(machine) : "")
+    getJson(path, function (status, v) { done(status === 200 ? Ask.folders(v) : null) })
+  }
+
+  // One TypeSafe call (paid): reflexd ranks where the request could go.
+  // done(answer): its reply, or { ok: false, error } in plain words.
+  function candidates(text, done) {
+    post("/api/candidates", { text: String(text) }, function (status, v) {
+      if (status === 200 && v && typeof v.ok === "boolean") done(v)
+      else done({ ok: false, error: Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160) })
+    })
+  }
+
+  // A request typed into an agent. done(id, error): reflexd's dispatch id,
+  // whose receipt arrives in the state, or -1 and why.
+  function sendPrompt(pane, text, label, done) {
+    if (!Rail.validPane(pane)) return done(-1, "refused")
+    post("/api/send", { pane: pane, text: String(text), label: String(label || pane) }, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") done(v.id, "")
+      else done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
+    })
+  }
+
+  // A new session in a folder, with the request or none. Starting takes a
+  // few seconds; a failure lands in the inbox. With open, its terminal
+  // opens when the receipt names its pane ("started rx1-42 in t7").
+  property var starts: ({})
+  property int started: 0
+
+  function startIn(cwd, kind, text, open, done) {
+    if (!Ask.validPath(cwd) || !/^[a-z][a-z0-9-]{0,31}$/.test(String(kind))) return done(-1, "refused")
+    post("/api/spawn", { cwd: cwd, kind: kind, text: String(text) }, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") {
+        var next = {}
+        for (var k in starts) next[k] = starts[k]
+        next[v.id] = { open: !!open, at: Date.now() }
+        starts = next
+        started++
+        done(v.id, "")
+      } else {
+        done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
+      }
+    })
+  }
+
+  // Starts watched until their receipt (reflexd waits about ten minutes).
+  function checkStarts() {
+    var ids = Object.keys(starts)
+    if (!ids.length || !agentState || !Array.isArray(agentState.receipts)) return
+    var next = {}
+    var changed = false
+    for (var i = 0; i < ids.length; i++) {
+      var s = starts[ids[i]]
+      var r = null
+      for (var j = 0; j < agentState.receipts.length; j++) if (agentState.receipts[j] && String(agentState.receipts[j].id) === ids[i]) r = agentState.receipts[j]
+      if (r) {
+        changed = true
+        var pane = r.ok ? Ask.paneOfStart(r.detail) : ""
+        if (s.open && pane) open(pane)
+      } else if (Date.now() - s.at > 900000) {
+        changed = true
+      } else {
+        next[ids[i]] = s
+      }
+    }
+    if (changed) starts = next
+  }
+
+  // A request landed: its bead bumps once, as a wait's does.
+  function bump(pane) {
+    if (!Rail.validPane(pane)) return
+    var now = Date.now()
+    var next = {}
+    for (var k in bumps) if (now - bumps[k] < 5000) next[k] = bumps[k]
+    next[pane] = now
+    bumps = next
+  }
+
   // Ends an agent: reflexd closes its pane. done(ok, error) with the error
   // in plain words, the token redacted.
   property int closed: 0
@@ -231,7 +322,24 @@ Item {
     }
   }
 
-  onAgentStateChanged: checkReceipt()
+  onAgentStateChanged: {
+    checkReceipt()
+    checkStarts()
+  }
+
+  // A GET from reflexd, the token in a header.
+  function getJson(path, done) {
+    var x = new XMLHttpRequest()
+    x.onreadystatechange = function () {
+      if (x.readyState !== XMLHttpRequest.DONE) return
+      var v = null
+      try { v = JSON.parse(x.responseText) } catch (e) {}
+      done(x.status, v)
+    }
+    x.open("GET", "http://127.0.0.1:" + port + path)
+    x.setRequestHeader("X-Reflex-Token", token)
+    x.send()
+  }
 
   // A JSON POST to reflexd with the token in a header, never in the URL.
   function post(path, body, done) {
@@ -312,6 +420,8 @@ Item {
   // nothing mapped or running while closed. SUPER+R and the e2e reach it
   // over IPC (ask, askType, askKey).
   AskBar { id: askBar; strings: strings; service: root }
+
+  function toggleAsk() { return askBar.toggle() }
 
   function arrive(s) {
     var r = Rail.arrivals(s, waits, !settled)
@@ -454,6 +564,10 @@ Item {
       recents: recents.slice(0, 8),
       frontPane: frontPane,
       closed: closed,
+      harness: harness,
+      bumped: Object.keys(bumps),
+      starting: Object.keys(starts).length,
+      started: started,
       ask: askBar.dump()
     })
   }
@@ -491,6 +605,7 @@ Item {
         retry.stop()
         // Give a restarted reflexd its own 15 s to list agents again.
         if (root.held) hold.restart()
+        root.readConfig()
       } else if (status === WebSocket.Error) {
         root.lost(socket.errorString)
       } else if (status === WebSocket.Closed && socket.active) {
@@ -536,6 +651,10 @@ Item {
     function askClose(): string { askBar.close(); return "closed" }
     function askType(text: string): string { return askBar.typeIn(text) }
     function askKey(key: string): string { return askBar.key(key) }
+    // The e2e's Enter on one row, by id, or nothing: never another row that
+    // moved into its place (a request must not reach one of your agents).
+    function askEnterOn(id: string): string { return askBar.enterOn(id) }
+    function askEnterOpenOn(id: string): string { return askBar.enterOn(id, true) }
     function reconnect(): void {
       root.failures = 0
       root.connect()

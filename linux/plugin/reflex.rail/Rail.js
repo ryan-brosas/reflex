@@ -10,7 +10,8 @@ var DEFAULT_PORT = 47823
 
 // Tone (app/Sources/Reflex/Design.swift): the theme here is all greys, so
 // state colours are fixed. Idle and stopped use the bar's own foreground.
-var COLOURS = { working: "#5C8CFF", waiting: "#FFB021", done: "#40D187", machine: "#29B3C7" }
+// route is the decision model's pick (the Ask bar's one accent).
+var COLOURS = { working: "#5C8CFF", waiting: "#FFB021", done: "#40D187", machine: "#29B3C7", route: "#9E7AFF" }
 
 // "t7", "t1b" here; "vps/t7" on another machine. Anything else is refused,
 // so a pane id never reaches a command or a label unchecked. Each part

@@ -108,23 +108,201 @@ test("search: every word, anywhere in title, agent, folder, place, name or machi
   expect(panes("")).toEqual(["t9", "t7", "vps/t3", "t5", "t2"])
 })
 
-test("rows: search shows matches under one header; ask shows every session", () => {
+const folderList = {
+  ok: true,
+  folders: [
+    { path: "/mnt/hdd2/projects/reflex", short: "/mnt/hdd2/projects/reflex", name: "reflex", desc: "&nbsp;·&nbsp;", branch: "linux-omarchy", ageHours: 0 },
+    { path: "/mnt/hdd2/projects/streamvault", short: "/mnt/hdd2/projects/streamvault", name: "streamvault", desc: "Video &amp; audio vault", branch: "", ageHours: 3 },
+    { path: "vps:/home/u/jev-fabric", short: "vps:/home/u/jev-fabric", name: "jev-fabric", desc: "", branch: "", ageHours: 900 },
+    { path: "relative/path", name: "bad" },
+    { path: "-x:/y", name: "bad machine" },
+    { path: "/a\nb", name: "newline" },
+    null
+  ]
+}
+
+test("folders: valid paths only, plain descriptions, the machine from the path", () => {
+  const fs = plain(Ask.folders(folderList))
+  expect(fs.map((f) => f.path)).toEqual(["/mnt/hdd2/projects/reflex", "/mnt/hdd2/projects/streamvault", "vps:/home/u/jev-fabric"])
+  expect(fs[0]).toEqual({ path: "/mnt/hdd2/projects/reflex", name: "reflex", short: "/mnt/hdd2/projects/reflex", desc: "", machine: "" })
+  expect(fs[1].desc).toBe("Video & audio vault")
+  expect(fs[2].machine).toBe("vps")
+  expect(Ask.folders({ ok: false, error: "x" })).toEqual([])
+  expect(Ask.folders(null)).toEqual([])
+  expect(Ask.machineOfPath("/x")).toBe("")
+  expect(Ask.machineOfPath("vps:/x")).toBe("vps")
+  expect(Ask.machineOfPath("x")).toBe(null)
+  expect(Ask.leaf("vps:/home/u/jev-fabric/")).toBe("jev-fabric")
+  // A lookup lists only the folders that have every word.
+  expect(Ask.folderMatches(fs, "vault audio").map((f) => f.name)).toEqual(["streamvault"])
+  expect(Ask.folderMatches(fs, "")).toEqual([])
+})
+
+const answer = (over = {}) => ({
+  ok: true, ms: 263, threshold: 6000, harness: "pi",
+  decision: { decision: "choose", label: "", why: "", action: null },
+  ranked: [
+    { bp: 9700, label: "pi · reflex", action: { type: "prompt", pane: "t7" } },
+    { bp: 300, label: "new pi in reflex", action: { type: "spawn", cwd: "/mnt/hdd2/projects/reflex" } },
+    { bp: 200, label: "new pi in herdr", action: { type: "spawn", cwd: "/home/me/herdr" } },
+    { bp: 100, label: "pi · captain", action: { type: "prompt", pane: "t5" } },
+    { bp: 9900, label: "resume", action: { type: "resume", session: "abc" } }
+  ],
+  ...over
+})
+const words = "fix the flaky e2e test in the rail"
+const ask = (over = {}) => ({ mode: "ask", request: words, answer: answer(), answerText: words, local: Ask.folders(folderList), indexed: true, machine: "", ...over })
+
+test("TypeSafe's pick: sure, its best row, a new folder when nothing fits, never stale", () => {
+  // Not sure: the best row that is not an earlier conversation.
+  expect(Ask.pickOf(ask())).toBe("s:t7")
+  expect(Ask.confident(ask(), "s:t7")).toBe(false)
+  // Sure: what it decided, even an earlier conversation.
+  const go = (action) => ask({ answer: answer({ decision: { decision: "go", action } }) })
+  expect(Ask.pickOf(go({ type: "prompt", pane: "t5" }))).toBe("s:t5")
+  expect(Ask.pickOf(go({ type: "spawn", cwd: "/x/y" }))).toBe("f:/x/y")
+  expect(Ask.pickOf(go({ type: "resume", session: "abc" }))).toBe("r:abc")
+  expect(Ask.confident(go({ type: "prompt", pane: "t5" }), "s:t5")).toBe(true)
+  // Nothing close: a new folder; not while the index is empty, nor on a machine.
+  const weak = answer({ ranked: [{ bp: 2499, action: { type: "prompt", pane: "t7" } }] })
+  expect(Ask.pickOf(ask({ answer: weak }))).toBe("new")
+  expect(Ask.pickOf(ask({ answer: weak, indexed: false }))).toBe("s:t7")
+  expect(Ask.pickOf(ask({ answer: weak, machine: "vps" }))).toBe("s:t7")
+  expect(Ask.pickOf(ask({ answer: answer({ ranked: [{ bp: 2500, action: { type: "spawn", cwd: "/x" } }] }) }))).toBe("f:/x")
+  expect(Ask.pickOf(ask({ answer: answer({ ranked: [] }) }))).toBe("new")
+  expect(Ask.pickOf(ask({ answer: answer({ ranked: [] }), indexed: false }))).toBe("")
+  expect(Ask.confident(ask({ answer: answer({ decision: { decision: "go", action: { type: "spawn" } } }) }), "new")).toBe(false)
+  // A stale answer, a lookup, or no answer: no pick.
+  expect(Ask.pickOf(ask({ answerText: "fix the flaky" }))).toBe("")
+  expect(Ask.pickOf(ask({ mode: "search" }))).toBe("")
+  expect(Ask.pickOf(ask({ answer: null }))).toBe("")
+  // No TypeSafe: the index's first folder when the words name it.
+  const none = { ok: false, error: "no credential" }
+  expect(Ask.pickOf(ask({ answer: none, request: "ask reflex about tests", answerText: "ask reflex about tests" }))).toBe("f:/mnt/hdd2/projects/reflex")
+  expect(Ask.pickOf(ask({ answer: none }))).toBe("")
+  expect(Ask.localNamed([{ name: "acme-web", path: "/p/acme-web" }], "fix acme login")).toBe("/p/acme-web")
+  expect(Ask.localNamed([{ name: "acme-web", path: "/p/acme-web" }], "fix acm login")).toBe("")
+})
+
+test("rows: search lists matching sessions, then matching folders", () => {
   const s = Ask.sessions(state, ord, [], "/home/me")
-  const search = plain(Ask.rows("search", "hermes", s, en))
+  const local = Ask.folders(folderList)
+  const search = plain(Ask.rows({ mode: "search", request: "hermes", sessions: s, folders: local, kind: "pi" }, en))
   expect(search).toEqual([
-    { id: "s:t9", kind: "session", pane: "t9", title: "claude[tom] \u00b7 .hermes", detail: "claude[tom] \u00b7 .hermes \u00b7 waiting", chip: "", mark: "waiting", label: "claude[tom] \u00b7 .hermes", header: "Open a session" },
-    { id: "s:vps/t3", kind: "session", pane: "vps/t3", title: "Move hermes onto the vps", detail: "pi \u00b7 vps-hermes-migration \u00b7 working", chip: "vps", mark: "working", label: "pi \u00b7 vps-hermes-migration on vps", header: "" }
+    { id: "s:t9", kind: "session", pane: "t9", agent: "claude", title: "claude[tom] \u00b7 .hermes", detail: "claude[tom] \u00b7 .hermes \u00b7 waiting", chip: "", mark: "waiting", bp: null, pick: false, label: "claude[tom] \u00b7 .hermes", header: "Open a session" },
+    { id: "s:vps/t3", kind: "session", pane: "vps/t3", agent: "pi", title: "Move hermes onto the vps", detail: "pi \u00b7 vps-hermes-migration \u00b7 working", chip: "vps", mark: "working", bp: null, pick: false, label: "pi \u00b7 vps-hermes-migration on vps", header: "" }
   ])
-  const ask = Ask.rows("ask", "fix the flaky e2e test", s, en)
-  expect(ask.map((r) => r.pane)).toEqual(["t9", "t7", "vps/t3", "t5", "t2"])
-  expect(ask.map((r) => r.header)).toEqual(["Sessions", "", "", "", ""])
-  expect(Ask.rows("search", "nothing like it", s, en)).toEqual([])
+  const both = plain(Ask.rows({ mode: "search", request: "reflex", sessions: s, folders: local, kind: "pi" }, en))
+  expect(both.map((r) => [r.id, r.header])).toEqual([["s:t7", "Open a session"], ["f:/mnt/hdd2/projects/reflex", "Start in a folder"]])
+  expect(both[1]).toMatchObject({ kind: "folder", path: "/mnt/hdd2/projects/reflex", title: "reflex", detail: "new pi \u00b7 /mnt/hdd2/projects/reflex", chip: "", label: "pi in reflex" })
+  const vps = plain(Ask.rows({ mode: "search", request: "jev", sessions: s, folders: local, kind: "claude" }, en))
+  expect(vps).toEqual([expect.objectContaining({ id: "f:vps:/home/u/jev-fabric", chip: "vps", detail: "new claude \u00b7 vps:/home/u/jev-fabric", label: "claude in jev-fabric on vps", header: "Start in a folder" })])
+  expect(Ask.rows({ mode: "search", request: "nothing like it", sessions: s, folders: local }, en)).toEqual([])
+})
+
+test("rows: ask lists sessions by TypeSafe's weight, then folders, its pick on top", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const local = Ask.folders(folderList)
+  // Before TypeSafe answers: every session in recent order, the index's folders.
+  const before = Ask.rows({ mode: "ask", request: words, sessions: s, folders: local, kind: "pi", home: "/home/me" }, en)
+  expect(before.map((r) => r.id)).toEqual(["s:t9", "s:t7", "s:vps/t3", "s:t5", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric"])
+  expect(before.map((r) => r.header)).toEqual(["Sessions", "", "", "", "", "Start in a folder", "", ""])
+  // Its answer: weights, its folders first (once each), its pick on top.
+  const o = { mode: "ask", request: words, sessions: s, folders: local, kind: "pi", home: "/home/me", answer: answer(), answerText: words }
+  const pick = Ask.pickOf({ ...o, local, indexed: true })
+  const after = Ask.rows({ ...o, pick, unsure: true }, en)
+  expect(after.map((r) => r.id)).toEqual(["s:t7", "s:t5", "s:t9", "s:vps/t3", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/home/me/herdr", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric"])
+  expect(after.map((r) => r.bp)).toEqual([9700, 100, null, null, null, 300, 200, null, null])
+  expect(after.map((r) => r.pick)).toEqual([true, false, false, false, false, false, false, false, false])
+  expect(after.map((r) => r.header)).toEqual(["TypeSafe\u2019s best guess", "Sessions", "", "", "", "Start in a folder", "", "", ""])
+  expect(after[6]).toMatchObject({ title: "herdr", detail: "new pi \u00b7 ~/herdr" })
+  expect(Ask.rows({ ...o, pick, unsure: false }, en)[0].header).toBe("TypeSafe\u2019s pick")
+  // A folder pick comes up from below the sessions.
+  const fp = Ask.rows({ ...o, pick: "f:/mnt/hdd2/projects/streamvault" }, en)
+  expect(fp.map((r) => r.id).slice(0, 2)).toEqual(["f:/mnt/hdd2/projects/streamvault", "s:t7"])
+  expect(fp.map((r) => r.header).slice(0, 3)).toEqual(["TypeSafe\u2019s pick", "Sessions", ""])
+  // A pick with no row (a new folder, until slice 4) puts nothing on top.
+  const np = Ask.rows({ ...o, pick: "new" }, en)
+  expect(np[0].id).toBe("s:t7")
+  expect(np[0].header).toBe("Sessions")
+  expect(np.some((r) => r.pick)).toBe(false)
+  // A stale answer weighs nothing.
+  expect(Ask.rows({ ...o, answerText: "fix" }, en).map((r) => r.bp).filter((b) => b !== null)).toEqual([])
+  // Eight folders at most.
+  const many = Array.from({ length: 12 }, (_, i) => ({ path: "/p/f" + i, name: "f" + i, short: "/p/f" + i, desc: "", machine: "" }))
+  expect(Ask.rows({ mode: "ask", request: words, sessions: [], folders: many }, en).length).toBe(8)
+})
+
+test("rows: once you have chosen, an answer adds weights but moves nothing", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const before = Ask.rows({ mode: "ask", request: words, sessions: s, folders: [] }, en).map((r) => r.id)
+  const o = { mode: "ask", request: words, sessions: s, folders: [], answer: answer(), answerText: words, pick: "s:t7", held: before }
+  const after = Ask.rows(o, en)
+  // TypeSafe's own folders are new rows: they follow.
+  expect(after.map((r) => r.id)).toEqual(before.concat(["f:/mnt/hdd2/projects/reflex", "f:/home/me/herdr"]))
+  expect(after.find((r) => r.id === "s:t7").bp).toBe(9700)
+  // A row that was not there follows the ones that were.
+  expect(Ask.rows({ ...o, held: ["s:t2", "s:t9"] }, en).map((r) => r.id).slice(0, 3)).toEqual(["s:t2", "s:t9", "s:t7"])
+})
+
+test("answers: kept a minute, by words, harness, machine and live sessions; 24 at most", () => {
+  const k = Ask.answerKey("", "", ["t7", "t2"], words)
+  expect(k).toBe(Ask.answerKey("", "", ["t2", "t7"], words))
+  expect(k).not.toBe(Ask.answerKey("", "", ["t2"], words))
+  expect(k).not.toBe(Ask.answerKey("claude", "", ["t2", "t7"], words))
+  let a = Ask.remember({}, k, answer(), 1000)
+  expect(Ask.recall(a, k, 1000 + 59999).ms).toBe(263)
+  expect(Ask.recall(a, k, 1000 + 60000)).toBe(null)
+  expect(Ask.recall(a, "other", 1000)).toBe(null)
+  // A failed answer is not kept: the next pause asks again.
+  expect(Object.keys(Ask.remember({}, k, { ok: false, error: "x" }, 1))).toEqual([])
+  for (let i = 0; i < 30; i++) a = Ask.remember(a, "w" + i, answer(), 2000 + i)
+  expect(Object.keys(a).length).toBe(24)
+  expect(a[k]).toBe(undefined)
+  expect(a.w29.at).toBe(2029)
+  expect(Ask.wantsAnswer("ask", "fix")).toBe(true)
+  expect(Ask.wantsAnswer("ask", "fi")).toBe(false)
+  expect(Ask.wantsAnswer("search", "captain")).toBe(false)
+})
+
+test("Enter: open, start, send, or wait for TypeSafe", () => {
+  const session = { id: "s:t7", kind: "session", pane: "t7", label: "pi \u00b7 reflex" }
+  const folder = { id: "f:/p/reflex", kind: "folder", path: "/p/reflex", title: "reflex", label: "pi in reflex" }
+  const base = { phase: "typing", mode: "ask", request: words, selected: session, userPicked: false, thinking: false, wants: true, answerText: words, kind: "pi" }
+  const plan = (over) => plain(Ask.enterPlan({ ...base, ...over }))
+  // A lookup opens: a session's terminal, or a fresh session in a folder.
+  expect(plan({ mode: "search", request: "reflex" })).toEqual({ act: "open", pane: "t7" })
+  expect(plan({ mode: "search", request: "reflex", selected: folder })).toEqual({ act: "start", path: "/p/reflex", text: "", open: true, label: "pi in reflex" })
+  expect(plan({ request: "" })).toEqual({ act: "open", pane: "t7" })
+  // A request goes to the selected row once TypeSafe has read these words.
+  expect(plan({})).toEqual({ act: "send", pane: "t7", text: words, label: "pi \u00b7 reflex" })
+  expect(plan({ selected: folder })).toEqual({ act: "start", path: "/p/reflex", text: words, open: false, label: "pi in reflex" })
+  // Not yet read, or reading: wait, unless you chose the row yourself.
+  expect(plan({ answerText: "" })).toEqual({ act: "wait" })
+  expect(plan({ thinking: true })).toEqual({ act: "wait" })
+  expect(plan({ thinking: true, userPicked: true })).toEqual({ act: "send", pane: "t7", text: words, label: "pi \u00b7 reflex" })
+  // Under 3 characters TypeSafe is never asked: no wait.
+  expect(plan({ request: "fx?", answerText: "", wants: false })).toEqual({ act: "send", pane: "t7", text: "fx?", label: "pi \u00b7 reflex" })
+  // Sending or sent: nothing; nothing selected: nothing.
+  expect(plan({ phase: "sending" })).toEqual({ act: "none" })
+  expect(plan({ phase: "sent" })).toEqual({ act: "none" })
+  expect(plan({ selected: null })).toEqual({ act: "none" })
+  // Failed: Enter tries again.
+  expect(plan({ phase: "failed" }).act).toBe("send")
+  expect(Ask.paneOfStart("started rx1-42 in t2g4")).toBe("t2g4")
+  expect(Ask.paneOfStart("started rx1-42 in vps/t7")).toBe("vps/t7")
+  expect(Ask.paneOfStart("started rx1-42 but could not give it your request (x) — is it still waiting on you?")).toBe("")
+  expect(Ask.paneOfStart("started x in -bad")).toBe("")
 })
 
 test("selection: only you move it; a new list keeps it; alt+tab with nothing typed", () => {
   const ids = ["s:t9", "s:t7", "s:t5"]
   // Nothing chosen: the first row.
   expect(plain(Ask.settle({ selection: "", userPicked: false, ids, mode: "search", text: "", front: "" }))).toEqual({ selection: "s:t9", userPicked: false })
+  // TypeSafe's pick, when listed, until you choose; never over your choice.
+  expect(Ask.settle({ selection: "s:t9", userPicked: false, ids, mode: "ask", text: "x y z w", front: "", pick: "s:t5" }).selection).toBe("s:t5")
+  expect(Ask.settle({ selection: "s:t7", userPicked: true, ids, mode: "ask", text: "x y z w", front: "", pick: "s:t5" }).selection).toBe("s:t7")
+  expect(Ask.settle({ selection: "", userPicked: false, ids, mode: "ask", text: "x y z w", front: "", pick: "new" }).selection).toBe("s:t9")
   // A row you chose stays chosen while it is listed, wherever it moves.
   expect(plain(Ask.settle({ selection: "s:t5", userPicked: true, ids: ["s:t5", "s:t9"], mode: "search", text: "t", front: "" }))).toEqual({ selection: "s:t5", userPicked: true })
   // Once it has gone, back to the first row, and no longer yours.
@@ -149,24 +327,49 @@ test("moving stops at either end", () => {
 })
 
 test("footer: hints, no match, the close warning, and what Enter does", () => {
-  const row = { id: "s:t5", kind: "session", pane: "t5", label: "pi \u00b7 pi-fabric-captain" }
+  const row = { id: "s:t5", kind: "session", pane: "t5", agent: "pi", label: "pi \u00b7 pi-fabric-captain" }
   // Just opened: hints, and nothing on the right until you type.
   expect(plain(Ask.footer({ mode: "search", text: "", count: 3, selected: row, armed: "", problem: "" }, en))).toEqual({
-    tone: "plain", icon: "", status: "", enter: "",
-    hints: [{ key: "enter", what: "open" }, { key: "ctrl+shift+backspace", what: "close" }]
+    tone: "plain", icon: "", status: "", meta: "", enter: "",
+    hints: [{ key: "enter", what: "open" }, { key: "ctrl+shift+backspace", what: "close" }, { key: "", what: "type a request to send it" }]
   })
   expect(Ask.footer({ mode: "search", text: "captain", count: 1, selected: row, armed: "", problem: "" }, en).enter).toBe("Open terminal")
   expect(plain(Ask.footer({ mode: "search", text: "zzz", count: 0, selected: null, armed: "", problem: "" }, en))).toEqual({
-    tone: "plain", icon: "search", status: "No session matches \u201czzz\u201d \u2014 write it as a sentence to send it", hints: [], enter: ""
+    tone: "plain", icon: "search", status: "No session matches \u201czzz\u201d \u2014 write it as a sentence to send it", meta: "", hints: [], enter: ""
   })
   const armed = Ask.footer({ mode: "search", text: "captain", count: 1, selected: row, armed: row.label, problem: "" }, en)
   expect(plain(armed)).toMatchObject({ tone: "urgent", icon: "warn", status: "ctrl+shift+backspace again to close pi \u00b7 pi-fabric-captain \u2014 it ends the agent", hints: [], enter: "" })
   expect(Ask.footer({ mode: "search", text: "x", count: 1, selected: row, armed: "", problem: "Couldn't close it" }, en).status).toBe("Couldn't close it")
-  // Ask: choose; Enter sends once sending is built (slice 3), so nothing yet.
+  // Ask, before TypeSafe answers: choose, send & open; Enter sends to the row.
   expect(plain(Ask.footer({ mode: "ask", text: "fix the rail now", count: 3, selected: row, armed: "", problem: "" }, en))).toEqual({
-    tone: "plain", icon: "", status: "", hints: [{ key: "\u2191\u2193", what: "choose" }], enter: ""
+    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "ctrl+enter", what: "send & open" }], enter: "Send to pi"
   })
   expect(Ask.footer({ mode: "ask", text: "a\nb c d", count: 3, selected: row, multiline: true }, en).hints[0].key).toBe("tab")
+  const folder = { id: "f:/p/reflex", kind: "folder", path: "/p/reflex", title: "reflex" }
+  expect(Ask.footer({ mode: "ask", text: "fix the rail now", count: 3, selected: folder, kind: "pi" }, en).enter).toBe("Start pi in reflex")
+  expect(Ask.footer({ mode: "search", text: "reflex", count: 3, selected: folder, kind: "claude" }, en).enter).toBe("Start claude in reflex")
+})
+
+test("footer: TypeSafe reading, its answer, not sure, not answering; sending and failed", () => {
+  const row = { id: "s:t7", kind: "session", pane: "t7", agent: "pi", label: "pi \u00b7 reflex" }
+  const o = { mode: "ask", text: "fix the rail now", count: 3, selected: row, armed: "", problem: "", phase: "typing" }
+  expect(plain(Ask.footer({ ...o, thinking: true }, en))).toMatchObject({ status: "TypeSafe is reading\u2026", hints: [], enter: "Send to pi" })
+  expect(plain(Ask.footer({ ...o, answer: { ok: true, ms: 263.4 } }, en))).toEqual({
+    tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [{ key: "ctrl+enter", what: "send & open" }], enter: "Send to pi"
+  })
+  expect(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, unsure: true }, en).status).toBe("TypeSafe isn\u2019t sure \u2014 \u2191\u2193 to choose")
+  expect(plain(Ask.footer({ ...o, answer: { ok: false, error: "no credential" } }, en))).toMatchObject({
+    tone: "urgent", icon: "warn", status: "TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key", enter: "Send to pi"
+  })
+  expect(Ask.footer({ ...o, indexing: true }, en).status).toBe("Indexing your projects\u2026")
+  // Sending: TypeSafe's line stays, nothing to press.
+  expect(plain(Ask.footer({ ...o, phase: "sending", answer: { ok: true, ms: 263 } }, en))).toEqual({
+    tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [], enter: ""
+  })
+  // Failed: the reason, in place of everything else.
+  expect(plain(Ask.footer({ ...o, phase: "failed", failure: "pane t7 is gone", answer: { ok: true, ms: 263 } }, en))).toEqual({
+    tone: "urgent", icon: "warn", status: "pane t7 is gone", meta: "", hints: [], enter: ""
+  })
 })
 
 test("recents: touched first, once, sixty at most; saved and read back", () => {

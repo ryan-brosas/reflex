@@ -45,13 +45,14 @@ focus_window() {
 }
 
 agent=""
+agent2=""
 cleanup() {
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
-  if [ -n "$agent" ]; then
-    hc kill "$agent" > /dev/null 2>&1
-    hc rm "$agent" > /dev/null 2>&1
-    for a in $(wins_of "$agent"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
-  fi
+  for p in $agent $agent2; do
+    hc kill "$p" > /dev/null 2>&1
+    hc rm "$p" > /dev/null 2>&1
+    for a in $(wins_of "$p"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+  done
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
   focus_window "$start_window"
   rm -rf "$w"
@@ -83,6 +84,10 @@ ask_layers() { hyprctl layers -j | jq -r 'to_entries[] | select([.value.levels[]
 
 # 1. The plugin in the shell is this checkout.
 if linux/bin/reflex-rail-sync > "$w/sync" 2>&1; then ok "plugin in the shell is this checkout ($(tail -n 1 "$w/sync" | awk '{print $NF}'))"; else bad "sync: $(cat "$w/sync")"; exit 1; fi
+
+# TypeSafe calls this shell had made before the run (each is paid).
+dump
+askedStart=$(jq '.ask.asked // 0' "$w/dump" 2> /dev/null || echo 0)
 
 # 2. Closed: nothing mapped.
 omarchy-shell reflex.rail askClose > /dev/null 2>&1
@@ -194,16 +199,18 @@ while [ "$i" -lt 5 ]; do
             (if $far or ($cwd != $home and ($cwd | startswith($home + "/") | not)) then $cwd else "~" + $cwd[($home | length):] end)]
           | map(. // "") | join(" ") | ascii_downcase | contains("pi"))
         | "s:" + .pane) | sort) as $want
-      | ([$d[0].ask.rows[].id] | sort) == $want and ($want | length) > 0' > /dev/null 2>&1; then agree=1; break; fi
+      | ([$d[0].ask.rows[] | select(.kind == "session") | .id] | sort) == $want and ($want | length) > 0' > /dev/null 2>&1; then agree=1; break; fi
   i=$((i + 1))
 done
-[ "$agree" = 1 ] && ok "\"pi\" lists the $(jq '.ask.rows | length' "$w/dump") sessions reflexd has for it" || bad "\"pi\" rows disagree with reflexd"
+[ "$agree" = 1 ] && ok "\"pi\" lists the $(jq '[.ask.rows[] | select(.kind == "session")] | length' "$w/dump") sessions reflexd has for it" || bad "\"pi\" rows disagree with reflexd"
 
-# A sentence is a request: ask mode, every session under "Sessions".
+# A sentence is a request: ask mode, every session under "Sessions", and
+# Enter would send to the first. The next step's Esc clears it before
+# TypeSafe's pause is up.
 omarchy-shell reflex.rail askKey esc > /dev/null
 omarchy-shell reflex.rail askType "fix the flaky e2e test in the rail" > /dev/null
-until_ask 2 '.ask.mode == "ask" and .ask.rows[0].header == "Sessions" and (.ask.rows | length) > 1 and .ask.footer.enter == ""' &&
-  ok "a sentence asks: $(jq '.ask.rows | length' "$w/dump") sessions under Sessions, nothing sent yet" || bad "a sentence did not switch to ask"
+until_ask 2 '.ask.mode == "ask" and .ask.rows[0].header == "Sessions" and (.ask.rows | length) > 1 and (.ask.footer.enter | startswith("Send to "))' &&
+  ok "a sentence asks: $(jq '.ask.rows | length' "$w/dump") rows under Sessions, Enter: $(jq -r .ask.footer.enter "$w/dump")" || bad "a sentence did not switch to ask"
 
 # Enter opens the agent's terminal and closes the bar; the agent becomes
 # the most recent, and its window is in front.
@@ -273,7 +280,156 @@ if [ "$r" = closing ] && [ "$gone" = 1 ] && until_ask 3 --argjson b "$before" '.
 else bad "second press said '$r', gone=$gone"; fi
 omarchy-shell reflex.rail askClose > /dev/null 2>&1
 
-# 6. The rail is still there and still connected.
+# 6. Asking and sending. A second fake agent, in its own folder; requests
+#    go to it by id only (askEnterOn), so none can reach one of your
+#    agents. Each TypeSafe call is paid: this section makes two, and the
+#    run stays under five.
+fold2="$w/reflex-ask-send-$$"
+word2=$(basename "$fold2")
+mkdir -p "$fold2"
+agent2=$(cd "$fold2" && hc run --bg --json --name reflex-ask-send --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+seen=0
+if [ -n "$agent2" ]; then
+  i=0
+  while [ "$i" -lt 80 ]; do
+    if state && jq -e --arg p "$agent2" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then seen=1; break; fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+fi
+[ "$seen" = 1 ] && ok "second fake agent $agent2 in $word2 is in reflexd's state" || bad "second fake agent never reached reflexd"
+
+focus_monitor "$start_monitor"
+omarchy-shell reflex.rail ask > /dev/null 2>&1
+until_ask 3 '.ask.revealed' > /dev/null
+asked0=$(jq '.ask.asked' "$w/dump")
+reads0=$(jq '.ask.reads' "$w/dump")
+
+# A lookup is never sent to TypeSafe, however long you pause on it. Its
+# folders are the index's that have every word (5 at most), as reflexd
+# lists them for that word, worked out here on its own.
+omarchy-shell reflex.rail askType reflex > /dev/null
+sleep 1.5
+if dump && printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port/api/folders?q=reflex" > "$w/folders" 2> /dev/null &&
+  jq -e -n --slurpfile d "$w/dump" --slurpfile f "$w/folders" --argjson a "$asked0" '
+    ([$f[0].folders[] | select([.name, .short, .desc] | join(" ") | ascii_downcase | contains("reflex")) | "f:" + .path][:5]) as $want
+    | [$d[0].ask.rows[] | select(.kind == "folder") | .id] == $want and ($want | length) > 0
+      and ([$d[0].ask.rows[] | select(.kind == "folder")][0].header == "Start in a folder")
+      and $d[0].ask.asked == $a and $d[0].ask.thinking == false' > /dev/null; then
+  ok "lookup \"reflex\": $(jq '[.ask.rows[] | select(.kind == "folder")] | length' "$w/dump") folders as reflexd has them, no TypeSafe call after 1.5 s"
+else bad "lookup folders or a call: $(jq -c '[.ask.asked, [.ask.rows[] | select(.kind == "folder") | .id]]' "$w/dump")"; fi
+
+# A request: the local list at once, TypeSafe only after the pause, the
+# violet line while it reads, then its answer, its pick on top and selected.
+omarchy-shell reflex.rail askKey esc > /dev/null
+ask1="tell the agent in $word2 to report working"
+omarchy-shell reflex.rail askType "$ask1" > /dev/null
+until_ask 1 --argjson a "$asked0" '.ask.mode == "ask" and .ask.asked == $a and .ask.thinking == false and (.ask.rows | length) > 1' &&
+  ok "request: $(jq '.ask.rows | length' "$w/dump") rows at once, no call before the pause" || bad "request: rows or an early call"
+until_ask 2 --argjson a "$asked0" --argjson r "$reads0" '.ask.asked == $a + 1 and .ask.reads == $r + 1' &&
+  ok "after the pause: one TypeSafe call, the line runs" || bad "no call after the pause: $(jq -c '[.ask.asked, .ask.reads, .ask.thinking]' "$w/dump")"
+t0=$(date +%s)
+if until_ask 40 '.ask.fresh'; then
+  ok "TypeSafe answered in $(($(date +%s) - t0)) s (it took $(jq '.ask.answer.ms' "$w/dump") ms; reflexd reads your sessions first)"
+else bad "no answer in 40 s"; fi
+shot() {
+  name=$1
+  x=$(jq .ask.x "$w/dump")
+  y=$(jq .ask.y "$w/dump")
+  h=$(jq .ask.height "$w/dump")
+  # shellcheck disable=SC2046 # "x y" of the monitor, split on purpose
+  set -- $(hyprctl monitors -j | jq -r --arg m "$(jq -r .ask.screen "$w/dump")" '.[] | select(.name == $m) | "\(.x) \(.y)"')
+  grim -g "$(($1 + x - 10)),$(($2 + y - 10)) 700x$((h + 20))" "$out/$name" 2> /dev/null && echo "     shot $out/$name"
+}
+if jq -e '.ask.answer.ok' "$w/dump" > /dev/null; then
+  shot ask-answer.png
+  # The pick, worked out here from the answer (the Mac's rule): sure, its
+  # decision; else the best row that is not an earlier conversation, or a
+  # new folder below 25%. Listed, it is on top, selected, and labelled.
+  jq -e '.ask as $a | $a.answer as $r
+    | (if $r.decision.decision == "go" and $r.decision.action != null then
+         (if $r.decision.action.pane then "s:" + $r.decision.action.pane elif $r.decision.action.cwd then "f:" + $r.decision.action.cwd else "" end)
+       else ([$r.ranked[] | select(.type != "resume")][0]) as $t
+         | if $t == null then "new" elif $t.bp < 2500 then "new" elif $t.type == "prompt" then "s:" + $t.pane else "f:" + $t.cwd end end) as $want
+    | ([$a.rows[].id] | index($want)) as $at
+    | $a.rawPick == $want
+      and (if $at == null then $a.pick == "" and ($a.rows | all(.pick | not)) and $a.rows[0].header == "Sessions"
+           else $a.pick == $want and $a.rows[0].id == $want and $a.rows[0].pick and $a.selected == $want
+             and $a.rows[0].header == (if $a.sure then "TypeSafe\u2019s pick" else "TypeSafe\u2019s best guess" end) end)
+      and ($a.footer.status == (if $a.unsure then "TypeSafe isn\u2019t sure \u2014 \u2191\u2193 to choose" else "TypeSafe" end))
+      and ($a.footer.meta | test("^[0-9]+ ms$"))' "$w/dump" > /dev/null &&
+    ok "pick $(jq -r '.ask.rawPick' "$w/dump") ($(jq -r 'if .ask.sure then "sure" else "a guess" end' "$w/dump")): on top and selected when listed, footer $(jq -r '.ask.footer.status + " " + .ask.footer.meta' "$w/dump")" ||
+    bad "pick: $(jq -c '.ask | [.rawPick, .pick, .selected, .rows[0].id, .rows[0].header, .footer.status]' "$w/dump")"
+  # Every listed row TypeSafe weighed carries its weight.
+  jq -e '.ask as $a | [$a.answer.ranked[] | select(.type == "prompt" or .type == "spawn") | {id: (if .type == "prompt" then "s:" + .pane else "f:" + .cwd end), bp}] as $w
+    | all($w[]; . as $x | ([$a.rows[] | select(.id == $x.id)] | if length == 0 then true else .[0].bp == $x.bp end))
+      and any($a.rows[]; .bp != null)' "$w/dump" > /dev/null &&
+    ok "weights: $(jq '[.ask.rows[] | select(.bp != null)] | length' "$w/dump") rows carry TypeSafe's weight" || bad "weights do not match the answer"
+else
+  echo "note: TypeSafe did not answer ($(jq -r '.ask.answer.error' "$w/dump")); pick checks skipped"
+  jq -e '.ask.footer.tone == "urgent" and (.ask.footer.status | contains("isn\u2019t answering"))' "$w/dump" > /dev/null &&
+    ok "no answer: the footer says so, you choose" || bad "no answer, and the footer does not say so"
+fi
+
+# The same words again within a minute: from memory, no call, no line.
+omarchy-shell reflex.rail askKey esc > /dev/null
+omarchy-shell reflex.rail askType "$ask1" > /dev/null
+until_ask 2 --argjson a "$((asked0 + 1))" --argjson r "$((reads0 + 1))" '.ask.fresh and .ask.asked == $a and .ask.reads == $r' && sleep 0.8 && dump &&
+  jq -e --argjson a "$((asked0 + 1))" '.ask.asked == $a' "$w/dump" > /dev/null && ok "same words again: answered from memory, no call" || bad "same words: $(jq -c '[.ask.asked, .ask.reads, .ask.fresh]' "$w/dump")"
+
+# Typing in bursts, then a pause: one call for the words as they end up.
+omarchy-shell reflex.rail askKey esc > /dev/null
+for part in "tell the agent" " in $word2" " to report" " working" " now" " please"; do
+  omarchy-shell reflex.rail askType "$part" > /dev/null
+  sleep 0.12
+done
+ask2="tell the agent in $word2 to report working now please"
+if until_ask 40 --arg t "$ask2" '.ask.fresh and .ask.answerText == $t' && sleep 0.8 && dump &&
+  jq -e --argjson a "$((asked0 + 2))" '.ask.asked == $a' "$w/dump" > /dev/null; then
+  ok "typed in 6 bursts: one call, for the whole request"
+else bad "bursts: $(jq -c '[.ask.asked, .ask.answerText]' "$w/dump")"; fi
+
+# Enter on the fake agent's row: sending, sent, the bar closes 0.7 s later;
+# the request is on its screen, it went to work, its bead bumped, and it is
+# the most recent.
+sentBefore=$(jq '.ask.sent' "$w/dump")
+r=$(omarchy-shell reflex.rail askEnterOn "s:$agent2" 2> /dev/null)
+if [ "$r" = sending ] && until_ask 5 --arg w "$word2" '.ask.phase == "sent" and (.ask.phaseLabel | contains($w))'; then
+  shot ask-sent.png
+  ok "Enter on $agent2: $(jq -r '"" + .ask.phase + " · " + .ask.phaseLabel' "$w/dump")"
+else bad "Enter said '$r', phase $(jq -r '.ask.phase + " " + .ask.failure' "$w/dump")"; fi
+until_ask 2 --argjson s "$sentBefore" --arg p "$agent2" '.ask.open == false and .ask.sent == $s + 1 and .recents[0] == $p and (.bumped | index($p)) != null' &&
+  ok "bar closed after sent; $agent2 bumped and most recent" || bad "after sent: $(jq -c '[.ask.open, .ask.sent, .recents[0], .bumped]' "$w/dump")"
+i=0
+until hc read "$agent2" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "$ask2" || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
+hc read "$agent2" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "$ask2" && ok "the request is on $agent2's screen" || bad "request not on $agent2's screen"
+i=0
+until { state && jq -e --arg p "$agent2" 'any(.agents[]; .pane == $p and .status == "working")' "$w/state" > /dev/null; } || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
+[ "$i" -lt 20 ] && ok "$agent2 went to work on it" || bad "$agent2 never went to work"
+
+# ctrl+enter: send, then its terminal opens. You chose the row, so there is
+# no wait for TypeSafe and no call.
+omarchy-shell reflex.rail ask > /dev/null 2>&1
+until_ask 3 '.ask.revealed' > /dev/null
+omarchy-shell reflex.rail askType "and then tell me when $word2 is idle" > /dev/null
+r=$(omarchy-shell reflex.rail askEnterOpenOn "s:$agent2" 2> /dev/null)
+i=0
+until [ -n "$(wins_of "$agent2")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+if [ "$r" = sending ] && [ -n "$(wins_of "$agent2")" ] && until_ask 3 '.ask.open == false'; then
+  ok "ctrl+enter: sent, and $agent2's terminal opened"
+else bad "ctrl+enter said '$r', windows '$(wins_of "$agent2" | tr '\n' ' ')'"; fi
+for a in $(wins_of "$agent2"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+dump
+jq -e --argjson a "$((asked0 + 2))" '.ask.asked <= $a' "$w/dump" > /dev/null && ok "TypeSafe calls this section: $(($(jq '.ask.asked' "$w/dump") - asked0)) (each is paid)" || bad "too many TypeSafe calls: $(($(jq '.ask.asked' "$w/dump") - asked0))"
+
+# The whole run: at most five paid calls.
+runCalls=$(($(jq '.ask.asked' "$w/dump") - askedStart))
+[ "$runCalls" -le 5 ] && ok "TypeSafe calls this run: $runCalls of 5 at most" || bad "run made $runCalls TypeSafe calls"
+hc kill "$agent2" > /dev/null 2>&1
+hc rm "$agent2" > /dev/null 2>&1
+agent2=""
+
+# 7. The rail is still there and still connected.
 dump && jq -e '.connected and (.beads | length) > 0' "$w/dump" > /dev/null && ok "rail still connected, $(jq '.beads | length' "$w/dump") beads" || bad "rail lost"
 
 echo "e2e ask: $passed passed, $failed failed"
