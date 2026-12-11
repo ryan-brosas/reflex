@@ -1,23 +1,25 @@
 #!/bin/sh
 # Test linux/bin/reflex-machines.sh with a fake hc and curl: which machines it
-# scans, the folder file it writes, when it tells reflexd, and that a failed
-# scan keeps the last good list. Machine "box" runs the real reflex-scan.sh
-# here, under a throwaway home holding one git repository.
+# scans, the folder file it writes, when it tells reflexd, that a failed scan
+# keeps the last good list, and that the far scan gets this box's roots under
+# that machine's home. Machine "box" runs the real reflex-scan.sh here, under a
+# throwaway home holding one git repository.
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-machines.sh
 
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/bin" "$d/data"
+# A throwaway home, so the roots this box passes on can be under it.
+export HOME="$d/home"
+mkdir -p "$d/bin" "$d/data" "$HOME" "$d/box/VCS/proj"
 export REFLEX_DATA="$d/data" LOG="$d/log"
 export PATH="$d/bin:$PATH"
 : > "$LOG"
 export REFLEX_SCAN="$PWD/scripts/reflex-scan.sh"
-mkdir -p "$d/box/proj"
-git -C "$d/box/proj" init -q
-git -C "$d/box/proj" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
-printf '# settings\nREFLEX_TOKEN=tok123\nREFLEX_PORT=47999\n' > "$d/data/reflexd.env"
+git -C "$d/box/VCS/proj" init -q
+git -C "$d/box/VCS/proj" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+printf '# settings\nREFLEX_TOKEN=tok123\nREFLEX_PORT=47999\nREFLEX_ROOTS=%s\n' "$HOME/VCS" > "$d/data/reflexd.env"
 printf 'vps:/home/u/app\nvps:/home/u/app\n/mnt/local/app\n' > "$d/data/usage.tsv"
 
 TAB=$(printf '\t')
@@ -56,7 +58,7 @@ $(cat "$folders")"
 [ ! -e "$d/data/machines/old.folders" ] || fail "scanned a disconnected machine"
 [ "$(count 'hc exec --on vps')" = 1 ] || fail "expected one scan on vps"
 [ "$(count 'hc exec --on old')" = 0 ] || fail "scanned old"
-[ "$(cut -f1 "$d/data/machines/box.folders")" = "box:$d/box/proj" ] || fail "box.folders (real scan) was:
+[ "$(cut -f1 "$d/data/machines/box.folders")" = "box:$d/box/VCS/proj" ] || fail "box.folders (real scan) was:
 $(cat "$d/data/machines/box.folders")"
 
 # reflexd is told once, on its port, with the token on stdin, not in argv.
@@ -86,7 +88,43 @@ if STUB_HC_DOWN=1 "$subject" 2>/dev/null; then fail "hc down exited 0"; fi
 mkdir -p "$d/fresh"
 cp "$d/data/reflexd.env" "$d/fresh/"
 REFLEX_DATA="$d/fresh" "$subject" || fail "fresh run exited $?"
-[ "$(cut -f1 "$d/fresh/machines/box.folders")" = "box:$d/box/proj" ] || fail "fresh install wrote no folders:
+[ "$(cut -f1 "$d/fresh/machines/box.folders")" = "box:$d/box/VCS/proj" ] || fail "fresh install wrote no folders:
 $(cat "$d/fresh/machines/box.folders")"
+
+# This box's roots go to the machine as the same places under its home
+# (RemoteIndex.folders): a root outside your home has no twin there and is not
+# passed on, and $HOME itself stays $HOME.
+mkdir -p "$d/roots"
+printf 'REFLEX_TOKEN=tok123\nREFLEX_ROOTS=%s\n' "$HOME/VCS:$HOME/projects:/mnt/work:$HOME" > "$d/roots/reflexd.env"
+: > "$LOG"
+REFLEX_DATA="$d/roots" "$subject" || fail "roots run exited $?"
+grep -qF "REFLEX_ROOTS=\"\$HOME/VCS:\$HOME/projects:\$HOME\"" "$LOG" || fail "roots not rewritten as \$HOME-relative:
+$(grep -o 'REFLEX_ROOTS="[^"]*"' "$LOG")"
+
+# A root with a character the sh -c word cannot carry (a space, a quote) is
+# dropped, and says so: otherwise the far list just narrows with no reason.
+printf 'REFLEX_TOKEN=tok123\nREFLEX_ROOTS=%s\n' "$HOME/VCS:$HOME/my work" > "$d/roots/reflexd.env"
+: > "$LOG"
+if ! REFLEX_DATA="$d/roots" "$subject" 2> "$d/err"; then fail "unsupported root run exited nonzero"; fi
+grep -qF "REFLEX_ROOTS=\"\$HOME/VCS\"" "$LOG" || fail "unsupported root not dropped:
+$(grep -o 'REFLEX_ROOTS="[^"]*"' "$LOG")"
+grep -qxF "reflex-machines: $HOME/my work: not passed to other machines (unsupported character)" "$d/err" ||
+  fail "unsupported root not reported:
+$(cat "$d/err")"
+
+# auto is this box's default and names nothing under home, so the far scan gets
+# $HOME/VCS, the scan's own default, as the Mac's folders do.
+printf 'REFLEX_TOKEN=tok123\nREFLEX_ROOTS=auto\n' > "$d/roots/reflexd.env"
+: > "$LOG"
+REFLEX_DATA="$d/roots" "$subject" || fail "auto run exited $?"
+grep -qF "REFLEX_ROOTS=\"\$HOME/VCS\"" "$LOG" || fail "auto not narrowed to \$HOME/VCS:
+$(grep -o 'REFLEX_ROOTS="[^"]*"' "$LOG")"
+
+# No readable root under home either: still $HOME/VCS, never an empty list.
+printf 'REFLEX_TOKEN=tok123\nREFLEX_ROOTS=/mnt/work\n' > "$d/roots/reflexd.env"
+: > "$LOG"
+REFLEX_DATA="$d/roots" "$subject" || fail "outside-home run exited $?"
+grep -qF "REFLEX_ROOTS=\"\$HOME/VCS\"" "$LOG" || fail "outside-home roots not narrowed to \$HOME/VCS:
+$(grep -o 'REFLEX_ROOTS="[^"]*"' "$LOG")"
 
 echo "ok: reflex-machines"

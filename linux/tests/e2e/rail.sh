@@ -184,7 +184,8 @@ was=$(active)
 start=$(date +%s%N)
 if [ "$(omarchy-shell reflex.rail open "$agent" 2> /dev/null)" = ok ]; then
   i=0
-  until [ -n "$(win)" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+  # The window opens first, and hc attach starts inside it a moment later.
+  until { [ -n "$(win)" ] && pgrep -fx "hc attach $agent" > /dev/null; } || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
 fi
 opened=$(win)
 if [ -n "$opened" ] && pgrep -fx "hc attach $agent" > /dev/null; then

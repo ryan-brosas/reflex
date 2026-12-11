@@ -8,14 +8,21 @@ Description=Reflex daemon (agent state for the Omarchy bar)
 
 [Service]
 Type=simple
-Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+# The Mac's daemon gets your login shell's PATH (Daemon.swift: readLoginPath),
+# because agents, herdr-core and jev-fabric live where your shell finds them. A
+# user unit starts with systemd's own PATH, so the usual places are listed
+# here; put a PATH= line in reflexd.env to use your shell's instead.
+Environment=PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:%h/.npm-global/bin:%h/.ascii/bin:%h/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 Environment=REFLEX_DATA=%h/.local/share/reflex
 Environment=REFLEX_WEB=%h/.local/share/reflex/web
 Environment=REFLEX_SCAN=%h/.local/share/reflex/bin/reflex-scan
 Environment=REFLEX_FOLDERS_FILE=%h/.local/share/reflex/folders.txt
 Environment=REFLEX_USAGE=%h/.local/share/reflex/usage.tsv
-# herdr-core's socket for the default session. Another HC_SESSION needs its
+# herdr-core's session, as the Mac's HerdrCore.session is: default, or the one
+# you name here. It reaches the ExecStartPre below and reflexd's own hc calls,
+# so both address the same core. A session other than default also needs its
 # own REFLEX_CORE_SOCKET in reflexd.env.
+Environment=HC_SESSION=default
 Environment=REFLEX_CORE_SOCKET=%t/herdr-core/default.sock
 Environment=REFLEX_BIND=127.0.0.1
 Environment=REFLEX_PORT=47823

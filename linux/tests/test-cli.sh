@@ -34,4 +34,15 @@ grep -qx "data=$d/home/.local/share/reflex" "$d/out" || fail "profile home not m
 REFLEX_DATA=/elsewhere HOME="$d/home" "$d/local/reflex" id > "$d/out"
 grep -qx "data=/elsewhere" "$d/out" || fail "REFLEX_DATA overridden"
 
+# home, move and on ask the Reflex that moved the session, which nothing on
+# Linux answers (on is the same ask aimed at one machine: reflex.sh dispatches
+# it to `home --on`): they fail at once and say so, instead of waiting.
+for v in home move on; do
+  if env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" "$v" self > "$d/out" 2>&1; then
+    fail "reflex $v exited 0"
+  fi
+  grep -q 'not available on Linux yet' "$d/out" || fail "reflex $v did not say it is not here yet"
+  ! grep -q '^data=\|^arg=' "$d/out" || fail "reflex $v reached scripts/reflex.sh"
+done
+
 echo "ok: reflex"

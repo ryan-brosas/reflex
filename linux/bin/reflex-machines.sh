@@ -28,13 +28,40 @@ if [ -z "$list" ] ||
   exit 1
 fi
 mkdir -p "$data/machines"
+
+# This box's roots, as the same places under that machine's home
+# (RemoteIndex.folders): only roots inside $HOME go, rewritten as $HOME/...;
+# one outside your home has no twin there, so it is not passed on. None left
+# means $HOME/VCS, the scan's own default. Without this the far scan took the
+# whole of $HOME at the scan's full depth, slower and wider than here.
+roots=$(setting REFLEX_ROOTS)
+remote_roots=
+old_ifs=$IFS
+IFS=:
+for r in ${roots:-}; do
+  IFS=$old_ifs
+  case $r in
+    "$HOME" | "$HOME"/*) ;;
+    *) continue ;;
+  esac
+  rel=${r#"$HOME"}
+  # Only path characters: rel goes inside a double-quoted word of the sh -c
+  # line below, and sh would read a quote, $, backtick or backslash there.
+  case $rel in *[!A-Za-z0-9._/@%+=,:-]*)
+    echo "reflex-machines: $r: not passed to other machines (unsupported character)" >&2
+    continue ;; esac
+  remote_roots=${remote_roots:+$remote_roots:}\$HOME$rel
+done
+IFS=$old_ifs
+[ -n "$remote_roots" ] || remote_roots=\$HOME/VCS
+
 changed=0
 failed=0
 for m in $machines; do
   # Executable, as RemoteIndex.swift runs it: the scan calls itself through xargs.
-  # shellcheck disable=SC2016 # $HOME and $f expand on that machine
+  # shellcheck disable=SC2016 # $HOME, $f and $rc expand on that machine
   out=$(hc exec --on "$m" --timeout 240 -i sh -c \
-    'f=$(mktemp "${TMPDIR:-/tmp}/reflex-scan.XXXXXX") || exit 1; cat > "$f"; chmod +x "$f"; REFLEX_ROOTS="$HOME" "$f"; rc=$?; rm -f "$f"; exit $rc' \
+    'f=$(mktemp "${TMPDIR:-/tmp}/reflex-scan.XXXXXX") || exit 1; cat > "$f"; chmod +x "$f"; REFLEX_ROOTS="'"$remote_roots"'" "$f"; rc=$?; rm -f "$f"; exit $rc' \
     < "$scan") || {
     echo "reflex-machines: $m: scan failed, keeping its last list" >&2
     failed=1
