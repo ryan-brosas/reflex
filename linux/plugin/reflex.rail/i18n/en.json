@@ -1,5 +1,6 @@
 {
   "ask": "Ask Reflex",
+  "ask.placeholder": "Search sessions, or ask your agents\u2026",
   "down": "Reflex is not running",
   "working": "working",
   "waiting": "waiting",

@@ -264,6 +264,11 @@ Item {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
+  // The Ask bar: one window per shell, on the focused monitor while open,
+  // nothing mapped or running while closed. SUPER+R and the e2e reach it
+  // over IPC (ask, askType, askKey).
+  AskBar { id: askBar; strings: strings }
+
   function arrive(s) {
     var r = Rail.arrivals(s, waits, !settled)
     waits = r.known
@@ -401,7 +406,8 @@ Item {
         } : null
       },
       inboxCount: view.inboxCount,
-      screens: screens
+      screens: screens,
+      ask: askBar.dump()
     })
   }
 
@@ -476,6 +482,13 @@ Item {
       if (root.openPeek(pane, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "notice")) return "ok"
       return root.open(pane) ? "terminal" : "refused"
     }
+    // The Ask bar: SUPER+R toggles it on the focused monitor. askType and
+    // askKey stand in for typing in the e2e, as peekKey does for Peek:
+    // typed keys would land in your windows if focus moved.
+    function ask(): string { return askBar.toggle() }
+    function askClose(): string { askBar.close(); return "closed" }
+    function askType(text: string): string { return askBar.typeIn(text) }
+    function askKey(key: string): string { return askBar.key(key) }
     function reconnect(): void {
       root.failures = 0
       root.connect()
