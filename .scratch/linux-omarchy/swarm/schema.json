@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["worker", "items"],
+  "properties": {
+    "worker": {"type": "string"},
+    "items": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "file", "line", "claim", "evidence", "macRef", "repro", "severity"],
+        "properties": {
+          "kind": {"enum": ["parity", "bug"]},
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "claim": {"type": "string"},
+          "evidence": {"type": "string"},
+          "macRef": {"type": "string"},
+          "repro": {"type": "string"},
+          "severity": {"enum": ["user-hits", "minor"]}
+        }
+      }
+    }
+  }
+}

@@ -473,7 +473,7 @@ for s in "calm:$calm:0:false" "waiting:$waiting:0:false" "many:$many:8:false" "e
     bad "board 2 $name: $(tail -n 3 "$w/look" | tr '\n' ' ')"
   fi
 done
-board=${E2E_BOARD:-$repo/.scratch/linux-omarchy/boards/board-2.jpg}
+board=${E2E_BOARD:-$repo/linux/docs/design/boards/board-2.jpg}
 if [ -f "$board" ] && python3 - "$board" "$out" <<'PY'
 import sys
 from PIL import Image

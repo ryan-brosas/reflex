@@ -10,13 +10,25 @@
 # checkout's reflex-attach, which a bead click runs, in Reflex's bin. Used by
 # install.sh, the e2e test and while developing (the rail is dogfooded).
 #
+# A build that does not load (one QML error and the whole plugin is gone,
+# rail and all) is not left on the bar: the build it replaced is put back,
+# the shell restarted on it, and this exits 1 with the shell's error. It is
+# seen in the user journal ("plugin load failed for reflex.rail") within a
+# second or two, or after REFLEX_SYNC_WAIT without a journal. The replaced
+# build waits in $XDG_STATE_HOME/reflex-rail-sync/prev, outside the plugins
+# folder (the shell loads every folder there), until the new one answers.
+#
 #   reflex-rail-sync            install, restart if changed, wait
 #   reflex-rail-sync --no-wait  install only (no shell running yet)
+#
+# REFLEX_SYNC_WAIT: seconds to wait for a build to answer (20).
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 src=$repo/linux/plugin/reflex.rail
 plugins=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins
 dest=$plugins/reflex.rail
+prev=${XDG_STATE_HOME:-$HOME/.local/state}/reflex-rail-sync/prev
+wait_s=${REFLEX_SYNC_WAIT:-20}
 
 hash=$(cd "$src" && find . -path ./tests -prune -o -type f -print | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
 had=$(cat "$dest/.build" 2> /dev/null || true)
@@ -28,7 +40,13 @@ if [ "$hash" != "$had" ] || [ -L "$dest" ]; then
   cp -R "$src/." "$dest.new"
   rm -rf "$dest.new/tests"
   printf '%s\n' "$hash" > "$dest.new/.build"
-  rm -rf "$dest"
+  if [ -n "$had" ] && [ ! -L "$dest" ]; then
+    mkdir -p "$(dirname "$prev")"
+    rm -rf "$prev"
+    mv "$dest" "$prev"
+  else
+    rm -rf "$dest"
+  fi
   mv "$dest.new" "$dest"
   echo "reflex-rail-sync: installed $hash"
 fi
@@ -44,16 +62,58 @@ command -v omarchy-shell > /dev/null 2>&1 || exit 0
 omarchy-shell shell ping > /dev/null 2>&1 || exit 0
 
 live() { omarchy-shell reflex.rail dump 2> /dev/null | jq -r '.build // empty' 2> /dev/null; }
+# The journal from here on: mark, then failed shows the shell's load errors
+# for reflex.rail since the mark, without colour.
+esc=$(printf '\033')
+mark() { cursor=$(journalctl --user -n 0 --show-cursor --no-pager 2> /dev/null | sed -n 's/^-- cursor: //p') || cursor=""; }
+journal() { journalctl --user --after-cursor="$cursor" --no-pager -o cat 2> /dev/null | sed "s/$esc\[[0-9;]*m//g"; }
+failed() {
+  [ -n "$cursor" ] || return 1
+  journal | grep 'load failed for reflex\.rail' | sort -u | head -n 3 | cut -c1-240 | grep .
+}
+# why: the failure and the QML errors behind it ("Type AskBar unavailable"
+# alone does not say which line of AskBar.qml).
+why() { journal | grep -E 'load failed for reflex\.rail|plugins/reflex\.rail/[A-Za-z]+\.qml:[0-9]+:[0-9]+: ' | sort -u | head -n 6 | cut -c1-240; }
+# answers <hash>: true once the shell runs that build; false when it fails
+# to load, or after $wait_s.
+answers() {
+  i=0
+  until [ "$(live)" = "$1" ]; do
+    i=$((i + 1))
+    [ "$i" -lt $((wait_s * 2)) ] || return 1
+    failed > /dev/null && return 1
+    sleep 0.5
+  done
+}
+
+mark
 if [ "$(live)" != "$hash" ]; then
   omarchy-restart-shell > /dev/null 2>&1
 fi
-i=0
-until [ "$(live)" = "$hash" ]; do
-  i=$((i + 1))
-  [ "$i" -lt 60 ] || {
-    echo "reflex-rail-sync: the shell is not running $hash; is reflex.rail on the bar? (omarchy plugin enable reflex.rail --section right --index 0)" >&2
-    exit 1
-  }
-  sleep 0.5
-done
-echo "reflex-rail-sync: running $hash"
+if answers "$hash"; then
+  rm -rf "$prev"
+  echo "reflex-rail-sync: running $hash"
+  exit 0
+fi
+
+if failed > /dev/null; then
+  echo "reflex-rail-sync: $hash did not load:" >&2
+  why | sed 's/^ */  /' >&2
+else
+  echo "reflex-rail-sync: $hash did not load in ${wait_s} s" >&2
+fi
+old=$(cat "$prev/.build" 2> /dev/null || true)
+if [ -z "$old" ] || [ "$old" = "$hash" ]; then
+  echo "reflex-rail-sync: nothing to put back; is reflex.rail on the bar? (omarchy plugin enable reflex.rail --section right --index 0)" >&2
+  exit 1
+fi
+rm -rf "$dest"
+mv "$prev" "$dest"
+mark
+omarchy-restart-shell > /dev/null 2>&1
+if answers "$old"; then
+  echo "reflex-rail-sync: put back $old, which is running" >&2
+else
+  echo "reflex-rail-sync: put back $old, but it is not answering either; is reflex.rail on the bar?" >&2
+fi
+exit 1

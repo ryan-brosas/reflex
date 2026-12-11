@@ -3,9 +3,11 @@ import QtWebSockets
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import "Rail.js" as Rail
+import "Ask.js" as Ask
 
 // One per shell: the link to reflexd and the rail's model, shared by the bar
 // widget on every monitor (bar.shell.serviceFor("reflex.rail")).
@@ -37,6 +39,9 @@ Item {
   property int port: 47823
 
   property var agentState: null
+  // The last state reflexd sent, kept while it is down: the Ask bar still
+  // lists those sessions, and their terminals open through hc.
+  property var knownState: null
   property var order: []
   property bool connected: false
   property int failures: 0
@@ -65,7 +70,206 @@ Item {
     if (!Rail.validPane(pane)) return false
     Util.execArgv([attachBin, pane])
     opened++
+    touch(pane)
     return true
+  }
+
+  // Panes most recently switched to, first (the Mac's Recents), for the
+  // Ask bar's order: touched when Reflex opens a terminal and when a
+  // reflex.<pane> window takes focus. Kept in <data>/ask-recents.json.
+  property var recents: []
+  readonly property string frontPane: Ask.paneOfApp(ToplevelManager.activeToplevel ? ToplevelManager.activeToplevel.appId : "")
+  onFrontPaneChanged: if (frontPane !== "") touch(frontPane)
+
+  function touch(pane) {
+    var next = Ask.touch(recents, pane)
+    if (next === recents) return
+    recents = next
+    recentsFile.setText(JSON.stringify(next) + "\n")
+  }
+
+  // The last request the Ask bar let go unsent (ctrl+z brings it back), in
+  // $XDG_RUNTIME_DIR: yours alone (0700), kept across a shell restart, gone
+  // at logout. Without that directory it is kept in memory only.
+  // (Not "lost": that is the link's own function, below.)
+  property var unsent: null
+  readonly property string draftPath: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") + "/reflex-ask-draft.json" : ""
+
+  function keepUnsent(d) {
+    unsent = d
+    if (draftPath !== "") draftFile.setText(JSON.stringify(d) + "\n")
+  }
+
+  function takeUnsent() {
+    var d = unsent
+    unsent = null
+    if (draftPath !== "") draftFile.setText("null\n")
+    return d
+  }
+
+  FileView {
+    id: draftFile
+    path: root.draftPath
+    atomicWrites: true
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.unsent = Ask.parseDraft(text())
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: recentsFile
+    path: root.dataDir + "/ask-recents.json"
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.recents = Ask.parseRecents(text())
+  }
+
+  // The Ask bar's calls to reflexd. The default harness (what a new session
+  // starts with) comes from /api/config each time the link comes up.
+  property string harness: "pi"
+
+  // The commands "/" lists: config's harnesses that are on PATH here (one
+  // check each time the choices change); the machines "@" lists; where a
+  // new folder goes (reflexd.env).
+  property var harnesses: []
+  property var machineList: []
+  property string newParent: ""
+  property string checkedKinds: ""
+
+  function readConfig() {
+    getJson("/api/config", function (status, v) {
+      if (status !== 200 || !v) return
+      if (typeof v.harness === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(v.harness)) root.harness = v.harness
+      root.machineList = Ask.machinesOf(v)
+      var kinds = Ask.kindsOf(v)
+      if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
+      root.checkedKinds = JSON.stringify(kinds)
+      pathProbe.kinds = kinds
+      pathProbe.command = Ask.pathCheck(kinds)
+      pathProbe.running = true
+    })
+  }
+
+  Process {
+    id: pathProbe
+    property var kinds: []
+    stdout: StdioCollector {
+      onStreamFinished: root.harnesses = Ask.onPath(pathProbe.kinds, this.text)
+    }
+  }
+
+  // A new folder is in a root: the index finds it on its next run (the
+  // Mac asks 4 s after the start).
+  Timer {
+    id: reindexLater
+    interval: 4000
+    onTriggered: root.post("/api/reindex", {}, function () {})
+  }
+
+  function reindexSoon() { reindexLater.restart() }
+
+  // The index's folders for q: every machine's (machine ""), this one's
+  // ("."), or one machine's. done(list) with Ask.folders' rows, or null.
+  function folders(q, machine, done) {
+    var path = "/api/folders?q=" + encodeURIComponent(String(q || "")) + (machine ? "&machine=" + encodeURIComponent(machine) : "")
+    getJson(path, function (status, v) { done(status === 200 ? Ask.folders(v) : null) })
+  }
+
+  // One TypeSafe call (paid): reflexd ranks where the request could go.
+  // done(answer): its reply, or { ok: false, error } in plain words.
+  function candidates(text, harness, machine, done) {
+    var body = { text: String(text) }
+    if (harness) body.harness = String(harness)
+    if (machine) body.machine = String(machine)
+    post("/api/candidates", body, function (status, v) {
+      if (status === 200 && v && typeof v.ok === "boolean") done(v)
+      else done({ ok: false, error: Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160) })
+    })
+  }
+
+  // A request typed into an agent. done(id, error): reflexd's dispatch id,
+  // whose receipt arrives in the state, or -1 and why.
+  function sendPrompt(pane, text, label, done) {
+    if (!Rail.validPane(pane)) return done(-1, "refused")
+    post("/api/send", { pane: pane, text: String(text), label: String(label || pane) }, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") done(v.id, "")
+      else done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
+    })
+  }
+
+  // A new session in a folder, with the request or none. Starting takes a
+  // few seconds; a failure lands in the inbox. With open, its terminal
+  // opens when the receipt names its pane ("started rx1-42 in t7").
+  property var starts: ({})
+  property int started: 0
+
+  function startIn(cwd, kind, text, open, done) {
+    if (!Ask.validPath(cwd) || !/^[a-z][a-z0-9-]{0,31}$/.test(String(kind))) return done(-1, "refused")
+    post("/api/spawn", { cwd: cwd, kind: kind, text: String(text) }, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") {
+        var next = {}
+        for (var k in starts) next[k] = starts[k]
+        next[v.id] = { open: !!open, at: Date.now() }
+        starts = next
+        started++
+        done(v.id, "")
+      } else {
+        done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
+      }
+    })
+  }
+
+  // Starts watched until their receipt (reflexd waits about ten minutes).
+  function checkStarts() {
+    var ids = Object.keys(starts)
+    if (!ids.length || !agentState || !Array.isArray(agentState.receipts)) return
+    var next = {}
+    var changed = false
+    for (var i = 0; i < ids.length; i++) {
+      var s = starts[ids[i]]
+      var r = null
+      for (var j = 0; j < agentState.receipts.length; j++) if (agentState.receipts[j] && String(agentState.receipts[j].id) === ids[i]) r = agentState.receipts[j]
+      if (r) {
+        changed = true
+        var pane = r.ok ? Ask.paneOfStart(r.detail) : ""
+        if (s.open && pane) open(pane)
+      } else if (Date.now() - s.at > 900000) {
+        changed = true
+      } else {
+        next[ids[i]] = s
+      }
+    }
+    if (changed) starts = next
+  }
+
+  // A request landed: its bead bumps once, as a wait's does.
+  function bump(pane) {
+    if (!Rail.validPane(pane)) return
+    var now = Date.now()
+    var next = {}
+    for (var k in bumps) if (now - bumps[k] < 5000) next[k] = bumps[k]
+    next[pane] = now
+    bumps = next
+  }
+
+  // Ends an agent: reflexd closes its pane. done(ok, error) with the error
+  // in plain words, the token redacted.
+  property int closed: 0
+
+  function closeAgent(pane, done) {
+    if (!Rail.validPane(pane)) {
+      done(false, "refused")
+      return
+    }
+    post("/api/close", { pane: pane }, function (status, v) {
+      if (status === 200 && v && v.ok === true) {
+        closed++
+        done(true, "")
+      } else {
+        done(false, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 120))
+      }
+    })
   }
 
   // Peek: one card at a time, drawn by the bar copy on
@@ -187,7 +391,24 @@ Item {
     }
   }
 
-  onAgentStateChanged: checkReceipt()
+  onAgentStateChanged: {
+    checkReceipt()
+    checkStarts()
+  }
+
+  // A GET from reflexd, the token in a header.
+  function getJson(path, done) {
+    var x = new XMLHttpRequest()
+    x.onreadystatechange = function () {
+      if (x.readyState !== XMLHttpRequest.DONE) return
+      var v = null
+      try { v = JSON.parse(x.responseText) } catch (e) {}
+      done(x.status, v)
+    }
+    x.open("GET", "http://127.0.0.1:" + port + path)
+    x.setRequestHeader("X-Reflex-Token", token)
+    x.send()
+  }
 
   // A JSON POST to reflexd with the token in a header, never in the URL.
   function post(path, body, done) {
@@ -264,6 +485,13 @@ Item {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
+  // The Ask bar: one window per shell, on the focused monitor while open,
+  // nothing mapped or running while closed. SUPER+R and the e2e reach it
+  // over IPC (ask, askType, askKey).
+  AskBar { id: askBar; strings: strings; service: root }
+
+  function toggleAsk() { return askBar.toggle() }
+
   function arrive(s) {
     var r = Rail.arrivals(s, waits, !settled)
     waits = r.known
@@ -330,6 +558,7 @@ Item {
     hold.stop()
     order = Rail.order(order, s.agents)
     agentState = s
+    knownState = s
     arrive(s)
   }
 
@@ -401,7 +630,18 @@ Item {
         } : null
       },
       inboxCount: view.inboxCount,
-      screens: screens
+      screens: screens,
+      recents: recents.slice(0, 8),
+      frontPane: frontPane,
+      closed: closed,
+      harness: harness,
+      harnesses: harnesses,
+      machines: machineList,
+      newParent: newParent,
+      bumped: Object.keys(bumps),
+      starting: Object.keys(starts).length,
+      started: started,
+      ask: askBar.dump()
     })
   }
 
@@ -411,6 +651,8 @@ Item {
     watchChanges: true
     printErrors: false
     onLoaded: {
+      var paths = Ask.envPaths(text())
+      root.newParent = Ask.newParent(paths.newRoot, paths.roots, Quickshell.env("HOME") || "")
       var e = Rail.parseEnv(text())
       if (e.token === root.token && e.port === root.port && (root.connected || retry.running)) return
       root.token = e.token
@@ -438,6 +680,7 @@ Item {
         retry.stop()
         // Give a restarted reflexd its own 15 s to list agents again.
         if (root.held) hold.restart()
+        root.readConfig()
       } else if (status === WebSocket.Error) {
         root.lost(socket.errorString)
       } else if (status === WebSocket.Closed && socket.active) {
@@ -476,6 +719,22 @@ Item {
       if (root.openPeek(pane, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "notice")) return "ok"
       return root.open(pane) ? "terminal" : "refused"
     }
+    // The Ask bar: SUPER+R toggles it on the focused monitor. askType and
+    // askKey stand in for typing in the e2e, as peekKey does for Peek:
+    // typed keys would land in your windows if focus moved.
+    function ask(): string { return askBar.toggle() }
+    function askClose(): string { askBar.close(); return "closed" }
+    function askType(text: string): string { return askBar.typeIn(text) }
+    function askKey(key: string): string { return askBar.key(key) }
+    // The e2e's Enter on one row, by id, or nothing: never another row that
+    // moved into its place (a request must not reach one of your agents).
+    function askEnterOn(id: string): string { return askBar.enterOn(id) }
+    function askEnterOpenOn(id: string): string { return askBar.enterOn(id, true) }
+    // The e2e's way to the no-key state (board 6, state 10) without a call:
+    // TypeSafe could not answer the words typed. It lands no pick.
+    function askNoAnswer(error: string): string { return askBar.noAnswer(error) }
+    // A click on the "↑ TypeSafe's pick" button.
+    function askPill(): string { return askBar.showPick() }
     function reconnect(): void {
       root.failures = 0
       root.connect()

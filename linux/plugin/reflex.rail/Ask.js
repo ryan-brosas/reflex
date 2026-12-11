@@ -1,0 +1,929 @@
+.pragma library
+.import "Rail.js" as Rail
+
+// What the Ask bar shows and where. Pure functions, no Qt, so
+// tests/ask.test.mjs runs them under bun. AskBar.qml draws the result.
+// Ported from the Mac's Ask bar (app/Sources/Reflex/CommandBar.swift).
+
+// As approved on Paper (board 5, direction A): 680 wide, centred, its top
+// 22% of the way down the screen below the bar. That is the Mac's place:
+// ReflexApp.barTop puts the window's top at 78% of the visible frame from
+// the bottom, and the field sits 20 px inside the window.
+var WIDTH = 680
+var DROP = 0.22
+var MARGIN = 20
+
+// Where the field goes on a screen `width` x `height` logical pixels whose
+// top `reserved` pixels are the bar's (Hyprland's reserved area).
+function place(width, height, reserved) {
+  var w = Math.max(0, Number(width) || 0)
+  var h = Math.max(0, Number(height) || 0)
+  var r = Math.max(0, Math.min(Number(reserved) || 0, h))
+  var fit = Math.min(WIDTH, w)
+  return { x: Math.round((w - fit) / 2), y: Math.round(r + DROP * (h - r) + MARGIN), width: fit }
+}
+
+// Closing a session: twice within 3 s. Not ctrl+backspace as on the board:
+// on Linux that deletes a word, and two quick ones while editing would end
+// an agent.
+var CLOSE_KEY = "ctrl+shift+backspace"
+var CLOSE_MS = 3000
+
+// Recents kept, as on the Mac.
+var MAX_RECENTS = 60
+
+// Asking TypeSafe (CommandModel.schedule). Each call is paid for and runs to
+// the end even when the words move on, so: the list catches up 90 ms after
+// a keystroke, TypeSafe after a 500 ms pause, one call in flight, and an
+// answer is reused for a minute (24 kept). No call for a lookup or under 3
+// characters.
+var LIST_PAUSE_MS = 90
+var ASK_PAUSE_MS = 500
+var ANSWER_MS = 60000
+var MAX_ANSWERS = 24
+var MIN_ASK = 3
+// Below this weight nothing is a fit, and the Mac's guess is a new folder.
+var NEW_BELOW = 2500
+// Sent shows this long, then the bar closes; a prompt's receipt is waited
+// for this long, then it counts as sent (CommandModel.watch).
+var SENT_MS = 700
+var RECEIPT_MS = 3000
+var MAX_ASK_FOLDERS = 8
+var MAX_SEARCH_FOLDERS = 5
+
+function setOf(list) {
+  var s = Object.create(null)
+  for (var i = 0; i < list.length; i++) s[list[i]] = true
+  return s
+}
+
+var VERBS = setOf([
+  "is", "are", "was", "were", "be", "been", "has", "have", "had", "does", "do", "did", "can", "can't", "cannot",
+  "won't", "doesn't", "isn't", "aren't", "didn't", "don't", "should", "would", "could", "will", "keeps", "keep",
+  "fails", "failing", "failed", "broke", "broken", "breaks", "crashes", "crashing", "hangs", "works", "working"
+])
+
+var STARTS = setOf([
+  "fix", "add", "make", "why", "what", "how", "when", "where", "who", "which", "can", "could", "should", "would",
+  "please", "run", "update", "write", "explain", "refactor", "remove", "delete", "create", "build", "test", "deploy",
+  "check", "review", "implement", "rename", "move", "help", "show", "tell", "find", "investigate", "debug",
+  "change", "set", "install", "upgrade", "bump", "release", "publish", "merge", "rebase", "commit", "push", "revert",
+  "is", "are", "does", "do", "did", "summarize", "summarise", "document", "clean", "optimize", "port", "migrate", "try"
+])
+
+// Swift's punctuationCharacters, trimmed from each end of a word: ASCII
+// punctuation (not symbols such as $ + < = > ^ ` | ~) and the common
+// Unicode marks.
+var PUNCT = "!\"#%&'()*,\\-./:;?@\\[\\\\\\]_{}\u00a1\u00a7\u00ab\u00b6\u00b7\u00bb\u00bf\u2010-\u2027\u2030-\u205e"
+var LEAD = new RegExp("^[" + PUNCT + "]+")
+var TRAIL = new RegExp("[" + PUNCT + "]+$")
+
+function wordsOf(text) {
+  return String(text === undefined || text === null ? "" : text).split(/\s+/).filter(function (w) { return w !== "" })
+    .map(function (w) { return w.toLowerCase().replace(LEAD, "").replace(TRAIL, "") })
+}
+
+// A request, not a lookup (CommandModel.looksLikeProse, as is): a
+// question; four or more words; a phrase with sentence punctuation; or one
+// that starts like an instruction or question, or has a sentence's verb in
+// it ("staging is broken").
+function looksLikeProse(text) {
+  var t = String(text === undefined || text === null ? "" : text)
+  var w = wordsOf(t)
+  if (w.length === 0) return false
+  if (t.slice(-1) === "?") return true
+  if (w.length >= 4) return true
+  if (w.length >= 2 && /[?!.,:;]/.test(t)) return true
+  if (w.length >= 2) {
+    for (var i = 1; i < w.length; i++) if (VERBS[w[i]] === true) return true
+  }
+  return w.length >= 2 && STARTS[w[0]] === true
+}
+
+// "/p" with no space yet: the list is commands; "@v": machines. The
+// words after the sign, lowercased, or null.
+function commandQuery(text) {
+  var t = String(text === undefined || text === null ? "" : text)
+  return t.charAt(0) === "/" && !/\s/.test(t) ? t.slice(1).toLowerCase() : null
+}
+
+function machineQuery(text) {
+  var t = String(text === undefined || text === null ? "" : text)
+  return t.charAt(0) === "@" && !/\s/.test(t) ? t.slice(1).toLowerCase() : null
+}
+
+// What sits before the text (CommandModel's tokens): a machine (@vps), a
+// harness (/claude), a new folder (/new).
+function tokensOf(o) {
+  return { machine: String(o && o.machine || ""), harness: String(o && o.harness || ""), newFolder: !!(o && o.newFolder) }
+}
+
+// The token set last, as it shows, or "".
+function lastToken(t) {
+  var k = tokensOf(t)
+  return k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? "@" + k.machine : ""
+}
+
+// Backspace on an empty field: the last token off (/new, then the
+// harness, then the machine), or null with none.
+function dropToken(t) {
+  var k = tokensOf(t)
+  if (k.newFolder) k.newFolder = false
+  else if (k.harness) k.harness = ""
+  else if (k.machine) k.machine = ""
+  else return null
+  return k
+}
+
+// Told apart by the words alone (CommandModel.mode): "/x" lists commands,
+// "@x" machines; with /new or a harness it asks; else a request asks and
+// anything else is a lookup, which only ever opens a session and is never
+// sent anywhere.
+function modeOf(text, tokens) {
+  if (commandQuery(text) !== null) return "commands"
+  if (machineQuery(text) !== null) return "machines"
+  var k = tokensOf(tokens)
+  if (k.newFolder || k.harness) return "ask"
+  return looksLikeProse(text) ? "ask" : "search"
+}
+
+// /api/config's machines, with how each is ("connected"), checked.
+var MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+function machinesOf(v) {
+  var list = v && Array.isArray(v.machines) ? v.machines : []
+  var st = v && v.machineStates && typeof v.machineStates === "object" ? v.machineStates : {}
+  var out = []
+  var seen = Object.create(null)
+  for (var i = 0; i < list.length && out.length < 16; i++) {
+    var m = list[i]
+    if (typeof m !== "string" || !MACHINE_NAME.test(m) || seen[m]) continue
+    seen[m] = true
+    out.push({ name: m, state: typeof st[m] === "string" ? Rail.clip(st[m], 24) : "" })
+  }
+  return out
+}
+
+// /api/config's harness choices as plain kinds (a profile's "claude[tom]"
+// is left out, D57), the default among them.
+var KIND = /^[a-z][a-z0-9-]{0,31}$/
+function kindsOf(v) {
+  var list = v && Array.isArray(v.choices) ? v.choices : []
+  var out = []
+  for (var i = 0; i < list.length && out.length < 16; i++) if (typeof list[i] === "string" && KIND.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
+  if (v && typeof v.harness === "string" && KIND.test(v.harness) && out.indexOf(v.harness) < 0) out.unshift(v.harness)
+  return out
+}
+
+// The one command that finds which kinds are on PATH: the names go as
+// arguments, never into the script.
+function pathCheck(kinds) {
+  var ks = (Array.isArray(kinds) ? kinds : []).filter(function (k) { return KIND.test(String(k)) })
+  return ["sh", "-c", "for h do command -v \"$h\" >/dev/null 2>&1 && printf '%s\\n' \"$h\"; done", "sh"].concat(ks)
+}
+
+// The kinds the check printed, in the kinds' order.
+function onPath(kinds, stdout) {
+  var found = setOf(String(stdout || "").split("\n").map(function (l) { return l.trim() }))
+  return (Array.isArray(kinds) ? kinds : []).filter(function (k) { return found[k] === true })
+}
+
+// The machine "@word" names: its name, or the start of one.
+function machineNamed(machines, word) {
+  var w = String(word || "").toLowerCase()
+  var list = Array.isArray(machines) ? machines : []
+  if (!w) return ""
+  for (var i = 0; i < list.length; i++) if (list[i].name.toLowerCase() === w) return list[i].name
+  for (var j = 0; j < list.length; j++) if (list[j].name.toLowerCase().indexOf(w) === 0) return list[j].name
+  return ""
+}
+
+// The commands "/" lists: your default harness first, the others on PATH
+// in config order, then /new (not under a machine token: a new folder is
+// made here). /resume waits for a Linux session index (D61).
+// o: { harnesses, harness (the default), machine }.
+function commands(o) {
+  var dflt = o.harness || "pi"
+  var hs = Array.isArray(o.harnesses) ? o.harnesses : []
+  var order = hs.indexOf(dflt) >= 0 ? [dflt].concat(hs.filter(function (h) { return h !== dflt })) : hs.slice()
+  var out = order.map(function (h) { return { token: "/" + h, apply: { harness: h } } })
+  if (!o.machine) out.push({ token: "/new", apply: { newFolder: true } })
+  return out
+}
+
+function commandRow(c, o, w) {
+  var a = c.apply
+  var dflt = o.harness || "pi"
+  var detail = a.harness ? (a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness }) : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt }))
+    : a.newFolder ? (w["ask.cmdNew"] || "")
+    : Rail.fill(w["ask.cmdMachine"], { machine: a.machine }) + (c.state && c.state !== "connected" ? " \u00b7 " + c.state : "")
+  return {
+    id: "c:" + c.token, kind: "command", icon: a.machine ? "machine" : "command", apply: a, title: c.token, detail: detail,
+    chip: "", mark: "", bp: null, pick: false, label: c.token, header: ""
+  }
+}
+
+// A finished token in the field (CommandModel.textChanged): the whole field
+// "/claude " or "/new ", or a leading "@vps " (typed or pasted) with any
+// words after it. { tokens, rest } or null. o: { tokens, harnesses,
+// harness, machines }.
+function tokenOf(text, o) {
+  var t = String(text === undefined || text === null ? "" : text)
+  var k = tokensOf(o.tokens)
+  var at = /^@(\S+)\s/.exec(t)
+  if (at) {
+    var m = machineNamed(o.machines, at[1])
+    if (!m) return null
+    k.machine = m
+    // A new folder is made here only.
+    k.newFolder = false
+    return { tokens: k, rest: t.slice(at[0].length).trim() }
+  }
+  var sl = /^\/(\S+) $/.exec(t)
+  if (!sl) return null
+  var cs = commands({ harnesses: o.harnesses, harness: o.harness, machine: k.machine })
+  for (var i = 0; i < cs.length; i++) {
+    if (cs[i].token !== "/" + sl[1].toLowerCase()) continue
+    if (cs[i].apply.harness) k.harness = cs[i].apply.harness
+    if (cs[i].apply.newFolder) k.newFolder = true
+    return { tokens: k, rest: "" }
+  }
+  return null
+}
+
+// The sessions a token leaves: that machine's, that harness's.
+function scoped(list, tokens) {
+  var k = tokensOf(tokens)
+  return (Array.isArray(list) ? list : []).filter(function (s) {
+    return (!k.machine || s.machine === k.machine) && (!k.harness || s.kind === k.harness)
+  })
+}
+
+// The field's placeholder for the tokens in it.
+function placeholder(tokens, w) {
+  var k = tokensOf(tokens)
+  if (k.newFolder) return w["ask.placeholderNew"] || ""
+  if (k.harness) return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
+  if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine })
+  return w["ask.placeholder"] || ""
+}
+
+// The folder a new project gets: up to three of the request's words
+// (CommandModel.suggestedName; no keyword setting on Linux).
+var STOP = setOf(["a", "an", "the", "called", "named", "for", "to", "of", "and", "with", "in", "on", "new", "project",
+  "please", "make", "create", "start", "build", "me", "my", "that", "this", "it", "folder", "i", "want"])
+function suggestedName(request) {
+  var words = String(request || "").toLowerCase().split(/[^a-z0-9]+/).filter(function (x) { return x !== "" && STOP[x] !== true }).slice(0, 3)
+  var name = words.join("-").slice(0, 64).replace(/-+$/, "")
+  return name || "new-project"
+}
+
+// A name as you type it: spaces and / become -, anything else outside
+// [A-Za-z0-9._-] goes.
+function cleanName(typed) {
+  return String(typed || "").replace(/[\s/]+/g, "-").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64)
+}
+
+// A name a folder can have here: not empty, not hidden, not an option.
+function validName(name) {
+  return /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/.test(String(name || ""))
+}
+
+// Where new folders go (Settings.newFolderParent): REFLEX_NEW_ROOT, else
+// the first folder in REFLEX_ROOTS (not "auto"), else home.
+function newParent(newRoot, roots, home) {
+  var ok = function (p) { return p.charAt(0) === "/" && p.length > 1 && p.length <= 512 && !/[\n\0]/.test(p) }
+  var n = String(newRoot || "").replace(/\/+$/, "")
+  if (ok(n)) return n
+  var rs = String(roots || "").split(":")
+  for (var i = 0; i < rs.length; i++) {
+    var r = rs[i].replace(/\/+$/, "")
+    if (ok(r)) return r
+  }
+  var h = String(home || "").replace(/\/+$/, "")
+  return ok(h) ? h : ""
+}
+
+// REFLEX_NEW_ROOT and REFLEX_ROOTS as reflexd.env has them (the last of
+// each wins; quotes as the shell's).
+function envPaths(text) {
+  var out = { newRoot: "", roots: "" }
+  var lines = String(text || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var m = /^(REFLEX_NEW_ROOT|REFLEX_ROOTS)=(["']?)([^"'\n]*)\2\s*$/.exec(lines[i])
+    if (!m) continue
+    if (m[1] === "REFLEX_NEW_ROOT") out.newRoot = m[3]
+    else out.roots = m[3]
+  }
+  return out
+}
+
+// The new folder's row. o: { request, parent, home, kind }.
+function newRow(o, w) {
+  var kind = o.kind || "pi"
+  var name = suggestedName(o.request)
+  var path = o.parent + "/" + name
+  return {
+    id: "new", kind: "newFolder", name: name, path: path, title: Rail.fill(w["ask.newFolder"], { name: name }),
+    detail: "new " + kind + " \u00b7 " + tilde(path, o.home), chip: "", mark: "", bp: null, pick: false,
+    label: kind + " in " + name, header: ""
+  }
+}
+
+// "claude[tom]" for a profile's session, as reflex names it.
+function spec(kind, profile) {
+  return profile ? kind + "[" + profile + "]" : kind
+}
+
+function tilde(path, home) {
+  var p = String(path || "")
+  if (home && (p === home || p.indexOf(home + "/") === 0)) return "~" + p.slice(home.length)
+  return p
+}
+
+var STATUS_RANK = { waiting: 0, working: 1, done: 2 }
+
+function rankIn(list, pane) {
+  var i = Array.isArray(list) ? list.indexOf(pane) : -1
+  return i < 0 ? Number.MAX_SAFE_INTEGER : i
+}
+
+// The live sessions, most recently switched to first (Recents: a terminal
+// Reflex opened or that took focus); the rest waiting, working, done,
+// idle, then in the rail's order. Panes that fail Rail.validPane are left
+// out, so a row's pane is safe to hand to reflex-attach.
+function sessions(state, ord, recents, home) {
+  var list = state && Array.isArray(state.agents) ? state.agents : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var a = list[i]
+    if (!a || !Rail.validPane(a.pane)) continue
+    var machine = Rail.machineOf(a.pane)
+    var kind = Rail.clip(a.kind || "agent", 24)
+    var cwd = String(a.cwd || "")
+    out.push({
+      pane: a.pane,
+      machine: machine,
+      kind: kind,
+      spec: Rail.clip(spec(kind, a.profile ? String(a.profile) : ""), 40),
+      folder: Rail.clip(Rail.folderOf(cwd), 48),
+      title: Rail.clip(String(a.title || "").replace(/\s+/g, " ").trim(), 160),
+      place: Rail.clip(machine ? machine + ": " + cwd : tilde(cwd, home), 200),
+      name: Rail.clip(a.name || "", 64),
+      mark: Rail.markOf(a.status),
+      recent: rankIn(recents, a.pane),
+      rail: rankIn(ord, a.pane)
+    })
+  }
+  out.sort(function (x, y) {
+    if (x.recent !== y.recent) return x.recent - y.recent
+    var sx = STATUS_RANK[x.mark] === undefined ? 3 : STATUS_RANK[x.mark]
+    var sy = STATUS_RANK[y.mark] === undefined ? 3 : STATUS_RANK[y.mark]
+    if (sx !== sy) return sx - sy
+    if (x.rail !== y.rail) return x.rail - y.rail
+    return x.pane < y.pane ? -1 : x.pane > y.pane ? 1 : 0
+  })
+  return out
+}
+
+// "pi · reflex", "pi · herdr on vps": the Mac's label.
+function label(s) {
+  return s.spec + " \u00b7 " + s.folder + (s.machine ? " on " + s.machine : "")
+}
+
+// A folder path as reflexd gives it: "/abs/path" here, "vps:/abs/path" on a
+// machine. The machine, or "" here; null for anything else.
+var MACHINE_PATH = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63}):(\/.*)$/
+function machineOfPath(path) {
+  var p = String(path || "")
+  if (p.charAt(0) === "/") return ""
+  var m = MACHINE_PATH.exec(p)
+  return m ? m[1] : null
+}
+
+function validPath(path) {
+  var p = String(path || "")
+  return p.length > 0 && p.length <= 1024 && p.indexOf("\n") < 0 && p.indexOf("\0") < 0 && machineOfPath(p) !== null
+}
+
+function leaf(path) {
+  var p = String(path || "").replace(/^[A-Za-z0-9._-]+:(?=\/)/, "").replace(/\/+$/, "")
+  var i = p.lastIndexOf("/")
+  return i >= 0 ? p.slice(i + 1) : p
+}
+
+// A project's description, as plain words: the index keeps what a README
+// had, entities and all; one with no words is none.
+function plain(text) {
+  var s = String(text || "")
+    .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&#39;/g, "'").replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ").trim()
+  return /[A-Za-z0-9]/.test(s) ? s : ""
+}
+
+// GET /api/folders' answer as the bar keeps it: valid paths only, clipped.
+function folders(v) {
+  var list = v && v.ok !== false && Array.isArray(v.folders) ? v.folders : []
+  var out = []
+  for (var i = 0; i < list.length && out.length < 50; i++) {
+    var f = list[i]
+    if (!f || !validPath(f.path)) continue
+    out.push({
+      path: f.path,
+      name: Rail.clip(f.name || leaf(f.path), 64),
+      short: Rail.clip(f.short || f.path, 200),
+      desc: Rail.clip(plain(f.desc), 120),
+      machine: machineOfPath(f.path)
+    })
+  }
+  return out
+}
+
+// Indexed folders whose name, place or description has every word (the
+// index pads its answer with recent folders; a lookup shows only matches).
+function folderMatches(list, text) {
+  var q = String(text || "").toLowerCase().split(/\s+/).filter(function (w) { return w !== "" })
+  if (!q.length) return []
+  return list.filter(function (f) {
+    var hay = [f.name, f.short, f.desc].join(" ").toLowerCase()
+    for (var i = 0; i < q.length; i++) if (hay.indexOf(q[i]) < 0) return false
+    return true
+  })
+}
+
+function folderRow(f, kind, bp) {
+  return {
+    id: "f:" + f.path,
+    kind: "folder",
+    path: f.path,
+    title: f.name,
+    detail: "new " + kind + " \u00b7 " + f.short + (f.desc ? " \u00b7 " + f.desc : ""),
+    chip: f.machine,
+    mark: "",
+    bp: typeof bp === "number" ? bp : null,
+    pick: false,
+    label: kind + " in " + f.name + (f.machine ? " on " + f.machine : ""),
+    header: ""
+  }
+}
+
+// TypeSafe's answer (POST /api/candidates) for the words as they are, or
+// null: a stale answer is never shown as a pick.
+function fresh(o) {
+  return o.answer && o.request !== "" && o.answerText === o.request ? o.answer : null
+}
+
+// TypeSafe's weight for a row, 0..10000.
+function bpOf(answer, id) {
+  var ranked = answer && answer.ok && Array.isArray(answer.ranked) ? answer.ranked : []
+  for (var i = 0; i < ranked.length; i++) {
+    var r = ranked[i], a = r && r.action ? r.action : {}
+    if (typeof r.bp !== "number") continue
+    if (a.type === "prompt" && a.pane && "s:" + a.pane === id) return r.bp
+    if (a.type === "spawn" && a.cwd && "f:" + a.cwd === id) return r.bp
+    if (a.type === "resume" && a.session && "r:" + a.session === id) return r.bp
+  }
+  return null
+}
+
+// The index's best folder, when the request names it ("in reflex", "acme"
+// for acme-web): what Enter goes to without TypeSafe.
+function localNamed(list, request) {
+  var f = list && list.length ? list[0] : null
+  if (!f) return ""
+  var name = String(f.name).toLowerCase()
+  var words = String(request || "").toLowerCase().split(/[^A-Za-z0-9\-._]+/).filter(function (w) { return w !== "" })
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i]
+    if (w === name || name.indexOf(w + "-") === 0 || name.indexOf(w + ".") === 0 || name.indexOf(w + "_") === 0) return f.path
+  }
+  return ""
+}
+
+// TypeSafe's pick (CommandModel.pick): what Enter sends to unless you
+// choose otherwise. "s:<pane>", "f:<path>", "new" (nothing fits: a new
+// folder), or "". o: { mode, request, answer, answerText, local, indexed,
+// machine }.
+function pickOf(o) {
+  if (o.mode !== "ask") return ""
+  // /new: a new folder, whatever TypeSafe would say (here only).
+  if (o.newFolder && !o.machine) return "new"
+  var r = fresh(o)
+  if (!r) return ""
+  // No TypeSafe (no key, or no answer): the index's top folder when your
+  // words name it; otherwise you choose.
+  if (!r.ok) {
+    var named = localNamed(o.local, o.request)
+    return named ? "f:" + named : ""
+  }
+  var d = r.decision
+  if (d && d.decision === "go" && d.action) {
+    if (d.action.type === "resume" && d.action.session) return "r:" + d.action.session
+    if (d.action.pane) return "s:" + d.action.pane
+    if (d.action.cwd) return "f:" + d.action.cwd
+  }
+  // Not sure: the best row, unless nothing is even close; then a new folder
+  // (not while the index is empty, nor on another machine). An earlier
+  // conversation only when sure.
+  var newOK = !!o.indexed && !o.machine
+  var ranked = Array.isArray(r.ranked) ? r.ranked : []
+  var top = null
+  for (var i = 0; i < ranked.length && !top; i++) if (ranked[i] && ranked[i].action && ranked[i].action.type !== "resume") top = ranked[i]
+  if (!top) return newOK ? "new" : ""
+  if (top.bp < NEW_BELOW && newOK) return "new"
+  if (top.action.type === "prompt" && top.action.pane) return "s:" + top.action.pane
+  if (top.action.cwd) return "f:" + top.action.cwd
+  return ""
+}
+
+// Sure enough to send on Enter without a look at the list.
+function confident(o, pick) {
+  var r = fresh(o)
+  return !!(r && r.ok && r.decision && r.decision.decision === "go" && pick && pick !== "new")
+}
+
+// Sessions whose title, agent, folder, place, name or machine contain every
+// word, in the order given.
+function matches(list, text) {
+  var q = String(text || "").toLowerCase().split(/\s+/).filter(function (w) { return w !== "" })
+  return list.filter(function (s) {
+    var hay = [s.title, s.kind, s.spec, s.folder, s.place, s.name, s.machine].join(" ").toLowerCase()
+    for (var i = 0; i < q.length; i++) if (hay.indexOf(q[i]) < 0) return false
+    return true
+  })
+}
+
+// A row as the bar draws it: icon (the session's bead), title, machine chip
+// when not here, detail; header on the first row of a group.
+function sessionRow(s, words, bp) {
+  return {
+    id: "s:" + s.pane,
+    kind: "session",
+    pane: s.pane,
+    agent: s.kind,
+    title: s.title !== "" ? s.title : s.spec + " \u00b7 " + s.folder,
+    detail: s.spec + " \u00b7 " + s.folder + " \u00b7 " + (words[s.mark] || s.mark),
+    chip: s.machine,
+    mark: s.mark,
+    bp: typeof bp === "number" ? bp : null,
+    pick: false,
+    label: label(s),
+    header: ""
+  }
+}
+
+// The rows (CommandModel.buildRows). o: { mode, request, sessions, folders
+// (the index's, for this scope), answer, answerText, kind (the default
+// harness), pick, unsure, held (ids in the order you last chose from, or
+// null) }.
+// Search: the sessions matching every word, then the folders that do (to
+// start a fresh session in). Ask: every session, TypeSafe's weight first;
+// then folders, TypeSafe's then the index's, 8 at most; TypeSafe's pick on
+// top.
+function rows(o, words) {
+  var w = words || {}
+  var kind = o.kind || "pi"
+  var local = Array.isArray(o.folders) ? o.folders : []
+  var out
+  if (o.mode === "commands") {
+    var q = commandQuery(o.request) || ""
+    out = commands(o).filter(function (c) { return q === "" || c.token.slice(1).indexOf(q) === 0 }).map(function (c) { return commandRow(c, o, w) })
+  } else if (o.mode === "machines") {
+    var mq = machineQuery(o.request) || ""
+    out = (Array.isArray(o.machines) ? o.machines : []).filter(function (m) { return mq === "" || m.name.toLowerCase().indexOf(mq) === 0 })
+      .map(function (m) { return commandRow({ token: "@" + m.name, apply: { machine: m.name }, state: m.state }, o, w) })
+  } else if (o.mode === "search") {
+    out = matches(o.sessions || [], o.request).map(function (s) { return sessionRow(s, w, null) })
+    // Under a machine token, its folders even before you type (board 6).
+    var fm = o.request ? folderMatches(local, o.request) : o.machine ? local : []
+    out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, kind, null) }))
+  } else if (o.newFolder) {
+    // /new: the new folder alone (board 7).
+    out = o.request && o.parent ? [newRow(o, w)] : []
+  } else {
+    var r = fresh(o)
+    var ss = (o.sessions || []).map(function (s, i) { return { row: sessionRow(s, w, bpOf(r, "s:" + s.pane)), i: i } })
+    ss.sort(function (a, b) {
+      var x = a.row.bp === null ? -1 : a.row.bp, y = b.row.bp === null ? -1 : b.row.bp
+      return x !== y ? y - x : a.i - b.i
+    })
+    out = ss.map(function (e) { return e.row })
+    var seen = Object.create(null)
+    var fs = []
+    var ranked = r && r.ok && Array.isArray(r.ranked) ? r.ranked : []
+    for (var i = 0; i < ranked.length; i++) {
+      var a = ranked[i] && ranked[i].action ? ranked[i].action : {}
+      if (a.type !== "spawn" || !validPath(a.cwd) || seen[a.cwd]) continue
+      seen[a.cwd] = true
+      var m = machineOfPath(a.cwd)
+      var short = m ? a.cwd : tilde(a.cwd, o.home)
+      fs.push(folderRow({ path: a.cwd, name: Rail.clip(leaf(a.cwd), 64), short: Rail.clip(short, 200), desc: "", machine: m }, kind, ranked[i].bp))
+    }
+    for (var j = 0; j < local.length; j++) {
+      if (seen[local[j].path]) continue
+      seen[local[j].path] = true
+      fs.push(folderRow(local[j], kind, null))
+    }
+    out = out.concat(fs.slice(0, MAX_ASK_FOLDERS))
+    // A new folder, here only: another machine's folders come from its index.
+    if (o.request && o.parent && !o.machine) out.push(newRow(o, w))
+  }
+  if (Array.isArray(o.held)) {
+    // Rows that were there keep their places; new ones follow.
+    var place = Object.create(null)
+    for (var h = 0; h < o.held.length; h++) if (place[o.held[h]] === undefined) place[o.held[h]] = h
+    out = out.map(function (row, k) { return { row: row, k: k } }).sort(function (a, b) {
+      var x = place[a.row.id] === undefined ? Number.MAX_SAFE_INTEGER : place[a.row.id]
+      var y = place[b.row.id] === undefined ? Number.MAX_SAFE_INTEGER : place[b.row.id]
+      return x !== y ? x - y : a.k - b.k
+    }).map(function (e) { return e.row })
+  } else if (o.pick) {
+    for (var p = 0; p < out.length; p++) {
+      if (out[p].id !== o.pick) continue
+      out.unshift(out.splice(p, 1)[0])
+      break
+    }
+  }
+  // /new is your choice, not TypeSafe's: on top, with no pill.
+  var shown = o.newFolder ? "" : o.pick
+  var pickOnTop = out.length > 0 && !!shown && out[0].id === shown
+  for (var n = 0; n < out.length; n++) out[n].pick = !!shown && out[n].id === shown
+  headers(out, o.mode, pickOnTop, !!o.unsure, w)
+  return out
+}
+
+// Section titles: TypeSafe's pick on top, then one per kind of row.
+function headers(list, mode, pickOnTop, unsure, w) {
+  function group(k) {
+    if (k === "session") return mode === "search" ? (w["ask.openSession"] || "") : (w["ask.sessions"] || "")
+    if (k === "folder") return w["ask.startFolder"] || ""
+    if (k === "newFolder") return w["ask.other"] || ""
+    if (k === "command") return mode === "machines" ? (w["ask.machines"] || "") : (w["ask.commands"] || "")
+    return ""
+  }
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i]
+    if (i === 0 && pickOnTop) c.header = unsure ? (w["ask.bestGuess"] || "") : (w["ask.pick"] || "")
+    else if (i === 0 || (i === 1 && pickOnTop) || group(list[i - 1].kind) !== group(c.kind)) c.header = group(c.kind)
+    else c.header = ""
+  }
+}
+
+// The words are worth a TypeSafe call (and reflexd is there to make it).
+function wantsAnswer(mode, request, tokens, offline) {
+  // /new: the pick is yours already; a ranking would be money for nothing.
+  if (offline || (tokens && tokens.newFolder)) return false
+  return mode === "ask" && String(request || "").length >= MIN_ASK
+}
+
+// Answers belong to their words, harness, machine and the sessions that were
+// live (CommandModel.answerKey).
+function answerKey(harness, machine, panes, words) {
+  var p = (Array.isArray(panes) ? panes.slice() : []).sort().join(",")
+  return [harness || "", machine || "", p, words].join("\u0001")
+}
+
+// answers: { key: { at, r } }. An answer under a minute old, or null.
+function recall(answers, key, now) {
+  var a = answers ? answers[key] : null
+  return a && now - a.at < ANSWER_MS ? a.r : null
+}
+
+// answers with r kept (a good answer only), the oldest dropped past 24.
+function remember(answers, key, r, now) {
+  var out = {}
+  for (var k in answers) out[k] = answers[k]
+  if (!r || r.ok !== true) return out
+  out[key] = { at: now, r: r }
+  var keys = Object.keys(out)
+  while (keys.length > MAX_ANSWERS) {
+    var old = keys[0]
+    for (var i = 1; i < keys.length; i++) if (out[keys[i]].at < out[old].at) old = keys[i]
+    delete out[old]
+    keys = Object.keys(out)
+  }
+  return out
+}
+
+// What Enter does (CommandModel.submit). o: { phase, mode, request,
+// selected, userPicked, thinking, wants, answerText, kind }.
+// { act: "none" | "open" | "wait" | "send" | "start", pane, path, text,
+//   open, label }. "wait": TypeSafe has not answered these words yet; ask
+// at once, then send if it is sure, else show its pick to confirm.
+function enterPlan(o) {
+  var r = o.selected
+  if (o.phase === "sending" || o.phase === "sent" || !r) return { act: "none" }
+  var kind = o.kind || "pi"
+  if (o.mode === "commands" || o.mode === "machines") return r.kind === "command" ? { act: "apply", apply: r.apply } : { act: "none" }
+  // reflexd down: a terminal opens (hc, not reflexd); a send or a start
+  // waits for it, and your words stay.
+  if (o.offline) return (o.mode === "search" || !o.request) && r.kind === "session" ? { act: "open", pane: r.pane } : { act: "offline" }
+  if (o.mode === "search" || !o.request) {
+    if (r.kind === "session") return { act: "open", pane: r.pane }
+    if (r.kind === "folder") return { act: "start", path: r.path, text: "", open: true, label: r.label }
+    return { act: "none" }
+  }
+  if (!o.userPicked && (o.thinking || (o.wants && o.answerText !== o.request))) return { act: "wait" }
+  if (r.kind === "session") return { act: "send", pane: r.pane, text: o.request, label: r.label }
+  if (r.kind === "folder") return { act: "start", path: r.path, text: o.request, open: false, label: r.label }
+  // A new folder: Enter names it in place; Enter again creates it (reflexd
+  // makes it) and starts the session there.
+  if (r.kind === "newFolder") {
+    if (!o.naming) return { act: "name", name: r.name }
+    if (!validName(o.name) || !o.parent) return { act: "badName" }
+    return { act: "start", path: o.parent + "/" + o.name, text: o.request, open: false, label: "new folder \u00b7 " + kind + " in " + o.name, isNew: true }
+  }
+  return { act: "none" }
+}
+
+// Where the selection goes when the rows change. Only you (userPicked) and
+// TypeSafe's pick move it; a row you chose keeps it while it is listed.
+// With nothing typed and the first session's terminal already in front, the
+// one before it, as with alt+tab.
+function settle(o) {
+  var ids = Array.isArray(o.ids) ? o.ids : []
+  if (o.userPicked && ids.indexOf(o.selection) >= 0) return { selection: o.selection, userPicked: true }
+  var next = o.pick && ids.indexOf(o.pick) >= 0 ? o.pick : ids.length ? ids[0] : ""
+  if (o.mode === "search" && !o.text && ids.length > 1 && o.front && ids[0] === "s:" + o.front && ids[1].indexOf("s:") === 0) next = ids[1]
+  return { selection: next, userPicked: false }
+}
+
+function move(ids, selection, delta) {
+  if (!Array.isArray(ids) || ids.length === 0) return ""
+  var i = Math.max(0, ids.indexOf(selection))
+  return ids[Math.max(0, Math.min(ids.length - 1, i + delta))]
+}
+
+// What Enter does to the selected row, for the footer's right side
+// (CommandBar.actionLabel).
+function enterLabel(mode, row, words, kind, naming) {
+  if (!row) return ""
+  if (row.kind === "command") return Rail.fill(words["ask.use"], { token: row.title })
+  if (row.kind === "newFolder") return naming ? (words["ask.createStart"] || "") : (words["ask.nameFolder"] || "")
+  if (row.kind === "session") return mode === "search" ? (words["ask.openTerminal"] || "") : Rail.fill(words["ask.sendTo"], { kind: row.agent || "agent" })
+  if (row.kind === "folder") return Rail.fill(words["ask.startIn"], { kind: kind || "pi", folder: row.title })
+  return ""
+}
+
+// The footer (CommandBar.swift footer): a status on the left, or hints;
+// on the right, what Enter does once something is typed.
+// o: { phase, failure, mode, text, count, selected: row or null, armed:
+//      label or "", problem: "" or a message, multiline, thinking,
+//      indexing, answer (fresh, or null), unsure, kind }
+function footer(o, words) {
+  var w = words || {}
+  var out = { tone: "plain", icon: "", status: "", meta: "", hints: [], enter: "" }
+  var typing = !o.phase || o.phase === "typing"
+  var warn = function (status) {
+    out.tone = "urgent"
+    out.icon = "warn"
+    out.status = status
+  }
+  // A warning takes the whole footer: Enter is not what it is about.
+  // Offline, Enter only opens a session.
+  var opens = o.mode === "search" && o.selected && o.selected.kind === "session"
+  if (typing && o.text && o.selected && !o.armed && !o.problem && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
+  else if (o.mode === "search" && o.text && o.count === 0 && typing) {
+    out.icon = "search"
+    out.status = Rail.fill(w["ask.noMatch"], { text: Rail.clip(o.text, 60) })
+  } else if (o.phase === "failed") warn(o.failure || "")
+  else if (o.problem) warn(o.problem)
+  else if (o.offline) {
+    // Board 6, state 11: known sessions still open; what brings it back.
+    out.tone = "urgent"
+    out.icon = "offline"
+    out.status = w["ask.offline"] || ""
+    out.hints.push({ key: "", what: w["ask.offlineFix"] || "" })
+  } else if (o.naming && typing) out.hints.push({ key: "esc", what: w["ask.keepLooking"] || "" })
+  else if (o.mode === "commands") {
+    out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
+    out.hints.push({ key: "@", what: w["ask.machinesHint"] || "" })
+  } else if (o.mode === "machines") {
+    out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
+    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+  } else if (o.thinking) out.status = w["ask.reading"] || ""
+  else if (o.indexing && o.text) out.status = w["ask.indexing"] || ""
+  else if (o.answer && o.text) {
+    if (o.answer.ok) {
+      out.status = o.unsure ? (w["ask.notSure"] || "") : (w["ask.typesafe"] || "")
+      if (typeof o.answer.ms === "number") out.meta = Math.round(o.answer.ms) + " ms"
+      if (typing) out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+    } else warn(w["ask.notAnswering"] || "")
+  } else if (!o.text && !o.lastToken && o.lost) {
+    // The last request you didn't send: ctrl+z brings it back.
+    out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
+    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+  } else if (!o.text && o.lastToken) {
+    // A token and nothing typed (board 6): backspace takes it off.
+    if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+    out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
+    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+  } else if (o.mode === "search") {
+    out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+    if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
+    out.hints.push({ key: "", what: w["ask.typeRequest"] || "" })
+    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+  } else {
+    out.hints.push({ key: o.multiline ? "tab" : "\u2191\u2193", what: w["ask.choose"] || "" })
+    out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+  }
+  return out
+}
+
+// The last request you didn't send (the Mac's Draft): a request (ask
+// mode, words typed) still to send, typing or failed. { text, harness,
+// machine, newFolder } or null.
+var MAX_DRAFT = 16384
+function draftOf(o) {
+  var text = String(o.request || "").trim()
+  if (o.mode !== "ask" || text === "" || text.length > MAX_DRAFT) return null
+  if (o.phase && o.phase !== "typing" && o.phase !== "failed") return null
+  var k = o.tokens || {}
+  return { text: text, harness: k.harness || "", machine: k.machine || "", newFolder: !!k.newFolder }
+}
+
+// “fix the login page…”: its words on one line, 36 characters at most.
+function summary(d) {
+  var words = String(d && d.text || "").trim().replace(/\s+/g, " ")
+  if (words === "") return ""
+  return "\u201c" + (words.length > 36 ? words.slice(0, 36) + "\u2026" : words) + "\u201d"
+}
+
+// A saved draft, checked, or null for anything else.
+function parseDraft(text) {
+  var v = null
+  try { v = JSON.parse(String(text || "")) } catch (e) { return null }
+  if (!v || typeof v !== "object" || typeof v.text !== "string") return null
+  var t = v.text.trim()
+  if (t === "" || t.length > MAX_DRAFT) return null
+  var h = typeof v.harness === "string" && KIND.test(v.harness) ? v.harness : ""
+  var m = typeof v.machine === "string" && MACHINE_NAME.test(v.machine) ? v.machine : ""
+  return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m }
+}
+
+// TypeSafe's pick is above the rows on screen (CommandBar.pickAbove): a
+// button at the top of the list says so and takes you there. o: {
+// scrolled, fresh, pick, ids, firstShown, rows, unsure }. null, or
+// { id, title, guess }.
+function pickAbove(o) {
+  if (!o.scrolled || !o.fresh || !o.pick) return null
+  var ids = Array.isArray(o.ids) ? o.ids : []
+  var i = ids.indexOf(o.pick)
+  if (i < 0 || typeof o.firstShown !== "number" || o.firstShown < 0 || i >= o.firstShown) return null
+  var r = Array.isArray(o.rows) ? o.rows[i] : null
+  return { id: o.pick, title: r ? String(r.title || "") : "", guess: !!o.unsure }
+}
+
+// The pane a start's receipt names: "started rx1-42 in t7" (reflexd's
+// spawned), "" for anything else.
+function paneOfStart(detail) {
+  var d = String(detail || "")
+  var i = d.lastIndexOf(" in ")
+  if (d.indexOf("started ") !== 0 || i < 0) return ""
+  var p = d.slice(i + 4).trim()
+  return Rail.validPane(p) ? p : ""
+}
+
+// Recents after switching to pane: it first, once, at most MAX_RECENTS.
+function touch(recents, pane) {
+  var list = Array.isArray(recents) ? recents : []
+  if (!Rail.validPane(pane)) return list
+  if (list[0] === pane) return list
+  return [pane].concat(list.filter(function (p) { return p !== pane })).slice(0, MAX_RECENTS)
+}
+
+// What a saved recents file holds, or [] for anything else.
+function parseRecents(text) {
+  var v = null
+  try { v = JSON.parse(String(text || "")) } catch (e) { return [] }
+  if (!Array.isArray(v)) return []
+  return v.filter(function (p) { return Rail.validPane(p) }).slice(0, MAX_RECENTS)
+}
+
+// The pane a focused window shows: reflex-attach names its windows
+// reflex.<pane>.
+function paneOfApp(appId) {
+  var id = String(appId || "")
+  if (id.indexOf("reflex.") !== 0) return ""
+  var p = id.slice(7)
+  return Rail.validPane(p) ? p : ""
+}
+
+if (typeof module !== "undefined") {
+  module.exports = {
+    WIDTH: WIDTH, CLOSE_KEY: CLOSE_KEY, CLOSE_MS: CLOSE_MS, ASK_PAUSE_MS: ASK_PAUSE_MS, ANSWER_MS: ANSWER_MS,
+    MAX_ANSWERS: MAX_ANSWERS, NEW_BELOW: NEW_BELOW, place: place, looksLikeProse: looksLikeProse,
+    modeOf: modeOf, sessions: sessions, label: label, matches: matches, rows: rows, settle: settle, move: move,
+    enterLabel: enterLabel, footer: footer, touch: touch, parseRecents: parseRecents, paneOfApp: paneOfApp,
+    machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
+    folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
+    wantsAnswer: wantsAnswer, answerKey: answerKey, recall: recall, remember: remember, enterPlan: enterPlan,
+    paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
+    lastToken: lastToken, dropToken: dropToken, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
+    pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
+    placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
+    newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
+    parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT
+  }
+}

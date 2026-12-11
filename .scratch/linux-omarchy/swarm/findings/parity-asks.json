@@ -1,0 +1,19 @@
+{
+  "id": "parity-asks",
+  "model": "cliproxyapi/oc/deepseek-v4.1-flash",
+  "agent": "6e9cf0452a374c9888904b2a39e47a48",
+  "status": "failed",
+  "result": null,
+  "error": "Structured agent output was invalid: must be object (output: [\n  {\n    \"kind\": \"parity\",\n    \"file\": \"linux/plugin/reflex.rail/Rail.js\",\n    \"line\": 290,\n    \"claim\": \"The Peek card shows only the question line, so when an agent asks to run a command or write a…)",
+  "turns": 18,
+  "toolCalls": 28,
+  "usage": {
+    "input": 62977,
+    "output": 17160,
+    "cacheRead": 607872,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "session": "t2hs",
+  "ms": 252264
+}

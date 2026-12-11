@@ -13,7 +13,7 @@ Before changing architecture or terminology, read:
 
 ## Repository Layout
 
-- `linux/install.sh` — builds `reflexd` for Linux x64, installs binaries/scripts/web UI to `~/.local/share/reflex` and `~/.local/bin`, installs user systemd units, registers the Omarchy web app, and syncs the rail plugin.
+- `linux/install.sh` — builds `reflexd` for Linux x64, installs binaries/scripts/web UI to `~/.local/share/reflex` and `~/.local/bin`, installs user systemd units, registers the Omarchy web app, syncs the rail plugin, and binds SUPER+R to the Ask bar once (a line in `~/.config/hypr/bindings.lua`).
 - `linux/check.sh` — single verification entrypoint run locally and in CI.
 - `linux/bin/` — Linux wrappers and helpers:
   - `reflex` — points shared `scripts/reflex.sh` at `~/.local/share/reflex` (including inside `~/.reflex/profiles/*` homes).
@@ -22,7 +22,7 @@ Before changing architecture or terminology, read:
   - `reflex-web` — opens/focuses the web UI using a single-use auth grant (no token in URLs or `.desktop` launchers).
   - `reflex-decision-key` — stores and tests the TypeSafe Jev key in the desktop keyring (`secret-tool`).
   - `reflex-attach` — opens/focuses one terminal per `hc` pane after validating the pane ID.
-  - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match.
+  - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match; a build that fails to load is replaced by the previous one, so the rail stays on the bar.
 - `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`.
 - `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
 - `linux/tests/` — hermetic shell tests (`test-*.sh`) and live stack E2E (`e2e/rail.sh`).

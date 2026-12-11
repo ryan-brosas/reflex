@@ -2,7 +2,7 @@
 # Install Reflex on Omarchy (and other systemd Linux): reflexd as a user
 # service, its web UI and scripts, the `reflex` command, an hourly index of the folders on your
 # other hc machines, "Reflex" in the app launcher for the web UI, and on
-# Omarchy the rail: your agents as beads in the bar. Run it again to update: it rebuilds, recopies and
+# Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 #
 #   linux/install.sh
@@ -77,6 +77,9 @@ if [ ! -f "$envfile" ]; then
       echo "REFLEX_ROOTS=${REFLEX_ROOTS:-auto}"
       echo "# The agent new tasks start with: pi, claude, codex, opencode, ..."
       echo "# REFLEX_HARNESS=pi"
+      echo "# Where the Ask bar makes new project folders. Unset: the first folder"
+      echo "# in REFLEX_ROOTS, or your home with auto."
+      echo "# REFLEX_NEW_ROOT=/path/to/projects"
     } > "$envfile"
   )
   echo "Wrote $envfile"
@@ -134,6 +137,23 @@ if command -v omarchy-shell > /dev/null 2>&1; then
       echo "Bar: your agents as beads, on the right of the bar"
     else
       echo "Bar: the rail is off; turn it on with: omarchy plugin enable reflex.rail --section right --index 0"
+    fi
+  fi
+
+  # SUPER+R opens the Ask bar: one line in your bindings.lua, added once. A
+  # rerun leaves it, puts nothing back if you deleted it, and adds nothing
+  # while SUPER+R already does something.
+  binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
+  if [ -f "$binds" ] && [ ! -e "$share/ask-key" ]; then
+    if grep -q 'reflex\.rail\.ask' "$binds"; then
+      : > "$share/ask-key"
+    elif hyprctl binds -j 2> /dev/null | jq -e 'any(.[]; .modmask == 64 and .key == "R")' > /dev/null; then
+      echo "Ask bar: SUPER+R is taken; open it with: omarchy-shell reflex.rail ask"
+    else
+      printf '\n-- Reflex: SUPER+R opens the Ask bar.\no.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
+      hyprctl reload > /dev/null 2>&1 || true
+      : > "$share/ask-key"
+      echo "Ask bar: SUPER+R"
     fi
   fi
 fi

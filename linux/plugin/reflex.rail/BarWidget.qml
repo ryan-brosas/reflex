@@ -187,9 +187,11 @@ BarWidget {
       bar: root.bar
       text: "\uf08e"
       dimmed: root.down
-      tooltipText: root.down ? strings.t("down") : strings.t("ask")
+      tooltipText: root.down ? strings.t("down") : strings.t("askTip")
+      // The Ask bar; a right click, the web app (inbox, feed, settings).
       onPressed: function (mouseButton) {
-        Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
+        if (mouseButton === Qt.RightButton || !root.rail || root.preview) Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
+        else root.rail.toggleAsk()
       }
     }
   }

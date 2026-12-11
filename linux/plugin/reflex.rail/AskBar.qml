@@ -1,0 +1,1821 @@
+import QtQuick
+import QtQuick.Shapes
+import Quickshell
+import Quickshell.Wayland
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "Ask.js" as Ask
+import "Rail.js" as Rail
+
+// The Ask bar (Paper boards 5 and 6, direction A), one per shell, made by
+// the service. SUPER+R runs `omarchy-shell reflex.rail ask`, which toggles
+// it. Omarchy's OverlayWindow maps a fresh fullscreen surface on the
+// focused output and takes the keyboard while it shows; closed, nothing is
+// mapped and nothing here runs. No scrim, as on the board: the screen stays
+// as it was, and a click anywhere outside the bar closes it.
+//
+// A few words search: live sessions and folders, Enter opens the terminal
+// or starts a session there. A sentence asks: the local list at once,
+// TypeSafe's ranking after a pause (one paid call, see Ask.js), its pick on
+// top; Enter sends to the selected row, or starts pi in a folder with it.
+Item {
+  id: root
+
+  property var strings: null
+  property var service: null
+  property bool opened: false
+
+  // Omarchy's menu surface, so a theme that styles the menu styles this.
+  property string fontFamily: Style.font.menuFamily
+  property color background: Commons.Color.menu.background
+  property color foreground: Commons.Color.menu.text
+  property color border: Commons.Color.menu.border
+  readonly property color secondary: fade(foreground, 0.75)
+  readonly property color muted: fade(foreground, 0.44)
+  readonly property color dim: fade(foreground, 0.52)
+  readonly property color violet: Rail.colour("route")
+  readonly property color amber: Rail.colour("waiting")
+  // 2 px as on the board, not Style.space(2): Style.space draws less at
+  // this bar's font size.
+  property var borderSpec: Border.surfaceSpec("menu", "border", border, 2)
+
+  function fade(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+
+  // The bar's reserved strip on the monitor it opened on.
+  readonly property int reserved: {
+    var m = window.targetMonitor
+    var o = m ? m.lastIpcObject : null
+    // [left, top, right, bottom]; a QVariantList, not a JS Array.
+    return o && o.reserved && o.reserved.length >= 2 ? Number(o.reserved[1]) || 0 : 0
+  }
+  readonly property var spot: Ask.place(window.width, window.height, reserved)
+
+  function t(key) { return strings ? strings.t(key) : key }
+
+  readonly property var words: {
+    var keys = ["working", "waiting", "done", "idle", "stopped", "ask.openSession", "ask.sessions", "ask.open", "ask.close",
+      "ask.choose", "ask.openTerminal", "ask.noMatch", "ask.closeAgain", "ask.startFolder", "ask.pick", "ask.bestGuess",
+      "ask.sendTo", "ask.startIn", "ask.reading", "ask.indexing", "ask.typesafe", "ask.notSure", "ask.notAnswering",
+      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
+      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
+      "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
+      "ask.bringBack"]
+    var out = {}
+    for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
+    return out
+  }
+
+  readonly property string home: Quickshell.env("HOME") || ""
+  // Tokens before the text (board 6): a machine (@vps), a harness
+  // (/claude), a new folder (/new). Picking one asks for the list again.
+  property string tokMachine: ""
+  property string tokHarness: ""
+  property bool tokNew: false
+  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew })
+  // What new sessions start with: the /harness token, else your default.
+  readonly property string kind: tokHarness !== "" ? tokHarness : (service ? service.harness : "pi")
+  // Where a new folder goes (reflexd.env). Not "parent": Item's own.
+  readonly property string newParent: service ? service.newParent : ""
+  // Naming a new folder in place. The rows hold still meanwhile: a state
+  // update would rebuild the row, and its field, under your caret.
+  property bool naming: false
+  property string newName: ""
+  property var frozen: null
+  property var nameInput: null
+  readonly property bool indexing: !!(service && service.agentState && service.agentState.folders === 0)
+
+  // While open: what you typed, the rows it gives, and the selection, which
+  // only you and TypeSafe's pick move (Ask.settle). Closed, rows is empty
+  // and nothing derives.
+  readonly property string request: field.text.trim()
+  readonly property string mode: Ask.modeOf(request, tokens)
+  readonly property bool listing: mode === "commands" || mode === "machines"
+  // reflexd down: the sessions it last listed (board 6, state 11).
+  readonly property bool offline: !!service && !service.connected
+  readonly property var agentsNow: service ? (service.connected ? service.agentState : service.knownState) : null
+  readonly property var listed: opened && service ? Ask.scoped(Ask.sessions(agentsNow, service.order, service.recents, home), tokens) : []
+  // The index's folders for these words (this machine's for a request,
+  // every machine's for a lookup), and TypeSafe's answer for answerText.
+  property var localFolders: []
+  property var answer: null
+  property string answerText: ""
+  readonly property bool fresh: answer !== null && request !== "" && answerText === request
+  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew }) : ""
+  readonly property bool sure: Ask.confident({ answer: answer, answerText: answerText, request: request }, rawPick)
+  // The order when you last chose a row yourself: an answer landing after
+  // that adds its weights but moves nothing under you, until you type.
+  property var held: null
+  readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
+    mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
+    kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
+    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi",
+    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent
+  }, words) : []
+  readonly property var ids: rows.map(function (r) { return r.id })
+  readonly property string pick: {
+    for (var i = 0; i < rows.length; i++) if (rows[i].pick) return rows[i].id
+    return ""
+  }
+  readonly property bool unsure: pick !== "" && !sure
+  property string selection: ""
+  property bool userPicked: false
+  // The terminal in front when the bar opened, for the alt+tab rule.
+  property string front: ""
+  // When the rows last changed under the pointer: a click right after is
+  // taken as meant for the row that was there, and ignored.
+  property real reorderedAt: 0
+  readonly property var selected: {
+    for (var i = 0; i < rows.length; i++) if (rows[i].id === selection) return rows[i]
+    return rows.length ? rows[0] : null
+  }
+  // Closing a session: armed by one press, done by a second within 3 s.
+  property string armed: ""
+  property string armedLabel: ""
+  property string problem: ""
+  property int closing: 0
+
+  // Asking TypeSafe: one call in flight (asking, its generation), a pause
+  // that came meanwhile (queued), answers from the last minute. asked counts
+  // the calls made (each is paid), reads the times the line ran.
+  property bool thinking: false
+  property int generation: 0
+  property int asking: -1
+  property bool queued: false
+  property var answers: ({})
+  property int asked: 0
+  property int reads: 0
+  // Enter before TypeSafe read these words: send when it has, if it is sure.
+  property bool sendWhenReady: false
+  property bool waitOpen: false
+  property int nudges: 0
+
+  // Sending: typing, sending, sent (closes 0.7 s later), failed. A send that
+  // finishes after the bar was cleared or closed belongs to an old ticket
+  // and changes nothing here.
+  property string phase: "typing"
+  property string phaseLabel: ""
+  property string failure: ""
+  property int ticket: 0
+  property int pendingId: -1
+  property string pendingPane: ""
+  property bool pendingOpen: false
+  property int sent: 0
+  readonly property bool busy: phase === "sending" || phase === "sent"
+
+  readonly property var foot: Ask.footer({
+    phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
+    armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
+    indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
+    lastToken: Ask.lastToken(tokens), offline: offline, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
+  }, words)
+
+  // The list scrolled past TypeSafe's pick: a button at its top says so.
+  readonly property bool scrolled: list.contentY + list.topMargin > 8
+  readonly property int firstShown: {
+    var y = list.contentY
+    var n = list.count
+    var r = rows
+    if (n === 0) return -1
+    var i = list.indexAt(10, y + 1)
+    if (i < 0) return -1
+    var it = list.itemAtIndex(i)
+    // Less than 60% of it on screen: the next one is the first shown.
+    if (it && it.y + it.height * 0.4 < y) i++
+    return i
+  }
+  readonly property var pickAbove: opened && !busy ? Ask.pickAbove({ scrolled: scrolled, fresh: fresh, pick: pick, ids: ids, firstShown: firstShown, rows: rows, unsure: unsure }) : null
+  // TypeSafe's pick moved the selection while you were scrolled down: Enter
+  // sends there, the list stays where you are (the Mac's quietPick).
+  property bool quiet: false
+
+  onRowsChanged: {
+    reorderedAt = Date.now()
+    settle()
+  }
+
+  function settle() {
+    var s = Ask.settle({ selection: selection, userPicked: userPicked, ids: ids, mode: mode, text: request, front: front, pick: pick })
+    // held feeds rows, and this runs while rows is being set: let go of it
+    // after, or the binding re-enters itself.
+    if (!s.userPicked && held !== null) Qt.callLater(dropHeld)
+    quiet = !s.userPicked && pick !== "" && s.selection === pick && s.selection !== selection && scrolled
+    userPicked = s.userPicked
+    selection = s.selection
+    quiet = false
+  }
+
+  onSelectionChanged: {
+    if (quiet) return
+    var i = ids.indexOf(selection)
+    if (i >= 0) list.positionViewAtIndex(i, ListView.Contain)
+  }
+
+  function dropHeld() { if (!userPicked) held = null }
+
+  // A row chosen by you: TypeSafe stops moving the selection, and the list
+  // holds its order. Chosen before held is set: the rows that held makes
+  // settle with your pick, and keep held.
+  function choose(id) {
+    var order = userPicked ? null : ids.slice()
+    selection = id
+    userPicked = true
+    if (order) held = order
+    disarm()
+    if (naming) stopNaming()
+  }
+
+  // A token picked or typed: the field keeps what came after it.
+  function applyTokens(k, rest) {
+    if (naming) stopNaming()
+    tokMachine = k.machine
+    tokHarness = k.harness
+    tokNew = k.newFolder
+    field.text = rest
+    field.cursorPosition = field.length
+    userPicked = false
+    schedule()
+    settle()
+    field.forceActiveFocus()
+  }
+
+  // Backspace on an empty field takes the last token off.
+  function dropToken() {
+    if (field.text !== "") return false
+    var k = Ask.dropToken(tokens)
+    if (!k) return false
+    applyTokens(k, "")
+    return true
+  }
+
+  // Enter on the new folder: its name in place, the request's words to
+  // start with; Enter again makes it.
+  function startNaming(name) {
+    frozen = rows
+    newName = name
+    naming = true
+    problem = ""
+    Qt.callLater(focusName)
+  }
+
+  function focusName() {
+    var i = ids.indexOf("new")
+    if (!naming || i < 0) return
+    list.positionViewAtIndex(i, ListView.Contain)
+    var item = list.itemAtIndex(i)
+    if (!item || !item.nameField) return
+    nameInput = item.nameField
+    nameInput.text = newName
+    nameInput.cursorPosition = nameInput.length
+    nameInput.forceActiveFocus()
+  }
+
+  function stopNaming() {
+    naming = false
+    frozen = null
+    nameInput = null
+    problem = ""
+    field.forceActiveFocus()
+  }
+
+  function rename(typed) {
+    newName = Ask.cleanName(typed)
+    problem = ""
+  }
+
+  function disarm() {
+    armed = ""
+    armedLabel = ""
+    disarming.stop()
+  }
+
+  function stopAll() {
+    listPause.stop()
+    askPause.stop()
+    receiptWait.stop()
+    sentClose.stop()
+    generation++
+    ticket++
+    queued = false
+    thinking = false
+    sendWhenReady = false
+    pendingId = -1
+  }
+
+  function open() {
+    stopAll()
+    naming = false
+    frozen = null
+    nameInput = null
+    tokMachine = ""
+    tokHarness = ""
+    tokNew = false
+    field.text = ""
+    selection = ""
+    userPicked = false
+    held = null
+    problem = ""
+    phase = "typing"
+    phaseLabel = ""
+    failure = ""
+    answer = null
+    answerText = ""
+    localFolders = []
+    disarm()
+    front = service ? service.frontPane : ""
+    opened = true
+    schedule()
+    settle()
+    Qt.callLater(function () { field.forceActiveFocus() })
+  }
+
+  function close() {
+    if (opened) keepDraft()
+    opened = false
+    stopAll()
+    disarm()
+  }
+
+  // A request let go unsent: ctrl+z brings it back.
+  function keepDraft() {
+    var d = Ask.draftOf({ mode: mode, request: request, phase: phase, tokens: tokens })
+    if (d && service) service.keepUnsent(d)
+  }
+
+  // ctrl+z on an empty field: the last request you didn't send, with its
+  // tokens. Anywhere else ctrl+z is the field's own undo.
+  function restore() {
+    if (!opened || busy || naming || field.text !== "" || !service || !service.unsent) return false
+    var d = service.takeUnsent()
+    applyTokens({ machine: d.machine || tokMachine, harness: d.harness || tokHarness, newFolder: d.newFolder || tokNew }, d.text)
+    return true
+  }
+
+  // For the e2e: TypeSafe could not answer the words typed (board 6, state
+  // 10), as reflexd says it, without a call. No pick; you choose.
+  function noAnswer(error) {
+    if (!opened) return "closed"
+    catchUp()
+    if (mode !== "ask" || request === "") return "not asking"
+    if (asking >= 0) return "asking"
+    askPause.stop()
+    land({ ok: false, error: String(error || "") }, request)
+    return "ok"
+  }
+
+  // The "↑ TypeSafe's pick" button: there, selected.
+  function showPick() {
+    var p = pickAbove
+    if (!p) return "no button"
+    choose(p.id)
+    var i = ids.indexOf(p.id)
+    if (i >= 0) list.positionViewAtIndex(i, ListView.Beginning)
+    field.forceActiveFocus()
+    return "ok"
+  }
+
+  function toggle() {
+    if (opened) close()
+    else open()
+    return opened ? "open" : "closed"
+  }
+
+  // Esc leaves naming, then clears what you typed, then closes.
+  function clearOrClose() {
+    if (naming) stopNaming()
+    else if (field.text !== "") {
+      keepDraft()
+      ticket++
+      field.text = ""
+    } else close()
+  }
+
+  function move(delta) {
+    if (!rows.length) return
+    choose(Ask.move(ids, selected ? selected.id : "", delta))
+  }
+
+  // The list for the words as they are now: folders from the index at once;
+  // TypeSafe after a pause, from memory if it read these words in the last
+  // minute. Typing is not TypeSafe reading: the line waits for a call.
+  function schedule() {
+    listPause.stop()
+    askPause.stop()
+    queued = false
+    thinking = false
+    generation++
+    held = null
+    answer = null
+    answerText = ""
+    if (!opened || !service) return
+    var gen = generation
+    var words = request
+    var m = mode
+    // Commands and machines are lists of their own: no folders, no call.
+    if (m === "commands" || m === "machines") return
+    // A machine token: its folders. Else a request starts here, a lookup
+    // finds every machine's.
+    service.folders(words, tokMachine !== "" ? tokMachine : m === "search" ? "" : ".", function (list) {
+      if (root.generation === gen && list !== null) root.localFolders = list
+    })
+    if (!Ask.wantsAnswer(m, words, tokens, offline)) return
+    var r = Ask.recall(answers, keyFor(words), Date.now())
+    if (r) return land(r, words)
+    askPause.restart()
+  }
+
+  // Enter acts on the list for what is typed now, not 90 ms ago.
+  function catchUp() {
+    if (listPause.running) schedule()
+  }
+
+  function keyFor(words) {
+    var agents = service && service.agentState && Array.isArray(service.agentState.agents) ? service.agentState.agents : []
+    return Ask.answerKey(tokHarness, tokMachine, agents.map(function (a) { return String(a && a.pane) }), words)
+  }
+
+  function startThinking() {
+    if (!thinking) reads++
+    thinking = true
+  }
+
+  // TypeSafe's answer for the words as they are: remembered, asked now, or
+  // asked when the call in flight comes back.
+  function askNow() {
+    // Sending or sent: the words have gone; a ranking now is money for
+    // nothing.
+    if (busy) return
+    var gen = generation
+    var words = request
+    var key = keyFor(words)
+    var r = Ask.recall(answers, key, Date.now())
+    if (r) return land(r, words)
+    if (asking >= 0) {
+      if (asking !== gen) queued = true
+      startThinking()
+      return
+    }
+    asking = gen
+    startThinking()
+    asked++
+    service.candidates(words, tokHarness, tokMachine, function (v) {
+      root.asking = -1
+      root.answers = Ask.remember(root.answers, key, v, Date.now())
+      if (root.generation === gen) root.land(v, words)
+      else if (root.queued) {
+        root.queued = false
+        root.askNow()
+      } else root.thinking = false
+    })
+  }
+
+  function land(r, words) {
+    thinking = false
+    answer = r
+    answerText = words
+    settle()
+    if (sendWhenReady) {
+      sendWhenReady = false
+      if (sure) submit(waitOpen)
+      else nudge()
+    }
+  }
+
+  // Enter (or ctrl+enter, open: send, then show its terminal).
+  function submit(openAfter) {
+    catchUp()
+    var plan = Ask.enterPlan({
+      phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
+      wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
+      parent: newParent, offline: offline
+    })
+    // reflexd down: nothing goes; your words stay for when it is back.
+    if (plan.act === "offline") {
+      nudge()
+      return "offline"
+    }
+    if (plan.act === "apply") {
+      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
+      if (plan.apply.machine) {
+        k.machine = plan.apply.machine
+        k.newFolder = false
+      }
+      if (plan.apply.harness) k.harness = plan.apply.harness
+      if (plan.apply.newFolder) k.newFolder = true
+      applyTokens(k, "")
+      return "applied"
+    }
+    if (plan.act === "name") {
+      startNaming(plan.name)
+      return "naming"
+    }
+    if (plan.act === "badName") {
+      problem = t("ask.badName")
+      nudge()
+      return "bad name"
+    }
+    if (plan.act === "open") {
+      if (!service || !service.open(plan.pane)) return "refused"
+      close()
+      return "opened"
+    }
+    if (plan.act === "wait") {
+      sendWhenReady = true
+      waitOpen = !!openAfter
+      if (askPause.running) {
+        askPause.stop()
+        askNow()
+      }
+      return "waiting"
+    }
+    if (plan.act === "send") {
+      sendTo(plan.pane, plan.text, plan.label, !!openAfter)
+      return "sending"
+    }
+    if (plan.act === "start") {
+      if (naming) {
+        naming = false
+        nameInput = null
+      }
+      startIn(plan.path, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
+      return "starting"
+    }
+    return "nothing"
+  }
+
+  function sendTo(pane, text, label, openAfter) {
+    askPause.stop()
+    sendWhenReady = false
+    var tk = ++ticket
+    phase = "sending"
+    phaseLabel = label
+    failure = ""
+    service.touch(pane)
+    service.sendPrompt(pane, text, label, function (id, error) {
+      if (tk !== root.ticket) return
+      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      root.pendingId = id
+      root.pendingPane = pane
+      root.pendingOpen = openAfter
+      receiptWait.restart()
+      root.checkReceipt()
+    })
+  }
+
+  function startIn(path, text, openAfter, label, isNew) {
+    askPause.stop()
+    sendWhenReady = false
+    var tk = ++ticket
+    phase = "sending"
+    phaseLabel = label
+    failure = ""
+    service.startIn(path, kind, text, openAfter, function (id, error) {
+      if (tk !== root.ticket) return
+      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      if (isNew) root.service.reindexSoon()
+      root.done(Rail.fill(root.t("ask.starting"), { label: label }))
+    })
+  }
+
+  // A prompt runs at once: its receipt says it was typed, or why not.
+  function checkReceipt() {
+    if (phase !== "sending" || pendingId < 0 || !service || !service.agentState || !Array.isArray(service.agentState.receipts)) return
+    var rs = service.agentState.receipts
+    for (var i = 0; i < rs.length; i++) {
+      if (!rs[i] || rs[i].id !== pendingId) continue
+      if (rs[i].ok) delivered()
+      else fail(String(rs[i].detail || ""))
+      return
+    }
+  }
+
+  function delivered() {
+    receiptWait.stop()
+    var pane = pendingPane
+    pendingId = -1
+    service.bump(pane)
+    if (pendingOpen) service.open(pane)
+    done(phaseLabel)
+  }
+
+  function done(label) {
+    phase = "sent"
+    phaseLabel = label
+    sent++
+    sentClose.restart()
+  }
+
+  function fail(message) {
+    receiptWait.stop()
+    pendingId = -1
+    phase = "failed"
+    failure = Rail.clip(Rail.redact(message, service ? service.token : ""), 200)
+    nudge()
+  }
+
+  function nudge() {
+    nudges++
+    shake.restart()
+  }
+
+  Connections {
+    target: root.service
+    function onAgentStateChanged() { root.checkReceipt() }
+    // reflexd back (or gone): folders and TypeSafe for the words as they are.
+    function onConnectedChanged() { if (root.opened && !root.busy && !root.naming) root.schedule() }
+  }
+
+  Timer {
+    id: listPause
+    interval: 90
+    onTriggered: root.schedule()
+  }
+
+  Timer {
+    id: askPause
+    interval: Ask.ASK_PAUSE_MS
+    onTriggered: root.askNow()
+  }
+
+  // No receipt in 3 s: it is queued, which counts as sent (as on the Mac).
+  Timer {
+    id: receiptWait
+    interval: 3000
+    onTriggered: if (root.phase === "sending" && root.pendingId >= 0) root.delivered()
+  }
+
+  Timer {
+    id: sentClose
+    interval: 700
+    onTriggered: if (root.phase === "sent") root.close()
+  }
+
+  // ctrl+1..9: that row, deliberately.
+  function pickRow(n) {
+    if (n < 1 || n > rows.length) return "no such row"
+    choose(rows[n - 1].id)
+    return submit(false)
+  }
+
+  // The e2e's Enter on one row by id: nothing if that row is not listed.
+  function enterOn(id, openAfter) {
+    if (!opened) return "closed"
+    if (ids.indexOf(String(id)) < 0) return "no such row"
+    choose(String(id))
+    return submit(!!openAfter)
+  }
+
+  // A click selects; a double click is Enter. Ignored just after the rows
+  // moved, so it lands on the row you aimed at or nowhere.
+  function click(id, count) {
+    field.forceActiveFocus()
+    if (Date.now() - reorderedAt < 350) return
+    choose(id)
+    if (count >= 2) submit(false)
+  }
+
+  // Twice within 3 s on the same session: reflexd closes its pane, which
+  // ends the agent.
+  function closeSelected() {
+    var r = selected
+    if (!r || r.kind !== "session" || !service) return "no session"
+    if (armed === r.pane) {
+      var pane = r.pane
+      var label = r.label
+      disarm()
+      closing++
+      service.closeAgent(pane, function (ok, error) {
+        if (!ok) root.problem = Rail.fill(root.t("ask.couldNotClose"), { label: label, error: error })
+      })
+      return "closing"
+    }
+    armed = r.pane
+    armedLabel = r.label
+    disarming.restart()
+    return "armed"
+  }
+
+  Timer {
+    id: disarming
+    interval: Ask.CLOSE_MS
+    onTriggered: root.disarm()
+  }
+
+  // One path for every key, pressed or sent over IPC (askKey) by the e2e.
+  function act(name) {
+    if (!opened) return "closed"
+    if (name === "esc") { clearOrClose(); return "ok" }
+    if (name === "enter") return submit(false)
+    // Send, then open the terminal (in a lookup Enter already opens it).
+    if (name === "ctrl+enter") return submit(mode !== "search")
+    if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
+    if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
+    if (name === Ask.CLOSE_KEY) return closeSelected()
+    if (name === "ctrl+z") return restore() ? "restored" : "nothing"
+    // Backspace: on an empty field the last token goes; else (for the e2e)
+    // the last character.
+    if (name === "backspace") {
+      if (naming) return "naming"
+      if (dropToken()) return "dropped"
+      if (field.length === 0) return "nothing"
+      field.remove(field.length - 1, field.length)
+      return "ok"
+    }
+    var m = /^ctrl\+([1-9])$/.exec(name)
+    if (m) return pickRow(Number(m[1]))
+    return "no such key"
+  }
+
+  // For the e2e: text as if typed, and a key as if pressed.
+  function typeIn(text) {
+    if (!opened) return "closed"
+    if (busy) return "busy"
+    if (naming) {
+      if (!nameInput) return "no name field"
+      nameInput.insert(nameInput.length, String(text))
+      return "ok"
+    }
+    field.insert(field.length, String(text))
+    return "ok"
+  }
+
+  function key(name) {
+    return act(String(name))
+  }
+
+  // Up and down walk the lines of a request of several lines until the
+  // caret is on its first or last line; then they choose.
+  function onEdgeLine(delta) {
+    if (field.lineCount <= 1) return true
+    var c = field.cursorRectangle
+    return delta < 0 ? c.y < 1 : c.y + c.height >= field.contentHeight - 1
+  }
+
+  function dump() {
+    var a = answer
+    return {
+      open: opened,
+      visible: window.visible,
+      revealed: window.contentRevealed,
+      screen: window.screen ? String(window.screen.name) : "",
+      reserved: reserved,
+      x: Math.round(bar.x),
+      y: Math.round(bar.y),
+      width: Math.round(bar.width),
+      height: Math.round(bar.height),
+      listHeight: Math.round(list.height),
+      focused: field.activeFocus,
+      chars: field.length,
+      mode: mode,
+      tokens: tokens,
+      placeholder: Ask.placeholder(tokens, words),
+      naming: naming,
+      newName: newName,
+      nameFocused: !!(nameInput && nameInput.activeFocus),
+      parent: newParent,
+      problem: problem,
+      front: front,
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "" } }),
+      selected: selected ? selected.id : "",
+      userPicked: userPicked,
+      held: held !== null,
+      armed: armed,
+      closing: closing,
+      folders: localFolders.length,
+      thinking: thinking,
+      asked: asked,
+      reads: reads,
+      remembered: Object.keys(answers).length,
+      fresh: fresh,
+      answer: a ? {
+        ok: a.ok === true,
+        ms: typeof a.ms === "number" ? a.ms : null,
+        error: a.ok ? "" : Rail.clip(String(a.error || ""), 120),
+        decision: a.decision ? { decision: String(a.decision.decision || ""), action: a.decision.action || null } : null,
+        ranked: Array.isArray(a.ranked) ? a.ranked.map(function (x) { return { bp: x.bp, type: x.action ? x.action.type : "", pane: x.action && x.action.pane ? x.action.pane : "", cwd: x.action && x.action.cwd ? x.action.cwd : "" } }) : []
+      } : null,
+      answerText: answerText,
+      pick: pick,
+      rawPick: rawPick,
+      sure: sure,
+      unsure: unsure,
+      waiting: sendWhenReady,
+      nudges: nudges,
+      phase: phase,
+      phaseLabel: phaseLabel,
+      failure: failure,
+      sent: sent,
+      kind: kind,
+      footer: foot,
+      offline: offline,
+      lost: service && service.unsent ? Ask.summary(service.unsent) : "",
+      scrolled: scrolled,
+      contentY: Math.round(list.contentY + list.topMargin),
+      firstShown: firstShown,
+      pickAbove: pickAbove
+    }
+  }
+
+  OverlayWindow {
+    id: window
+    shown: root.opened
+    WlrLayershell.namespace: "reflex-ask"
+
+    MouseArea {
+      anchors.fill: parent
+      onClicked: root.close()
+    }
+
+    Column {
+      id: bar
+      x: root.spot.x
+      y: root.spot.y
+      width: root.spot.width
+      spacing: 10
+
+      // The field: mode glyph, what you type, then a spinner while sending
+      // and a check once sent (board 6). The violet line along its bottom
+      // runs while TypeSafe reads.
+      BorderSurface {
+        id: surface
+        width: parent.width
+        height: contentTopInset + line.height + contentBottomInset
+        radius: Style.cornerRadius
+        color: root.background
+        borderSpec: root.borderSpec
+        topPadding: 16
+        bottomPadding: 16
+        leftPadding: 18
+        rightPadding: 18
+        transform: Translate { id: shakeBy }
+
+        // A request it can't act on yet: a short shake (the Mac's nudge).
+        SequentialAnimation {
+          id: shake
+          NumberAnimation { target: shakeBy; property: "x"; to: -7; duration: 60 }
+          NumberAnimation { target: shakeBy; property: "x"; to: 7; duration: 90 }
+          NumberAnimation { target: shakeBy; property: "x"; to: -5; duration: 80 }
+          NumberAnimation { target: shakeBy; property: "x"; to: 4; duration: 70 }
+          NumberAnimation { target: shakeBy; property: "x"; to: 0; duration: 60 }
+        }
+
+        // A click on the bar stays in it.
+        MouseArea {
+          anchors.fill: parent
+          onClicked: field.forceActiveFocus()
+        }
+
+        Item {
+          id: line
+          x: surface.contentLeftInset
+          y: surface.contentTopInset
+          width: surface.width - surface.contentLeftInset - surface.contentRightInset
+          height: Math.max(28, field.contentHeight)
+
+          // Search: a magnifier (nf-oct-search). Ask: the board's sparkle,
+          // which pulses while TypeSafe reads.
+          Item {
+            id: glyph
+            width: 20
+            height: 28
+            opacity: 1
+
+            SequentialAnimation on opacity {
+              running: root.thinking && root.opened
+              loops: Animation.Infinite
+              onRunningChanged: if (!running) glyph.opacity = 1
+              NumberAnimation { to: 0.35; duration: 500; easing.type: Easing.InOutQuad }
+              NumberAnimation { to: 1; duration: 500; easing.type: Easing.InOutQuad }
+            }
+
+            Text {
+              anchors.fill: parent
+              visible: root.mode === "search" || root.mode === "machines"
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              text: "\uf422"
+              color: root.secondary
+              font.family: root.fontFamily
+              font.pixelSize: 15
+            }
+
+            Shape {
+              visible: root.mode === "ask" || root.mode === "commands"
+              x: 2
+              y: 6
+              width: 16
+              height: 16
+              preferredRendererType: Shape.CurveRenderer
+              ShapePath {
+                strokeWidth: -1
+                fillColor: root.secondary
+                PathSvg { path: "M8 1.5C8.5 5.2 10.8 7.5 14.5 8C10.8 8.5 8.5 10.8 8 14.5C7.5 10.8 5.2 8.5 1.5 8C5.2 7.5 7.5 5.2 8 1.5Z" }
+              }
+            }
+          }
+
+          // The tokens, as on the board: @vps teal, /claude violet, /new green.
+          Row {
+            id: tokenRow
+            anchors.left: glyph.right
+            anchors.leftMargin: 10
+            y: 4
+            height: 20
+            spacing: 6
+            visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew
+
+            Repeater {
+              model: {
+                var out = []
+                if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine") })
+                if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet })
+                if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done") })
+                return out
+              }
+
+              Rectangle {
+                required property var modelData
+                width: tokenText.implicitWidth + 16
+                height: 20
+                color: root.fade(modelData.tone, 0.24)
+
+                Text {
+                  id: tokenText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: parent.modelData.text
+                  color: parent.modelData.tone
+                  font.family: root.fontFamily
+                  font.pixelSize: 12
+                  font.bold: true
+                }
+              }
+            }
+          }
+
+          TextEdit {
+            id: field
+            anchors.left: tokenRow.visible ? tokenRow.right : glyph.right
+            anchors.leftMargin: 10
+            anchors.right: trailing.visible ? trailing.left : parent.right
+            anchors.rightMargin: trailing.visible ? 10 : 0
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.Wrap
+            readOnly: root.busy
+            color: root.busy ? root.muted : root.foreground
+            selectionColor: root.fade(root.foreground, 0.25)
+            selectedTextColor: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: 16
+            focus: true
+            cursorDelegate: Rectangle {
+              width: 2
+              color: root.foreground
+              visible: field.activeFocus && !root.busy
+            }
+
+            onTextChanged: {
+              // "/claude ", "/new ", or a leading "@vps ": a token.
+              var tk = root.service ? Ask.tokenOf(text, {
+                tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness, machines: root.service.machineList
+              }) : null
+              if (tk) {
+                root.applyTokens(tk.tokens, tk.rest)
+                return
+              }
+              // "@": the machines as reflexd has them now.
+              if (text === "@" && root.service) root.service.readConfig()
+              if (root.naming) root.stopNaming()
+              root.disarm()
+              root.problem = ""
+              if (root.phase === "failed") root.phase = "typing"
+              root.held = null
+              // Cleared: at once. Typing: the list catches up after a pause.
+              if (text === "") root.schedule()
+              else listPause.restart()
+            }
+
+            Keys.priority: Keys.BeforeItem
+            Keys.onPressed: function (event) {
+              var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+              var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+              var k = event.key
+              // Alt and Super chords are shortcuts, never text.
+              if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                event.accepted = true
+              } else if (k === Qt.Key_Escape) {
+                root.act("esc")
+                event.accepted = true
+              } else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+                // Shift+Enter is a new line; Enter acts on the selected row.
+                if (shift) return
+                root.act(ctrl ? "ctrl+enter" : "enter")
+                event.accepted = true
+              } else if ((k === Qt.Key_Up || k === Qt.Key_Down) && !shift && !ctrl) {
+                var delta = k === Qt.Key_Up ? -1 : 1
+                if (!root.onEdgeLine(delta)) return
+                root.move(delta)
+                event.accepted = true
+              } else if (k === Qt.Key_Tab && !ctrl) {
+                root.act("tab")
+                event.accepted = true
+              } else if (k === Qt.Key_Backtab) {
+                root.act("backtab")
+                event.accepted = true
+              } else if (ctrl && !shift && (k === Qt.Key_N || k === Qt.Key_P)) {
+                root.act(k === Qt.Key_N ? "ctrl+n" : "ctrl+p")
+                event.accepted = true
+              } else if (k === Qt.Key_Backspace && !ctrl && !shift && field.length === 0) {
+                // Backspace on an empty field: the last token goes.
+                if (root.dropToken()) event.accepted = true
+              } else if (ctrl && shift && k === Qt.Key_Backspace) {
+                // A held key repeats: never let a repeat be the second press.
+                if (!event.isAutoRepeat) root.act(Ask.CLOSE_KEY)
+                event.accepted = true
+              } else if (ctrl && !shift && k === Qt.Key_Z) {
+                // The last unsent request, on an empty field; else undo.
+                if (root.restore()) event.accepted = true
+              } else if (ctrl && !shift && k >= Qt.Key_1 && k <= Qt.Key_9) {
+                root.act("ctrl+" + (k - Qt.Key_0))
+                event.accepted = true
+              }
+            }
+          }
+
+          // After the caret, as on the board.
+          Text {
+            anchors.fill: field
+            anchors.leftMargin: 4
+            visible: field.length === 0 && field.preeditText === ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            text: Ask.placeholder(root.tokens, root.words)
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: 16
+          }
+
+          // Sending: a spinner. Sent: a green check.
+          Item {
+            id: trailing
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20
+            height: 28
+            visible: root.busy
+
+            Shape {
+              id: spinner
+              anchors.centerIn: parent
+              width: 16
+              height: 16
+              visible: root.phase === "sending"
+              preferredRendererType: Shape.CurveRenderer
+              ShapePath {
+                strokeColor: root.fade(root.foreground, 0.16)
+                strokeWidth: 1.8
+                fillColor: "transparent"
+                PathAngleArc { centerX: 8; centerY: 8; radiusX: 6; radiusY: 6; startAngle: 0; sweepAngle: 360 }
+              }
+              ShapePath {
+                strokeColor: root.secondary
+                strokeWidth: 1.8
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                PathAngleArc { centerX: 8; centerY: 8; radiusX: 6; radiusY: 6; startAngle: -90; sweepAngle: 105 }
+              }
+              RotationAnimator on rotation {
+                from: 0
+                to: 360
+                duration: 900
+                loops: Animation.Infinite
+                running: spinner.visible && root.opened
+              }
+            }
+
+            Check {
+              anchors.centerIn: parent
+              visible: root.phase === "sent"
+              cut: root.background
+            }
+          }
+        }
+
+        // TypeSafe reading: a violet shimmer over the field's bottom edge,
+        // taking no room (Mac ThinkingLine: 40% wide, 0.9 s, eased).
+        Item {
+          id: thinkingLine
+          x: 2 + 24
+          y: surface.height - 2 - 2
+          width: surface.width - 2 * (2 + 24)
+          height: 2
+          clip: true
+          visible: root.thinking
+
+          Rectangle {
+            id: shimmer
+            width: thinkingLine.width * 0.4
+            height: 2
+            gradient: Gradient {
+              orientation: Gradient.Horizontal
+              GradientStop { position: 0; color: root.fade(root.violet, 0) }
+              GradientStop { position: 0.5; color: root.fade(root.violet, 0.9) }
+              GradientStop { position: 1; color: root.fade(root.violet, 0) }
+            }
+            NumberAnimation on x {
+              from: -thinkingLine.width * 0.4
+              to: thinkingLine.width
+              duration: 900
+              easing.type: Easing.InOutQuad
+              loops: Animation.Infinite
+              running: thinkingLine.visible && root.opened
+            }
+          }
+        }
+      }
+
+      // The list and its footer (board 6): rows up to 340 tall, then it
+      // scrolls; the footer says what the keys do and what Enter will do.
+      // Sending and sent, the list gives way to where it is going.
+      BorderSurface {
+        id: listSurface
+        width: parent.width
+        height: contentTopInset + list.height + phaseRow.height + footer.height + contentBottomInset
+        radius: Style.cornerRadius
+        color: root.background
+        borderSpec: root.borderSpec
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: field.forceActiveFocus()
+        }
+
+        ListView {
+          id: list
+          x: listSurface.contentLeftInset
+          y: listSurface.contentTopInset
+          width: listSurface.width - listSurface.contentLeftInset - listSurface.contentRightInset
+          height: count > 0 && !root.busy ? Math.min(contentHeight + topMargin + bottomMargin, 340) : 0
+          visible: height > 0
+          topMargin: 6
+          bottomMargin: 6
+          clip: true
+          interactive: contentHeight + topMargin + bottomMargin > height
+          boundsBehavior: Flickable.StopAtBounds
+          model: root.rows
+
+          delegate: Item {
+            id: entry
+            required property var modelData
+            required property int index
+            readonly property bool chosen: root.selected !== null && root.selected.id === modelData.id
+            readonly property bool isNaming: root.naming && modelData.kind === "newFolder"
+            property alias nameField: nameEdit
+            x: 6
+            width: ListView.view.width - 12
+            height: head.height + body.height
+
+            // A group's header: 8 above (12 after rows), 4 below, small caps.
+            Item {
+              id: head
+              width: parent.width
+              height: entry.modelData.header !== "" ? (entry.index === 0 ? 26 : 30) : 0
+              visible: height > 0
+
+              Text {
+                x: 10
+                y: parent.height - 18
+                width: parent.width - 20
+                height: 14
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: entry.modelData.header
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: 11
+                font.bold: true
+                font.letterSpacing: 0.88
+                font.capitalization: Font.AllUppercase
+              }
+            }
+
+            Rectangle {
+              id: body
+              y: head.height
+              width: parent.width
+              height: 46
+              color: entry.chosen ? root.fade(root.foreground, 0.08) : (hover.containsMouse ? root.fade(root.foreground, 0.04) : "transparent")
+
+              MouseArea {
+                id: hover
+                anchors.fill: parent
+                hoverEnabled: true
+                onClicked: root.click(entry.modelData.id, 1)
+                onDoubleClicked: root.click(entry.modelData.id, 2)
+              }
+
+              // A session's bead, as on the rail; a folder's folder.
+              Item {
+                id: icon
+                x: 10
+                width: 22
+                height: 22
+                anchors.verticalCenter: parent.verticalCenter
+
+                Bead {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "session"
+                  width: 12
+                  height: 12
+                  mark: entry.modelData.mark
+                  remote: entry.modelData.chip !== ""
+                  foreground: root.foreground
+                  ground: root.background
+                }
+
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "folder"
+                  textFormat: Text.PlainText
+                  // nf-fa-folder
+                  text: "\uf07b"
+                  color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+
+                // A new folder: a folder with a plus, green (board 7).
+                Item {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "newFolder"
+                  width: 16
+                  height: 14
+
+                  Text {
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: "\uf07b"
+                    color: Rail.colour("done")
+                    font.family: root.fontFamily
+                    font.pixelSize: 14
+                  }
+
+                  Shape {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: 1
+                    width: 8
+                    height: 8
+                    preferredRendererType: Shape.CurveRenderer
+                    ShapePath {
+                      strokeColor: root.background
+                      strokeWidth: 1.6
+                      fillColor: "transparent"
+                      capStyle: ShapePath.RoundCap
+                      PathSvg { path: "M4 1.2V6.8M1.2 4H6.8" }
+                    }
+                  }
+                }
+
+                // A command: a slash in a circle, violet (board 5).
+                Shape {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "command" && entry.modelData.icon !== "machine"
+                  width: 16
+                  height: 16
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeColor: root.violet
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    PathAngleArc { centerX: 8; centerY: 8; radiusX: 6.5; radiusY: 6.5; startAngle: 0; sweepAngle: 360 }
+                  }
+                  ShapePath {
+                    strokeColor: root.violet
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    PathSvg { path: "M4.9 11.1L11.1 4.9" }
+                  }
+                }
+
+                // A machine: a screen, teal (nf-fa-desktop).
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "command" && entry.modelData.icon === "machine"
+                  textFormat: Text.PlainText
+                  text: "\uf108"
+                  color: Rail.colour("machine")
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+              }
+
+              Column {
+                x: icon.x + icon.width + 10
+                width: right.x - 10 - x
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 1
+
+                Row {
+                  width: parent.width
+                  spacing: 6
+
+                  Text {
+                    width: Math.min(implicitWidth, parent.width - (chip.visible ? chip.width + 6 : 0) - (nameBox.visible ? nameBox.width + 6 : 0))
+                    height: 18
+                    verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: entry.isNaming ? root.t("ask.newFolderShort") : entry.modelData.title
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: 13
+                    font.bold: true
+                  }
+
+                  // The new folder's name, edited in place (board 7).
+                  Rectangle {
+                    id: nameBox
+                    visible: entry.isNaming
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(Math.max(nameEdit.contentWidth + 16, 64), 360)
+                    height: 20
+                    color: root.fade(root.foreground, 0.1)
+
+                    TextInput {
+                      id: nameEdit
+                      anchors.fill: parent
+                      anchors.leftMargin: 7
+                      anchors.rightMargin: 7
+                      verticalAlignment: TextInput.AlignVCenter
+                      clip: true
+                      maximumLength: 64
+                      color: root.foreground
+                      selectionColor: root.fade(root.foreground, 0.25)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: 13
+                      font.bold: true
+                      cursorDelegate: Rectangle {
+                        width: 2
+                        color: root.foreground
+                        visible: nameEdit.activeFocus
+                      }
+
+                      // Spaces and / become -, anything else a folder name
+                      // can't have goes, as you type.
+                      onTextChanged: {
+                        if (!entry.isNaming) return
+                        var clean = Ask.cleanName(text)
+                        if (clean !== text) {
+                          text = clean
+                          return
+                        }
+                        root.rename(text)
+                      }
+
+                      Keys.priority: Keys.BeforeItem
+                      Keys.onPressed: function (event) {
+                        var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                        var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+                        var k = event.key
+                        if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                          event.accepted = true
+                        } else if (k === Qt.Key_Escape) {
+                          root.act("esc")
+                          event.accepted = true
+                        } else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+                          root.act(ctrl ? "ctrl+enter" : "enter")
+                          event.accepted = true
+                        } else if ((k === Qt.Key_Up || k === Qt.Key_Down) && !ctrl && !shift) {
+                          root.move(k === Qt.Key_Up ? -1 : 1)
+                          event.accepted = true
+                        } else if (k === Qt.Key_Tab && !ctrl) {
+                          root.act("tab")
+                          event.accepted = true
+                        } else if (k === Qt.Key_Backtab) {
+                          root.act("backtab")
+                          event.accepted = true
+                        } else if (ctrl && !shift && k >= Qt.Key_1 && k <= Qt.Key_9) {
+                          root.act("ctrl+" + (k - Qt.Key_0))
+                          event.accepted = true
+                        }
+                      }
+                    }
+                  }
+
+                  // Another machine's session or folder wears its name.
+                  Rectangle {
+                    id: chip
+                    visible: entry.modelData.chip !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: chipText.implicitWidth + 10
+                    height: 14
+                    color: root.fade(Rail.colour("machine"), 0.18)
+
+                    Text {
+                      id: chipText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: entry.modelData.chip
+                      color: Rail.colour("machine")
+                      font.family: root.fontFamily
+                      font.pixelSize: 10
+                      font.bold: true
+                    }
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  height: 15
+                  verticalAlignment: Text.AlignVCenter
+                  textFormat: Text.PlainText
+                  elide: Text.ElideMiddle
+                  text: entry.isNaming ? root.t("ask.namingDetail") : entry.modelData.detail
+                  color: root.secondary
+                  font.family: root.fontFamily
+                  // 11.5 px; pixelSize takes whole pixels only.
+                  font.pointSize: 11.5 * 0.75
+                }
+              }
+
+              // TypeSafe's pick (violet, or amber when it is a guess), its
+              // weight, and ctrl+1..9 on the selected (or hovered) row. Past
+              // 9 the slot stays, empty, so the columns line up.
+              Row {
+                id: right
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 10
+
+                Rectangle {
+                  id: pill
+                  visible: entry.modelData.pick
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: pillRow.implicitWidth + 14
+                  height: 18
+                  color: root.fade(root.unsure ? root.amber : root.violet, 0.14)
+
+                  Row {
+                    id: pillRow
+                    anchors.centerIn: parent
+                    spacing: 4
+
+                    Shape {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: 9
+                      height: 9
+                      preferredRendererType: Shape.CurveRenderer
+                      ShapePath {
+                        strokeWidth: -1
+                        fillColor: root.unsure ? root.amber : root.violet
+                        PathSvg { path: "M4.5 0.84C4.78 2.93 6.08 4.22 8.16 4.5C6.08 4.78 4.78 6.08 4.5 8.16C4.22 6.08 2.93 4.78 0.84 4.5C2.93 4.22 4.22 2.93 4.5 0.84Z" }
+                      }
+                    }
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: root.unsure ? root.t("ask.pillGuess") : root.t("ask.pillPick")
+                      color: root.unsure ? root.amber : root.violet
+                      font.family: root.fontFamily
+                      font.pointSize: 10.5 * 0.75
+                      font.bold: true
+                    }
+                  }
+                }
+
+                Text {
+                  width: 36
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  // Under 1% is no weight worth showing (the board leaves it blank).
+                  text: typeof entry.modelData.bp === "number" && entry.modelData.bp >= 100 ? Math.floor(entry.modelData.bp / 100) + "%" : ""
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: 11
+                }
+
+                Text {
+                  width: 44
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  text: entry.index < 9 ? "ctrl " + (entry.index + 1) : ""
+                  opacity: entry.chosen || hover.containsMouse ? 1 : 0
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pointSize: 10.5 * 0.75
+                  font.bold: true
+                }
+              }
+            }
+          }
+        }
+
+        // TypeSafe's pick is above the rows on screen (the Mac's pickAbove):
+        // this button says so; a click selects it and scrolls there.
+        Rectangle {
+          id: pickButton
+          readonly property var p: root.pickAbove
+          visible: p !== null && list.visible
+          anchors.horizontalCenter: list.horizontalCenter
+          y: list.y + 6
+          z: 2
+          width: Math.min(pickLine.implicitWidth + 20, list.width - 24)
+          height: 22
+          radius: height / 2
+          color: Qt.tint(root.background, root.fade(p && p.guess ? root.amber : root.violet, 0.22))
+          border.width: 1
+          border.color: root.fade(p && p.guess ? root.amber : root.violet, 0.5)
+
+          Row {
+            id: pickLine
+            anchors.centerIn: parent
+            spacing: 6
+            width: Math.min(implicitWidth, pickButton.width - 20)
+            clip: true
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "\u2191"
+              color: pickButton.p && pickButton.p.guess ? root.amber : root.violet
+              font.family: root.fontFamily
+              font.pixelSize: 11
+              font.bold: true
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: pickButton.p && pickButton.p.guess ? root.t("ask.bestGuess") : root.t("ask.pick")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: 11
+              font.bold: true
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              width: Math.min(implicitWidth, 320)
+              text: pickButton.p ? pickButton.p.title : ""
+              color: root.secondary
+              font.family: root.fontFamily
+              font.pixelSize: 11
+            }
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.showPick()
+          }
+        }
+
+        // Sending / Sent, and where it is going (board 6, states 8 and 9).
+        Item {
+          id: phaseRow
+          x: listSurface.contentLeftInset
+          y: list.y + list.height
+          width: list.width
+          height: root.busy ? 46 : 0
+          visible: height > 0
+
+          Row {
+            x: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 10
+
+            Item {
+              width: 17
+              height: 18
+              anchors.verticalCenter: parent.verticalCenter
+
+              Shape {
+                anchors.centerIn: parent
+                width: 16
+                height: 16
+                visible: root.phase === "sending"
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                  strokeColor: Rail.colour("working")
+                  strokeWidth: 1.6
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  PathSvg { path: "M3.5 3V7.5C3.5 8.6 4.4 9.5 5.5 9.5H12.5" }
+                }
+                ShapePath {
+                  strokeColor: Rail.colour("working")
+                  strokeWidth: 1.6
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  joinStyle: ShapePath.RoundJoin
+                  PathSvg { path: "M10 6.8L12.7 9.5L10 12.2" }
+                }
+              }
+
+              Check {
+                anchors.centerIn: parent
+                visible: root.phase === "sent"
+                cut: root.background
+              }
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.phase === "sent" ? root.t("ask.sent") : root.t("ask.sending")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: 13
+              font.bold: true
+            }
+
+            Text {
+              width: Math.min(implicitWidth, phaseRow.width - 120)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              text: root.phaseLabel
+              color: root.secondary
+              font.family: root.fontFamily
+              font.pixelSize: 13
+            }
+          }
+        }
+
+        // The footer: status or hints on the left, Enter's action on the
+        // right. A faint band with a line above.
+        Rectangle {
+          id: footer
+          x: listSurface.contentLeftInset
+          y: phaseRow.y + phaseRow.height
+          width: list.width
+          height: 38
+          color: root.fade(root.foreground, 0.03)
+
+          Rectangle {
+            width: parent.width
+            height: 1
+            visible: list.height + phaseRow.height > 0
+            color: root.fade(root.foreground, 0.12)
+          }
+
+          Row {
+            id: left
+            x: 16
+            width: parent.width - 32 - (enterSide.visible ? enterSide.width + 12 : 0)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 12
+            clip: true
+
+            Row {
+              visible: root.foot.status !== ""
+              spacing: 6
+              width: Math.min(implicitWidth, left.width)
+
+              Text {
+                id: statusIcon
+                visible: root.foot.icon !== ""
+                height: 16
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                // nf-fa-warning; nf-fa-plug (offline); nf-oct-search.
+                text: root.foot.icon === "warn" ? "\uf071" : root.foot.icon === "offline" ? "\uf1e6" : "\uf422"
+                // Amber, as the board's warnings: this theme's urgent is grey.
+                color: root.foot.tone === "urgent" ? root.amber : root.muted
+                font.family: root.fontFamily
+                font.pixelSize: 12
+              }
+
+              Text {
+                width: Math.min(implicitWidth, left.width - (statusIcon.visible ? statusIcon.width + 6 : 0))
+                height: 16
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: root.foot.status
+                color: root.foot.tone === "urgent" ? root.amber : root.secondary
+                font.family: root.fontFamily
+                font.pixelSize: 12
+              }
+            }
+
+            // "263 ms": how long TypeSafe took.
+            Text {
+              visible: root.foot.meta !== ""
+              height: 16
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              text: root.foot.meta
+              color: root.muted
+              font.family: root.fontFamily
+              font.pixelSize: 12
+            }
+
+            Repeater {
+              model: root.foot.hints
+
+              Row {
+                required property var modelData
+                spacing: 4
+
+                Text {
+                  visible: parent.modelData.key !== ""
+                  height: 16
+                  verticalAlignment: Text.AlignVCenter
+                  textFormat: Text.PlainText
+                  text: parent.modelData.key
+                  color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 11
+                  font.bold: true
+                }
+
+                Text {
+                  height: 16
+                  verticalAlignment: Text.AlignVCenter
+                  textFormat: Text.PlainText
+                  text: parent.modelData.what
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: 12
+                }
+              }
+            }
+          }
+
+          Row {
+            id: enterSide
+            visible: root.foot.enter !== ""
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+
+            Text {
+              height: 18
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              text: root.foot.enter
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: 12
+            }
+
+            // The keycap.
+            Rectangle {
+              width: cap.implicitWidth + 10
+              height: 18
+              color: root.fade(root.foreground, 0.16)
+              border.width: 1
+              border.color: root.fade(root.foreground, 0.2)
+
+              Text {
+                id: cap
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: "enter"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: 11
+                font.bold: true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The board's green check: a disc with the check cut in the surface's
+  // colour (cut: an inline component does not see root).
+  component Check: Shape {
+    property color cut: "black"
+    width: 17
+    height: 17
+    preferredRendererType: Shape.CurveRenderer
+    ShapePath {
+      strokeWidth: -1
+      fillColor: Rail.colour("done")
+      PathAngleArc { centerX: 8.5; centerY: 8.5; radiusX: 7.5; radiusY: 7.5; startAngle: 0; sweepAngle: 360 }
+    }
+    ShapePath {
+      strokeColor: cut
+      strokeWidth: 1.7
+      fillColor: "transparent"
+      capStyle: ShapePath.RoundCap
+      joinStyle: ShapePath.RoundJoin
+      PathSvg { path: "M5.2 8.7L7.4 10.9L11.8 6.3" }
+    }
+  }
+}
