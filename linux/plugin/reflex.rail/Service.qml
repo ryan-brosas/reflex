@@ -250,6 +250,71 @@ Item {
     if (changed) starts = next
   }
 
+  // A start's folder as the kernel spells it, as the Mac's Sessions.resolved
+  // folds it: a start made in a symlinked folder only equals the cwd reflexd
+  // reports for the agent it started once both name the same path. Resolved
+  // once per folder and kept, so a start costs one realpath and no more, and
+  // a second start in that folder gets the kept path.
+  property var realFolders: ({})
+  property int folderReads: 0
+
+  function resolveStarts() {
+    if (startReal.running) return
+    var next = Ask.startFolder(starts, realFolders)
+    if (!next) return
+    // The folder is already resolved: put the kept path on this start too,
+    // so a second start in it names the cwd reflexd reports as well.
+    if (next.path !== "") {
+      fixStarts(next.cwd, next.path)
+      return
+    }
+    startReal.pending = next.cwd
+    startReal.command = ["realpath", "-m", "--", next.cwd]
+    startReal.running = true
+  }
+
+  // The resolved folder on the starts that asked for it; a start on another
+  // machine keeps its path as typed.
+  function fixStarts(cwd, path) {
+    var next = {}
+    var changed = false
+    for (var k in starts) {
+      var s = starts[k]
+      var copy = {}
+      for (var j in s) copy[j] = s[j]
+      if (String(s.cwd) === cwd && !s.fixed) {
+        copy.fixed = path
+        changed = true
+      }
+      next[k] = copy
+    }
+    if (!changed) return
+    starts = next
+    checkStarts()
+  }
+
+  Process {
+    id: startReal
+    property string pending: ""
+    stdout: StdioCollector { id: startRealOut }
+    onExited: function (code) {
+      var cwd = startReal.pending
+      var path = code === 0 ? startRealOut.text.trim().split("\n")[0] : ""
+      // No realpath here, or it refused the path: keep it as typed, and do
+      // not ask again.
+      if (!/^\//.test(path)) path = cwd
+      var next = {}
+      for (var k in root.realFolders) next[k] = root.realFolders[k]
+      next[cwd] = path
+      root.realFolders = next
+      root.folderReads++
+      root.fixStarts(cwd, path)
+      root.resolveStarts()
+    }
+  }
+
+  onStartsChanged: resolveStarts()
+
   // A request landed: its bead bumps once, as a wait's does.
   function bump(pane) {
     if (!Rail.validPane(pane)) return
@@ -299,13 +364,17 @@ Item {
   property var peeked: ({ click: 0, notice: 0, ipc: 0 })
   readonly property var peekBase: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
   // The card with what the screen says (Question.js): the command or file
-  // it asks about and each choice in two parts, once the read has landed.
-  readonly property var peekLive: peekBase ? Question.view(peekBase, peekText.pane === peekBase.pane && peekText.item === peekBase.itemId ? peekText.text : "") : null
+  // it asks about and each choice in two parts, once the read has landed
+  // (Question.screenOf keeps the pane's last read while a multi-select
+  // question's item is replaced, as the Mac's Asks.ask does, so ticking a
+  // box does not blank the card).
+  readonly property var peekLive: peekBase ? Question.view(peekBase, Question.screenOf(peekBase, peekText)) : null
 
   // The waiting pane's last 30 lines, read once per question, as the Mac's
   // Asks.load reads them: reflexd's item body keeps only non-empty lines,
   // and the blank lines are what split a command from its question.
-  // {pane, item, text}; text "" when the read failed.
+  // {pane, item, text}; text is the item's own body when the read fails, as
+  // Asks.load's `screen.isEmpty ? item.body : screen`, or "".
   property var peekText: ({ pane: "", item: -1, text: "" })
   property string peekReading: ""
   property int peekReads: 0
@@ -324,6 +393,9 @@ Item {
       if (peekReading === pane + "#" + item) peekReading = ""
       if (!peekBase || peekBase.pane !== pane || peekBase.itemId !== item) return
       var text = status === 200 && r && r.ok === true && typeof r.text === "string" ? r.text : ""
+      // An unreadable screen (another machine's pane, one hc lost) is the
+      // item's own text instead: the command and choice wording still show.
+      if (text === "") text = Question.bodyOf(agentState ? agentState.inbox : null, item)
       peekText = { pane: pane, item: item, text: text.slice(-20000) }
     })
   }
@@ -436,33 +508,82 @@ Item {
     checkStarts()
   }
 
-  // A GET from reflexd, the token in a header.
-  function getJson(path, done) {
+  // Every call to reflexd gives up after this, as the Mac's Client revision
+  // does (90 s): a reflexd that keeps the socket and never answers shows as
+  // an error instead of a line that never ends. (The Mac also shortens the
+  // settings, desktop and grant calls; the rail makes none of those.)
+  readonly property int callMs: 90000
+
+  // The timer that ends one call. Created per call, so nothing ticks while
+  // reflexd answers.
+  Component {
+    id: callGuard
+    Timer {
+      property var giveUp: null
+      repeat: false
+      onTriggered: if (giveUp) giveUp()
+    }
+  }
+
+  // Ends a call's timer out of its own handler: a Timer is destroyed while it
+  // is emitting when that happens inside onTriggered, so it is only stopped
+  // there and dropped on the next loop turn.
+  function dropGuard(guard) {
+    if (!guard) return
+    guard.running = false
+    Qt.callLater(function () { guard.destroy() })
+  }
+
+  // One call to reflexd, answered once: done(status, json) with 0 and null
+  // when it could not be made or kept too long, which reads as "reflexd is
+  // not answering" everywhere above.
+  function request(method, path, body, done) {
     var x = new XMLHttpRequest()
+    var call = { x: x, done: done, guard: null, settled: false }
+    call.finish = function (status, text) {
+      if (call.settled) return
+      call.settled = true
+      if (call.guard) {
+        dropGuard(call.guard)
+        call.guard = null
+      }
+      var v = null
+      try { v = JSON.parse(text) } catch (e) {}
+      done(status, v)
+    }
     x.onreadystatechange = function () {
       if (x.readyState !== XMLHttpRequest.DONE) return
-      var v = null
-      try { v = JSON.parse(x.responseText) } catch (e) {}
-      done(x.status, v)
+      call.finish(x.status, x.responseText)
     }
-    x.open("GET", "http://127.0.0.1:" + port + path)
+    x.open(method, "http://127.0.0.1:" + port + path)
     x.setRequestHeader("X-Reflex-Token", token)
-    x.send()
+    if (method === "POST") x.setRequestHeader("Content-Type", "application/json")
+    // The guard first: an answer that lands before the timer runs still ends it.
+    var guard = callGuard.createObject(root, {
+      interval: callMs,
+      giveUp: function () {
+        // reflexd kept the socket and never answered: as if it were down.
+        if (call.settled) return
+        try { x.abort() } catch (e) {}
+        call.finish(0, "")
+      }
+    })
+    if (guard) {
+      call.guard = guard
+      guard.running = true
+    }
+    if (method === "POST") x.send(JSON.stringify(body))
+    else x.send()
+  }
+
+  // A GET from reflexd, the token in a header.
+  function getJson(path, done) {
+    request("GET", path, null, done)
   }
 
   // A JSON POST to reflexd with the token in a header, never in the URL.
   function post(path, body, done) {
-    var x = new XMLHttpRequest()
-    x.onreadystatechange = function () {
-      if (x.readyState !== XMLHttpRequest.DONE) return
-      var v = null
-      try { v = JSON.parse(x.responseText) } catch (e) {}
-      done(x.status, v)
-    }
-    x.open("POST", "http://127.0.0.1:" + port + path)
-    x.setRequestHeader("Content-Type", "application/json")
-    x.setRequestHeader("X-Reflex-Token", token)
-    x.send(JSON.stringify(body))
+    request("POST", path, body, done)
   }
 
   Process {
@@ -700,6 +821,7 @@ Item {
       starting: Object.keys(starts).length,
       startOpens: startOpens,
       started: started,
+      folderReads: folderReads,
       ask: askBar.dump()
     })
   }

@@ -990,7 +990,9 @@ function paneOfStart(detail) {
 // A start: { at, cwd ("/x" here, "vps:/x" there), kind, open (you asked to
 // watch it, ctrl+enter), before (panes there when it started), pane (its
 // agent's, from the receipt or seen at its place), seen (reflexd lists it),
-// shown (its terminal was opened), receiptAt (when the receipt came, or 0) }.
+// shown (its terminal was opened), receiptAt (when the receipt came, or 0),
+// fixed (its folder as the kernel spells it, from Service.qml; the Mac's
+// Sessions.resolved) }.
 // On herdr the receipt waits until the agent takes your request, which can
 // be minutes: claude asks "Do you trust this folder?" first. On herdr-core
 // the request is the agent's first argument, so the receipt comes at once
@@ -1006,20 +1008,45 @@ function placeOf(machine, path) {
   return (machine ? machine + ":" : "") + (p || "/")
 }
 
+// One spelling per folder (Sessions.place): the start's as you gave it, and
+// as the kernel spells it once its symlinks are resolved. Another machine's
+// folder is named as that machine reports it.
+function placesOf(start, machine) {
+  var path = machine ? MACHINE_PATH.exec(start.cwd)[2] : String(start.cwd)
+  var out = [placeOf(machine, path)]
+  if (!machine && typeof start.fixed === "string" && start.fixed !== "" && start.fixed !== path) out.push(placeOf(machine, start.fixed))
+  return out
+}
+
+// The next start whose folder is not yet as the kernel spells it: null when
+// every start has one, else { cwd, path } where path is the folder's kept
+// realpath and "" when it still has to be asked for. A start on another
+// machine, or one already fixed to a pane, keeps the path as typed.
+function startFolder(starts, realFolders) {
+  var ids = Object.keys(starts || {})
+  for (var i = 0; i < ids.length; i++) {
+    var s = starts[ids[i]]
+    if (!s || s.fixed || s.pane || machineOfPath(s.cwd) !== "") continue
+    var cwd = String(s.cwd)
+    var known = realFolders && Object.prototype.hasOwnProperty.call(realFolders, cwd)
+    return { cwd: cwd, path: known ? String(realFolders[cwd]) : "" }
+  }
+  return null
+}
+
 // The start's agent: the first pane that was not there when it started, at
 // its folder on its machine, or null.
 function startedAgent(start, agents) {
   if (!start) return null
   var m = machineOfPath(start.cwd)
   if (m === null) return null
-  var path = m ? MACHINE_PATH.exec(start.cwd)[2] : start.cwd
-  var want = placeOf(m, path)
+  var want = placesOf(start, m)
   var before = start.before || {}
   var list = Array.isArray(agents) ? agents : []
   for (var i = 0; i < list.length; i++) {
     var a = list[i]
     if (!a || !Rail.validPane(a.pane) || Object.prototype.hasOwnProperty.call(before, a.pane)) continue
-    if (Rail.machineOf(a.pane) === m && placeOf(m, a.cwd) === want) return a
+    if (Rail.machineOf(a.pane) === m && want.indexOf(placeOf(m, a.cwd)) >= 0) return a
   }
   return null
 }
@@ -1122,7 +1149,7 @@ if (typeof module !== "undefined") {
     wantsAnswer: wantsAnswer, answerKey: answerKey, recall: recall, remember: remember, enterPlan: enterPlan,
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
     lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,
-    startedAgent: startedAgent, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
+    startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
     splitSpec: splitSpec, validSpec: validSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,

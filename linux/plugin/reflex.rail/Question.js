@@ -658,9 +658,47 @@ function view(v, screen) {
   return out
 }
 
+// Whether the card's choices carry multi-select boxes, "[ ]" and "[✔]":
+// ticking one replaces the item (its id changes, its choices do not), as on
+// the Mac (Asks.ask's isMulti).
+var BOX = /^\[[ \u2714\u2713xX\u00d7]\]/
+function boxes(v) {
+  var given = v && Array.isArray(v.options) ? v.options : []
+  for (var i = 0; i < given.length; i++) {
+    var o = given[i]
+    if (!o || o.key === "\u21e5") continue
+    var l = ws(String(typeof o.full === "string" ? o.full : o.label === undefined || o.label === null ? "" : o.label))
+    if (BOX.test(l)) return true
+  }
+  return false
+}
+
+// The screen to read for a card: the pane's last read when it is this ask
+// item's. A multi-select item is replaced while you tick it, and the Mac's
+// Asks.ask keeps the detail it already has rather than blanking the card
+// (a new prompt falls back at once). "" when there is nothing to read.
+// read: {pane, item, text}, the last read that landed.
+function screenOf(v, read) {
+  if (!v || !read || read.pane !== v.pane || typeof read.text !== "string" || read.text === "") return ""
+  if (read.item === v.itemId) return read.text
+  return boxes(v) ? read.text : ""
+}
+
+// The item's own text, kept by reflexd, as the card's screen when the pane's
+// read comes back empty (Asks.read: "screen.isEmpty ? item.body : screen").
+// inbox: reflexd's state.inbox. "" when the item is not listed.
+function bodyOf(inbox, itemId) {
+  var list = Array.isArray(inbox) ? inbox : []
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (it && it.id === itemId) return typeof it.body === "string" ? it.body : ""
+  }
+  return ""
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     detail: detail, choice: choice, prompting: prompting, view: view, bareLabel: bareLabel,
-    canonicalHeader: canonicalHeader, MAX_CODE: MAX_CODE
+    canonicalHeader: canonicalHeader, MAX_CODE: MAX_CODE, boxes: boxes, screenOf: screenOf, bodyOf: bodyOf
   }
 }
