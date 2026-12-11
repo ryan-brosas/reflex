@@ -79,11 +79,12 @@ agrees() {
   while [ "$i" -lt 40 ]; do
     if dump && state && jq -e -n --slurpfile d "$w/dump" --slurpfile s "$w/state" '
       def mark: if . == "working" then "working" elif . == "blocked" then "waiting"
-        elif . == "done" or . == "finished" then "done" elif . == "idle" then "idle" else "stopped" end;
+        elif . == "done" or . == "finished" then "done" else "idle" end;
       ($s[0].agents | map({key: .pane, value: (.status | mark)}) | from_entries) as $want
       | $d[0] as $r
-      | ($r.beads | all(.pane as $p | $want[$p] == .mark))
-        and (($r.beads | length) + $r.more == ($want | length))
+      | ($r.beads | map(select(.starting | not))) as $beads
+      | ($beads | all(.pane as $p | $want[$p] == .mark))
+        and (($beads | length) + $r.more == ($want | length))
         and (($r.screens | length) >= 1)
         and ($r.screens | to_entries | all(.value == ($r.beads | length)))' > /dev/null 2>&1; then
       return 0
@@ -132,13 +133,32 @@ if agrees; then ok "rail agrees with reflexd on $(jq '.beads | length' "$w/dump"
 # 2. A new agent appears, and each state it reports reaches the bead.
 agent=$(hc run --bg --json --name reflex-e2e --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
 if [ -z "$agent" ]; then bad "could not start the fake agent"; exit 1; fi
-if until_rail 20 'any(.beads[]; .pane == $pane and .mark == "idle")'; then ok "new agent $agent shows idle"; else bad "new agent $agent never showed"; fi
+# A full rail (12 or more agents) folds idle and done beads into "+N" (only
+# working and waiting always show), so there the fake agent's idle and done
+# are checked as folded; agrees still counts every agent.
+dump && full=$(jq '(.beads | length) + .more >= 12' "$w/dump")
+[ "$full" = true ] && echo "note: the rail is full ($(jq '(.beads | length) + .more' "$w/dump") agents): idle and done fold into +N"
+shows() {
+  if [ "${full:-false}" = true ] && { [ "$1" = idle ] || [ "$1" = "done" ]; }; then
+    # Folded: reflexd has it in that state, and the rail counts it in +N.
+    i=0
+    while [ "$i" -lt 80 ]; do
+      if state && dump && jq -e --arg p "$agent" --arg m "$1" '[.agents[] | select(.pane == $p) | .status | if . == "finished" then "done" else . end] == [$m]' "$w/state" > /dev/null &&
+        jq -e --arg p "$agent" 'all(.beads[]; .pane != $p) and .more > 0' "$w/dump" > /dev/null; then return 0; fi
+      sleep 0.25
+      i=$((i + 1))
+    done
+    return 1
+  fi
+  until_rail 20 --arg mark "$1" 'any(.beads[]; .pane == $pane and .mark == $mark)'
+}
+if shows idle; then ok "new agent $agent shows idle$([ "$full" = true ] && echo ', folded into +N')"; else bad "new agent $agent never showed"; fi
 for step in working:working blocked:waiting done:done; do
   word=${step%%:*}
   mark=${step#*:}
   start=$(date +%s%N)
   type_word "$word"
-  if until_rail 20 --arg mark "$mark" 'any(.beads[]; .pane == $pane and .mark == $mark)'; then
+  if shows "$mark"; then
     ok "$word reaches the bead as $mark in $((($(date +%s%N) - start) / 1000000)) ms"
   else
     bad "$word never reached the bead as $mark"
@@ -149,7 +169,9 @@ for step in working:working blocked:waiting done:done; do
 done
 
 # 3. The bead keeps its place: it was added last and stays last.
-if dump && jq -e --arg pane "$agent" '[.beads[].pane] | index($pane) == (length - 1)' "$w/dump" > /dev/null; then ok "bead kept its place through state changes"; else bad "bead moved"; fi
+if [ "$full" = true ]; then
+  echo "note: the rail is full; done folded the bead, so its place is not checked"
+elif dump && jq -e --arg pane "$agent" '[.beads[].pane] | index($pane) == (length - 1)' "$w/dump" > /dev/null; then ok "bead kept its place through state changes"; else bad "bead moved"; fi
 
 # 3b. Click, through open(), the call a bead click makes: its
 #     terminal opens in one window of class reflex.<pane> running hc attach;
@@ -253,6 +275,29 @@ else
   bad "third question did not open"
 fi
 
+# 3c2. A permission prompt (Claude's Bash command block): the card shows
+#      the request's kind, the command and the question, and the long
+#      "don't ask again" choice in two parts; 3 reaches the agent.
+type_word permission
+if until_rail 20 'any(.beads[]; .pane == $pane and .mark == "waiting" and .askId != null)' &&
+  [ "$(omarchy-shell reflex.rail peek "$agent" "" 2> /dev/null)" = ok ] &&
+  until_rail 5 '.peek.phase == "ask" and .peek.view.code != ""' &&
+  jq -e '.peek.view.header == "Command" and (.peek.view.code | startswith("rm -rf /tmp/reflex-e2e-scratch")) and .peek.view.question == "Do you want to proceed?"
+    and .peek.view.options == ["1 Yes", "2 Yes, don'"'"'t ask again", "3 No, tell Claude what to do instead"]
+    and .peek.view.details[1] == "for rm commands in /mnt/hdd2/projects/reflex/linux/tests/e2e/a-scratch-folder-with-a-long-name"' "$w/dump" > /dev/null; then
+  ok "permission card: Command, the command, the question, choice 2 in two parts ($(jq .peek.reads "$w/dump") screen reads)"
+  scr=$(jq -r .peek.screen "$w/dump")
+  sleep 0.4 # past the card's fade-in
+  hyprctl monitors -j | jq -r --arg s "$scr" '.[] | select(.name == $s) | "\(.x) \(.y) \((.width / .scale) | floor)"' | while read -r x y lw; do
+    grim -g "$((x + lw - 560)),$y 560x420" "$out/peek-command.png" 2> /dev/null
+  done
+else
+  bad "permission card: $(jq -c '.peek.view | {header, code, question, options, details}' "$w/dump" 2> /dev/null)"
+fi
+omarchy-shell reflex.rail peekKey 3 > /dev/null 2>&1
+if until_rail 10 '.peek == null' && sleep 0.3 && hc read "$agent" 2> /dev/null | grep -q 'answered 3'; then ok "3 from the permission card reached the agent"; else bad "3 did not reach the agent"; fi
+until_rail 10 'any(.beads[]; .pane == $pane and .mark == "working")' || bad "bead did not turn blue after the permission answer"
+
 # 3d. The v1 proof, with a real pi: pi blocks on its own select list
 #     ("→ Yes"), which reflexd gives no options for; the card reads the
 #     list, 3 goes to pi as down down enter, and pi got "No, tell pi what
@@ -296,11 +341,11 @@ fi
 #     "pi is waiting · <folder>" over its question, whose Answer runs
 #     omarchy-shell reflex.rail peekHere <pane>; staying blocked and
 #     reconnecting send none. The bump is drawn from the same arrival;
-#     arrivals counts them. So far the fake agent has waited 4 times (step 2,
-#     and 3 in step 3c).
-waits=4
+#     arrivals counts them. So far the fake agent has waited 5 times (step 2,
+#     3 in step 3c, 1 in step 3c2).
+waits=5
 until_rail 15 'any(.beads[]; .pane == $pane and .mark == "working")' || bad "fake agent did not get back to work"
-want="pi is waiting · $(basename "$repo")	Allow e2e edit to notes.txt?"
+want=$(printf 'pi is waiting · %s\tAllow e2e edit to notes.txt?\npi is waiting · %s\tDo you want to proceed?' "$(basename "$repo")" "$(basename "$repo")")
 if until_notes 5 "$agent" "$waits" && [ "$(notes "$agent" | sort -u)" = "$want" ] && [ "$(notes "$agent" | grep -c .)" = "$waits" ]; then
   ok "$waits waits, $waits notifications: \"$(notes "$agent" | tail -n 1 | tr '\t' '/')\""
 else
@@ -441,7 +486,9 @@ def rows(a, b):
     return (ys[0] + ys[-1]) / 2
 centres = [(a + b) / 2 for a, b in beads]
 pitch = [round(b - a, 1) for a, b in zip(centres, centres[1:])]
-gap = ask[0] - beads[-1][1] - 1
+# From the last bead's 12 px box, not its ink: an idle dot is 4 px in the
+# middle of its box, a ring fills it.
+gap = ask[0] - (centres[-1] + 6)
 widths = [b - a + 1 for a, b in beads]
 drift = [abs(rows(a, b) - rows(*ask)) for a, b in beads]
 print(f"pitch {sorted(set(pitch))} gap {gap} widest {max(widths)} drift {max(drift)}")

@@ -135,6 +135,17 @@ function dropToken(t) {
   return k
 }
 
+// One token off, wherever it sits: its x on the bar (the Mac's
+// CommandModel.remove). which: "machine", "harness" or "newFolder"; null
+// when that token is not set.
+function removeToken(t, which) {
+  var k = tokensOf(t)
+  if (which === "newFolder" && k.newFolder) k.newFolder = false
+  else if ((which === "harness" || which === "machine") && k[which]) k[which] = ""
+  else return null
+  return k
+}
+
 // Told apart by the words alone (CommandModel.mode): "/x" lists commands,
 // "@x" machines; with /new or a harness it asks; else a request asks and
 // anything else is a lookup, which only ever opens a session and is never
@@ -885,6 +896,106 @@ function paneOfStart(detail) {
   return Rail.validPane(p) ? p : ""
 }
 
+// Starts (the Mac's Sessions.watchStart)
+// ------
+// A start: { at, cwd ("/x" here, "vps:/x" there), kind, open (you asked to
+// watch it, ctrl+enter), before (panes there when it started), pane (its
+// agent's, from the receipt or seen at its place), seen (reflexd lists it),
+// shown (its terminal was opened), receiptAt (when the receipt came, or 0) }.
+// On herdr the receipt waits until the agent takes your request, which can
+// be minutes: claude asks "Do you trust this folder?" first. On herdr-core
+// the request is the agent's first argument, so the receipt comes at once
+// and the question after it; the watch goes on for AFTER_MS past the
+// receipt so that question still opens the terminal. (The Mac stops at the
+// receipt, so on herdr-core it misses it.)
+
+var START_MS = 900000
+var AFTER_MS = 30000
+
+function placeOf(machine, path) {
+  var p = String(path || "").replace(/\/+$/, "")
+  return (machine ? machine + ":" : "") + (p || "/")
+}
+
+// The start's agent: the first pane that was not there when it started, at
+// its folder on its machine, or null.
+function startedAgent(start, agents) {
+  if (!start) return null
+  var m = machineOfPath(start.cwd)
+  if (m === null) return null
+  var path = m ? MACHINE_PATH.exec(start.cwd)[2] : start.cwd
+  var want = placeOf(m, path)
+  var before = start.before || {}
+  var list = Array.isArray(agents) ? agents : []
+  for (var i = 0; i < list.length; i++) {
+    var a = list[i]
+    if (!a || !Rail.validPane(a.pane) || Object.prototype.hasOwnProperty.call(before, a.pane)) continue
+    if (Rail.machineOf(a.pane) === m && placeOf(m, a.cwd) === want) return a
+  }
+  return null
+}
+
+// One step of a start as the state moves: { start, open }. start is the
+// start as it is now, or null when the watch is over (its receipt came, or
+// START_MS went by); open is a pane whose terminal to open now, or "". It
+// opens once: when you asked to watch it, as soon as its agent shows (else
+// from the receipt), and either way the moment it stops to ask you
+// something before it can take your request.
+function startStep(id, start, state, now) {
+  var s = {}
+  for (var k in start) if (Object.prototype.hasOwnProperty.call(start, k)) s[k] = start[k]
+  var open = ""
+  var agents = state && Array.isArray(state.agents) ? state.agents : []
+  if (!s.receiptAt) {
+    var receipts = state && Array.isArray(state.receipts) ? state.receipts : []
+    for (var i = 0; i < receipts.length; i++) {
+      var r = receipts[i]
+      if (!r || String(r.id) !== String(id)) continue
+      if (!r.ok) return { start: null, open: "" }
+      s.receiptAt = now
+      var p = paneOfStart(r.detail)
+      if (p && !s.pane) s.pane = p
+      break
+    }
+  }
+  var a = startedAgent(s, agents)
+  if (s.pane) {
+    a = null
+    for (var j = 0; j < agents.length; j++) if (agents[j] && agents[j].pane === s.pane) a = agents[j]
+  }
+  if (a) {
+    s.pane = a.pane
+    s.seen = true
+    if (!s.shown && (s.open || a.status === "blocked")) {
+      s.shown = true
+      open = a.pane
+    }
+  }
+  // Watched, the receipt names its pane even before reflexd lists it.
+  if (!s.shown && s.open && s.receiptAt && s.pane) {
+    s.shown = true
+    open = s.pane
+  }
+  if (s.receiptAt && (s.shown || now - s.receiptAt > AFTER_MS)) return { start: null, open: open }
+  if (now - s.at > START_MS) return { start: null, open: open }
+  return { start: s, open: open }
+}
+
+// The starts with no agent yet, as the rail draws them: a working bead
+// that says "starting" (the Mac's .starting dot), newest first.
+function starting(starts) {
+  var out = []
+  var ids = Object.keys(starts || {})
+  for (var i = 0; i < ids.length; i++) {
+    var s = starts[ids[i]]
+    if (!s || s.seen) continue
+    var m = machineOfPath(s.cwd) || ""
+    out.push({ id: ids[i], at: s.at, kind: s.kind, folder: leaf(s.cwd), machine: m })
+  }
+  out.sort(function (a, b) { return b.at - a.at })
+  return out
+}
+
 // Recents after switching to pane: it first, once, at most MAX_RECENTS.
 function touch(recents, pane) {
   var list = Array.isArray(recents) ? recents : []
@@ -920,7 +1031,8 @@ if (typeof module !== "undefined") {
     folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
     wantsAnswer: wantsAnswer, answerKey: answerKey, recall: recall, remember: remember, enterPlan: enterPlan,
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
-    lastToken: lastToken, dropToken: dropToken, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
+    lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,
+    startedAgent: startedAgent, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,

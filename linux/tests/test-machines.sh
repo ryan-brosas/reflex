@@ -26,7 +26,7 @@ cat > "$d/bin/hc" <<EOF
 echo "hc \$*" >> "\$LOG"
 env | grep -q '^REFLEX_TOKEN=' && echo "hc saw token" >> "\$LOG"
 case "\$1 \$2" in
-  "machine ls") echo '{"machines":[{"name":"vps","state":"connected"},{"name":"box","state":"connected"},{"name":"old","state":"disconnected"}]}' ;;
+  "machine ls") [ -n "\${STUB_HC_DOWN:-}" ] && exit 1; echo '{"machines":[{"name":"vps","state":"connected"},{"name":"box","state":"connected"},{"name":"old","state":"disconnected"}]}' ;;
   "exec --on")
     if [ "\$3" = box ]; then shift 6; HOME="$d/box" exec "\$@"; fi
     cat > /dev/null
@@ -75,6 +75,12 @@ grep '^curl' "$LOG" | cut -d'|' -f1 | grep -q tok123 && fail "token in curl argv
 if STUB_FAIL=1 "$subject" 2>/dev/null; then fail "failed scan exited 0"; fi
 [ "$(cat "$folders")" = "$want" ] || fail "failed scan changed vps.folders"
 [ "$(count '^curl')" = 1 ] || fail "reindexed after a failed scan"
+
+# hc itself failing (herdr-core down) is a failure, not "no machines":
+# nonzero, the lists kept, reflexd not told.
+if STUB_HC_DOWN=1 "$subject" 2>/dev/null; then fail "hc down exited 0"; fi
+[ "$(cat "$folders")" = "$want" ] || fail "hc down changed vps.folders"
+[ "$(count '^curl')" = 1 ] || fail "reindexed with hc down"
 
 # A fresh install has no usage.tsv yet: folders are still written.
 mkdir -p "$d/fresh"

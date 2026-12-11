@@ -40,7 +40,12 @@ Item {
   // this bar's font size.
   property var borderSpec: Border.surfaceSpec("menu", "border", border, 2)
 
-  function fade(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+  // A colour at alpha a. Rail.colour gives "#rrggbb" strings, which have no
+  // r, g, b of their own: Qt.lighter(c, 1) makes one a color first.
+  function fade(c, a) {
+    var k = typeof c === "string" ? Qt.lighter(c, 1) : c
+    return Qt.rgba(k.r, k.g, k.b, a)
+  }
 
   // The bar's reserved strip on the monitor it opened on.
   readonly property int reserved: {
@@ -238,6 +243,14 @@ Item {
     schedule()
     settle()
     field.forceActiveFocus()
+  }
+
+  // A token's x takes that one off; the words typed stay.
+  function removeToken(which) {
+    var k = Ask.removeToken(tokens, which)
+    if (!k) return false
+    applyTokens(k, field.text)
+    return true
   }
 
   // Backspace on an empty field takes the last token off.
@@ -929,27 +942,54 @@ Item {
             Repeater {
               model: {
                 var out = []
-                if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine") })
-                if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet })
-                if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done") })
+                if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
+                if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
+                if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
                 return out
               }
 
+              // A token and its x, which takes it off (backspace on an
+              // empty field takes the last one). Always shown, not on hover
+              // as on the Mac: one look says how to take it off.
               Rectangle {
+                id: pill
                 required property var modelData
-                width: tokenText.implicitWidth + 16
+                width: tokenText.implicitWidth + removeText.implicitWidth + 20
                 height: 20
-                color: root.fade(modelData.tone, 0.24)
+                color: root.fade(modelData.tone, removeHit.containsMouse ? 0.34 : 0.24)
 
                 Text {
                   id: tokenText
-                  anchors.centerIn: parent
+                  anchors.left: parent.left
+                  anchors.leftMargin: 8
+                  anchors.verticalCenter: parent.verticalCenter
                   textFormat: Text.PlainText
-                  text: parent.modelData.text
-                  color: parent.modelData.tone
+                  text: pill.modelData.text
+                  color: pill.modelData.tone
                   font.family: root.fontFamily
                   font.pixelSize: 12
                   font.bold: true
+                }
+
+                Text {
+                  id: removeText
+                  anchors.left: tokenText.right
+                  anchors.leftMargin: 4
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: "\u00d7"
+                  color: root.fade(pill.modelData.tone, removeHit.containsMouse ? 1 : 0.6)
+                  font.family: root.fontFamily
+                  font.pixelSize: 12
+                  font.bold: true
+                }
+
+                MouseArea {
+                  id: removeHit
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.removeToken(pill.modelData.which)
                 }
               }
             }

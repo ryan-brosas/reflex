@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["worker", "items", "skipped"],
+  "properties": {
+    "worker": {"type": "string"},
+    "items": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["feature", "macRef", "macEvidence", "linuxStatus", "linuxRef", "linuxEvidence", "target", "omarchyHook", "blocker", "effort", "value", "why"],
+        "properties": {
+          "feature": {"type": "string", "description": "Plain name of the Mac feature"},
+          "macRef": {"type": "string", "description": "path:line relative to repo root where the Mac code does it"},
+          "macEvidence": {"type": "string", "description": "One line copied exactly from macRef"},
+          "linuxStatus": {"enum": ["missing", "partial", "broken"]},
+          "linuxRef": {"type": "string", "description": "path:line of the closest Linux or shared code, or empty"},
+          "linuxEvidence": {"type": "string", "description": "One line copied exactly from linuxRef, or empty"},
+          "target": {"enum": ["rail-qml", "web-ui", "linux-bin", "systemd", "install", "omarchy-native", "env-only", "upstream-daemon"]},
+          "omarchyHook": {"type": "string", "description": "The Omarchy or Linux piece it maps to, e.g. omarchy-notification-send, systemd-inhibit, xdg-open, wl-paste, secret-tool, tailscale serve, a Hyprland bind"},
+          "blocker": {"type": "string", "description": "What stops it, or deferred Dn, or empty"},
+          "effort": {"enum": ["S", "M", "L"], "description": "S: one wrapper or env line. M: one slice with tests. L: several slices or needs an upstream change"},
+          "value": {"enum": ["high", "medium", "low"]},
+          "why": {"type": "string", "description": "One plain sentence a user would care about"}
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["feature", "reason"],
+        "properties": {"feature": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    }
+  }
+}

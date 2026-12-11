@@ -20,6 +20,7 @@ cat > "$d/bin/curl" <<EOF
 #!/bin/sh
 echo "curl \$* | \$(cat)" >> "\$LOG"
 [ -n "\${STUB_DOWN:-}" ] && exit 7
+case "\$*" in *auth/grant*) [ -n "\${STUB_REFUSED:-}" ] && exit 22 ;; esac
 printf '{"ok":true,"grant":"%s","baseUrl":"https://elsewhere.example"}' "\${STUB_GRANT:-$grant}"
 EOF
 cat > "$d/bin/omarchy-launch-or-focus" <<'EOF'
@@ -67,6 +68,14 @@ if STUB_DOWN=1 "$subject" --open 2>/dev/null; then fail "down exited 0"; fi
 [ "$(count '^omarchy-notification-send')" = 1 ] || fail "expected one notification"
 grep -q 'not running' "$LOG" || fail "notification text"
 [ "$(count '^omarchy-launch-webapp')" = 0 ] || fail "opened with reflexd down"
+
+# Up but refusing the token: says so, not "not running".
+reset
+if STUB_REFUSED=1 "$subject" --open 2>/dev/null; then fail "refused exited 0"; fi
+grep -q 'refused its token' "$LOG" || fail "refused: wrong notification"
+! grep -q 'not running' "$LOG" || fail "refused: said not running"
+[ "$(count '^omarchy-launch-webapp')" = 0 ] || fail "opened with the token refused"
+! grep -q 'omarchy-notification-send.*tok123' "$LOG" || fail "token in the notification"
 
 # Anything but 32 hex digits is refused, never opened.
 reset

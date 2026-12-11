@@ -14,11 +14,19 @@ envfile=$data/reflexd.env
 usage=$data/usage.tsv
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+# The token is read from the env file for curl only. One inherited from the
+# caller must not reach hc: an hc call starts a stopped core, which keeps it
+# for every agent terminal.
+unset REFLEX_TOKEN
 
-machines=$(hc machine ls --json | jq -r '.machines[] | select(.state == "connected") | .name') || {
+# hc's own exit, not jq's: jq given nothing exits 0, which would make
+# herdr-core down look like no machines at all.
+list=$(hc machine ls --json) || list=
+if [ -z "$list" ] ||
+  ! machines=$(printf '%s\n' "$list" | jq -r '.machines | if type == "array" then .[] | select(.state == "connected") | .name else error("no machine list") end'); then
   echo "reflex-machines: hc machine ls failed" >&2
   exit 1
-}
+fi
 mkdir -p "$data/machines"
 changed=0
 failed=0

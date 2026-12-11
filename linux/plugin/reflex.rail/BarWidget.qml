@@ -40,7 +40,8 @@ BarWidget {
       waiting: strings.t("waiting"),
       done: strings.t("done"),
       idle: strings.t("idle"),
-      stopped: strings.t("stopped")
+      stopped: strings.t("stopped"),
+      starting: strings.t("starting")
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     var text = Rail.tooltip(bead, words, since)
@@ -50,7 +51,7 @@ BarWidget {
   // A bead's click: a waiting one with a question opens Peek on this
   // monitor; any other opens or focuses its terminal.
   function clicked(bead) {
-    if (!rail || preview || !bead) return
+    if (!rail || preview || !bead || bead.starting) return
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     rail.open(bead.pane)
   }
@@ -94,9 +95,15 @@ BarWidget {
   onRailChanged: report()
   onScreenNameChanged: report()
 
+  // Over its bead while the bead is drawn; where it last was when it is
+  // not (folded into "+N", or gone), without reading its own x.
+  readonly property real peekBeadX: peekIndex >= 0 ? row.x + beadRow.x + beadRow.leftPadding + peekIndex * 18 : -1
+  property real peekX: 0
+  onPeekBeadXChanged: if (peekBeadX >= 0) peekX = peekBeadX
+
   Item {
     id: peekAnchor
-    x: root.peekIndex >= 0 ? row.x + beadRow.x + beadRow.leftPadding + root.peekIndex * 18 : x
+    x: root.peekX
     y: (root.height - height) / 2
     width: 12
     height: 12

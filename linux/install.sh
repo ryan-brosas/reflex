@@ -93,7 +93,7 @@ systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer
 systemctl --user restart reflexd.service reflex-machines.timer
 
-port=$(sed -n 's/^REFLEX_PORT=//p' "$envfile" | tail -n 1)
+port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
 i=0
 until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
@@ -145,10 +145,14 @@ if command -v omarchy-shell > /dev/null 2>&1; then
   # while SUPER+R already does something.
   binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
   if [ -f "$binds" ] && [ ! -e "$share/ask-key" ]; then
+    # "taken", "free", or "" when Hyprland could not be asked (a TTY, SSH).
+    superR=$(hyprctl binds -j 2> /dev/null | jq -r 'if any(.[]; .modmask == 64 and .key == "R") then "taken" else "free" end' 2> /dev/null)
     if grep -q 'reflex\.rail\.ask' "$binds"; then
       : > "$share/ask-key"
-    elif hyprctl binds -j 2> /dev/null | jq -e 'any(.[]; .modmask == 64 and .key == "R")' > /dev/null; then
+    elif [ "$superR" = taken ]; then
       echo "Ask bar: SUPER+R is taken; open it with: omarchy-shell reflex.rail ask"
+    elif [ "$superR" != free ]; then
+      echo "Ask bar: Hyprland did not answer, so SUPER+R was not bound. Run install.sh again inside Hyprland, or open it with: omarchy-shell reflex.rail ask"
     else
       printf '\n-- Reflex: SUPER+R opens the Ask bar.\no.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
       hyprctl reload > /dev/null 2>&1 || true

@@ -14,7 +14,15 @@ const agent = (pane, status, extra = {}) => ({ pane, name: pane, kind: "pi", sta
 
 test("status words become marks", () => {
   expect(["working", "blocked", "done", "finished", "idle", "unknown", "error", undefined].map(Rail.markOf))
-    .toEqual(["working", "waiting", "done", "done", "idle", "stopped", "stopped", "stopped"])
+    .toEqual(["working", "waiting", "done", "done", "idle", "idle", "idle", "idle"])
+})
+
+test("a pane named like an object property still gets its bead", () => {
+  const agents = ["constructor", "toString", "hasOwnProperty", "t1"].map((p) => agent(p, "working"))
+  const ord = Rail.order([], agents)
+  expect(ord.slice().sort()).toEqual(["constructor", "hasOwnProperty", "t1", "toString"])
+  expect(Rail.view({ agents }, ord, true).beads.length).toBe(4)
+  expect(Rail.order(ord, agents)).toEqual(ord)
 })
 
 test("pane ids: local, other machine, and refused", () => {
@@ -77,6 +85,20 @@ test("view: over 12, idle and done fold into +N; working and waiting stay", () =
 test("view: down or empty state draws nothing", () => {
   expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0 })
   expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0 })
+})
+
+test("starting sessions draw first, as working beads with no pane, and never fold", () => {
+  const twelve = Array.from({ length: 12 }, (_, i) => agent("t" + (i + 1), "idle"))
+  const starting = [{ id: "5", at: 1, kind: "claude", folder: "fresh", machine: "" }, { id: "6", at: 0, kind: "pi", folder: "app", machine: "vps" }]
+  const v = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true, null, starting))
+  expect(v.beads.map((b) => [b.key || b.pane, b.mark, !!b.starting])).toEqual([["start:5", "working", true], ["start:6", "working", true]])
+  expect(v.more).toBe(12)
+  expect(v.beads[1]).toMatchObject({ pane: "", machine: "vps", kind: "pi", folder: "app", askId: null })
+  const words = { working: "working", starting: "starting" }
+  expect(Rail.tooltip(v.beads[0], words, 0)).toBe("claude \u00b7 fresh \u00b7 starting")
+  expect(Rail.tooltip(v.beads[1], {}, 0)).toBe("pi \u00b7 app \u00b7 vps \u00b7 starting")
+  // Down: no starts drawn, as no agents are.
+  expect(plain(Rail.view({ agents: [] }, [], false, null, starting)).beads).toEqual([])
 })
 
 test("view: held beads draw stale while nothing live replaces them", () => {
@@ -247,6 +269,15 @@ test("peek: keys and labels are checked and clipped, at most nine", () => {
   const v = Rail.peek(stateWith([ask({ options: odd })]), "t7")
   expect(v.options.map((o) => o.key)).toEqual(["\u21e5", "1"])
   expect(v.options[1].label.length).toBe(120)
+  // Nine numbered choices and a checkbox list's Next: Next stays.
+  const nine = Array.from({ length: 9 }, (_, i) => opt(String(i + 1), "[ ] item " + i)).concat([opt("\u21e5", "Next \u2014 keep these choices")])
+  expect(Rail.peek(stateWith([ask({ options: nine })]), "t7").options.map((o) => o.key)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u21e5"])
+  // Never half an emoji at the cut.
+  expect(Rail.clip("ab\u{1F600}cd", 4)).toBe("ab\u2026")
+  expect(Rail.clip("abc\u{1F600}", 6)).toBe("abc\u{1F600}")
+  // Cut on the card, whole for Question.js; a short label has no full.
+  expect(v.options[1].full).toBe("<b>bold</b>".repeat(30))
+  expect(v.options[0].full).toBeUndefined()
   expect(Rail.peek(stateWith([ask({ body: "Q\n1. " + "x".repeat(900) + "\n2. y", agent: "p".repeat(200) })]), "t7").head.length).toBe(64)
 })
 

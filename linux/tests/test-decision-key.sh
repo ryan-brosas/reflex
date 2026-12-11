@@ -96,4 +96,15 @@ run "other-key" --check
 [ "$(cat "$STORE")" = "$key" ] || fail "--check changed the stored key"
 ! grep -q "restart" "$LOG" || fail "--check restarted reflexd"
 
+# --check works without secret-tool: it never touches the keyring.
+mkdir "$d/bare"
+for t in curl systemctl; do ln -s "$d/bin/$t" "$d/bare/$t"; done
+for t in bash env sed tail head cat grep tr jq printf sleep; do
+  p=$(command -v "$t" 2> /dev/null) && case $p in /*) ln -s "$p" "$d/bare/$t" ;; esac
+done
+: > "$LOG"
+PATH="$d/bare" "$subject" --check > "$d/out" 2>&1 && code=0 || code=$?
+[ "$code" = 0 ] || fail "--check without secret-tool should pass on a good ping (exit $code)"
+! grep -q "secret-tool is missing" "$d/out" || fail "--check asked for secret-tool"
+
 echo "ok: reflex-decision-key"

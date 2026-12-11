@@ -520,6 +520,22 @@ omarchy-shell reflex.rail askType "/$h2 " > /dev/null
 until_ask 2 --arg h "$h2" '.ask.tokens.harness == $h and .ask.chars == 0' && ok "typing \"/$h2 \" makes the same token" || bad "typed /$h2 made no token"
 omarchy-shell reflex.rail askKey backspace > /dev/null
 
+# A token's x takes that one off, wherever it sits; the words stay.
+omarchy-shell reflex.rail askType "/$h2 " > /dev/null
+omarchy-shell reflex.rail askType "/new " > /dev/null
+omarchy-shell reflex.rail askType "words" > /dev/null
+if until_ask 2 --arg h "$h2" '.ask.tokens == {machine: "", harness: $h, newFolder: true} and .ask.chars == 5'; then
+  shot ask-token-x.png
+  r=$(omarchy-shell reflex.rail askRemoveToken harness 2> /dev/null)
+  if [ "$r" = removed ] && until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: true} and .ask.chars == 5'; then
+    ok "x on /$h2 took it off; /new and the words stayed"
+  else bad "x on /$h2 said '$r': $(jq -c .ask.tokens "$w/dump")"; fi
+  [ "$(omarchy-shell reflex.rail askRemoveToken harness 2> /dev/null)" = none ] || bad "x on a token that is not there did something"
+else bad "/$h2 /new words: $(jq -c '[.ask.tokens, .ask.chars]' "$w/dump")"; fi
+omarchy-shell reflex.rail askRemoveToken newFolder > /dev/null
+omarchy-shell reflex.rail askKey esc > /dev/null
+until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: false} and .ask.chars == 0 and .ask.open' || bad "tokens and words did not clear: $(jq -c '[.ask.tokens, .ask.chars, .ask.open]' "$w/dump")"
+
 # @machine: its sessions and, before you type, its folders as reflexd has
 # them; no /new under it.
 m1=$(jq -r '.machines[0] // empty' "$w/config")
@@ -619,6 +635,66 @@ sleep 4.5
 rm_newdir
 printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$port/api/reindex" > /dev/null 2>&1
 [ ! -e "$parent/e2e-scratch-$$-x" ] && ok "cleaned up: agent closed, folder removed, reindexed" || bad "$parent/e2e-scratch-$$-x is still there"
+
+# 7b. A start that stops to ask you something before it takes your request
+#     (claude's "Do you trust this folder?") opens its terminal, as on the
+#     Mac, though Enter was plain; until its agent shows, the rail draws it
+#     as a starting bead. Claude is never trusted here, so it never reads the
+#     request. Skipped without claude on PATH.
+if dump && jq -e '.harnesses | index("claude")' "$w/dump" > /dev/null; then
+  newdir="$parent/e2e-scratch-$$-x"
+  opens=$(jq .startOpens "$w/dump")
+  until_ask 2 '.ask.open' > /dev/null || omarchy-shell reflex.rail ask > /dev/null
+  omarchy-shell reflex.rail askType "/claude " > /dev/null
+  omarchy-shell reflex.rail askType "/new " > /dev/null
+  omarchy-shell reflex.rail askType "$nreq" > /dev/null
+  omarchy-shell reflex.rail askKey enter > /dev/null
+  until_ask 3 '.ask.naming and .ask.nameFocused' > /dev/null || bad "claude start: naming not focused"
+  omarchy-shell reflex.rail askType " x" > /dev/null
+  if ! until_ask 2 --arg n "e2e-scratch-$$-x" '.ask.newName == $n'; then
+    bad "claude start: name $(jq -r .ask.newName "$w/dump"); not started"
+    omarchy-shell reflex.rail askClose > /dev/null
+  fi
+  state
+  jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
+  r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+  if [ "$r" = starting ] && until_ask 10 --arg f "e2e-scratch-$$-x" 'any(.beads[]; .starting and .kind == "claude" and .folder == $f and .mark == "working")'; then
+    ok "claude starting in e2e-scratch-$$-x: a starting bead, first on the rail ($(jq -c '[.beads[0] | .key, .mark]' "$w/dump"))"
+  else bad "no starting bead (Enter said '$r'): $(jq -c '[.beads[] | select(.starting)]' "$w/dump")"; fi
+  i=0
+  while [ "$i" -lt 120 ]; do
+    if state; then
+      agent3=$(jq -r --arg d "$newdir" '[.agents[] | select(.cwd == $d) | .pane][0] // empty' "$w/state")
+      [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before" && break
+    fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+  if [ -n "$agent3" ] && until_ask 20 --argjson o "${opens:-0}" '.startOpens == $o + 1 and ([.beads[] | select(.starting)] | length) == 0' &&
+    {
+      i=0
+      until [ -n "$(wins_of "$agent3")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+      [ -n "$(wins_of "$agent3")" ]
+    }; then
+    ok "claude ($agent3) asked to trust the folder: its terminal opened by itself, the starting bead gave way to its own"
+  else
+    bad "claude start: agent '$agent3', $(jq -c '{startOpens, starting}' "$w/dump"), windows $(wins_of "$agent3" | wc -l), status $(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .status' "$w/state" 2> /dev/null)"
+  fi
+  for a in $(wins_of "$agent3"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+  if [ -n "$agent3" ]; then
+    hc kill "$agent3" > /dev/null 2>&1
+    hc rm "$agent3" > /dev/null 2>&1
+    agent3=""
+  fi
+  until_ask 2 '.ask.open == false' > /dev/null || omarchy-shell reflex.rail askClose > /dev/null
+  sleep 4.5
+  rm_newdir
+  printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$port/api/reindex" > /dev/null 2>&1
+  [ ! -e "$parent/e2e-scratch-$$-x" ] || bad "$parent/e2e-scratch-$$-x is still there"
+  focus_window "$start_window"
+else
+  echo "note: no claude on PATH; the trust-prompt start is not checked"
+fi
 
 # 8. reflexd down (board 6, state 11), then no decision key (state 10)
 #    and ctrl+z. Stops reflexd for about 15 s, as rail.sh does; E2E_DOWN=0

@@ -20,6 +20,10 @@ KeyboardPanel {
   readonly property var v: rail ? rail.peekShown : null
   readonly property string phase: rail ? rail.peekPhase : ""
   readonly property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.75)
+  // The command or file, three lines until you ask for all (the Mac's codeBlock).
+  property bool codeOpen: false
+  readonly property string codeKey: v ? v.pane + "#" + v.itemId : ""
+  onCodeKeyChanged: codeOpen = false
 
   function t(key) { return strings ? strings.t(key) : key }
   function key(k) { if (rail) rail.peekKey(k) }
@@ -99,11 +103,32 @@ KeyboardPanel {
         }
       }
 
-      // Asking: the question, clamped at 6 lines; the rest is in the terminal.
+      // Asking: what kind of request ("Command", "Edit"), the question,
+      // clamped at 6 lines (the rest is in the terminal), then the command,
+      // file or address it wants and a note beside it.
       Column {
         visible: panel.phase === "ask" || panel.phase === "sending"
         width: parent.width
         spacing: 4
+
+        Rectangle {
+          visible: !!panel.v && !!panel.v.header
+          width: headerText.implicitWidth + 14
+          height: 18
+          radius: Style.cornerRadius > 0 ? 9 : 0
+          color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+
+          Text {
+            id: headerText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: panel.v && panel.v.header ? panel.v.header : ""
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+        }
 
         Text {
           id: question
@@ -132,6 +157,80 @@ KeyboardPanel {
         }
       }
 
+      Rectangle {
+        id: codeBox
+        visible: (panel.phase === "ask" || panel.phase === "sending") && !!panel.v && (!!panel.v.code || !!panel.v.note)
+        width: parent.width
+        height: codeColumn.implicitHeight + 16
+        radius: Style.cornerRadius > 0 ? 6 : 0
+        color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.07)
+        readonly property bool long: !!panel.v && !!panel.v.code && (panel.v.code.length > 160 || panel.v.code.split("\n").length > 3)
+
+        Column {
+          id: codeColumn
+          x: 10
+          y: 8
+          width: parent.width - 20
+          spacing: 6
+
+          Text {
+            id: code
+            visible: !!panel.v && !!panel.v.code
+            width: parent.width
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: panel.codeOpen ? 16 : 3
+            elide: Text.ElideRight
+            text: panel.v ? panel.v.code : ""
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Item {
+            visible: (!!panel.v && !!panel.v.note) || codeBox.long
+            width: parent.width
+            height: Math.max(note.implicitHeight, more.implicitHeight)
+
+            Text {
+              id: note
+              anchors.left: parent.left
+              anchors.right: more.visible ? more.left : parent.right
+              anchors.rightMargin: more.visible ? 8 : 0
+              textFormat: Text.PlainText
+              wrapMode: Text.Wrap
+              maximumLineCount: 3
+              elide: Text.ElideRight
+              text: panel.v ? panel.v.note : ""
+              color: panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Text {
+              id: more
+              visible: codeBox.long
+              anchors.right: parent.right
+              anchors.top: parent.top
+              textFormat: Text.PlainText
+              text: panel.t(panel.codeOpen ? "peek.less" : "peek.showAll")
+              color: moreHit.containsMouse ? panel.foreground : panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.bodySmall
+
+              MouseArea {
+                id: moreHit
+                anchors.fill: parent
+                anchors.margins: -4
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: panel.codeOpen = !panel.codeOpen
+              }
+            }
+          }
+        }
+      }
+
       // The choices: a keycap and its label; press the key or click the row.
       Column {
         visible: (panel.phase === "ask" || panel.phase === "sending") && !!panel.v && panel.v.options.length > 0
@@ -141,16 +240,19 @@ KeyboardPanel {
         Repeater {
           model: panel.v ? panel.v.options : []
 
+          // A choice is its label on up to two lines and, under it, the rest
+          // of its wording ("for rm commands in /tmp") on up to three.
           delegate: Item {
             id: row
             required property var modelData
             width: parent.width
-            height: 28
+            height: Math.max(28, words.implicitHeight + 10)
 
             Rectangle {
               id: cap
               anchors.left: parent.left
-              anchors.verticalCenter: parent.verticalCenter
+              anchors.top: parent.top
+              anchors.topMargin: 5
               width: 18
               height: 18
               radius: Style.cornerRadius > 0 ? 3 : 0
@@ -169,17 +271,39 @@ KeyboardPanel {
               }
             }
 
-            Text {
+            Column {
+              id: words
               anchors.left: cap.right
               anchors.leftMargin: 10
               anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              elide: Text.ElideRight
-              text: row.modelData.label
-              color: panel.foreground
-              font.family: panel.fontFamily
-              font.pixelSize: Style.font.body
+              anchors.top: parent.top
+              anchors.topMargin: 5
+              spacing: 2
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                text: row.modelData.label
+                color: panel.foreground
+                font.family: panel.fontFamily
+                font.pixelSize: Style.font.body
+              }
+
+              Text {
+                visible: !!row.modelData.detail
+                width: parent.width
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                text: row.modelData.detail || ""
+                color: panel.secondary
+                font.family: panel.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
             }
 
             MouseArea {

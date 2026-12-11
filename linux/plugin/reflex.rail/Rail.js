@@ -29,14 +29,16 @@ function machineOf(pane) {
 }
 
 // reflexd's status words (daemon/src/model.ts, hc's 7501 words) as marks.
+// "unknown" is an agent that has not reported a state (a plain shell, or
+// before its first report): idle, as the Mac's Rail.norm draws it. The
+// empty "stopped" ring is only for a pane that has gone (Peek's header).
 function markOf(status) {
   switch (status) {
   case "working": return "working"
   case "blocked": return "waiting"
   case "done":
   case "finished": return "done"
-  case "idle": return "idle"
-  default: return "stopped"
+  default: return "idle"
   }
 }
 
@@ -44,9 +46,14 @@ function colour(mark) {
   return COLOURS[mark] || ""
 }
 
+// At most max UTF-16 units, the last an ellipsis; never half an emoji.
 function clip(text, max) {
   var s = text === undefined || text === null ? "" : String(text)
-  return s.length > max ? s.slice(0, max - 1) + "\u2026" : s
+  if (s.length <= max) return s
+  var end = max - 1
+  var c = s.charCodeAt(end - 1)
+  if (c >= 0xd800 && c <= 0xdbff) end--
+  return s.slice(0, end) + "\u2026"
 }
 
 function folderOf(cwd) {
@@ -75,12 +82,13 @@ function comparePanes(a, b) {
 // bead (seq changes with every status, so it can't be the key).
 function order(previous, agents) {
   var list = Array.isArray(agents) ? agents : []
-  var live = {}
+  // No prototype: a pane may be named "constructor" or "toString".
+  var live = Object.create(null)
   for (var i = 0; i < list.length; i++) {
     if (list[i] && validPane(list[i].pane)) live[list[i].pane] = true
   }
   var kept = []
-  var seen = {}
+  var seen = Object.create(null)
   var prev = Array.isArray(previous) ? previous : []
   for (var j = 0; j < prev.length; j++) {
     if (live[prev[j]] && !seen[prev[j]]) {
@@ -100,18 +108,22 @@ function order(previous, agents) {
 // by Service.qml for up to 15 s. While nothing live replaces them, they
 // draw dimmed (stale) instead of the rail flashing empty: reflexd down, or
 // back but listing no agents yet (it takes 3 to 8 s after a restart).
-function view(state, ord, connected, held) {
-  var out = live(state, ord, connected)
+//
+// starting: sessions started from the Ask bar with no agent yet
+// (Ask.starting: {id, kind, folder, machine}), drawn first as working
+// beads with no pane, starting: true, until their agent shows.
+function view(state, ord, connected, held, starting) {
+  var out = live(state, ord, connected, starting)
   if (out.beads.length > 0 || out.more > 0) return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return { beads: held.beads, more: held.more || 0, down: out.down, stale: true, inboxCount: out.inboxCount }
 }
 
-function live(state, ord, connected) {
+function live(state, ord, connected, starting) {
   var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0 }
   if (!connected || !state || !Array.isArray(state.agents)) return out
 
-  var byPane = {}
+  var byPane = Object.create(null)
   for (var i = 0; i < state.agents.length; i++) {
     var a = state.agents[i]
     if (a && validPane(a.pane)) byPane[a.pane] = a
@@ -125,6 +137,15 @@ function live(state, ord, connected) {
   }
 
   var all = []
+  var starts = Array.isArray(starting) ? starting : []
+  for (var s = 0; s < starts.length; s++) {
+    if (!starts[s]) continue
+    all.push({
+      pane: "", key: "start:" + clip(starts[s].id, 24), starting: true,
+      machine: clip(starts[s].machine, 64), kind: clip(starts[s].kind || "agent", 24), folder: clip(starts[s].folder, 48),
+      mark: "working", askId: null, waitedMs: null
+    })
+  }
   var o = Array.isArray(ord) ? ord : []
   for (var j = 0; j < o.length; j++) {
     var ag = byPane[o[j]]
@@ -171,6 +192,7 @@ function asksOf(inbox) {
 
 var MAX_QUESTION = 600
 var MAX_LABEL = 120
+var MAX_FULL = 1000
 var MAX_HEAD = 64
 var LINE_KEYS = { up: true, down: true, enter: true }
 
@@ -250,9 +272,16 @@ function menuOf(body) {
     for (var u = k; u < sel; u++) keys.push("up")
     for (var d = sel; d < k; d++) keys.push("down")
     keys.push("enter")
-    out.push({ key: String(k + 1), label: clip(best.items[k].text, MAX_LABEL), keys: keys })
+    out.push(withFull({ key: String(k + 1), label: clip(best.items[k].text, MAX_LABEL), keys: keys }, best.items[k].text))
   }
   return out
+}
+
+// A label cut for the card keeps its whole text as full, so Question.js can
+// still read its wording ("... (Persist to settings.json)").
+function withFull(option, text) {
+  if (String(text).length > MAX_LABEL) option.full = clip(text, MAX_FULL)
+  return option
 }
 
 // The Peek card for a pane (PeekView), or null when it has no question.
@@ -267,11 +296,16 @@ function peek(state, pane) {
   var agent = null
   for (var a = 0; a < agents.length; a++) if (agents[a] && agents[a].pane === pane) agent = agents[a]
   var options = []
+  // Up to nine numbered choices, and ⇥ (reflexd's "Next" after a
+  // checkbox list's choices) even after nine of them.
   var given = Array.isArray(item.options) ? item.options : []
-  for (var i = 0; i < given.length && options.length < 9; i++) {
+  var numbered = 0
+  for (var i = 0; i < given.length; i++) {
     var o = given[i]
     if (!o || typeof o.key !== "string" || !/^([1-9]|\u21e5)$/.test(o.key)) continue
-    options.push({ key: o.key, label: clip(o.label, MAX_LABEL), keys: null })
+    if (o.key !== "\u21e5" && ++numbered > 9) continue
+    if (o.key === "\u21e5" && options.some(function (x) { return x.key === "\u21e5" })) continue
+    options.push(withFull({ key: o.key, label: clip(o.label, MAX_LABEL), keys: null }, o.label))
   }
   var via = options.length ? "reflexd" : ""
   if (!options.length) {
@@ -392,7 +426,7 @@ function tooltip(bead, words, sinceMs) {
   var parts = [clip(bead.kind, 24)]
   if (bead.folder) parts.push(clip(bead.folder, 48))
   if (bead.machine) parts.push(clip(bead.machine, 64))
-  var st = w[bead.mark] || bead.mark
+  var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark)
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
   return parts.join(" \u00b7 ")

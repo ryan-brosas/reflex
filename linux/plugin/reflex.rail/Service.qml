@@ -8,6 +8,7 @@ import qs.Commons
 import qs.Commons as Commons
 import "Rail.js" as Rail
 import "Ask.js" as Ask
+import "Question.js" as Question
 
 // One per shell: the link to reflexd and the rail's model, shared by the bar
 // widget on every monitor (bar.shell.serviceFor("reflex.rail")).
@@ -57,7 +58,7 @@ Item {
   // Bar copies that draw the rail: screen name -> beads drawn.
   property var screens: ({})
 
-  readonly property var view: Rail.view(agentState, order, connected, held)
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts))
 
   // A bead's terminal: reflex-attach focuses the window showing
   // it, or opens one. An argv, never a shell; the pane is checked here and
@@ -199,8 +200,9 @@ Item {
   }
 
   // A new session in a folder, with the request or none. Starting takes a
-  // few seconds; a failure lands in the inbox. With open, its terminal
-  // opens when the receipt names its pane ("started rx1-42 in t7").
+  // few seconds; a failure lands in the inbox. Until its agent shows, the
+  // rail draws it as a starting bead. Its terminal opens when you asked
+  // (open) or when it stops to ask you something first (Ask.startStep).
   property var starts: ({})
   property int started: 0
 
@@ -210,7 +212,10 @@ Item {
       if (status === 200 && v && typeof v.id === "number") {
         var next = {}
         for (var k in starts) next[k] = starts[k]
-        next[v.id] = { open: !!open, at: Date.now() }
+        var before = {}
+        var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+        for (var a = 0; a < agents.length; a++) if (agents[a] && Rail.validPane(agents[a].pane)) before[agents[a].pane] = true
+        next[v.id] = { open: !!open, at: Date.now(), cwd: String(cwd), kind: String(kind), before: before, pane: "", seen: false, shown: false, receiptAt: 0 }
         starts = next
         started++
         done(v.id, "")
@@ -221,24 +226,22 @@ Item {
   }
 
   // Starts watched until their receipt (reflexd waits about ten minutes).
+  property int startOpens: 0
   function checkStarts() {
     var ids = Object.keys(starts)
-    if (!ids.length || !agentState || !Array.isArray(agentState.receipts)) return
+    if (!ids.length || !agentState) return
     var next = {}
     var changed = false
+    var now = Date.now()
     for (var i = 0; i < ids.length; i++) {
-      var s = starts[ids[i]]
-      var r = null
-      for (var j = 0; j < agentState.receipts.length; j++) if (agentState.receipts[j] && String(agentState.receipts[j].id) === ids[i]) r = agentState.receipts[j]
-      if (r) {
-        changed = true
-        var pane = r.ok ? Ask.paneOfStart(r.detail) : ""
-        if (s.open && pane) open(pane)
-      } else if (Date.now() - s.at > 900000) {
-        changed = true
-      } else {
-        next[ids[i]] = s
+      var step = Ask.startStep(ids[i], starts[ids[i]], agentState, now)
+      if (step.open) {
+        startOpens++
+        open(step.open)
       }
+      var was = starts[ids[i]]
+      if (!step.start || step.start.pane !== was.pane || step.start.seen !== was.seen || step.start.shown !== was.shown || step.start.receiptAt !== was.receiptAt) changed = true
+      if (step.start) next[ids[i]] = step.start
     }
     if (changed) starts = next
   }
@@ -290,7 +293,36 @@ Item {
   // Peeks opened, by what opened them: a bead click, a notification's
   // Answer, or `omarchy-shell reflex.rail peek`.
   property var peeked: ({ click: 0, notice: 0, ipc: 0 })
-  readonly property var peekLive: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
+  readonly property var peekBase: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
+  // The card with what the screen says (Question.js): the command or file
+  // it asks about and each choice in two parts, once the read has landed.
+  readonly property var peekLive: peekBase ? Question.view(peekBase, peekText.pane === peekBase.pane && peekText.item === peekBase.itemId ? peekText.text : "") : null
+
+  // The waiting pane's last 30 lines, read once per question, as the Mac's
+  // Asks.load reads them: reflexd's item body keeps only non-empty lines,
+  // and the blank lines are what split a command from its question.
+  // {pane, item, text}; text "" when the read failed.
+  property var peekText: ({ pane: "", item: -1, text: "" })
+  property string peekReading: ""
+  property int peekReads: 0
+
+  onPeekBaseChanged: readPeekScreen()
+
+  function readPeekScreen() {
+    var v = peekBase
+    if (!v || (peekText.pane === v.pane && peekText.item === v.itemId)) return
+    var pane = v.pane
+    var item = v.itemId
+    if (peekReading === pane + "#" + item) return
+    peekReading = pane + "#" + item
+    peekReads++
+    getJson("/api/pane?id=" + encodeURIComponent(pane) + "&lines=30", function (status, r) {
+      if (peekReading === pane + "#" + item) peekReading = ""
+      if (!peekBase || peekBase.pane !== pane || peekBase.itemId !== item) return
+      var text = status === 200 && r && r.ok === true && typeof r.text === "string" ? r.text : ""
+      peekText = { pane: pane, item: item, text: text.slice(-20000) }
+    })
+  }
 
   onPeekLiveChanged: {
     if (peekPhase !== "ask") return
@@ -315,7 +347,7 @@ Item {
     peekDetail = ""
     peekSent = null
     peekDispatch = -1
-    peekShown = v
+    peekShown = peekLive || Question.view(v, "")
     peekPhase = "ask"
     return true
   }
@@ -358,11 +390,15 @@ Item {
     if (peekPhase !== "ask" || !peekShown) return "closed"
     var o = Rail.choice(peekShown, key)
     if (!o) return "no such choice"
+    // One hc keys at a time: another answer's keys still going (a slow
+    // machine) would be taken for this one's, and this one never sent.
+    if (peekShown.via === "keys" && press.running) return "busy"
     peekSent = { key: o.key, label: o.label }
     peekPhase = "sending"
     if (peekShown.via === "keys") {
       press.command = ["hc", "keys", peekShown.pane].concat(o.keys)
       press.running = true
+      pressWait.restart()
       return "ok"
     }
     post("/api/answer", { item: peekShown.itemId, key: o.key, pane: peekShown.pane }, function (status, v) {
@@ -429,9 +465,22 @@ Item {
     id: press
     stderr: StdioCollector { id: pressErr }
     onExited: function (code) {
+      pressWait.stop()
       if (root.peekPhase !== "sending") return
       if (code === 0) root.sentPeek()
       else root.failPeek("send", pressErr.text.trim().split("\n")[0] || ("hc keys exited " + code))
+    }
+  }
+
+  // hc keys that never comes back (a machine that went away): stop it and
+  // say so, so the card is not stuck sending with its keys blocked.
+  Timer {
+    id: pressWait
+    interval: 15000
+    onTriggered: {
+      if (!press.running) return
+      press.running = false
+      if (root.peekPhase === "sending") root.failPeek("send", "hc keys did not answer in 15 s")
     }
   }
 
@@ -626,8 +675,13 @@ Item {
           head: peekShown.head,
           question: peekShown.question,
           via: peekShown.via,
-          options: peekShown.options.map(function (o) { return o.key + " " + o.label })
-        } : null
+          options: peekShown.options.map(function (o) { return o.key + " " + o.label }),
+          details: peekShown.options.map(function (o) { return o.detail || "" }),
+          header: peekShown.header || "",
+          code: peekShown.code || "",
+          note: peekShown.note || ""
+        } : null,
+        reads: peekReads
       },
       inboxCount: view.inboxCount,
       screens: screens,
@@ -640,6 +694,7 @@ Item {
       newParent: newParent,
       bumped: Object.keys(bumps),
       starting: Object.keys(starts).length,
+      startOpens: startOpens,
       started: started,
       ask: askBar.dump()
     })
@@ -735,6 +790,7 @@ Item {
     function askNoAnswer(error: string): string { return askBar.noAnswer(error) }
     // A click on the "↑ TypeSafe's pick" button.
     function askPill(): string { return askBar.showPick() }
+    function askRemoveToken(which: string): string { return askBar.removeToken(which) ? "removed" : "none" }
     function reconnect(): void {
       root.failures = 0
       root.connect()

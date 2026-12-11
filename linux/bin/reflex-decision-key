@@ -22,12 +22,12 @@ setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile"
 port=$(setting REFLEX_PORT)
 base=http://127.0.0.1:${port:-47823}
 
-if ! command -v secret-tool > /dev/null 2>&1; then
-  echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
-  exit 1
-fi
-
 if [ "${1:-}" != --check ]; then
+  # Storing needs the keyring; --check only asks reflexd.
+  if ! command -v secret-tool > /dev/null 2>&1; then
+    echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
+    exit 1
+  fi
   echo "Reflex decision key: the TypeSafe API key the Ask bar uses to route tasks."
   echo "Get one from your TypeSafe account (https://typesafe.ai; look for API keys)."
   stored=

@@ -454,6 +454,16 @@ test("tokens: a finished /word or a leading @word becomes one; backspace takes t
   expect(seen).toEqual(["/new", "/claude", "@vps", ""])
 })
 
+test("a token's x takes that one off, wherever it sits", () => {
+  const all = tok({ machine: "vps", harness: "claude", newFolder: true })
+  expect(plain(Ask.removeToken(all, "machine"))).toEqual({ machine: "", harness: "claude", newFolder: true })
+  expect(plain(Ask.removeToken(all, "harness"))).toEqual({ machine: "vps", harness: "", newFolder: true })
+  expect(plain(Ask.removeToken(all, "newFolder"))).toEqual({ machine: "vps", harness: "claude", newFolder: false })
+  expect(plain(all)).toEqual({ machine: "vps", harness: "claude", newFolder: true })
+  expect(Ask.removeToken(tok({ harness: "claude" }), "machine")).toBe(null)
+  expect(Ask.removeToken(all, "profile")).toBe(null)
+})
+
 test("commands and machines: the board's list, your default first", () => {
   const cmds = plain(Ask.rows({ mode: "commands", request: "/", harnesses, harness: "pi" }, en))
   expect(cmds.map((r) => r.id)).toEqual(["c:/pi", "c:/claude", "c:/codex", "c:/new"])
@@ -696,4 +706,85 @@ test("the pick button: only when scrolled past TypeSafe's pick for these words",
   expect(Ask.pickAbove({ ...o, pick: "" })).toBe(null)
   expect(Ask.pickAbove({ ...o, pick: "s:gone" })).toBe(null)
   expect(Ask.pickAbove({ ...o, firstShown: -1 })).toBe(null)
+})
+
+// Starts: the Mac's Sessions.watchStart. Claude asks "Do you trust this
+// folder?" before it takes the request: on herdr the receipt waits on you,
+// on herdr-core it comes first and the question after it.
+const start = (over = {}) => ({ at: 1000, cwd: "/mnt/hdd2/projects/fresh", kind: "claude", open: false, before: { t1: true }, pane: "", seen: false, shown: false, receiptAt: 0, ...over })
+const fresh = (status) => agent("t9", status, { cwd: "/mnt/hdd2/projects/fresh" })
+const got = (ok = true, detail = "started rx1-4 in t9") => [{ id: 4, ok, detail }]
+const at = (agents, receipts = []) => ({ agents, receipts })
+
+test("a start's agent: a new pane at its folder, on its machine", () => {
+  const s = start()
+  expect(Ask.startedAgent(s, [agent("t1", "working", { cwd: "/mnt/hdd2/projects/fresh" })])).toBe(null)
+  expect(Ask.startedAgent(s, [agent("t9", "working", { cwd: "/mnt/hdd2/projects/other" })])).toBe(null)
+  expect(Ask.startedAgent(s, [agent("vps/t9", "working", { cwd: "/mnt/hdd2/projects/fresh" })])).toBe(null)
+  expect(Ask.startedAgent(s, [agent("t9", "idle", { cwd: "/mnt/hdd2/projects/fresh/" })]).pane).toBe("t9")
+  const there = start({ cwd: "vps:/home/me/app" })
+  expect(Ask.startedAgent(there, [agent("t9", "idle", { cwd: "/home/me/app" })])).toBe(null)
+  expect(Ask.startedAgent(there, [agent("vps/t9", "idle", { cwd: "/home/me/app" })]).pane).toBe("vps/t9")
+  expect(Ask.startedAgent(start({ cwd: "relative" }), [agent("t9", "idle", { cwd: "relative" })])).toBe(null)
+})
+
+test("herdr: no terminal until it stops to ask you something, then once; the receipt ends it", () => {
+  let step = Ask.startStep(4, start(), at([agent("t1", "idle")]), 2000)
+  expect(plain(step)).toEqual({ start: start(), open: "" })
+  step = Ask.startStep(4, step.start, at([fresh("working")]), 3000)
+  expect([step.open, step.start.pane, step.start.seen, step.start.shown]).toEqual(["", "t9", true, false])
+  step = Ask.startStep(4, step.start, at([fresh("blocked")]), 4000)
+  expect([step.open, step.start.shown]).toEqual(["t9", true])
+  step = Ask.startStep(4, step.start, at([fresh("blocked")]), 5000)
+  expect(step.open).toBe("")
+  step = Ask.startStep(4, step.start, at([fresh("working")], got()), 6000)
+  expect(plain(step)).toEqual({ start: null, open: "" })
+})
+
+test("herdr-core: the receipt first, then the question still opens it, for AFTER_MS", () => {
+  // The receipt names t9 before reflexd lists it: still a starting bead.
+  let step = Ask.startStep(4, start(), at([agent("t1", "idle")], got()), 2000)
+  expect([step.open, step.start.pane, step.start.seen, step.start.receiptAt]).toEqual(["", "t9", false, 2000])
+  expect(Ask.starting({ 4: step.start }).length).toBe(1)
+  step = Ask.startStep(4, step.start, at([fresh("idle")], got()), 4000)
+  expect([step.open, step.start.seen, step.start.receiptAt]).toEqual(["", true, 2000])
+  expect(Ask.starting({ 4: step.start }).length).toBe(0)
+  const asking = Ask.startStep(4, step.start, at([fresh("blocked")], got()), 6000)
+  expect(plain(asking)).toEqual({ start: null, open: "t9" })
+  // Nothing asked within AFTER_MS of the receipt: the watch ends quietly.
+  expect(Ask.startStep(4, step.start, at([fresh("idle")], got()), 2000 + Ask.AFTER_MS).start).not.toBe(null)
+  expect(plain(Ask.startStep(4, step.start, at([fresh("idle")], got()), 2001 + Ask.AFTER_MS))).toEqual({ start: null, open: "" })
+  // A failed start: over, nothing to open.
+  expect(plain(Ask.startStep(4, start(), at([], got(false, "no such folder")), 2000))).toEqual({ start: null, open: "" })
+})
+
+test("a watched start (ctrl+enter): opens when its agent shows, or from the receipt", () => {
+  let step = Ask.startStep(4, start({ open: true }), at([fresh("working")]), 2000)
+  expect([step.open, step.start.shown]).toEqual(["t9", true])
+  // Not listed yet, or never at its folder (another spelling): the receipt names the pane.
+  step = Ask.startStep(4, start({ open: true }), at([], got()), 2000)
+  expect(plain(step)).toEqual({ start: null, open: "t9" })
+  step = Ask.startStep(4, start({ open: true }), at([], got(false, "no such folder")), 2000)
+  expect(plain(step)).toEqual({ start: null, open: "" })
+  // Another start's receipt is not this one's.
+  expect(Ask.startStep(4, start(), at([], [{ id: 5, ok: true, detail: "started x in t9" }]), 2000).start).not.toBe(null)
+})
+
+test("a start is watched for 15 minutes at most", () => {
+  expect(Ask.startStep(4, start(), at([]), 1000 + Ask.START_MS).start).not.toBe(null)
+  expect(Ask.startStep(4, start(), at([]), 1001 + Ask.START_MS).start).toBe(null)
+})
+
+test("starting beads: the starts with no agent yet, newest first", () => {
+  const starts = {
+    4: start({ at: 1000 }),
+    5: start({ at: 3000, cwd: "vps:/home/me/app", kind: "pi" }),
+    6: start({ at: 2000, pane: "t9", seen: true })
+  }
+  expect(plain(Ask.starting(starts))).toEqual([
+    { id: "5", at: 3000, kind: "pi", folder: "app", machine: "vps" },
+    { id: "4", at: 1000, kind: "claude", folder: "fresh", machine: "" }
+  ])
+  expect(plain(Ask.starting({}))).toEqual([])
+  expect(plain(Ask.starting(null))).toEqual([])
 })

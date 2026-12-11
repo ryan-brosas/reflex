@@ -1,0 +1,143 @@
+{
+  "id": "sessions-resume",
+  "model": "cliproxyapi/claude-sonnet-5-5",
+  "agent": "28686e54ed0c42f7ac7701f450c36f59",
+  "status": "completed",
+  "result": {
+    "worker": "sessions-resume",
+    "items": [
+      {
+        "feature": "Session index: scan Claude, pi and Codex session files into sessions.tsv. This feeds /resume, Ask search and the Jev candidate list.",
+        "macRef": "app/Sources/Reflex/SessionArchive.swift:202",
+        "macEvidence": "collect(\"claude\", home + \"/.claude/projects\", depth: 2)",
+        "linuxStatus": "missing",
+        "linuxRef": "linux/plugin/reflex.rail/Ask.js:213",
+        "linuxEvidence": "// made here). /resume waits for a Linux session index (D61).",
+        "target": "linux-bin",
+        "omarchyHook": "systemd user timer (30 s or path-unit) running a new linux/bin/reflex-sessions script that writes $REFLEX_DATA/sessions.tsv",
+        "blocker": "",
+        "effort": "M",
+        "value": "high",
+        "why": "/api/sessions returns 0 on Linux, so Ask search, /resume and Jev's \"continue that\" see no past conversations. About 2,200 session files are already on this box (2088 pi and 129 claude, per MAP.md L-28). The script must write the 7-column TSV that daemon/src/past.ts parses. It should read only each file's head and tail, tag the profile from the path, and skip sessions already live in hc."
+      },
+      {
+        "feature": "Ask bar /resume and search over past sessions. Enter resumes, forks or attaches depending on the session's state.",
+        "macRef": "app/Sources/Reflex/Sessions.swift:45",
+        "macEvidence": "static func resume(_ p: PastSession, mode: String? = nil, text: String = \"\", open: Bool, startingId: UUID? = nil) async throws -> PendingInfo? {",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/plugin/reflex.rail/Ask.js:213",
+        "linuxEvidence": "// made here). /resume waits for a Linux session index (D61).",
+        "target": "rail-qml",
+        "omarchyHook": "Ask bar rows from /api/sessions, then POST /api/resume {cwd, kind, profile, session, mode, text, label}, then reflex-attach for the pane",
+        "blocker": "Needs the sessions.tsv indexer first. The daemon already serves /api/resume, and web/app.js:5404 already calls it.",
+        "effort": "M",
+        "value": "high",
+        "why": "Past agent conversations could be found and resumed from SUPER+R without opening the web UI."
+      },
+      {
+        "feature": "Stopped-agent Resume and Dismiss: agents the core lost (after a restart or lost holder) are listed, and a click restarts them with their session id and profile.",
+        "macRef": "app/Sources/Reflex/Sessions.swift:85",
+        "macEvidence": "@MainActor static func resume(_ s: StoppedInfo) async throws {",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/plugin/reflex.rail/Bead.qml:150",
+        "linuxEvidence": "// stopped (lost by hc): an empty ring.",
+        "target": "rail-qml",
+        "omarchyHook": "Poll GET /api/stopped; Peek header Resume and Dismiss buttons call /api/resume (mode resume, or continue when there is no session id) and then close the lost pane. Open the terminal with reflex-attach.",
+        "blocker": "A bead is drawn only for a pane that has gone (Peek header). No Resume or Dismiss action is wired in the rail, and the rail does not poll /api/stopped. Only web/app.js:4675 reads it.",
+        "effort": "M",
+        "value": "high",
+        "why": "After a reboot or an hc restart, agents that fell back to a shell can be brought back from the bar in one click."
+      },
+      {
+        "feature": "Background-session watcher: notes when a `claude --bg` session finishes or needs an answer while no hc pane shows it. Opening the note attaches the session.",
+        "macRef": "app/Sources/Reflex/BackgroundWatch.swift:35",
+        "macEvidence": "p.arguments = [\"claude\", \"agents\", \"--json\"]",
+        "linuxStatus": "missing",
+        "linuxRef": "",
+        "linuxEvidence": "",
+        "target": "systemd",
+        "omarchyHook": "A systemd user timer or loop running a linux/bin script. It polls `claude agents --json` every 8 s while something works and every 30 s otherwise. It sends a note through omarchy-notification-send, or POSTs /api/note with pane bg:<id>.",
+        "blocker": "The daemon's /api/note must accept the \"bg:<id>\" pane. The Answer action must map it to reflex-attach or /api/resume mode attach.",
+        "effort": "M",
+        "value": "medium",
+        "why": "A `claude --bg` job that finishes or waits on you would otherwise end silently."
+      },
+      {
+        "feature": "Stopped `claude --bg` session: respawn before attach, and delete with `claude stop` and `claude rm`.",
+        "macRef": "app/Sources/Reflex/Sessions.swift:66",
+        "macEvidence": "if p.agent == \"claude\", p.state == .background, how == \"resume\" {",
+        "linuxStatus": "missing",
+        "linuxRef": "",
+        "linuxEvidence": "",
+        "target": "linux-bin",
+        "omarchyHook": "A linux/bin helper (reflex-claude-bg respawn|rm <id>) called from the Ask bar's /resume action. Alternatively the indexer also reads `claude agents --json --all` and tags state=background, with the helper run before /api/resume.",
+        "blocker": "Depends on the sessions.tsv indexer, which would need to emit state=background|running (SessionArchive.swift:541). Resume of a stopped bg session fails without the respawn.",
+        "effort": "S",
+        "value": "low",
+        "why": "Resuming a stopped `claude --bg` session currently prints \"Resume this session with…\" and exits."
+      },
+      {
+        "feature": "Stall and stuck-daemon diagnostics: StallWatch logs main-thread stalls, and DaemonWatch samples and restarts a reflexd that has not answered.",
+        "macRef": "app/Sources/Reflex/Stalls.swift:40",
+        "macEvidence": "FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(\"Library/Logs/Reflex\", isDirectory: true)",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/systemd/reflexd.service:35",
+        "linuxEvidence": "Restart=on-failure",
+        "target": "systemd",
+        "omarchyHook": "On the reflexd unit, WatchdogSec with an sd_notify ping, or an ExecStartPre-free health timer running `curl /api/health || systemctl --user restart reflexd`. Logs go to journalctl --user -u reflexd. Quickshell's own log can hold rail stalls.",
+        "blocker": "The Mac paths (~/Library/Logs, /usr/bin/sample, lsof) do not exist here. Restart=on-failure only covers a crash, not a hung daemon. sd_notify would need the daemon, which ADR 0002 rules out. A curl health timer in linux/systemd avoids that.",
+        "effort": "S",
+        "value": "medium",
+        "why": "A reflexd that hangs without exiting leaves the rail empty until someone restarts it by hand."
+      },
+      {
+        "feature": "Remote-machine session index: other machines' sessions are cached and their agents held when a connected machine's list comes back empty.",
+        "macRef": "app/Sources/Reflex/MissingHold.swift:9",
+        "macEvidence": "struct MissingHold {",
+        "linuxStatus": "partial",
+        "linuxRef": "",
+        "linuxEvidence": "",
+        "target": "linux-bin",
+        "omarchyHook": "Extend linux/bin/reflex-machines.sh, which already scans vps machines hourly. It can run the same session indexer over `hc` or ssh on each machine and write a <machine>:<path> cwd into sessions.tsv or remote-sessions.json.",
+        "blocker": "The hold part (MissingHold) is Swift in the Mac app. No MissingHold match was found in daemon/src, so it is not known whether reflexd holds agents on Linux. Verify before building. The rail already has a separate item for dimming beads on an unreachable machine.",
+        "effort": "L",
+        "value": "low",
+        "why": "Resuming a session that was saved on a vps would work from the bar, and agents on a slow machine would not flicker out."
+      }
+    ],
+    "skipped": [
+      {
+        "feature": "Rail beads and Peek for stopped agents drawn as empty ring",
+        "reason": "Already in Bead.qml and Service.qml (mark \"stopped\"). Only the Resume and Dismiss action is missing, and that is listed above."
+      },
+      {
+        "feature": "BoatLifetime.wake before resuming a sandbox machine",
+        "reason": "Sandbox (boat/instabox) wake is handled by reflex.sh (`reflex machine resume NAME`) in the shared scripts. It is not specific to session resume."
+      },
+      {
+        "feature": "Replies.locate and lastReply for the background-note body",
+        "reason": "Part of the background-watcher item. The reply text is a nicety, so a title alone is enough for a v1."
+      },
+      {
+        "feature": "Vps beads dimmed when unreachable",
+        "reason": "Owned by another session."
+      },
+      {
+        "feature": "Peek and Ask bar blocking-trust-prompt handling",
+        "reason": "Owned by another session."
+      }
+    ]
+  },
+  "error": null,
+  "turns": 9,
+  "toolCalls": 23,
+  "ms": 53664,
+  "note": "",
+  "usage": {
+    "input": 29736,
+    "output": 7253,
+    "cacheRead": 162261,
+    "cacheWrite": 0,
+    "cost": 0.14822809999999997
+  }
+}
