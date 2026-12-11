@@ -728,6 +728,36 @@ test("a start's agent: a new pane at its folder, on its machine", () => {
   expect(Ask.startedAgent(start({ cwd: "relative" }), [agent("t9", "idle", { cwd: "relative" })])).toBe(null)
 })
 
+test("a start in a symlinked folder: the kernel's spelling of it still matches", () => {
+  // ~/work is a symlink to /mnt/hdd2/projects, and reflexd reports the cwd of
+  // the agent it started as the kernel spells it (Sessions.resolved).
+  const s = start({ cwd: "/home/me/work", fixed: "/mnt/hdd2/projects" })
+  expect(Ask.placesOf(s, "")).toEqual(["/home/me/work", "/mnt/hdd2/projects"])
+  expect(Ask.startedAgent(s, [agent("t9", "idle", { cwd: "/home/me/work" })]).pane).toBe("t9")
+  expect(Ask.startedAgent(s, [agent("t9", "idle", { cwd: "/mnt/hdd2/projects/" })]).pane).toBe("t9")
+  // A folder that only shares the start's leaf is not it.
+  expect(Ask.startedAgent(s, [agent("t9", "idle", { cwd: "/mnt/hdd2/projects/fresh" })])).toBe(null)
+  // So the trust question opens the terminal, rather than waiting on the receipt.
+  expect(Ask.startStep(4, s, at([agent("t9", "blocked", { cwd: "/mnt/hdd2/projects" })]), 2000).open).toBe("t9")
+  // A start on another machine keeps the path that machine reports.
+  expect(Ask.placesOf(start({ cwd: "vps:/home/me/work", fixed: "/mnt/hdd2/projects" }), "vps")).toEqual(["vps:/home/me/work"])
+})
+
+test("a folder keeps the kernel's spelling: a second start in it gets the memo", () => {
+  const memo = { "/home/me/work": "/mnt/hdd2/projects" }
+  // No realpath for this folder yet.
+  expect(plain(Ask.startFolder({ 4: start({ cwd: "/home/me/work" }) }, {}))).toEqual({ cwd: "/home/me/work", path: "" })
+  // Already resolved: the kept path comes back, not a skip.
+  expect(plain(Ask.startFolder({ 4: start({ cwd: "/home/me/work" }) }, memo))).toEqual({ cwd: "/home/me/work", path: "/mnt/hdd2/projects" })
+  // Fixed, listed (it has a pane), on another machine, or no start at all.
+  expect(Ask.startFolder({ 4: start({ cwd: "/home/me/work", fixed: "/mnt/hdd2/projects" }) }, memo)).toBe(null)
+  expect(Ask.startFolder({ 4: start({ cwd: "/home/me/work", pane: "t9" }) }, memo)).toBe(null)
+  expect(Ask.startFolder({ 4: start({ cwd: "vps:/home/me/work" }) }, memo)).toBe(null)
+  expect(Ask.startFolder({}, memo)).toBe(null)
+  // A path that is not one reflexd would give: nothing to resolve.
+  expect(Ask.startFolder({ 4: start({ cwd: "relative" }) }, memo)).toBe(null)
+})
+
 test("herdr: no terminal until it stops to ask you something, then once; the receipt ends it", () => {
   let step = Ask.startStep(4, start(), at([agent("t1", "idle")]), 2000)
   expect(plain(step)).toEqual({ start: start(), open: "" })

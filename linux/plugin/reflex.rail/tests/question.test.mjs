@@ -258,6 +258,39 @@ test("view: no screen yet, or one with no choices, keeps the card as it was", ()
   expect(Q.view(null, claudeBash)).toBe(null)
 })
 
+test("view: a multi-select question keeps the pane's last read while its item is replaced", () => {
+  // Ticking a box re-asks and changes the item's id; the card keeps the
+  // detail it already has (Asks.ask's isMulti) instead of blanking.
+  const multi = {
+    pane: "t1", itemId: 9, question: "Which of these?", via: "reflexd",
+    options: [{ key: "1", label: "[ ] Tests", keys: null }, { key: "2", label: "[\u2714] Docs", keys: null }, { key: "\u21e5", label: "Next", keys: null }]
+  }
+  const read = { pane: "t1", item: 7, text: "the screen as it was" }
+  expect(Q.boxes(multi)).toBe(true)
+  expect(Q.boxes({ options: [{ key: "1", label: "Yes", keys: null }] })).toBe(false)
+  expect(Q.boxes({ options: [{ key: "1", label: "[x] Tests", full: "[x] Tests", keys: null }] })).toBe(true)
+  expect(Q.boxes(null)).toBe(false)
+  expect(Q.screenOf(multi, read)).toBe("the screen as it was")
+  // A new prompt falls back at once; this item's own read, and only its pane's, is used.
+  expect(Q.screenOf({ ...multi, options: [{ key: "1", label: "Yes", keys: null }] }, read)).toBe("")
+  expect(Q.screenOf({ ...multi, itemId: 7 }, read)).toBe("the screen as it was")
+  expect(Q.screenOf(multi, { ...read, pane: "t2" })).toBe("")
+  expect(Q.screenOf(multi, { pane: "t1", item: 7, text: "" })).toBe("")
+  expect(Q.screenOf(multi, null)).toBe("")
+  expect(Q.screenOf(null, read)).toBe("")
+})
+
+test("bodyOf: the item's own text, by its id", () => {
+  const inbox = [
+    { id: 7, pane: "t1", body: "Command\nnpm run deploy -- --env staging\n\nRun this command?\n1. Yes\n2. No" },
+    { id: 8, pane: "t9", body: 3 }
+  ]
+  expect(Q.bodyOf(inbox, 7)).toContain("npm run deploy")
+  expect(Q.bodyOf(inbox, 8)).toBe("")
+  expect(Q.bodyOf(inbox, 9)).toBe("")
+  expect(Q.bodyOf(null, 7)).toBe("")
+})
+
 test("view: a long command is cut at MAX_CODE", () => {
   const long = "x".repeat(5000)
   const screen = claudeBash.replace("npm run deploy -- --env staging", long)
