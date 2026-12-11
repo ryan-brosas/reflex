@@ -2,7 +2,10 @@
 # End to end for the Ask bar on this machine, against the live shell: the
 # reflex.rail plugin as installed by reflex-rail-sync. Opens the bar on every
 # monitor in turn over IPC (what SUPER+R runs), checks where it is, that it
-# has the keyboard, and that closing gives focus back. Keys go over IPC
+# has the keyboard, and that closing gives focus back. Then search, with a
+# fake agent started in a folder named for the run: that word finds it and
+# only it, the rows agree with reflexd, Enter opens its terminal, and
+# ctrl+shift+backspace twice ends it. Keys go over IPC
 # (askType, askKey), never typed: the bar takes the keyboard, and typed keys
 # would land in your windows if focus moved. Puts monitor and window focus
 # back as it found them.
@@ -14,6 +17,11 @@
 # shellcheck disable=SC2015 # `check && ok || bad`: ok only echoes and never fails
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
+repo=$PWD
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$data/reflexd.env" 2> /dev/null | tail -n 1; }
+port=$(setting REFLEX_PORT)
+port=${port:-47823}
 out=${E2E_OUT:-/tmp/reflex-e2e}
 mkdir -p "$out"
 w=$(mktemp -d)
@@ -36,8 +44,14 @@ focus_window() {
     hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
 }
 
+agent=""
 cleanup() {
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
+  if [ -n "$agent" ]; then
+    hc kill "$agent" > /dev/null 2>&1
+    hc rm "$agent" > /dev/null 2>&1
+    for a in $(wins_of "$agent"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+  fi
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
   focus_window "$start_window"
   rm -rf "$w"
@@ -46,6 +60,10 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 dump() { omarchy-shell reflex.rail dump > "$w/dump" 2> /dev/null && jq -e .ask "$w/dump" > /dev/null 2>&1; }
+state() { printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port/api/state" > "$w/state" 2> /dev/null; }
+# Addresses of the windows showing a pane (reflex-attach names them reflex.<pane>).
+wins_of() { hyprctl clients -j | jq -r --arg c "reflex.$1" '.[] | select(.class == $c) | .address'; }
+active() { hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty'; }
 
 # until <seconds> <jq test on the dump>
 until_ask() {
@@ -119,7 +137,143 @@ until_ask 1 '.ask.open and .ask.chars == 0' && ok "esc clears the text and stays
 omarchy-shell reflex.rail askKey esc > /dev/null
 until_ask 2 '.ask.open == false and .ask.visible == false' && [ -z "$(ask_layers)" ] && ok "esc on an empty field closes it" || bad "second esc did not close"
 
-# 5. The rail is still there and still connected.
+# 5. Search. A fake agent in a folder named for this run, so one word
+#    finds it and only it. What reflexd's state should give is worked out
+#    here on its own, not taken from Ask.js.
+fold="$w/reflex-ask-e2e-$$"
+word=$(basename "$fold")
+mkdir -p "$fold"
+agent=$(cd "$fold" && hc run --bg --json --name reflex-ask-e2e --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+seen=0
+if [ -n "$agent" ]; then
+  i=0
+  while [ "$i" -lt 80 ]; do
+    if state && jq -e --arg p "$agent" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then seen=1; break; fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+fi
+if [ "$seen" = 1 ]; then ok "fake agent $agent in $word is in reflexd's state"; else bad "fake agent never reached reflexd (address '$agent')"; fi
+
+focus_monitor "$start_monitor"
+omarchy-shell reflex.rail ask > /dev/null 2>&1
+until_ask 3 '.ask.revealed' > /dev/null
+
+# Just opened: every live session, under "Open a session".
+until_ask 3 '(.ask.rows | length) > 0' && jq -e '.ask.mode == "search" and .ask.rows[0].header == "Open a session" and ([.ask.rows[].header] | map(select(. != "")) | length) == 1' "$w/dump" > /dev/null &&
+  ok "just opened: $(jq '.ask.rows | length' "$w/dump") sessions under one header, in search" || bad "just opened: rows wrong"
+
+# The word finds the fake agent and nothing else; Enter would open it.
+omarchy-shell reflex.rail askType "$word" > /dev/null
+if until_ask 2 --arg id "s:$agent" '[.ask.rows[].id] == [$id] and .ask.selected == $id'; then
+  jq -e '.ask.rows[0].header == "Open a session" and (.ask.rows[0].detail | endswith("idle")) and .ask.footer.enter == "Open terminal"' "$w/dump" > /dev/null &&
+    ok "\"$word\" finds $agent only, selected, Enter: Open terminal" || bad "\"$word\": header, detail or Enter wrong"
+else bad "\"$word\" did not find just $agent"; fi
+
+# Every word must match: with "pi" still it; with "claude", nothing.
+omarchy-shell reflex.rail askType " pi" > /dev/null
+until_ask 2 --arg id "s:$agent" '[.ask.rows[].id] == [$id]' && ok "\"$word pi\": still only $agent" || bad "\"$word pi\" lost it"
+omarchy-shell reflex.rail askType " claude" > /dev/null
+until_ask 2 '(.ask.rows | length) == 0 and .ask.footer.icon == "search" and (.ask.footer.status | startswith("No session matches"))' &&
+  ok "\"$word pi claude\": no rows, footer says no session matches" || bad "no-match footer missing"
+
+# The rows for a common word agree with reflexd: every agent whose title,
+# agent, profile, place, name or machine has "pi". The place is the folder
+# with your home as ~, as on the Mac: "utopia" in /home/utopia is not a
+# match for every session. Agents come and go, so a few tries.
+omarchy-shell reflex.rail askKey esc > /dev/null
+omarchy-shell reflex.rail askType pi > /dev/null
+agree=0
+i=0
+while [ "$i" -lt 5 ]; do
+  sleep 0.3
+  if dump && state && jq -e -n --arg home "$HOME" --slurpfile d "$w/dump" --slurpfile s "$w/state" '
+      ($s[0].agents | map(select(.pane | test("^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$"))
+        | (.cwd // "") as $cwd | (.pane | test("/")) as $far
+        | select([.title, .kind, .profile, .name, (.pane | if $far then split("/")[0] else "" end),
+            (if $far or ($cwd != $home and ($cwd | startswith($home + "/") | not)) then $cwd else "~" + $cwd[($home | length):] end)]
+          | map(. // "") | join(" ") | ascii_downcase | contains("pi"))
+        | "s:" + .pane) | sort) as $want
+      | ([$d[0].ask.rows[].id] | sort) == $want and ($want | length) > 0' > /dev/null 2>&1; then agree=1; break; fi
+  i=$((i + 1))
+done
+[ "$agree" = 1 ] && ok "\"pi\" lists the $(jq '.ask.rows | length' "$w/dump") sessions reflexd has for it" || bad "\"pi\" rows disagree with reflexd"
+
+# A sentence is a request: ask mode, every session under "Sessions".
+omarchy-shell reflex.rail askKey esc > /dev/null
+omarchy-shell reflex.rail askType "fix the flaky e2e test in the rail" > /dev/null
+until_ask 2 '.ask.mode == "ask" and .ask.rows[0].header == "Sessions" and (.ask.rows | length) > 1 and .ask.footer.enter == ""' &&
+  ok "a sentence asks: $(jq '.ask.rows | length' "$w/dump") sessions under Sessions, nothing sent yet" || bad "a sentence did not switch to ask"
+
+# Enter opens the agent's terminal and closes the bar; the agent becomes
+# the most recent, and its window is in front.
+omarchy-shell reflex.rail askKey esc > /dev/null
+omarchy-shell reflex.rail askType "$word" > /dev/null
+until_ask 2 --arg id "s:$agent" '.ask.selected == $id' > /dev/null
+r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+i=0
+until [ -n "$(wins_of "$agent")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+opened=$(wins_of "$agent" | head -n 1)
+i=0
+until [ "$(active)" = "$opened" ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
+if [ "$r" = opened ] && [ -n "$opened" ] && [ "$(wins_of "$agent" | wc -l)" = 1 ] && [ "$(active)" = "$opened" ]; then
+  ok "Enter opened $agent's terminal (one window, in front)"
+else bad "Enter said '$r', windows '$(wins_of "$agent" | tr '\n' ' ')', active $(active)"; fi
+until_ask 2 --arg p "$agent" '.ask.open == false and .recents[0] == $p and .frontPane == $p' &&
+  ok "bar closed; $agent is most recent and in front" || bad "after Enter: open, recents or frontPane wrong"
+
+# Opened again with its terminal in front: it comes first, and the
+# selection is the session before it, as with alt+tab.
+omarchy-shell reflex.rail ask > /dev/null 2>&1
+until_ask 3 --arg id "s:$agent" '.ask.revealed and .ask.rows[0].id == $id and .ask.selected == .ask.rows[1].id and .ask.front == ($id | ltrimstr("s:"))' &&
+  ok "reopened: $agent first, the one before it selected" || bad "alt+tab order wrong"
+
+# Arrows move the selection; a new list keeps a row you chose until it goes.
+two=$(jq -r '.ask.rows[2].id' "$w/dump")
+omarchy-shell reflex.rail askKey down > /dev/null
+until_ask 1 --arg id "$two" '.ask.selected == $id and .ask.userPicked' && ok "down: the next row, chosen by you" || bad "down did not move"
+omarchy-shell reflex.rail askKey up > /dev/null
+omarchy-shell reflex.rail askKey up > /dev/null
+omarchy-shell reflex.rail askKey up > /dev/null
+until_ask 1 '.ask.selected == .ask.rows[0].id' && ok "up stops at the first row" || bad "up did not stop at the top"
+omarchy-shell reflex.rail askType "$word" > /dev/null
+until_ask 2 --arg id "s:$agent" '[.ask.rows[].id] == [$id] and .ask.selected == $id and .ask.userPicked' &&
+  ok "typing kept your choice ($agent still listed)" || bad "typing lost the choice"
+
+# ctrl+N: row N. With one row, ctrl+2 is nothing; ctrl+1 focuses the
+# terminal it already has, never a second one.
+[ "$(omarchy-shell reflex.rail askKey ctrl+2 2> /dev/null)" = "no such row" ] && until_ask 1 '.ask.open' && ok "ctrl+2 with one row: nothing, bar stays" || bad "ctrl+2 acted"
+[ "$(omarchy-shell reflex.rail askKey ctrl+1 2> /dev/null)" = opened ] && sleep 0.5 && [ "$(wins_of "$agent" | wc -l)" = 1 ] && until_ask 1 '.ask.open == false' &&
+  ok "ctrl+1 opened row 1: the same window, bar closed" || bad "ctrl+1: $(wins_of "$agent" | wc -l) windows"
+
+# Closing it: one press arms (and runs out after 3 s), two end the agent.
+omarchy-shell reflex.rail ask > /dev/null 2>&1
+until_ask 3 '.ask.revealed' > /dev/null
+omarchy-shell reflex.rail askType "$word" > /dev/null
+until_ask 2 --arg id "s:$agent" '.ask.selected == $id' > /dev/null
+r=$(omarchy-shell reflex.rail askKey ctrl+shift+backspace 2> /dev/null)
+if [ "$r" = armed ] && until_ask 1 --arg p "$agent" '.ask.armed == $p and .ask.footer.tone == "urgent" and (.ask.footer.status | contains("again to close"))'; then
+  ok "one press arms: footer warns it ends the agent"
+else bad "first press said '$r'"; fi
+sleep 3.3
+until_ask 1 '.ask.armed == ""' && state && jq -e --arg p "$agent" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null &&
+  ok "after 3 s it disarms; the agent still runs" || bad "did not disarm"
+before=$(jq '.closed' "$w/dump")
+omarchy-shell reflex.rail askKey ctrl+shift+backspace > /dev/null
+r=$(omarchy-shell reflex.rail askKey ctrl+shift+backspace 2> /dev/null)
+gone=0
+i=0
+while [ "$i" -lt 60 ]; do
+  if state && ! jq -e --arg p "$agent" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then gone=1; break; fi
+  sleep 0.25
+  i=$((i + 1))
+done
+if [ "$r" = closing ] && [ "$gone" = 1 ] && until_ask 3 --argjson b "$before" '.closed == $b + 1 and (.ask.rows | length) == 0 and .ask.footer.icon == "search"'; then
+  ok "pressed twice: reflexd closed $agent; its row is gone"
+else bad "second press said '$r', gone=$gone"; fi
+omarchy-shell reflex.rail askClose > /dev/null 2>&1
+
+# 6. The rail is still there and still connected.
 dump && jq -e '.connected and (.beads | length) > 0' "$w/dump" > /dev/null && ok "rail still connected, $(jq '.beads | length' "$w/dump") beads" || bad "rail lost"
 
 echo "e2e ask: $passed passed, $failed failed"

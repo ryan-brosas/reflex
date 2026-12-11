@@ -3,9 +3,11 @@ import QtWebSockets
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import "Rail.js" as Rail
+import "Ask.js" as Ask
 
 // One per shell: the link to reflexd and the rail's model, shared by the bar
 // widget on every monitor (bar.shell.serviceFor("reflex.rail")).
@@ -65,7 +67,49 @@ Item {
     if (!Rail.validPane(pane)) return false
     Util.execArgv([attachBin, pane])
     opened++
+    touch(pane)
     return true
+  }
+
+  // Panes most recently switched to, first (the Mac's Recents), for the
+  // Ask bar's order: touched when Reflex opens a terminal and when a
+  // reflex.<pane> window takes focus. Kept in <data>/ask-recents.json.
+  property var recents: []
+  readonly property string frontPane: Ask.paneOfApp(ToplevelManager.activeToplevel ? ToplevelManager.activeToplevel.appId : "")
+  onFrontPaneChanged: if (frontPane !== "") touch(frontPane)
+
+  function touch(pane) {
+    var next = Ask.touch(recents, pane)
+    if (next === recents) return
+    recents = next
+    recentsFile.setText(JSON.stringify(next) + "\n")
+  }
+
+  FileView {
+    id: recentsFile
+    path: root.dataDir + "/ask-recents.json"
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.recents = Ask.parseRecents(text())
+  }
+
+  // Ends an agent: reflexd closes its pane. done(ok, error) with the error
+  // in plain words, the token redacted.
+  property int closed: 0
+
+  function closeAgent(pane, done) {
+    if (!Rail.validPane(pane)) {
+      done(false, "refused")
+      return
+    }
+    post("/api/close", { pane: pane }, function (status, v) {
+      if (status === 200 && v && v.ok === true) {
+        closed++
+        done(true, "")
+      } else {
+        done(false, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 120))
+      }
+    })
   }
 
   // Peek: one card at a time, drawn by the bar copy on
@@ -267,7 +311,7 @@ Item {
   // The Ask bar: one window per shell, on the focused monitor while open,
   // nothing mapped or running while closed. SUPER+R and the e2e reach it
   // over IPC (ask, askType, askKey).
-  AskBar { id: askBar; strings: strings }
+  AskBar { id: askBar; strings: strings; service: root }
 
   function arrive(s) {
     var r = Rail.arrivals(s, waits, !settled)
@@ -407,6 +451,9 @@ Item {
       },
       inboxCount: view.inboxCount,
       screens: screens,
+      recents: recents.slice(0, 8),
+      frontPane: frontPane,
+      closed: closed,
       ask: askBar.dump()
     })
   }
