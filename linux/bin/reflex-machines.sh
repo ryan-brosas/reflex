@@ -1,0 +1,57 @@
+#!/bin/sh
+# reflex-machines: the folders on your other machines, for the Ask bar.
+#
+# For each machine hc reaches (`hc machine ls`, connected), runs
+# reflex-scan.sh there under that machine's home folder, and writes its
+# repositories as "<machine>:<path>" to $REFLEX_DATA/machines/<machine>.folders,
+# which reflexd merges into its folder index. Then asks reflexd to merge now.
+# The Linux side of app/Sources/Reflex/RemoteIndex.swift; run hourly by
+# reflex-machines.timer. A failed scan keeps that machine's last list.
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+scan=${REFLEX_SCAN:-$data/scripts/reflex-scan.sh}
+envfile=$data/reflexd.env
+usage=$data/usage.tsv
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+machines=$(hc machine ls --json | jq -r '.machines[] | select(.state == "connected") | .name') || {
+  echo "reflex-machines: hc machine ls failed" >&2
+  exit 1
+}
+mkdir -p "$data/machines"
+changed=0
+failed=0
+for m in $machines; do
+  # Executable, as RemoteIndex.swift runs it: the scan calls itself through xargs.
+  # shellcheck disable=SC2016 # $HOME and $f expand on that machine
+  out=$(hc exec --on "$m" --timeout 240 -i sh -c \
+    'f=$(mktemp "${TMPDIR:-/tmp}/reflex-scan.XXXXXX") || exit 1; cat > "$f"; chmod +x "$f"; REFLEX_ROOTS="$HOME" "$f"; rc=$?; rm -f "$f"; exit $rc' \
+    < "$scan") || {
+    echo "reflex-machines: $m: scan failed, keeping its last list" >&2
+    failed=1
+    continue
+  }
+  file=$data/machines/$m.folders
+  # Uses: how often a session started in that folder from here (usage.tsv,
+  # absent on a fresh install).
+  printf '%s\n' "$out" | awk -F '\t' -v OFS='\t' -v m="$m" -v usage="$usage" '
+    BEGIN { while ((getline l < usage) > 0) if (index(l, m ":") == 1) uses[l]++ }
+    NF >= 7 && substr($1, 1, 1) == "/" { $1 = m ":" $1; if ($1 in uses) $5 = uses[$1]; print }
+  ' > "$file.new"
+  if cmp -s "$file.new" "$file"; then
+    rm -f "$file.new"
+  else
+    mv "$file.new" "$file"
+    changed=1
+  fi
+done
+
+if [ "$changed" = 1 ]; then
+  port=$(setting REFLEX_PORT)
+  printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -fsS -m 10 -o /dev/null -H @- -H 'Content-Type: application/json' \
+      -d '{"machines":true}' "http://127.0.0.1:${port:-47823}/api/reindex" ||
+    echo "reflex-machines: reflexd did not take the update; it reads the files on its next index" >&2
+fi
+exit "$failed"
