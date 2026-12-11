@@ -1,0 +1,92 @@
+#!/bin/sh
+# reflex-scan: Linux wrapper around scripts/reflex-scan.sh.
+#
+# When REFLEX_ROOTS is unset, empty, or "auto", discovers your home folder and
+# every readable mount directory under /mnt, /media, /media/$USER and
+# /run/media/$USER at scan time (so drives mounted later appear automatically),
+# with a default depth of 5 so spinning disks with deep cache trees stay fast.
+# Any explicit REFLEX_ROOTS is passed through unchanged.
+#
+# Also includes existing local folders from REFLEX_USAGE (usage.tsv) in
+# REFLEX_FOLDERS so non-git folders you have spawned into stay indexed.
+set -eu
+
+self=$(readlink -f "$0")
+scan=${REFLEX_SCAN_SCRIPT:-${self%/*}/../scripts/reflex-scan.sh}
+user=${USER:-$(id -un 2>/dev/null || true)}
+bases=${REFLEX_MOUNT_BASES:-/mnt:/media:/media/$user:/run/media/$user}
+
+roots=""
+seen_roots=""
+add_root() {
+  _p=$1
+  [ -n "$_p" ] && [ -d "$_p" ] && [ -r "$_p" ] && [ -x "$_p" ] || return 0
+  case "$_p" in *:*) return 0 ;; esac
+  _real=$(readlink -f "$_p" 2>/dev/null || printf '%s' "$_p")
+  case ":$seen_roots:" in *":$_real:"*) return 0 ;; esac
+  roots=${roots:+$roots:}$_p
+  seen_roots=${seen_roots:+$seen_roots:}$_real
+}
+
+case "${REFLEX_ROOTS:-auto}" in
+  ""|auto)
+    add_root "${HOME:-}"
+    old_ifs=$IFS
+    IFS=:
+    for base in $bases; do
+      IFS=$old_ifs
+      [ -n "$base" ] && [ -d "$base" ] && [ -r "$base" ] && [ -x "$base" ] || continue
+      for entry in "$base"/*; do
+        [ -d "$entry" ] || continue
+        name=${entry##*/}
+        [ "$name" = "lost+found" ] && continue
+        # /media/<user> holds per-user mounts scanned by the /media/$user base.
+        if [ "$base" = "/media" ] && [ -n "$user" ] && [ "$name" = "$user" ]; then
+          continue
+        fi
+        add_root "$entry"
+      done
+    done
+    IFS=$old_ifs
+    if [ -n "$roots" ]; then
+      REFLEX_ROOTS=$roots
+      export REFLEX_ROOTS
+    fi
+    if [ -z "${REFLEX_SCAN_DEPTH:-}" ]; then
+      REFLEX_SCAN_DEPTH=5
+      export REFLEX_SCAN_DEPTH
+    fi
+    ;;
+esac
+
+if [ -n "${REFLEX_USAGE:-}" ] && [ -f "$REFLEX_USAGE" ]; then
+  folders=${REFLEX_FOLDERS:-}
+  seen_folders=""
+  old_ifs=$IFS
+  IFS=:
+  for f in $folders; do
+    IFS=$old_ifs
+    [ -n "$f" ] && [ -d "$f" ] || continue
+    _r=$(readlink -f "$f" 2>/dev/null || printf '%s' "$f")
+    seen_folders=${seen_folders:+$seen_folders:}$_r
+  done
+  IFS=$old_ifs
+  while IFS= read -r line; do
+    case "$line" in
+      /*)
+        [ -d "$line" ] && [ -r "$line" ] && [ -x "$line" ] || continue
+        case "$line" in *:*) continue ;; esac
+        _r=$(readlink -f "$line" 2>/dev/null || printf '%s' "$line")
+        case ":$seen_folders:" in *":$_r:"*) continue ;; esac
+        folders=${folders:+$folders:}$line
+        seen_folders=${seen_folders:+$seen_folders:}$_r
+        ;;
+    esac
+  done < "$REFLEX_USAGE"
+  if [ -n "$folders" ]; then
+    REFLEX_FOLDERS=$folders
+    export REFLEX_FOLDERS
+  fi
+fi
+
+exec "$scan" "$@"

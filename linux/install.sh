@@ -6,7 +6,7 @@
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 #
 #   linux/install.sh
-#   REFLEX_ROOTS=/src:/work linux/install.sh   first install: search these folders
+#   REFLEX_ROOTS=/src:/work linux/install.sh   first install: limit search to these folders
 #
 # Settings live in ~/.local/share/reflex/reflexd.env (private, yours to edit;
 # `systemctl --user restart reflexd` after a change).
@@ -52,7 +52,7 @@ install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -72,8 +72,9 @@ if [ ! -f "$envfile" ]; then
     {
       echo "# Reflex settings: read by reflexd and the bar. Private: holds your token."
       echo "REFLEX_TOKEN=$token"
-      echo "# Folders the Ask bar searches, colon-separated."
-      echo "REFLEX_ROOTS=${REFLEX_ROOTS:-$HOME/VCS}"
+      echo "# Folders the Ask bar searches, colon-separated. \"auto\" scans \$HOME and"
+      echo "# mounted drives under /mnt, /media, and /run/media/\$USER."
+      echo "REFLEX_ROOTS=${REFLEX_ROOTS:-auto}"
       echo "# The agent new tasks start with: pi, claude, codex, opencode, ..."
       echo "# REFLEX_HARNESS=pi"
     } > "$envfile"

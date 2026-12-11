@@ -11,7 +11,7 @@ Type=simple
 Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
 Environment=REFLEX_DATA=%h/.local/share/reflex
 Environment=REFLEX_WEB=%h/.local/share/reflex/web
-Environment=REFLEX_SCAN=%h/.local/share/reflex/scripts/reflex-scan.sh
+Environment=REFLEX_SCAN=%h/.local/share/reflex/bin/reflex-scan
 Environment=REFLEX_FOLDERS_FILE=%h/.local/share/reflex/folders.txt
 Environment=REFLEX_USAGE=%h/.local/share/reflex/usage.tsv
 # herdr-core's socket for the default session. Another HC_SESSION needs its
@@ -20,7 +20,7 @@ Environment=REFLEX_CORE_SOCKET=%t/herdr-core/default.sock
 Environment=REFLEX_BIND=127.0.0.1
 Environment=REFLEX_PORT=47823
 Environment=REFLEX_HARNESS=pi
-Environment=REFLEX_ROOTS=%h/VCS
+Environment=REFLEX_ROOTS=auto
 Environment=REFLEX_THRESHOLD=6000
 Environment=REFLEX_UNDO_MS=0
 Environment=REFLEX_GATE_MODE=off
