@@ -1,0 +1,98 @@
+#!/bin/sh
+# check.sh: run Linux lints, unit verification, manifest/JS checks, unit tests,
+# and (unless --linux-only) daemon typecheck, tests, and Linux x64 build.
+#
+#   linux/check.sh                run everything
+#   linux/check.sh --linux-only   skip daemon typecheck/tests/build
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+
+linux_only=0
+case "${1:-}" in
+  "") ;;
+  --linux-only) linux_only=1 ;;
+  *)
+    echo "usage: $0 [--linux-only]" >&2
+    exit 2
+    ;;
+esac
+
+step() {
+  printf '\n==> %s\n' "$1"
+}
+
+step "shellcheck (linux scripts & reflex-scan.sh)"
+shellcheck \
+  linux/install.sh \
+  linux/check.sh \
+  linux/bin/* \
+  linux/tests/*.sh \
+  linux/tests/e2e/*.sh \
+  scripts/reflex-scan.sh
+
+step "systemd unit verification"
+if command -v systemd-analyze > /dev/null 2>&1; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  mkdir -p "$tmp/run" "$tmp/.local/bin" "$tmp/.local/share/reflex/bin"
+  printf '#!/bin/sh\n' > "$tmp/.local/bin/reflexd"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines.sh"
+  chmod +x "$tmp/.local/bin/reflexd" "$tmp/.local/share/reflex/bin/reflex-machines.sh"
+  env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$tmp/run" HOME="$tmp" \
+    systemd-analyze --user verify \
+    linux/systemd/reflexd.service \
+    linux/systemd/reflex-machines.service \
+    linux/systemd/reflex-machines.timer
+  rm -rf "$tmp"
+  trap - EXIT
+else
+  echo "skip: systemd-analyze not installed"
+fi
+
+step "JSON and rail plugin manifest checks"
+jq empty \
+  linux/plugin/reflex.rail/manifest.json \
+  linux/plugin/reflex.rail/i18n/*.json \
+  web/manifest.json \
+  daemon/package.json
+for ep in $(jq -r '.entryPoints | values[]' linux/plugin/reflex.rail/manifest.json); do
+  [ -f "linux/plugin/reflex.rail/$ep" ] || {
+    echo "FAIL: missing plugin entry point linux/plugin/reflex.rail/$ep" >&2
+    exit 1
+  }
+done
+if command -v omarchy > /dev/null 2>&1; then
+  omarchy plugin validate linux/plugin/reflex.rail
+fi
+
+step "web JS syntax checks"
+for f in \
+  web/app.js \
+  web/keyboard.js \
+  web/optimistic-echo.js \
+  web/term.js \
+  web/voxl-audio.js \
+  web/voxl-overlay.js; do
+  node --check "$f"
+done
+
+step "linux shell unit tests"
+for t in linux/tests/test-*.sh; do
+  "$t"
+done
+sh scripts/test-session-folders.sh
+
+step "rail plugin unit tests"
+bun test linux/plugin/reflex.rail/tests
+
+if [ "$linux_only" = 0 ]; then
+  step "daemon typecheck & tests"
+  (cd daemon && bun run check)
+
+  step "daemon Linux x64 build"
+  (cd daemon && bun run build:linux)
+fi
+
+printf '\nAll checks passed.\n'

@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "linux-*"
+      - "linux/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux lint & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ensure shellcheck and jq
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck jq
+          fi
+
+      - name: Run Linux lints, unit verification, and tests
+        run: ./linux/check.sh --linux-only
+
+  daemon:
+    name: Daemon typecheck, tests & Linux build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install daemon dependencies
+        working-directory: daemon
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck daemon
+        working-directory: daemon
+        run: bun run typecheck
+
+      - name: Run daemon tests and laws
+        working-directory: daemon
+        run: bun test tests
+
+      - name: Build reflexd for Linux x64
+        working-directory: daemon
+        run: |
+          bun run build:linux
+          test -x ../build/reflexd-linux-x64
