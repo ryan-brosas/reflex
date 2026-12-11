@@ -668,10 +668,10 @@ function headers(list, mode, pickOnTop, unsure, w) {
   }
 }
 
-// The words are worth a TypeSafe call.
-function wantsAnswer(mode, request, tokens) {
+// The words are worth a TypeSafe call (and reflexd is there to make it).
+function wantsAnswer(mode, request, tokens, offline) {
   // /new: the pick is yours already; a ranking would be money for nothing.
-  if (tokens && tokens.newFolder) return false
+  if (offline || (tokens && tokens.newFolder)) return false
   return mode === "ask" && String(request || "").length >= MIN_ASK
 }
 
@@ -714,6 +714,9 @@ function enterPlan(o) {
   if (o.phase === "sending" || o.phase === "sent" || !r) return { act: "none" }
   var kind = o.kind || "pi"
   if (o.mode === "commands" || o.mode === "machines") return r.kind === "command" ? { act: "apply", apply: r.apply } : { act: "none" }
+  // reflexd down: a terminal opens (hc, not reflexd); a send or a start
+  // waits for it, and your words stay.
+  if (o.offline) return (o.mode === "search" || !o.request) && r.kind === "session" ? { act: "open", pane: r.pane } : { act: "offline" }
   if (o.mode === "search" || !o.request) {
     if (r.kind === "session") return { act: "open", pane: r.pane }
     if (r.kind === "folder") return { act: "start", path: r.path, text: "", open: true, label: r.label }
@@ -776,14 +779,22 @@ function footer(o, words) {
     out.status = status
   }
   // A warning takes the whole footer: Enter is not what it is about.
-  if (typing && o.text && o.selected && !o.armed && !o.problem) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  // Offline, Enter only opens a session.
+  var opens = o.mode === "search" && o.selected && o.selected.kind === "session"
+  if (typing && o.text && o.selected && !o.armed && !o.problem && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
   else if (o.mode === "search" && o.text && o.count === 0 && typing) {
     out.icon = "search"
     out.status = Rail.fill(w["ask.noMatch"], { text: Rail.clip(o.text, 60) })
   } else if (o.phase === "failed") warn(o.failure || "")
   else if (o.problem) warn(o.problem)
-  else if (o.naming && typing) out.hints.push({ key: "esc", what: w["ask.keepLooking"] || "" })
+  else if (o.offline) {
+    // Board 6, state 11: known sessions still open; what brings it back.
+    out.tone = "urgent"
+    out.icon = "offline"
+    out.status = w["ask.offline"] || ""
+    out.hints.push({ key: "", what: w["ask.offlineFix"] || "" })
+  } else if (o.naming && typing) out.hints.push({ key: "esc", what: w["ask.keepLooking"] || "" })
   else if (o.mode === "commands") {
     out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
     out.hints.push({ key: "@", what: w["ask.machinesHint"] || "" })
@@ -798,6 +809,10 @@ function footer(o, words) {
       if (typeof o.answer.ms === "number") out.meta = Math.round(o.answer.ms) + " ms"
       if (typing) out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
     } else warn(w["ask.notAnswering"] || "")
+  } else if (!o.text && !o.lastToken && o.lost) {
+    // The last request you didn't send: ctrl+z brings it back.
+    out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
+    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   } else if (!o.text && o.lastToken) {
     // A token and nothing typed (board 6): backspace takes it off.
     if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
@@ -814,6 +829,50 @@ function footer(o, words) {
     out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   }
   return out
+}
+
+// The last request you didn't send (the Mac's Draft): a request (ask
+// mode, words typed) still to send, typing or failed. { text, harness,
+// machine, newFolder } or null.
+var MAX_DRAFT = 16384
+function draftOf(o) {
+  var text = String(o.request || "").trim()
+  if (o.mode !== "ask" || text === "" || text.length > MAX_DRAFT) return null
+  if (o.phase && o.phase !== "typing" && o.phase !== "failed") return null
+  var k = o.tokens || {}
+  return { text: text, harness: k.harness || "", machine: k.machine || "", newFolder: !!k.newFolder }
+}
+
+// “fix the login page…”: its words on one line, 36 characters at most.
+function summary(d) {
+  var words = String(d && d.text || "").trim().replace(/\s+/g, " ")
+  if (words === "") return ""
+  return "\u201c" + (words.length > 36 ? words.slice(0, 36) + "\u2026" : words) + "\u201d"
+}
+
+// A saved draft, checked, or null for anything else.
+function parseDraft(text) {
+  var v = null
+  try { v = JSON.parse(String(text || "")) } catch (e) { return null }
+  if (!v || typeof v !== "object" || typeof v.text !== "string") return null
+  var t = v.text.trim()
+  if (t === "" || t.length > MAX_DRAFT) return null
+  var h = typeof v.harness === "string" && KIND.test(v.harness) ? v.harness : ""
+  var m = typeof v.machine === "string" && MACHINE_NAME.test(v.machine) ? v.machine : ""
+  return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m }
+}
+
+// TypeSafe's pick is above the rows on screen (CommandBar.pickAbove): a
+// button at the top of the list says so and takes you there. o: {
+// scrolled, fresh, pick, ids, firstShown, rows, unsure }. null, or
+// { id, title, guess }.
+function pickAbove(o) {
+  if (!o.scrolled || !o.fresh || !o.pick) return null
+  var ids = Array.isArray(o.ids) ? o.ids : []
+  var i = ids.indexOf(o.pick)
+  if (i < 0 || typeof o.firstShown !== "number" || o.firstShown < 0 || i >= o.firstShown) return null
+  var r = Array.isArray(o.rows) ? o.rows[i] : null
+  return { id: o.pick, title: r ? String(r.title || "") : "", guess: !!o.unsure }
 }
 
 // The pane a start's receipt names: "started rx1-42 in t7" (reflexd's
@@ -864,6 +923,7 @@ if (typeof module !== "undefined") {
     lastToken: lastToken, dropToken: dropToken, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
-    newParent: newParent, newRow: newRow, envPaths: envPaths
+    newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
+    parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT
   }
 }

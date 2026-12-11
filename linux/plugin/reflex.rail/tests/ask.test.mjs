@@ -601,3 +601,99 @@ test("footer: commands, machines, naming and a token with nothing typed (board 6
     tone: "urgent", icon: "warn", status: en["ask.badName"], enter: ""
   })
 })
+
+test("reflexd offline (board 6, state 11): no call, terminals still open, sends wait", () => {
+  const session = { id: "s:t7", kind: "session", pane: "t7", agent: "pi", label: "pi \u00b7 reflex" }
+  const folder = { id: "f:/p/reflex", kind: "folder", path: "/p/reflex", title: "reflex", label: "pi in reflex" }
+  const newFolder = { id: "new", kind: "newFolder", name: "rail-test", path: "/p/rail-test" }
+  // No TypeSafe call while reflexd is down, whatever you type.
+  expect(Ask.wantsAnswer("ask", words, {}, false)).toBe(true)
+  expect(Ask.wantsAnswer("ask", words, {}, true)).toBe(false)
+  // Enter: a session's terminal opens (hc, not reflexd); anything sent or
+  // started waits; tokens still apply.
+  const base = { phase: "typing", mode: "search", request: "reflex", selected: session, userPicked: false, thinking: false, wants: false, answerText: "", kind: "pi", offline: true }
+  const plan = (over) => plain(Ask.enterPlan({ ...base, ...over }))
+  expect(plan({})).toEqual({ act: "open", pane: "t7" })
+  expect(plan({ request: "" })).toEqual({ act: "open", pane: "t7" })
+  expect(plan({ selected: folder })).toEqual({ act: "offline" })
+  expect(plan({ mode: "ask", request: words })).toEqual({ act: "offline" })
+  expect(plan({ mode: "ask", request: words, userPicked: true })).toEqual({ act: "offline" })
+  expect(plan({ mode: "ask", request: words, selected: folder })).toEqual({ act: "offline" })
+  expect(plan({ mode: "ask", request: words, selected: newFolder, naming: true, name: "rail-test", parent: "/p" })).toEqual({ act: "offline" })
+  expect(plan({ mode: "commands", request: "/cl", selected: { id: "c:/claude", kind: "command", apply: { harness: "claude" } } })).toEqual({ act: "apply", apply: { harness: "claude" } })
+  // Up again: a send goes.
+  expect(plan({ offline: false, mode: "ask", request: words, userPicked: true }).act).toBe("send")
+  // The footer, as the board: amber, what brings it back, nothing on the right.
+  const o = { mode: "search", text: "", count: 3, selected: session, armed: "", problem: "", phase: "typing", offline: true }
+  expect(plain(Ask.footer(o, en))).toEqual({
+    tone: "urgent", icon: "offline", status: "reflexd offline", meta: "", hints: [{ key: "", what: "systemctl --user start reflexd" }], enter: ""
+  })
+  // A lookup still says Enter opens; a request says nothing will happen.
+  expect(Ask.footer({ ...o, text: "reflex" }, en).enter).toBe("Open terminal")
+  expect(Ask.footer({ ...o, text: "reflex", selected: folder }, en).enter).toBe("")
+  expect(plain(Ask.footer({ ...o, mode: "ask", text: words, answer: { ok: false, error: "reflexd is not answering" } }, en))).toMatchObject({ status: "reflexd offline", enter: "" })
+  // The close warning and "no match" still come first.
+  expect(Ask.footer({ ...o, text: "reflex", armed: "pi \u00b7 reflex" }, en).icon).toBe("warn")
+  expect(Ask.footer({ ...o, text: "zzz", count: 0, selected: null }, en).icon).toBe("search")
+})
+
+test("no decision key (board 6, state 10): amber, no pick, you choose and it still sends", () => {
+  const none = { ok: false, error: "no credential" }
+  const session = { id: "s:t5", kind: "session", pane: "t5", agent: "pi", label: "pi \u00b7 captain" }
+  // No pick: the rows as they are, the first selected.
+  expect(Ask.pickOf(ask({ answer: none }))).toBe("")
+  const rows = Ask.rows({ ...ask({ answer: none }), sessions: [Ask.sessions({ agents: [agent("t7", "working"), agent("t5", "done")] }, [], [], "/home/me")].flat(), folders: Ask.folders(folderList), kind: "pi", home: "/home/me", pick: "" }, en)
+  expect(rows.some((r) => r.pick)).toBe(false)
+  expect(rows.every((r) => r.bp === null)).toBe(true)
+  expect(Ask.settle({ selection: "", userPicked: false, ids: rows.map((r) => r.id), mode: "ask", text: words, front: "", pick: "" }).selection).toBe(rows[0].id)
+  // Enter, TypeSafe having failed for these words: no wait, it sends.
+  const plan = plain(Ask.enterPlan({ phase: "typing", mode: "ask", request: words, selected: session, userPicked: false, thinking: false, wants: true, answerText: words, kind: "pi" }))
+  expect(plan).toEqual({ act: "send", pane: "t5", text: words, label: "pi \u00b7 captain" })
+  // A failure is never remembered: the next pause asks again.
+  expect(Object.keys(Ask.remember({}, "k", none, 1))).toEqual([])
+})
+
+test("draft: the last request you didn't send, its summary, saved and read back", () => {
+  const k = { machine: "", harness: "claude", newFolder: false }
+  expect(plain(Ask.draftOf({ mode: "ask", request: "  fix the rail  ", phase: "typing", tokens: k }))).toEqual({ text: "fix the rail", harness: "claude", machine: "", newFolder: false })
+  expect(Ask.draftOf({ mode: "ask", request: words, phase: "failed", tokens: {} }).text).toBe(words)
+  // A lookup, nothing typed, or a request already on its way: nothing to keep.
+  expect(Ask.draftOf({ mode: "search", request: "reflex", phase: "typing", tokens: {} })).toBe(null)
+  expect(Ask.draftOf({ mode: "ask", request: "  ", phase: "typing", tokens: k })).toBe(null)
+  expect(Ask.draftOf({ mode: "ask", request: words, phase: "sending", tokens: {} })).toBe(null)
+  expect(Ask.draftOf({ mode: "ask", request: words, phase: "sent", tokens: {} })).toBe(null)
+  expect(Ask.draftOf({ mode: "ask", request: "x".repeat(Ask.MAX_DRAFT + 1), phase: "typing", tokens: {} })).toBe(null)
+  // Its summary: one line, 36 characters at most.
+  expect(Ask.summary({ text: "fix the login page" })).toBe("\u201cfix the login page\u201d")
+  expect(Ask.summary({ text: "fix the flaky e2e test in the rail\nand then the peek card" })).toBe("\u201cfix the flaky e2e test in the rail a\u2026\u201d")
+  expect(Ask.summary(null)).toBe("")
+  // Saved and read back; anything else is no draft.
+  const d = Ask.draftOf({ mode: "ask", request: words, phase: "typing", tokens: { machine: "vps", harness: "", newFolder: false } })
+  expect(plain(Ask.parseDraft(JSON.stringify(d)))).toEqual(plain(d))
+  expect(Ask.parseDraft("null\n")).toBe(null)
+  expect(Ask.parseDraft("{")).toBe(null)
+  expect(Ask.parseDraft(JSON.stringify({ text: " " }))).toBe(null)
+  expect(plain(Ask.parseDraft(JSON.stringify({ text: "go", harness: "Bad Kind", machine: "-x", newFolder: true })))).toEqual({ text: "go", harness: "", machine: "", newFolder: true })
+  expect(Ask.parseDraft(JSON.stringify({ text: "go", machine: "vps", newFolder: true })).newFolder).toBe(false)
+  // The footer on an empty bar: ctrl+z brings it back.
+  const f = { mode: "search", text: "", count: 3, selected: null, armed: "", problem: "", phase: "typing", lost: Ask.summary(d) }
+  expect(plain(Ask.footer(f, en).hints)).toEqual([{ key: "ctrl+z", what: "bring back \u201cfix the flaky e2e test in the rail\u201d" }, { key: "/", what: "commands" }])
+  // Typing, or a token in the field: the usual hints.
+  expect(Ask.footer({ ...f, text: "reflex" }, en).hints[0].key).toBe("enter")
+  expect(Ask.footer({ ...f, lastToken: "/claude" }, en).hints.some((h) => h.key === "backspace")).toBe(true)
+})
+
+test("the pick button: only when scrolled past TypeSafe's pick for these words", () => {
+  const rows = [{ id: "s:t7", title: "Ask bar designs" }, { id: "s:t5", title: "captain" }, { id: "f:/p/reflex", title: "reflex" }]
+  const o = { scrolled: true, fresh: true, pick: "s:t7", ids: rows.map((r) => r.id), firstShown: 1, rows, unsure: false }
+  expect(plain(Ask.pickAbove(o))).toEqual({ id: "s:t7", title: "Ask bar designs", guess: false })
+  expect(Ask.pickAbove({ ...o, unsure: true }).guess).toBe(true)
+  // On screen, below, not scrolled, stale, no pick, not listed: no button.
+  expect(Ask.pickAbove({ ...o, firstShown: 0 })).toBe(null)
+  expect(Ask.pickAbove({ ...o, pick: "f:/p/reflex" })).toBe(null)
+  expect(Ask.pickAbove({ ...o, scrolled: false })).toBe(null)
+  expect(Ask.pickAbove({ ...o, fresh: false })).toBe(null)
+  expect(Ask.pickAbove({ ...o, pick: "" })).toBe(null)
+  expect(Ask.pickAbove({ ...o, pick: "s:gone" })).toBe(null)
+  expect(Ask.pickAbove({ ...o, firstShown: -1 })).toBe(null)
+})

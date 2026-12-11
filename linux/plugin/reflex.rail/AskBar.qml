@@ -60,7 +60,8 @@ Item {
       "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
       "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
       "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
-      "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail"]
+      "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
+      "ask.bringBack"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -91,7 +92,10 @@ Item {
   readonly property string request: field.text.trim()
   readonly property string mode: Ask.modeOf(request, tokens)
   readonly property bool listing: mode === "commands" || mode === "machines"
-  readonly property var listed: opened && service ? Ask.scoped(Ask.sessions(service.agentState, service.order, service.recents, home), tokens) : []
+  // reflexd down: the sessions it last listed (board 6, state 11).
+  readonly property bool offline: !!service && !service.connected
+  readonly property var agentsNow: service ? (service.connected ? service.agentState : service.knownState) : null
+  readonly property var listed: opened && service ? Ask.scoped(Ask.sessions(agentsNow, service.order, service.recents, home), tokens) : []
   // The index's folders for these words (this machine's for a request,
   // every machine's for a lookup), and TypeSafe's answer for answerText.
   property var localFolders: []
@@ -164,8 +168,27 @@ Item {
     phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
-    lastToken: Ask.lastToken(tokens)
+    lastToken: Ask.lastToken(tokens), offline: offline, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
+
+  // The list scrolled past TypeSafe's pick: a button at its top says so.
+  readonly property bool scrolled: list.contentY + list.topMargin > 8
+  readonly property int firstShown: {
+    var y = list.contentY
+    var n = list.count
+    var r = rows
+    if (n === 0) return -1
+    var i = list.indexAt(10, y + 1)
+    if (i < 0) return -1
+    var it = list.itemAtIndex(i)
+    // Less than 60% of it on screen: the next one is the first shown.
+    if (it && it.y + it.height * 0.4 < y) i++
+    return i
+  }
+  readonly property var pickAbove: opened && !busy ? Ask.pickAbove({ scrolled: scrolled, fresh: fresh, pick: pick, ids: ids, firstShown: firstShown, rows: rows, unsure: unsure }) : null
+  // TypeSafe's pick moved the selection while you were scrolled down: Enter
+  // sends there, the list stays where you are (the Mac's quietPick).
+  property bool quiet: false
 
   onRowsChanged: {
     reorderedAt = Date.now()
@@ -175,11 +198,14 @@ Item {
   function settle() {
     var s = Ask.settle({ selection: selection, userPicked: userPicked, ids: ids, mode: mode, text: request, front: front, pick: pick })
     if (!s.userPicked) held = null
+    quiet = !s.userPicked && pick !== "" && s.selection === pick && s.selection !== selection && scrolled
     userPicked = s.userPicked
     selection = s.selection
+    quiet = false
   }
 
   onSelectionChanged: {
+    if (quiet) return
     var i = ids.indexOf(selection)
     if (i >= 0) list.positionViewAtIndex(i, ListView.Contain)
   }
@@ -299,9 +325,48 @@ Item {
   }
 
   function close() {
+    if (opened) keepDraft()
     opened = false
     stopAll()
     disarm()
+  }
+
+  // A request let go unsent: ctrl+z brings it back.
+  function keepDraft() {
+    var d = Ask.draftOf({ mode: mode, request: request, phase: phase, tokens: tokens })
+    if (d && service) service.keepUnsent(d)
+  }
+
+  // ctrl+z on an empty field: the last request you didn't send, with its
+  // tokens. Anywhere else ctrl+z is the field's own undo.
+  function restore() {
+    if (!opened || busy || naming || field.text !== "" || !service || !service.unsent) return false
+    var d = service.takeUnsent()
+    applyTokens({ machine: d.machine || tokMachine, harness: d.harness || tokHarness, newFolder: d.newFolder || tokNew }, d.text)
+    return true
+  }
+
+  // For the e2e: TypeSafe could not answer the words typed (board 6, state
+  // 10), as reflexd says it, without a call. No pick; you choose.
+  function noAnswer(error) {
+    if (!opened) return "closed"
+    catchUp()
+    if (mode !== "ask" || request === "") return "not asking"
+    if (asking >= 0) return "asking"
+    askPause.stop()
+    land({ ok: false, error: String(error || "") }, request)
+    return "ok"
+  }
+
+  // The "↑ TypeSafe's pick" button: there, selected.
+  function showPick() {
+    var p = pickAbove
+    if (!p) return "no button"
+    choose(p.id)
+    var i = ids.indexOf(p.id)
+    if (i >= 0) list.positionViewAtIndex(i, ListView.Beginning)
+    field.forceActiveFocus()
+    return "ok"
   }
 
   function toggle() {
@@ -314,6 +379,7 @@ Item {
   function clearOrClose() {
     if (naming) stopNaming()
     else if (field.text !== "") {
+      keepDraft()
       ticket++
       field.text = ""
     } else close()
@@ -347,7 +413,7 @@ Item {
     service.folders(words, tokMachine !== "" ? tokMachine : m === "search" ? "" : ".", function (list) {
       if (root.generation === gen && list !== null) root.localFolders = list
     })
-    if (!Ask.wantsAnswer(m, words, tokens)) return
+    if (!Ask.wantsAnswer(m, words, tokens, offline)) return
     var r = Ask.recall(answers, keyFor(words), Date.now())
     if (r) return land(r, words)
     askPause.restart()
@@ -415,9 +481,14 @@ Item {
     catchUp()
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
-      wants: Ask.wantsAnswer(mode, request, tokens), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent
+      wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
+      parent: newParent, offline: offline
     })
+    // reflexd down: nothing goes; your words stay for when it is back.
+    if (plan.act === "offline") {
+      nudge()
+      return "offline"
+    }
     if (plan.act === "apply") {
       var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
       if (plan.apply.machine) {
@@ -545,6 +616,8 @@ Item {
   Connections {
     target: root.service
     function onAgentStateChanged() { root.checkReceipt() }
+    // reflexd back (or gone): folders and TypeSafe for the words as they are.
+    function onConnectedChanged() { if (root.opened && !root.busy && !root.naming) root.schedule() }
   }
 
   Timer {
@@ -633,6 +706,7 @@ Item {
     if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
     if (name === Ask.CLOSE_KEY) return closeSelected()
+    if (name === "ctrl+z") return restore() ? "restored" : "nothing"
     // Backspace: on an empty field the last token goes; else (for the e2e)
     // the last character.
     if (name === "backspace") {
@@ -726,7 +800,13 @@ Item {
       failure: failure,
       sent: sent,
       kind: kind,
-      footer: foot
+      footer: foot,
+      offline: offline,
+      lost: service && service.unsent ? Ask.summary(service.unsent) : "",
+      scrolled: scrolled,
+      contentY: Math.round(list.contentY + list.topMargin),
+      firstShown: firstShown,
+      pickAbove: pickAbove
     }
   }
 
@@ -948,6 +1028,9 @@ Item {
                 // A held key repeats: never let a repeat be the second press.
                 if (!event.isAutoRepeat) root.act(Ask.CLOSE_KEY)
                 event.accepted = true
+              } else if (ctrl && !shift && k === Qt.Key_Z) {
+                // The last unsent request, on an empty field; else undo.
+                if (root.restore()) event.accepted = true
               } else if (ctrl && !shift && k >= Qt.Key_1 && k <= Qt.Key_9) {
                 root.act("ctrl+" + (k - Qt.Key_0))
                 event.accepted = true
@@ -1429,6 +1512,68 @@ Item {
           }
         }
 
+        // TypeSafe's pick is above the rows on screen (the Mac's pickAbove):
+        // this button says so; a click selects it and scrolls there.
+        Rectangle {
+          id: pickButton
+          readonly property var p: root.pickAbove
+          visible: p !== null && list.visible
+          anchors.horizontalCenter: list.horizontalCenter
+          y: list.y + 6
+          z: 2
+          width: Math.min(pickLine.implicitWidth + 20, list.width - 24)
+          height: 22
+          radius: height / 2
+          color: Qt.tint(root.background, root.fade(p && p.guess ? root.amber : root.violet, 0.22))
+          border.width: 1
+          border.color: root.fade(p && p.guess ? root.amber : root.violet, 0.5)
+
+          Row {
+            id: pickLine
+            anchors.centerIn: parent
+            spacing: 6
+            width: Math.min(implicitWidth, pickButton.width - 20)
+            clip: true
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "\u2191"
+              color: pickButton.p && pickButton.p.guess ? root.amber : root.violet
+              font.family: root.fontFamily
+              font.pixelSize: 11
+              font.bold: true
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: pickButton.p && pickButton.p.guess ? root.t("ask.bestGuess") : root.t("ask.pick")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: 11
+              font.bold: true
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              width: Math.min(implicitWidth, 320)
+              text: pickButton.p ? pickButton.p.title : ""
+              color: root.secondary
+              font.family: root.fontFamily
+              font.pixelSize: 11
+            }
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.showPick()
+          }
+        }
+
         // Sending / Sent, and where it is going (board 6, states 8 and 9).
         Item {
           id: phaseRow
@@ -1537,8 +1682,8 @@ Item {
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
-                // nf-fa-warning; nf-oct-search.
-                text: root.foot.icon === "warn" ? "\uf071" : "\uf422"
+                // nf-fa-warning; nf-fa-plug (offline); nf-oct-search.
+                text: root.foot.icon === "warn" ? "\uf071" : root.foot.icon === "offline" ? "\uf1e6" : "\uf422"
                 // Amber, as the board's warnings: this theme's urgent is grey.
                 color: root.foot.tone === "urgent" ? root.amber : root.muted
                 font.family: root.fontFamily

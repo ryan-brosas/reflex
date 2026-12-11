@@ -11,6 +11,7 @@
 # back as it found them.
 #
 #   linux/tests/e2e/ask.sh
+#   E2E_DOWN=0 linux/tests/e2e/ask.sh   skip stopping reflexd (section 8)
 #
 # Screenshots of the bar on each monitor go to $E2E_OUT (/tmp/reflex-e2e).
 # shellcheck disable=SC2016 # single-quoted jq filters bind $vars in jq, not sh
@@ -32,6 +33,10 @@ ok() { passed=$((passed + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1"; [ -s "$w/dump" ] && echo "     ask: $(jq -c .ask "$w/dump" 2> /dev/null)"; }
 
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
+# Your own unsent request (ctrl+z): the run's requests replace it; put back
+# at the end.
+draft=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/reflex-ask-draft.json}
+[ -n "$draft" ] && [ -f "$draft" ] && cp "$draft" "$w/draft.keep"
 start_window=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
 
 focus_monitor() {
@@ -47,6 +52,8 @@ focus_window() {
 agent=""
 agent2=""
 agent3=""
+agent4=""
+stopped=0
 newdir=""
 # The new folder section 7 makes: removed only if it is the one it named.
 rm_newdir() {
@@ -57,12 +64,16 @@ rm_newdir() {
 }
 cleanup() {
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
-  for p in $agent $agent2 $agent3; do
+  [ "$stopped" = 1 ] && systemctl --user start reflexd
+  for p in $agent $agent2 $agent3 $agent4; do
     hc kill "$p" > /dev/null 2>&1
     hc rm "$p" > /dev/null 2>&1
     for a in $(wins_of "$p"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
   done
   rm_newdir
+  if [ -n "$draft" ]; then
+    if [ -f "$w/draft.keep" ]; then cp "$w/draft.keep" "$draft"; else printf 'null\n' > "$draft"; fi
+  fi
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
   focus_window "$start_window"
   rm -rf "$w"
@@ -387,6 +398,28 @@ omarchy-shell reflex.rail askType "$ask1" > /dev/null
 until_ask 2 --argjson a "$((asked0 + 1))" --argjson r "$((reads0 + 1))" '.ask.fresh and .ask.asked == $a and .ask.reads == $r' && sleep 0.8 && dump &&
   jq -e --argjson a "$((asked0 + 1))" '.ask.asked == $a' "$w/dump" > /dev/null && ok "same words again: answered from memory, no call" || bad "same words: $(jq -c '[.ask.asked, .ask.reads, .ask.fresh]' "$w/dump")"
 
+# The pick's button (the Mac's pickAbove): scrolled past TypeSafe's pick,
+# a button at the top of the list names it, and takes you back to it.
+# Arrows only move the selection: nothing is sent.
+if jq -e '.ask.fresh and .ask.pick != "" and (.ask.rows | length) >= 10' "$w/dump" > /dev/null; then
+  i=0
+  while [ "$i" -lt 12 ]; do
+    omarchy-shell reflex.rail askKey down > /dev/null
+    i=$((i + 1))
+  done
+  if until_ask 2 '.ask.scrolled and .ask.pickAbove != null and .ask.pickAbove.id == .ask.pick and .ask.selected != .ask.pick
+    and (.ask.pick as $p | .ask.firstShown > ([.ask.rows[].id] | index($p)))'; then
+    shot ask-pickbutton.png
+    ok "scrolled $(jq .ask.contentY "$w/dump") px down: the button names $(jq -r '.ask.pickAbove.title' "$w/dump")"
+  else bad "no pick button: $(jq -c '.ask | [.scrolled, .contentY, .firstShown, .pick, .pickAbove]' "$w/dump")"; fi
+  r=$(omarchy-shell reflex.rail askPill 2> /dev/null)
+  if [ "$r" = ok ] && until_ask 2 '.ask.selected == .ask.pick and .ask.pickAbove == null and .ask.contentY <= 8'; then
+    ok "its click: the pick selected, the list back at the top"
+  else bad "askPill said '$r': $(jq -c '.ask | [.selected, .pick, .contentY, .pickAbove]' "$w/dump")"; fi
+else
+  echo "note: under 10 rows or no pick; pick button checks skipped"
+fi
+
 # Typing in bursts, then a pause: one call for the words as they end up.
 omarchy-shell reflex.rail askKey esc > /dev/null
 for part in "tell the agent" " in $word2" " to report" " working" " now" " please"; do
@@ -586,7 +619,111 @@ rm_newdir
 printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$port/api/reindex" > /dev/null 2>&1
 [ ! -e "$parent/e2e-scratch-$$-x" ] && ok "cleaned up: agent closed, folder removed, reindexed" || bad "$parent/e2e-scratch-$$-x is still there"
 
-# 8. The rail is still there and still connected.
+# 8. reflexd down (board 6, state 11), then no decision key (state 10)
+#    and ctrl+z. Stops reflexd for about 15 s, as rail.sh does; E2E_DOWN=0
+#    skips it. A third fake agent stands in for your sessions. Nothing asks
+#    TypeSafe: askNoAnswer lands its failure without a call.
+if [ "${E2E_DOWN:-1}" = 1 ]; then
+  fold4="$w/reflex-ask-down-$$"
+  word4=$(basename "$fold4")
+  mkdir -p "$fold4"
+  agent4=$(cd "$fold4" && hc run --bg --json --name reflex-ask-down --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+  seen=0
+  if [ -n "$agent4" ]; then
+    i=0
+    while [ "$i" -lt 80 ]; do
+      if state && jq -e --arg p "$agent4" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then seen=1; break; fi
+      sleep 0.25
+      i=$((i + 1))
+    done
+  fi
+  [ "$seen" = 1 ] && ok "third fake agent $agent4 in $word4 is in reflexd's state" || bad "third fake agent never reached reflexd"
+  nbefore=$(jq '.agents | length' "$w/state")
+  # The sessions the bar lists while reflexd is up.
+  focus_monitor "$start_monitor"
+  omarchy-shell reflex.rail ask > /dev/null 2>&1
+  until_ask 3 '.ask.revealed' > /dev/null
+  jq -c '[.ask.rows[] | select(.kind == "session") | .id]' "$w/dump" > "$w/known"
+  askedD=$(jq '.ask.asked' "$w/dump")
+  omarchy-shell reflex.rail askClose > /dev/null
+
+  systemctl --user stop reflexd
+  stopped=1
+  until_ask 10 '.connected == false' > /dev/null || bad "the rail did not see reflexd go"
+  omarchy-shell reflex.rail ask > /dev/null 2>&1
+  if until_ask 3 --slurpfile k "$w/known" '.ask.revealed and .ask.offline
+    and [.ask.rows[] | select(.kind == "session") | .id] == $k[0] and ($k[0] | length) > 0
+    and .ask.footer == {tone: "urgent", icon: "offline", status: "reflexd offline", meta: "", hints: [{key: "", what: "systemctl --user start reflexd"}], enter: ""}'; then
+    shot ask-offline.png
+    ok "reflexd down: the $(jq '. | length' "$w/known") sessions it last listed, footer as board 6 state 11"
+  else bad "offline: rows or footer $(jq -c '.ask | [.offline, (.rows | length), .footer]' "$w/dump")"; fi
+  omarchy-shell reflex.rail askType "$word4" > /dev/null
+  until_ask 2 --arg p "s:$agent4" '[.ask.rows[].id] == [$p] and .ask.footer.enter == "Open terminal"' > /dev/null
+  r=$(omarchy-shell reflex.rail askEnterOn "s:$agent4" 2> /dev/null)
+  i=0
+  until [ -n "$(wins_of "$agent4")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+  [ "$r" = opened ] && [ -n "$(wins_of "$agent4")" ] && ok "reflexd down: Enter opened $agent4's terminal (hc, not reflexd)" || bad "offline Enter said '$r', no window"
+  for a in $(wins_of "$agent4"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+
+  # A request while it is down: no call; Enter shakes and keeps it; nothing
+  # reaches the agent.
+  focus_monitor "$start_monitor"
+  omarchy-shell reflex.rail ask > /dev/null 2>&1
+  until_ask 3 '.ask.revealed' > /dev/null
+  req4="tell $word4 to say down-$$ now"
+  omarchy-shell reflex.rail askType "$req4" > /dev/null
+  sleep 1.2
+  dump
+  jq -e --argjson a "$askedD" '.ask.mode == "ask" and .ask.asked == $a and (.ask.thinking | not) and .ask.footer.status == "reflexd offline" and .ask.footer.enter == ""' "$w/dump" > /dev/null &&
+    ok "a request while down: no TypeSafe call after 1.2 s, nothing on the right" || bad "down request: $(jq -c '.ask | [.mode, .asked, .thinking, .footer.status, .footer.enter]' "$w/dump")"
+  nud=$(jq '.ask.nudges' "$w/dump")
+  r=$(omarchy-shell reflex.rail askEnterOn "s:$agent4" 2> /dev/null)
+  if [ "$r" = offline ] && until_ask 1 --argjson n "$nud" --arg t "$req4" '.ask.nudges == $n + 1 and .ask.phase == "typing" and .ask.chars == ($t | length)'; then
+    ok "Enter while down: a shake, your words stay"
+  else bad "Enter while down said '$r'"; fi
+  sleep 0.5
+  hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" && bad "the request reached $agent4 while reflexd was down" || ok "nothing reached $agent4"
+  omarchy-shell reflex.rail askKey esc > /dev/null
+  until_ask 1 '.ask.chars == 0 and .ask.lost != ""' && ok "esc let it go: kept as $(jq -r .ask.lost "$w/dump")" || bad "esc kept nothing"
+  omarchy-shell reflex.rail askClose > /dev/null
+
+  systemctl --user start reflexd
+  stopped=0
+  until_ask 45 '.connected' > /dev/null && ok "reflexd back: connected" || bad "no reconnect"
+  i=0
+  until { state && [ "$(jq '.agents | length' "$w/state")" -ge "$nbefore" ] && jq -e --arg p "$agent4" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null; } || [ "$i" -ge 120 ]; do sleep 0.25; i=$((i + 1)); done
+
+  # ctrl+z brings it back; TypeSafe can't answer it (askNoAnswer, no
+  # call): amber, no pick, and the row you choose still gets it.
+  focus_monitor "$start_monitor"
+  omarchy-shell reflex.rail ask > /dev/null 2>&1
+  until_ask 3 '.ask.revealed' > /dev/null
+  until_ask 2 '.ask.footer.hints[0].key == "ctrl+z" and (.ask.footer.hints[0].what | startswith("bring back \u201ctell "))' &&
+    ok "opened empty: \"ctrl+z $(jq -r '.ask.footer.hints[0].what' "$w/dump")\"" || bad "no ctrl+z hint: $(jq -c .ask.footer "$w/dump")"
+  r=$(omarchy-shell reflex.rail askKey ctrl+z 2> /dev/null)
+  r2=$(omarchy-shell reflex.rail askNoAnswer "no credential (e2e)" 2> /dev/null)
+  if [ "$r" = restored ] && [ "$r2" = ok ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) and .ask.mode == "ask" and .ask.lost == ""
+    and .ask.fresh and (.ask.answer.ok | not) and .ask.pick == "" and all(.ask.rows[]; .pick | not)
+    and .ask.footer.tone == "urgent" and .ask.footer.status == "TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key"
+    and (.ask.footer.enter | test("^(Send to|Start) "))'; then
+    shot ask-nokey.png
+    ok "ctrl+z brought it back; no key: amber, no pick, \"$(jq -r .ask.footer.enter "$w/dump")\" (board 6 state 10)"
+  else bad "ctrl+z said '$r', askNoAnswer '$r2': $(jq -c '.ask | [.chars, .mode, .fresh, .pick, .footer]' "$w/dump")"; fi
+  r=$(omarchy-shell reflex.rail askEnterOn "s:$agent4" 2> /dev/null)
+  if [ "$r" = sending ] && until_ask 5 '.ask.phase == "sent"'; then ok "no key: the row you chose still got it"; else bad "no-key Enter said '$r'"; fi
+  i=0
+  until hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
+  hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" && ok "the request is on $agent4's screen" || bad "request not on $agent4's screen"
+  dump
+  jq -e --argjson a "$askedD" '.ask.asked == $a and .ask.lost == ""' "$w/dump" > /dev/null && ok "section 8: no TypeSafe call; sent, so nothing kept" || bad "section 8 asked TypeSafe or kept a draft: $(jq -c '.ask | [.asked, .lost]' "$w/dump")"
+  hc kill "$agent4" > /dev/null 2>&1
+  hc rm "$agent4" > /dev/null 2>&1
+  agent4=""
+else
+  echo "note: E2E_DOWN=0; reflexd offline, no key and ctrl+z skipped"
+fi
+
+# 9. The rail is still there and still connected.
 dump && jq -e '.connected and (.beads | length) > 0' "$w/dump" > /dev/null && ok "rail still connected, $(jq '.beads | length' "$w/dump") beads" || bad "rail lost"
 
 echo "e2e ask: $passed passed, $failed failed"

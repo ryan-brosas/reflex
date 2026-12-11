@@ -39,6 +39,9 @@ Item {
   property int port: 47823
 
   property var agentState: null
+  // The last state reflexd sent, kept while it is down: the Ask bar still
+  // lists those sessions, and their terminals open through hc.
+  property var knownState: null
   property var order: []
   property bool connected: false
   property int failures: 0
@@ -83,6 +86,35 @@ Item {
     if (next === recents) return
     recents = next
     recentsFile.setText(JSON.stringify(next) + "\n")
+  }
+
+  // The last request the Ask bar let go unsent (ctrl+z brings it back), in
+  // $XDG_RUNTIME_DIR: yours alone (0700), kept across a shell restart, gone
+  // at logout. Without that directory it is kept in memory only.
+  // (Not "lost": that is the link's own function, below.)
+  property var unsent: null
+  readonly property string draftPath: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") + "/reflex-ask-draft.json" : ""
+
+  function keepUnsent(d) {
+    unsent = d
+    if (draftPath !== "") draftFile.setText(JSON.stringify(d) + "\n")
+  }
+
+  function takeUnsent() {
+    var d = unsent
+    unsent = null
+    if (draftPath !== "") draftFile.setText("null\n")
+    return d
+  }
+
+  FileView {
+    id: draftFile
+    path: root.draftPath
+    atomicWrites: true
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.unsent = Ask.parseDraft(text())
+    onFileChanged: reload()
   }
 
   FileView {
@@ -526,6 +558,7 @@ Item {
     hold.stop()
     order = Rail.order(order, s.agents)
     agentState = s
+    knownState = s
     arrive(s)
   }
 
@@ -697,6 +730,11 @@ Item {
     // moved into its place (a request must not reach one of your agents).
     function askEnterOn(id: string): string { return askBar.enterOn(id) }
     function askEnterOpenOn(id: string): string { return askBar.enterOn(id, true) }
+    // The e2e's way to the no-key state (board 6, state 10) without a call:
+    // TypeSafe could not answer the words typed. It lands no pick.
+    function askNoAnswer(error: string): string { return askBar.noAnswer(error) }
+    // A click on the "↑ TypeSafe's pick" button.
+    function askPill(): string { return askBar.showPick() }
     function reconnect(): void {
       root.failures = 0
       root.connect()
