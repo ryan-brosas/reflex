@@ -1,0 +1,12 @@
+#!/bin/sh
+# reflex: the shared Reflex command (scripts/reflex.sh) on Linux. It and its
+# feed and gate helpers look for reflexd's sockets in the Mac's data folder
+# unless REFLEX_DATA says otherwise; this points them at reflexd's on Linux,
+# ~/.local/share/reflex (your real home's, inside a profile too). install.sh
+# links ~/.local/bin/reflex here.
+home=$HOME
+case $home in */.reflex/profiles/*/*/home) home=${home%/.reflex/profiles/*/*/home} ;; esac
+REFLEX_DATA=${REFLEX_DATA:-$home/.local/share/reflex}
+export REFLEX_DATA
+self=$(readlink -f "$0")
+exec "${self%/*}/../scripts/reflex.sh" "$@"

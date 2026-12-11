@@ -1,0 +1,48 @@
+#!/bin/sh
+# reflex-web: Reflex's web UI (inbox, feed, settings) as an Omarchy web app.
+#
+# Focuses the window when it is open. Otherwise asks reflexd for a single-use
+# sign-in grant and opens http://127.0.0.1:<port>/?g=<grant>, which reflexd
+# trades for a session cookie: the token never lands in a URL, the launcher
+# file or a process list. The Linux side of DesktopStream.openWebApp
+# (app/Sources/Reflex/Tailnet.swift); install.sh puts it behind "Reflex" in
+# the app launcher.
+#
+#   reflex-web          focus the window, or open one
+#   reflex-web --open   open a new window
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+port=$(setting REFLEX_PORT)
+base=http://127.0.0.1:${port:-47823}
+
+say() {
+  echo "reflex-web: $1" >&2
+  if command -v omarchy-notification-send > /dev/null 2>&1; then
+    omarchy-notification-send -u critical Reflex "$1" > /dev/null 2>&1
+  fi
+}
+
+# Focus first, so an open window costs no grant. Chromium names a web app's
+# window after its URL without the query, the class the launcher entry has.
+if [ "${1:-}" != --open ] && command -v omarchy-launch-or-focus > /dev/null 2>&1; then
+  exec omarchy-launch-or-focus "$(omarchy-webapp-window-class "$base/")" -- "$0" --open
+fi
+
+# The token goes to curl on stdin, never in its arguments.
+grant=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+  curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "$base/api/auth/grant" 2>/dev/null |
+  jq -r '.grant // empty' 2>/dev/null)
+if ! printf '%s' "$grant" | grep -Eqx '[0-9a-f]{32}'; then
+  say "Reflex is not running. Start it: systemctl --user start reflexd"
+  exit 1
+fi
+
+url="$base/?g=$grant"
+if command -v omarchy-launch-webapp > /dev/null 2>&1; then
+  exec omarchy-launch-webapp "$url"
+fi
+exec xdg-open "$url"
