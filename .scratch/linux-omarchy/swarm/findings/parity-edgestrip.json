@@ -1,0 +1,63 @@
+{
+  "id": "parity-edgestrip",
+  "model": "cliproxyapi/oc/deepseek-v4.1-flash",
+  "agent": "5d7e227cf3224789bc833ce16cdbd383",
+  "status": "completed",
+  "result": {
+    "worker": "parity-edgestrip",
+    "items": [
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/Rail.js",
+        "line": 39,
+        "claim": "An agent that has not reported a state yet is drawn as the empty 'stopped' ring (the mark for an agent herdr-core lost) and its tooltip says 'stopped'.",
+        "evidence": "  case \"idle\": return \"idle\"\n  default: return \"stopped\"\n-- reflexd's own Status type is 'idle' | 'working' | 'blocked' | 'finished' | 'unknown' (daemon/src/model.ts:11) and it sends 'unknown' on the wire (model.ts:145, showStatus), so the default branch is the 'unknown' case, not a lost agent.",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:433",
+        "repro": "Start a plain shell, or any harness that never emits OSC 7501, in a herdr pane (or look at an agent before its first status): the bead is an empty ring instead of the faint idle dot, and hovering says 'pi · <folder> · stopped' rather than 'idle'. The Mac maps every unrecognised status to 'idle'.",
+        "severity": "user-hits"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/BarWidget.qml",
+        "line": 146,
+        "claim": "A bead for an agent on another machine is never dimmed when that machine is unreachable; only a lost reflexd link dims beads, so a vps agent looks as live as a local one.",
+        "evidence": "          remote: modelData.machine !== \"\"\n          opacity: root.stale ? 0.4 : 1\n-- Bead.qml:168 draws the shoulder badge unconditionally (\"visible: root.remote\"); nothing in BarWidget.qml, Bead.qml or Rail.js carries a per-machine up/down state (Service.qml builds machineList from /api/config for the Ask bar's '@' rows only). The approved boards spec says the badge is 'faded to 40% while that machine is unreachable'.",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:144",
+        "repro": "Have a vps agent listed, then take vps down (or drop its tunnel): its bead and teal badge draw exactly as they do when vps is up. On the Mac the glyph fades to 0.4 and its help text says the machine is not connected and this is what it showed last.",
+        "severity": "minor"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/BarWidget.qml",
+        "line": 174,
+        "claim": "The '+N' overflow label does nothing when clicked, so once more than 12 agents are live the folded ones cannot be reached from the bar at all.",
+        "evidence": "        MouseArea {\n          id: moreHover\n          anchors.fill: parent\n          hoverEnabled: true\n          onEntered: if (root.bar) root.bar.showTooltip(moreLabel, strings.t(\"more\").replace(\"{n}\", root.more))\n          onExited: if (root.bar) root.bar.hideTooltip(moreLabel)\n        }\n-- no onClicked, unlike the bead's MouseArea above it (BarWidget.qml:154).",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:711",
+        "repro": "With 13 or more live agents, click '+3': nothing happens and no list of the folded agents appears. On the Mac every row of the dot column is a Button, and when the agents are folded into per-state rows ('Idle 5') clicking one opens the full agent list.",
+        "severity": "minor"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/Rail.js",
+        "line": 124,
+        "claim": "Unread inbox items are counted by the rail but nothing on the bar ever shows the count, so replies waiting for you are invisible until you open the web app.",
+        "evidence": "    if (it && (it.kind === \"reply\" || it.kind === \"ready\" || it.kind === \"note\")) out.inboxCount++\n-- the count travels into the view (Rail.js:107, :111) and Service.qml:632, but BarWidget.qml draws only beads, '+N' and the Ask glyph; the only reader is Service.qml's dump() (\"inboxCount: view.inboxCount\"), which the e2e reads.",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:695",
+        "repro": "Have an agent send a reply (a 'reply' item in inbox) while the bar is on screen: no badge appears anywhere; 'omarchy-shell reflex.rail dump' shows inboxCount rising. On the Mac the rail's inbox button carries an amber count badge (capped at 99) for the same items.",
+        "severity": "minor"
+      }
+    ]
+  },
+  "error": null,
+  "turns": 26,
+  "toolCalls": 41,
+  "usage": {
+    "input": 85481,
+    "output": 23000,
+    "cacheRead": 1324544,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "session": "t2hr",
+  "ms": 354726
+}

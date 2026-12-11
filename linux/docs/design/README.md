@@ -9,3 +9,8 @@ These are the specs, plans and signed-off boards behind the Linux rail, Peek and
 - `ask-plan.md`: the build plan for the Ask bar, step by step.
 - `q76-pane-reads.md`: why TypeSafe's pick can take 15 s, with timings.
 - `boards/`: the signed-off boards (`board-2.jpg`, `board-5.jpg`, `board-6.jpg`) and bar screenshots. `linux/tests/e2e/rail.sh` compares the live rail with `board-2.jpg`.
+- `paper/`: every artboard in the Paper file "Reflex on Omarchy" (boards 1 to 6 and the Omarchy kit), as a PNG and as JSX you can reuse.
+- `screenshots/slices/`: shots taken while building each Ask bar step, checked against the boards.
+- `screenshots/e2e/`: shots from the live tests, including the board 2 side-by-side.
+
+Run notes that are still in use live in `.scratch/linux-omarchy/`: `backup/` holds copies of this machine's `shell.json` from before the rail was installed, and `swarm/` holds the worker runs and their findings.

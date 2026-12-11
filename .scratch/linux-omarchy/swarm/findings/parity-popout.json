@@ -1,0 +1,73 @@
+{
+  "id": "parity-popout",
+  "model": "cliproxyapi/oc/deepseek-v4.1-flash",
+  "agent": "b07e7bafee314b4193aa1b2c285d949d",
+  "status": "completed",
+  "result": {
+    "worker": "parity-popout",
+    "items": [
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/Peek.qml",
+        "line": 179,
+        "claim": "When an agent asks permission to run a command or edit a file, the peek card shows only the question line and the choice labels, never the command, diff or file you are approving, so you answer blind.",
+        "evidence": "Peek.qml draws a row as a keycap plus one label and nothing else: `text: row.modelData.label`. Rail.js hands the card only a question and option labels: `question: clip(questionOf(item.body), MAX_QUESTION),` / `options: options` (Rail.js:290-292); nothing in the PeekView carries the screen body, the command, or a note.",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:1892",
+        "repro": "Have a claude agent in hc blocked on a Bash permission prompt (screen shows `Bash command` / `rm -rf /tmp/x` / `Do you want to proceed?` / `1. Yes` …). Click its amber bead: the card reads \"Do you want to proceed?\" with 1/2/3 and no command anywhere on it. The Mac card draws that command in a code block (`if let code = ask?.code { codeBlock(code, note: ask?.note) }`).",
+        "severity": "user-hits"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/Peek.qml",
+        "line": 178,
+        "claim": "Each choice is clipped to a single line, so two choices that differ only after the cut (\"Yes, and don't ask again for rm -rf in /mnt/hdd2/projects…\" vs \"… in /tmp…\") look identical on the card.",
+        "evidence": "`elide: Text.ElideRight` + `text: row.modelData.label` with no `wrapMode`, inside a 340-wide card (`contentWidth: panel.fittedContentWidth(340)`), while Rail.js only clips the label at `MAX_LABEL = 120`.",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:1906",
+        "repro": "Ask an agent to run a command that makes Claude offer \"Yes, and don't ask again for <command>\" and open its bead: the label is ellipsized mid-word and there is no second line. The Mac wraps the label to 2 lines (`lineLimit(2)`) and adds the choice's description under it (`if let d = c.detail`, EdgeStrip.swift:1907).",
+        "severity": "user-hits"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/Peek.qml",
+        "line": 137,
+        "claim": "After a failed send the choices vanish and pressing 1/2/3 again does nothing, so you cannot retry from the card; the Mac keeps the options enabled and lets you press the key again.",
+        "evidence": "`visible: (panel.phase === \"ask\" || panel.phase === \"sending\") && !!panel.v && panel.v.options.length > 0` — in the \"failed\" phase the choice column is hidden, and Service.answer refuses every key unless the phase is \"ask\" (`if (peekPhase !== \"ask\" || !peekShown) return \"closed\"`, Service.qml:358).",
+        "macRef": "app/Sources/Reflex/Client.swift:888",
+        "repro": "Stop reflexd (`systemctl --user stop reflexd`) while a waiting bead is up, click the bead, press 1: the card shows \"Couldn't send your answer.\" and \"Reflex is not running\", and pressing 1 again is ignored; you must esc and click the bead to get the choices back. On the Mac the answer rolls back (`if !ok { answering[item.id] = nil }`) and the buttons are enabled again (`disabled(pending != nil)`, EdgeStrip.swift:1928).",
+        "severity": "minor"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/Peek.qml",
+        "line": 40,
+        "claim": "Tab is spent answering a \"Next — keep these choices\" option, so with several agents waiting you cannot tab from one question to the next the way the Mac card does.",
+        "evidence": "`onTabRequested: function (direction) { if (direction > 0) panel.key(\"tab\") }`, and Service.peekKey turns that into `if (key === \"tab\") return answer(\"\\u21e5\")` (Service.qml:466). The card has no notion of a next question at all — peek shows one pane.",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:1832",
+        "repro": "Get two agents blocked at once, open one bead, press Tab: nothing moves to the other waiting agent (and if that ask has a checkbox list, Tab instead presses its ⇥ option). On the Mac the same key walks the pending question cards (`.help(\"⇥ next question\")`, with the count shown as dots).",
+        "severity": "minor"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/Peek.qml",
+        "line": 113,
+        "claim": "The question is clamped to six lines and then only points you at the terminal, where the Mac card shows ten lines of it.",
+        "evidence": "`maximumLineCount: 6` with `elide: Text.ElideRight` (line 114), and the only fallback is `panel.t(\"peek.fullQuestion\")` — \"full question in the terminal\".",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:1891",
+        "repro": "Block an agent on a long multi-line question (e.g. a plan or a long permission description): the card cuts it at 6 lines; the Mac card shows 10 (`lineLimit(10)`) before truncating.",
+        "severity": "minor"
+      }
+    ]
+  },
+  "error": null,
+  "turns": 36,
+  "toolCalls": 43,
+  "usage": {
+    "input": 99696,
+    "output": 27017,
+    "cacheRead": 2023168,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "session": "t2hq",
+  "ms": 431374
+}

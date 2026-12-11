@@ -1,0 +1,12 @@
+[
+  {"id": "bug-rail", "kind": "bug", "scope": ["linux/plugin/reflex.rail/Rail.js"], "mac": [], "task": "bug"},
+  {"id": "bug-ask", "kind": "bug", "scope": ["linux/plugin/reflex.rail/Ask.js"], "mac": [], "task": "bug"},
+  {"id": "bug-askbar", "kind": "bug", "scope": ["linux/plugin/reflex.rail/AskBar.qml"], "mac": [], "task": "bug"},
+  {"id": "bug-service", "kind": "bug", "scope": ["linux/plugin/reflex.rail/Service.qml", "linux/plugin/reflex.rail/BarWidget.qml", "linux/plugin/reflex.rail/Bead.qml", "linux/plugin/reflex.rail/Peek.qml"], "mac": [], "task": "bug"},
+  {"id": "bug-shell", "kind": "bug", "scope": ["linux/bin/reflex", "linux/bin/reflex-scan", "linux/bin/reflex-machines.sh", "linux/bin/reflex-web", "linux/bin/reflex-decision-key", "linux/bin/reflex-attach", "linux/bin/reflex-rail-sync", "linux/bin/reflex-core-up", "linux/install.sh", "linux/systemd/reflexd.service"], "mac": [], "task": "bug"},
+  {"id": "parity-commandbar", "kind": "parity", "scope": ["linux/plugin/reflex.rail/Ask.js", "linux/plugin/reflex.rail/AskBar.qml"], "mac": ["app/Sources/Reflex/CommandBar.swift"], "task": "parity"},
+  {"id": "parity-edgestrip", "kind": "parity", "scope": ["linux/plugin/reflex.rail/BarWidget.qml", "linux/plugin/reflex.rail/Bead.qml", "linux/plugin/reflex.rail/Rail.js"], "mac": ["app/Sources/Reflex/EdgeStrip.swift", "app/Sources/Reflex/EdgeReveal.swift"], "task": "parity"},
+  {"id": "parity-popout", "kind": "parity", "scope": ["linux/plugin/reflex.rail/Peek.qml", "linux/plugin/reflex.rail/Rail.js"], "mac": ["app/Sources/Reflex/AgentPopout.swift"], "task": "parity"},
+  {"id": "parity-asks", "kind": "parity", "scope": ["linux/plugin/reflex.rail/Rail.js", "linux/plugin/reflex.rail/Peek.qml", "linux/plugin/reflex.rail/Service.qml"], "mac": ["app/Sources/Reflex/Asks.swift", "app/Sources/Reflex/Replies.swift"], "task": "parity"},
+  {"id": "parity-machines", "kind": "parity", "scope": ["linux/bin/reflex-machines.sh", "linux/plugin/reflex.rail/Service.qml", "linux/plugin/reflex.rail/Ask.js"], "mac": ["app/Sources/Reflex/Machines.swift", "app/Sources/Reflex/Sessions.swift", "app/Sources/Reflex/MenuBar.swift"], "task": "parity"}
+]

@@ -1,0 +1,73 @@
+{
+  "id": "parity-commandbar",
+  "model": "cliproxyapi/oc/deepseek-v4.1-flash",
+  "agent": "2ddd270292d746bc9bbe4521f4ee2ba9",
+  "status": "completed",
+  "result": {
+    "worker": "parity-commandbar",
+    "items": [
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/AskBar.qml",
+        "line": 940,
+        "claim": "A token such as @vps, /claude or /new cannot be taken off one at a time: the pills have no × and the only way to drop one is Backspace on an empty field, which always removes the last token first (so /new and the harness go before the machine).",
+        "evidence": "              Rectangle {\n                required property var modelData\n                width: tokenText.implicitWidth + 16\n                height: 20\n                color: root.fade(modelData.tone, 0.24)",
+        "macRef": "app/Sources/Reflex/CommandBar.swift:1389",
+        "repro": "Type \"/new \" then pick @vps so both pills sit before the field. Hover or click the /new pill: nothing happens (there is no remove affordance and no MouseArea). Backspace on an empty field removes /new first, then the harness, then the machine — you cannot keep /new while dropping @vps without re-picking it.",
+        "severity": "user-hits"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/AskBar.qml",
+        "line": 389,
+        "claim": "Pressing Esc while a request is being sent throws the send's reply away: the words are cleared and the ticket is bumped, so if the reply has not landed yet the bar keeps showing \"Sending …\" for that request, never confirms it, never closes, and the bead never bumps — on the Mac Esc just closes the bar.",
+        "evidence": "    else if (field.text !== \"\") {\n      keepDraft()\n      ticket++\n      field.text = \"\"\n    } else close()",
+        "macRef": "app/Sources/Reflex/CommandBar.swift:1203",
+        "repro": "Type a request in ask mode and press Enter, then Esc before reflexd replies (a cold reflexd takes seconds to accept a send). The bar shows \"Sending <label>\" with a spinner and stays there; the receipt is never checked, the pending row is never bumped, and a second Esc is needed to get out. Same window exists during a start.",
+        "severity": "minor"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/AskBar.qml",
+        "line": 624,
+        "claim": "When the project index finishes while the bar is open, the bar never re-reads folders or re-asks, so the \"Start in a folder\" rows stay missing until you type another character.",
+        "evidence": "    function onAgentStateChanged() { root.checkReceipt() }",
+        "macRef": "app/Sources/Reflex/CommandBar.swift:478",
+        "repro": "Restart reflexd so the index is cold, open the Ask bar, type \"fix the flaky e2e test\" while the footer says \"Indexing your projects…\". localFolders was fetched when folders was 0; when indexing ends the footer hint disappears but no folder rows appear (rows feeds pickOf `indexed: !indexing` and localFolders from the old, empty answer). The Mac calls indexReady() on that same 0→N change.",
+        "severity": "minor"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/AskBar.qml",
+        "line": 1019,
+        "claim": "In a request of several lines the arrows only move the list while the caret is on the first or last line, and they do not stay on the list once you have used it: ↓ then ↑ moves the caret up a line instead of coming back one row, which the Mac's bar deliberately keeps on the list.",
+        "evidence": "              } else if ((k === Qt.Key_Up || k === Qt.Key_Down) && !shift && !ctrl) {\n                var delta = k === Qt.Key_Up ? -1 : 1\n                if (!root.onEdgeLine(delta)) return\n                root.move(delta)",
+        "macRef": "app/Sources/Reflex/CommandBar.swift:1470",
+        "repro": "Write a two-line request (Shift+Enter), leave the caret at the end, press ↓ (the selection moves down a row), then ↑: the caret moves up inside the text and the row does not come back. The Mac records the caret in listCaret so ↓ ↓ ↑ returns exactly one row.",
+        "severity": "minor"
+      },
+      {
+        "kind": "parity",
+        "file": "linux/plugin/reflex.rail/AskBar.qml",
+        "line": 1007,
+        "claim": "Alt+Enter, which adds a line to a long request on the Mac, is swallowed here because every Alt/Super chord is accepted and dropped, so a second line needs Shift+Enter.",
+        "evidence": "              // Alt and Super chords are shortcuts, never text.\n              if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {\n                event.accepted = true",
+        "macRef": "app/Sources/Reflex/CommandBar.swift:1430",
+        "repro": "In the Ask field type two words and press Alt+Enter: nothing happens (the key is accepted, the TextEdit never sees it). Shift+Enter still inserts a newline.",
+        "severity": "minor"
+      }
+    ]
+  },
+  "error": null,
+  "turns": 19,
+  "toolCalls": 26,
+  "usage": {
+    "input": 99869,
+    "output": 29919,
+    "cacheRead": 953728,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "session": "t2hm",
+  "ms": 420342
+}
