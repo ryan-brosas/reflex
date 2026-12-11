@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-      - "linux-*"
-      - "linux/**"
   pull_request:
     branches:
       - main
