@@ -13,7 +13,7 @@ Before changing architecture or terminology, read:
 
 ## Repository Layout
 
-- `linux/install.sh` — builds `reflexd` for Linux x64, installs binaries/scripts/web UI to `~/.local/share/reflex` and `~/.local/bin`, installs user systemd units, registers the Omarchy web app, and syncs the rail plugin.
+- `linux/install.sh` — builds `reflexd` for Linux x64, installs binaries/scripts/web UI to `~/.local/share/reflex` and `~/.local/bin`, installs user systemd units, registers the Omarchy web app, syncs the rail plugin, and binds SUPER+R to the Ask bar once (a line in `~/.config/hypr/bindings.lua`).
 - `linux/check.sh` — single verification entrypoint run locally and in CI.
 - `linux/bin/` — Linux wrappers and helpers:
   - `reflex` — points shared `scripts/reflex.sh` at `~/.local/share/reflex` (including inside `~/.reflex/profiles/*` homes).
