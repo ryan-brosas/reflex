@@ -764,6 +764,31 @@ function move(ids, selection, delta) {
   return ids[Math.max(0, Math.min(ids.length - 1, i + delta))]
 }
 
+// Where the caret was when an arrow last moved the list (the Mac's
+// listCaret): the text and the caret's place, or "".
+function caretKey(text, position) {
+  var t = String(text === undefined || text === null ? "" : text)
+  var p = Number(position)
+  return t + "\u0000" + (p > 0 ? p : 0)
+}
+
+// ↑↓ in a request of several lines: the caret goes to its first or last line
+// first, then the rows. An arrow the list already took keeps the list (so
+// ↓ ↓ ↑ comes back one row) while the caret has not moved, until you type,
+// click, or the list ends that way (CommandBar.arrow). o: { delta, edge,
+// here, arrowAt, ids, selection }. { take: false } leaves the key to the
+// field; else { take: true, arrowAt } with the caret to remember, or the
+// memory kept as it was when the list is already at its end that way (the Mac
+// leaves listCaret alone); "" when the key goes back to the field.
+function arrowStep(o) {
+  var ids = Array.isArray(o.ids) ? o.ids : []
+  var selection = String(o.selection || "")
+  var canMove = move(ids, selection, o.delta < 0 ? -1 : 1) !== selection
+  var here = String(o.here || "")
+  if (!o.edge && !(here !== "" && String(o.arrowAt || "") === here && canMove)) return { take: false, arrowAt: "" }
+  return { take: true, arrowAt: canMove ? here : String(o.arrowAt || "") }
+}
+
 // What Enter does to the selected row, for the footer's right side
 // (CommandBar.actionLabel).
 function enterLabel(mode, row, words, kind, naming) {
@@ -840,6 +865,23 @@ function footer(o, words) {
     out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   }
   return out
+}
+
+// How long a lookup is worth coming back to (CommandBar.open).
+var LEFT_MS = 90000
+
+// The bar opens with what it was left holding (CommandBar.open): a request
+// waits until you send it or Esc lets it go, a lookup is only worth 90 s
+// after you left it, and a token with no words counts as something to come
+// back to. o: { text, tokens, leftAt, now }. true: open with it.
+function keepOnOpen(o) {
+  var k = tokensOf(o.tokens)
+  // Trimmed, as the bar's request is: "why? " is still a question.
+  var text = String(o.text === undefined || o.text === null ? "" : o.text).trim()
+  if (text === "" && k.harness === "" && k.machine === "" && !k.newFolder) return false
+  if (modeOf(text, k) === "ask") return true
+  var left = Number(o.leftAt) || 0
+  return left > 0 && (Number(o.now) || 0) - left < LEFT_MS
 }
 
 // The last request you didn't send (the Mac's Draft): a request (ask
@@ -1026,6 +1068,7 @@ if (typeof module !== "undefined") {
     WIDTH: WIDTH, CLOSE_KEY: CLOSE_KEY, CLOSE_MS: CLOSE_MS, ASK_PAUSE_MS: ASK_PAUSE_MS, ANSWER_MS: ANSWER_MS,
     MAX_ANSWERS: MAX_ANSWERS, NEW_BELOW: NEW_BELOW, place: place, looksLikeProse: looksLikeProse,
     modeOf: modeOf, sessions: sessions, label: label, matches: matches, rows: rows, settle: settle, move: move,
+    caretKey: caretKey, arrowStep: arrowStep, keepOnOpen: keepOnOpen, LEFT_MS: LEFT_MS,
     enterLabel: enterLabel, footer: footer, touch: touch, parseRecents: parseRecents, paneOfApp: paneOfApp,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
     folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,

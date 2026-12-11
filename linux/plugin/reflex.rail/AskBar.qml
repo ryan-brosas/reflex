@@ -126,8 +126,14 @@ Item {
   readonly property bool unsure: pick !== "" && !sure
   property string selection: ""
   property bool userPicked: false
+  // Where the caret was when an arrow last moved the list (the Mac's
+  // listCaret): an arrow then keeps the list while the caret stays.
+  property string arrowAt: ""
   // The terminal in front when the bar opened, for the alt+tab rule.
   property string front: ""
+  // When the bar last went away with what was in it (the Mac's leftAt): a
+  // lookup is only worth coming back to for 90 s.
+  property real leftAt: 0
   // When the rows last changed under the pointer: a click right after is
   // taken as meant for the row that was there, and ignored.
   property real reorderedAt: 0
@@ -321,10 +327,11 @@ Item {
     naming = false
     frozen = null
     nameInput = null
-    tokMachine = ""
-    tokHarness = ""
-    tokNew = false
-    field.text = ""
+    // The bar opens with what it was left holding (CommandBar.open): a
+    // request waits until you send it or Esc lets it go, a lookup is worth
+    // 90 s. What Esc let go is not in the field; ctrl+z brings that back.
+    if (!Ask.keepOnOpen({ text: field.text, tokens: tokens, leftAt: leftAt, now: Date.now() })) clearRequest()
+    arrowAt = ""
     selection = ""
     userPicked = false
     held = null
@@ -343,17 +350,36 @@ Item {
     Qt.callLater(function () { field.forceActiveFocus() })
   }
 
-  function close() {
-    if (opened) keepDraft()
+  // The bar goes. keep: it goes with what is in it (you clicked into another
+  // app, or pressed SUPER+R again), so the next open still has it; else what
+  // was typed is let go as the draft, for ctrl+z (a send, or a lookup opened).
+  function close(keep) {
+    var was = opened
+    if (was) keepDraft()
     opened = false
     stopAll()
     disarm()
+    if (was && !keep) clearRequest()
+    if (keep) leftAt = Date.now()
+  }
+
+  // Nothing in the bar: the words and the tokens.
+  function clearRequest() {
+    tokMachine = ""
+    tokHarness = ""
+    tokNew = false
+    field.text = ""
   }
 
   // A request let go unsent: ctrl+z brings it back.
   function keepDraft() {
     var d = Ask.draftOf({ mode: mode, request: request, phase: phase, tokens: tokens })
     if (d && service) service.keepUnsent(d)
+  }
+
+  // The words have gone (sent, or a session opened): nothing to bring back.
+  function forgetDraft() {
+    if (service && service.unsent) service.takeUnsent()
   }
 
   // ctrl+z on an empty field: the last request you didn't send, with its
@@ -389,15 +415,20 @@ Item {
   }
 
   function toggle() {
-    if (opened) close()
+    if (opened) close(true)
     else open()
     return opened ? "open" : "closed"
   }
 
-  // Esc leaves naming, then clears what you typed, then closes.
+  // Esc leaves naming, turns a failed send back into typing, then clears what
+  // you typed, then closes.
   function clearOrClose() {
     if (naming) stopNaming()
-    else if (field.text !== "") {
+    else if (phase === "failed") {
+      phase = "typing"
+      failure = ""
+      ticket++
+    } else if (field.text !== "") {
       keepDraft()
       ticket++
       field.text = ""
@@ -560,6 +591,7 @@ Item {
   function sendTo(pane, text, label, openAfter) {
     askPause.stop()
     sendWhenReady = false
+    forgetDraft()
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
@@ -579,6 +611,7 @@ Item {
   function startIn(path, text, openAfter, label, isNew) {
     askPause.stop()
     sendWhenReady = false
+    forgetDraft()
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
@@ -683,6 +716,7 @@ Item {
   // moved, so it lands on the row you aimed at or nowhere.
   function click(id, count) {
     field.forceActiveFocus()
+    arrowAt = ""
     if (Date.now() - reorderedAt < 350) return
     choose(id)
     if (count >= 2) submit(false)
@@ -835,9 +869,12 @@ Item {
     shown: root.opened
     WlrLayershell.namespace: "reflex-ask"
 
+    // Clicking away only keeps the words until they are sent: as on resign
+    // (ReflexApp.swift:1079 keeps the bar in typing/failed), a send in flight
+    // or done goes without the draft. toggle() keeps in every phase.
     MouseArea {
       anchors.fill: parent
-      onClicked: root.close()
+      onClicked: root.close(!root.busy)
     }
 
     Column {
@@ -1029,6 +1066,7 @@ Item {
               // "@": the machines as reflexd has them now.
               if (text === "@" && root.service) root.service.readConfig()
               if (root.naming) root.stopNaming()
+              root.arrowAt = ""
               root.disarm()
               root.problem = ""
               if (root.phase === "failed") root.phase = "typing"
@@ -1042,7 +1080,21 @@ Item {
             Keys.onPressed: function (event) {
               var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
               var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+              var alt = (event.modifiers & Qt.AltModifier) !== 0
               var k = event.key
+              // Alt+Enter is a new line in a long request, as Shift+Enter is
+              // (the Mac's `.return where .option`). The field does not insert
+              // it for Alt itself, so it goes in here, at the caret.
+              if (alt && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                // A send in flight or done: the words stay as they went.
+                if (!root.busy) {
+                  var caretAt = field.cursorPosition
+                  field.insert(caretAt, "\n")
+                  field.cursorPosition = caretAt + 1
+                }
+                event.accepted = true
+                return
+              }
               // Alt and Super chords are shortcuts, never text.
               if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
                 event.accepted = true
@@ -1056,7 +1108,14 @@ Item {
                 event.accepted = true
               } else if ((k === Qt.Key_Up || k === Qt.Key_Down) && !shift && !ctrl) {
                 var delta = k === Qt.Key_Up ? -1 : 1
-                if (!root.onEdgeLine(delta)) return
+                // The caret to its first or last line first, then the rows;
+                // an arrow the list already took keeps the list.
+                var step = Ask.arrowStep({
+                  delta: delta, edge: root.onEdgeLine(delta), here: Ask.caretKey(field.text, field.cursorPosition),
+                  arrowAt: root.arrowAt, ids: root.ids, selection: root.selection
+                })
+                root.arrowAt = step.arrowAt
+                if (!step.take) return
                 root.move(delta)
                 event.accepted = true
               } else if (k === Qt.Key_Tab && !ctrl) {
@@ -1069,8 +1128,9 @@ Item {
                 root.act(k === Qt.Key_N ? "ctrl+n" : "ctrl+p")
                 event.accepted = true
               } else if (k === Qt.Key_Backspace && !ctrl && !shift && field.length === 0) {
-                // Backspace on an empty field: the last token goes.
-                if (root.dropToken()) event.accepted = true
+                // Backspace on an empty field: the last token goes. A fresh
+                // press only, or a held key would strip them all.
+                if (!event.isAutoRepeat && root.dropToken()) event.accepted = true
               } else if (ctrl && shift && k === Qt.Key_Backspace) {
                 // A held key repeats: never let a repeat be the second press.
                 if (!event.isAutoRepeat) root.act(Ask.CLOSE_KEY)

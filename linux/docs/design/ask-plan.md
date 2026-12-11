@@ -331,6 +331,10 @@ Rules:
 - Esc clearing a request, and the bar closing with one unsent, keep it
   as the draft; ctrl+z on an empty field brings it back with its tokens;
   anywhere else ctrl+z is the field's own undo.
+- Opening the bar puts back what it was left holding: a request waits until
+  you send it or Esc lets it go (ctrl+z then brings it back, as after a shell
+  restart). Alt+Enter adds a line; ↑↓ remember the caret, so a ↓ ↓ ↑ comes back
+  one row while the caret has not moved.
 - The "↑ TypeSafe's pick" button selects the pick and scrolls to it.
 - askNoAnswer (IPC, for the e2e): lands "TypeSafe could not answer" for
   the words typed, as reflexd says it; it can't send anywhere.
