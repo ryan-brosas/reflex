@@ -5545,6 +5545,249 @@ html.feed-mode #feedTop {
   pointer-events: none;
 }
 
+/* ---------- Settings › Profiles ---------- */
+
+.prof-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+  padding: 14px 14px 8px;
+}
+
+.prof-tile {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink2);
+  background: var(--raise);
+  border: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.prof-tile.on {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.prof-name {
+  font-weight: 600;
+}
+
+.prof-detail {
+  padding: 0 14px 12px;
+  font-size: 12.5px;
+  color: var(--ink2);
+}
+
+.prof-cards {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+}
+
+.prof-card {
+  display: grid;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--surface2);
+  border: 1px solid var(--hair);
+}
+
+.prof-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.prof-spec {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.prof-chip {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.prof-acts {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+}
+
+.prof-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink2);
+}
+
+.prof-line > span {
+  min-width: 0;
+}
+
+.prof-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--green);
+}
+
+.prof-dot.bad {
+  background: var(--amber);
+}
+
+.prof-dot.dead {
+  background: var(--red);
+}
+
+.prof-dot.off {
+  background: var(--ink3);
+}
+
+.prof-warn {
+  font-size: 11.5px;
+  color: var(--amber);
+}
+
+.prof-place {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.prof-place + .prof-place {
+  border-top: 1px solid var(--hair);
+}
+
+.prof-place.away {
+  opacity: 0.55;
+}
+
+.prof-place-main {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+
+.prof-place-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prof-place-state {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink2);
+}
+
+.prof-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  flex: none;
+}
+
+.prof-pick {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 99px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--raise);
+  border: 1px solid var(--hair);
+  color: var(--ink2);
+  max-width: 132px;
+}
+
+.prof-pick-h {
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+}
+
+.prof-pick select {
+  min-width: 0;
+  max-width: 84px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.prof-none {
+  font-size: 12px;
+  color: var(--ink3);
+}
+
+.prof-refresh {
+  margin-left: auto;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--blue);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.prof-cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 14px 14px;
+  padding: 1px 2px 1px 10px;
+  border-radius: 9px;
+  background: var(--raise);
+  border: 1px solid var(--hair);
+}
+
+.prof-cmd code {
+  flex: 1;
+  min-width: 0;
+  font: 12px/1.9 var(--mono);
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -21,5 +21,20 @@ case ${1:-} in
     exit 1 ;;
 esac
 
+# The two settings commands Linux owns rather than the shared script: the
+# settings reflexd reads (reflex-settings) and the data the web Settings page's
+# Profiles section shows (reflex-profiles). Both sit beside this script.
+case ${1:-} in
+  settings | profiles)
+    what=$1
+    shift
+    self=$(readlink -f "$0")
+    for h in "${self%/*}/reflex-$what" "${self%/*}/../linux/bin/reflex-$what"; do
+      [ -x "$h" ] && exec "$h" "$@"
+    done
+    echo "reflex: reflex-$what isn't installed here (install.sh copies linux/bin/reflex-$what)" >&2
+    exit 127 ;;
+esac
+
 self=$(readlink -f "$0")
 exec "${self%/*}/../scripts/reflex.sh" "$@"

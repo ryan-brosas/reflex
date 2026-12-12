@@ -1,0 +1,225 @@
+#!/bin/sh
+# reflex-profiles: the profiles page in web Settings (Settings › Profiles).
+#
+# Which harness profiles are here (`reflex profile ls`), which ones the
+# machines hc reaches have, each machine's default, and which logins work
+# (`reflex-keys status --json`, when reflex-keys runs on this machine).
+#
+# Writes $REFLEX_WEB/profiles.json, which the page reads as /profiles.json:
+# reflexd serves the file, so no browser ever runs a command, and every change
+# the page offers is one line to copy and run here. The Linux side of
+# ProfilesModel.load (app/Sources/Reflex/ProfilesPane.swift).
+#
+#   reflex profiles                     write the file (the page's Refresh)
+#   reflex profiles --json              the same, on stdout
+#   reflex profiles default SPEC        a bare harness here starts in SPEC
+#   reflex profiles default --on M SPEC the same, on machine M
+set -u
+share=${REFLEX_DATA:-$HOME/.local/share/reflex}
+web=${REFLEX_WEB:-$share/web}
+envfile=$share/reflexd.env
+tab=$(printf '\t')
+
+say() { echo "reflex-profiles: $1" >&2; }
+die() {
+  say "$1"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+usage: reflex profiles                      write profiles.json for web Settings
+       reflex profiles --json               the same, on stdout
+       reflex profiles default SPEC         a bare harness here starts in SPEC
+       reflex profiles default --on M SPEC  the same, on machine M (hc exec)
+EOF
+}
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+reflex_bin() {
+  for _b in "$share/bin/reflex" "$HOME/.local/bin/reflex"; do
+    [ -x "$_b" ] && {
+      printf '%s' "$_b"
+      return 0
+    }
+  done
+  command -v reflex 2>/dev/null
+}
+
+keys_bin() {
+  for _b in "$HOME/.local/bin/reflex-keys" "$share/bin/reflex-keys"; do
+    [ -x "$_b" ] && {
+      printf '%s' "$_b"
+      return 0
+    }
+  done
+  command -v reflex-keys 2>/dev/null
+}
+
+# One machine's row, as JSON: its profiles as specs ("claude[tom]") and, per
+# harness, the profile a bare one starts in (ProfilesModel.Place). The listing
+# comes in on stdin, one profile per line ("claude[tom]", or
+# "claude[tom]<tab>default here" for the profile a bare claude starts in), so
+# the shell never has to carry a tab or a newline through an argument.
+place_json() { # place_json NAME TITLE CONNECTED READ  (the listing on stdin)
+  jq -Rsc --arg name "$1" --arg title "$2" --argjson connected "$3" --argjson read "$4" --arg sep "$tab" '
+    (split("\n")
+      | map(select(length > 0))
+      | map(split($sep))
+      | map(select((.[0] // "") | endswith("]")))) as $lines
+    | {
+        name: $name,
+        title: $title,
+        connected: $connected,
+        read: $read,
+        profiles: ($lines | map(.[0])),
+        defaults: ($lines
+          | map(select(length > 1 and (.[1] | contains("default"))) | .[0]
+              | capture("^(?<kind>[^\\[]+)\\[(?<profile>.*)\\]$")
+              | {(.kind): .profile})
+          | add // {})
+      }'
+}
+
+sub=${1:-}
+case $sub in
+  -h | --help | help)
+    usage
+    exit 0
+    ;;
+  default)
+    shift
+    on=
+    if [ "${1:-}" = --on ]; then
+      on=${2:-}
+      [ -n "$on" ] || die "default: --on needs a machine (hc machine ls)"
+      shift 2
+    fi
+    [ $# -eq 1 ] || {
+      usage
+      exit 2
+    }
+    spec=$1
+    # A spec is letters, digits, . _ - : nothing a shell or hc would read as
+    # more than one word, so it is safe inside the quoted line below.
+    case $spec in *'['*']') ;; *) die "default: name it, ${spec}[NAME] (or ${spec}[] for your own)" ;; esac
+    kind=${spec%%'['*}
+    name=${spec#*'['}
+    name=${name%']'}
+    case $kind in '' | *[!A-Za-z0-9._-]*) die "default: no harness in $spec" ;; esac
+    case $name in *[!A-Za-z0-9._-]*) die "default: no profile name in $spec" ;; esac
+    if [ -n "$on" ]; then
+      case $on in *[!A-Za-z0-9._-]*) die "default: no machine named $on" ;; esac
+      command -v hc > /dev/null 2>&1 || die "default: hc is not installed"
+      # shellcheck disable=SC2016 # $HOME and $PATH expand on that machine
+      exec hc exec --on "$on" --timeout 30 -- sh -c "PATH=\"\$HOME/.local/bin:\$PATH\"; reflex profile default '${kind}[${name}]'"
+    fi
+    _rb=$(reflex_bin) || die "default: no reflex command here"
+    exec "$_rb" profile default "$spec"
+    ;;
+  '' | --json) ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
+mode='write'
+[ "$sub" = --json ] && mode='json'
+
+# The token is read from the env file for curl only. One inherited from the
+# caller must not reach hc: an hc call starts a stopped core, which keeps it
+# for every agent terminal.
+unset REFLEX_TOKEN
+
+tmp=$(mktemp -d) || die "couldn't make a temporary folder"
+trap 'rm -rf "$tmp"' EXIT INT TERM HUP
+
+# reflexd lists the machines and their states; a machine that is away keeps
+# its row in the page (from the daemon's own list) with no profiles read.
+port=$(setting REFLEX_PORT)
+base=http://127.0.0.1:${port:-47823}
+cfg=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+  curl -fsS -m 8 -H @- "$base/api/config" 2>/dev/null) || cfg=
+machines=
+if [ -n "$cfg" ]; then
+  machines=$(printf '%s\n' "$cfg" | jq -r --arg sep "$tab" \
+    '(.machineStates // {}) as $s
+     | ((.machines // [])[])
+     | select(type == "string" and . != "" and . != "." and . != "this-mac" and . != "local")
+     | "\(.)\($sep)\($s[.] // "")"' 2>/dev/null) || machines=
+fi
+
+logins='{"available":false,"rows":[]}'
+keys='{"available":false}'
+if _kb=$(keys_bin); then
+  if _raw=$("$_kb" status --json 2>/dev/null) &&
+    _rows=$(printf '%s\n' "$_raw" | jq -c '
+      [.[] | select(.profile? != null)
+        | {profile: .profile,
+           holder: (.holder // ""),
+           here: (.here // ""),
+           login: (.login // ""),
+           expires: (.expires // null),
+           loginEnds: (.loginEnds // null),
+           current: (.current // []),
+           behind: (.behind // []),
+           warnings: (.warnings // []),
+           error: (.error // null)}]' 2>/dev/null); then
+    keys='{"available":true}'
+    logins=$(jq -cn --argjson rows "$_rows" '{available: true, rows: $rows}')
+  fi
+fi
+
+: > "$tmp/places"
+: > "$tmp/here"
+_rb=$(reflex_bin) || _rb=
+here=false
+if [ -n "$_rb" ]; then
+  # A listing that exits non-zero still names the profiles it found, so its
+  # output is kept whatever the status, and an empty listing is just an empty
+  # list rather than a failed read.
+  "$_rb" profile ls > "$tmp/here" 2>/dev/null || :
+  here=true
+fi
+place_json '' 'This desktop' true "$here" < "$tmp/here" >> "$tmp/places" ||
+  die "couldn't read reflex profile ls"
+
+if [ -n "$machines" ]; then
+  command -v hc > /dev/null 2>&1 || machines=
+fi
+# (The loop reads the list on stdin, so the redirection to the file is inside.)
+if [ -n "$machines" ]; then
+  printf '%s\n' "$machines" | while IFS=$tab read -r m st; do
+    [ -n "$m" ] || continue
+    if [ -n "$st" ] && [ "$st" != connected ]; then
+      place_json "$m" "$m" false false < /dev/null >> "$tmp/places"
+      continue
+    fi
+    # shellcheck disable=SC2016 # $HOME and $PATH expand on that machine
+    if out=$(hc exec --on "$m" --timeout 20 -- sh -c 'PATH="$HOME/.local/bin:$PATH"; reflex profile ls' 2>/dev/null); then
+      printf '%s\n' "$out" | place_json "$m" "$m" true true >> "$tmp/places"
+    else
+      place_json "$m" "$m" false false < /dev/null >> "$tmp/places"
+    fi
+  done
+fi
+
+places=$(jq -s '.' "$tmp/places" 2>/dev/null) || places=
+[ -n "$places" ] || places='[]'
+at=$(($(date +%s) * 1000))
+snap=$(jq -c -n --argjson at "$at" --argjson keys "$keys" --argjson logins "$logins" --argjson places "$places" \
+  '{ok: true, at: $at, keys: $keys, logins: $logins, places: $places}') || die "couldn't build the page's data"
+
+if [ "$mode" = json ]; then
+  printf '%s\n' "$snap"
+  exit 0
+fi
+[ -d "$web" ] || die "no web folder at $web (REFLEX_WEB: the folder reflexd serves)"
+out=$web/profiles.json
+if (umask 077 && printf '%s\n' "$snap" > "$out.new"); then
+  mv "$out.new" "$out" || die "couldn't write $out"
+else
+  rm -f "$out.new"
+  die "couldn't write $out"
+fi
