@@ -365,7 +365,7 @@ function createEl(tag, doc) {
 
 const MEDIA_ALLOW_RE = /\.(?:md|markdown|mdx|txt|tsv|csv|json|yaml|yml|log|png|jpe?g|webp|gif|heic|avif|bmp|svg|mp4|mov|m4v|webm|mkv|mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf)$/i
 
-async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], pending = [], hash = '#feed', uploadGate = null, sessionReplies = null, reducedMotion = false} = {}) {
+async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], pending = [], hash = '#feed', uploadGate = null, sessionReplies = null, reducedMotion = false, noClipboard = false} = {}) {
   const docListeners = {}
   const apiPosts = []
   const fetchCalls = []
@@ -505,11 +505,15 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
     navigator: {
       platform: 'Linux x86_64',
       userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
-      clipboard: {
-        writeText: async (text) => {
-          copiedTexts.push(String(text))
-        },
-      },
+      ...(noClipboard
+        ? {}
+        : {
+            clipboard: {
+              writeText: async (text) => {
+                copiedTexts.push(String(text))
+              },
+            },
+          }),
     },
     localStorage: {
       getItem: (k) => storage.get(k) ?? null,
@@ -1177,7 +1181,7 @@ async function runTests() {
       options: [],
     })
     const pdf = samplePost({id: 'p_pdf', title: 'Notes', body: 'file', media: [{path: '/repo/notes.pdf', displayPath: 'notes.pdf', kind: 'file', machine: 'box'}], options: []})
-    const closed = samplePost({id: 'p_closed', title: 'Old', body: 'done', status: 'resolved', resolvedBy: 'you', media: [], options: []})
+    const closed = samplePost({id: 'p_closed', title: 'Old', body: 'done', status: 'resolved', resolvedBy: 'user', media: [], options: []})
     const app = await bootApp({forYou: [media, pdf, closed]})
     const reelOf = (id) => app.shell.querySelector(`.reel[data-reel-id="${id}"]`)
     const draftOf = () => reelOf('p_m').querySelector('[data-feed-draft]')
@@ -1549,6 +1553,216 @@ async function runTests() {
     await agApp.flush()
     assert.equal(agTicks, 2, 'Agents tab polled again on 1.5s tick')
     assert.ok(agApp.shell.querySelector('.gist')?.textContent.includes('Agents tab reply.'), 'Agents tab Updates row updated from poll')
+  }
+
+  // 14. H-post-card-chips: three file-chip kinds, open-in-tab media button,
+  // closed pills (by you, by agent, by terminal, snoozed until), comment flash,
+  // empty sheet and For You empty copy.
+  {
+    const longPdf = 'src/components/very-deep/report-2026-final.pdf'
+    const chipsPost = samplePost({
+      id: 'p_chips',
+      title: 'Chips',
+      body: 'Files attached',
+      machine: 'vps',
+      media: [
+        {path: '/repo/s0.png', displayPath: 's0.png', kind: 'image', machine: 'vps'},
+        {path: '/repo/s1.mp4', displayPath: 's1.mp4', kind: 'video', machine: 'vps'},
+        {path: '/repo/notes.md', displayPath: 'notes.md', kind: 'file', machine: 'vps'},
+        {path: '/repo/x.png', displayPath: 'x.png', kind: 'file', machine: 'vps'},
+        {path: '/repo/report.pdf', displayPath: 'report.pdf', kind: 'file', machine: 'vps'},
+        {path: `/repo/${longPdf}`, displayPath: longPdf, kind: 'file', machine: 'vps'},
+      ],
+      replies: [{id: 'r_s0', author: 'user', authorLabel: 'You', body: 'note', mediaIndex: 1, at: Date.now() - 1000}],
+      options: [],
+    })
+    const resUser = samplePost({id: 'p_res_user', status: 'resolved', resolvedBy: 'user', media: [], options: []})
+    const resEmpty = samplePost({id: 'p_res_empty', status: 'resolved', resolvedBy: '', media: [], options: []})
+    const resAgent = samplePost({
+      id: 'p_res_agent',
+      authorPane: 'w1/t3',
+      authorKind: 'pi',
+      authorName: 'pi · reflex',
+      status: 'resolved',
+      resolvedBy: 'w1/t3',
+      media: [],
+      options: [],
+    })
+    const resNameFallback = samplePost({
+      id: 'p_res_name',
+      authorPane: 'w1/t4',
+      authorKind: '',
+      authorName: 'claude · app',
+      status: 'resolved',
+      resolvedBy: 'w1/t4',
+      media: [],
+      options: [],
+    })
+    const resTerm = samplePost({id: 'p_res_term', status: 'resolved', resolvedBy: 'terminal', media: [], options: []})
+    const dismissed = samplePost({id: 'p_dis', status: 'dismissed', resolvedBy: 'user', media: [], options: []})
+    const snoozedFuture = samplePost({
+      id: 'p_snz_fut',
+      status: 'open',
+      snoozedUntil: Date.now() + 3600_000,
+      media: [],
+      options: [],
+    })
+    const snoozedPast = samplePost({
+      id: 'p_snz_past',
+      status: 'open',
+      snoozedUntil: Date.now() - 1000,
+      media: [],
+      options: [],
+    })
+
+    const app = await bootApp({
+      forYou: [chipsPost, snoozedFuture, snoozedPast],
+      all: [chipsPost, snoozedFuture, snoozedPast, resUser, resEmpty, resAgent, resNameFallback, resTerm, dismissed],
+      resolved: [resUser, resEmpty, resAgent, resNameFallback, resTerm, dismissed],
+    })
+    const reelOf = (id) => app.shell.querySelector(`.reel[data-reel-id="${id}"]`)
+    const rChips = reelOf('p_chips')
+
+    // Three file-chip kinds + long name middle ellipsis split.
+    const docChip = rChips.querySelector('.reel-doc-chip[data-doc-label="notes.md"]')
+    assert.ok(docChip && docChip.innerHTML.includes('polyline points="14 2 14 8 20 8"'), 'md chip uses doc icon')
+    const pngChip = rChips.querySelector('[data-open-file="/repo/x.png"]')
+    assert.ok(pngChip, 'png file chip rendered')
+    assert.equal(pngChip.getAttribute('title'), 'Open x.png in a new tab')
+    assert.ok(pngChip.innerHTML.includes('M18 13v6'), 'png file chip uses extLink icon')
+    const pdfChip = rChips.querySelector('[data-open-file="/repo/report.pdf"]')
+    assert.ok(pdfChip, 'pdf file chip rendered')
+    assert.equal(pdfChip.getAttribute('title'), 'Copy where report.pdf is')
+    assert.ok(pdfChip.innerHTML.includes('rect x="9" y="9" width="13" height="13"'), 'pdf chip uses copy icon')
+
+    const longChip = rChips.querySelector(`[data-open-file="/repo/${longPdf}"]`)
+    assert.ok(longChip, 'long pdf chip rendered')
+    const midName = longChip.querySelector('.reel-file-name.mid')
+    assert.ok(midName, 'long chip uses middle ellipsis wrapper')
+    assert.equal(
+      (midName.querySelector('.reel-file-head')?.textContent || '') + (midName.querySelector('.reel-file-tail')?.textContent || ''),
+      longPdf,
+      'head + tail preserves full filename',
+    )
+
+    // Clicking pdf copies place and shows the Board 16 toast.
+    pdfChip.click()
+    await app.flush()
+    assert.ok(app.copiedTexts.includes('vps:/repo/report.pdf'))
+    assert.equal(
+      app.els.get('toast').querySelector('.toast span')?.textContent,
+      'Copied where report.pdf is. This page can only open pictures, video, sound and text.',
+    )
+
+    // Media-open side button sits between media chip and slide notes, uses extLink,
+    // says 'Open <label> in a new tab', and updates on slide change.
+    const filesChildren = rChips.querySelector('.reel-files').children
+    const mediaIdx = filesChildren.findIndex((c) => c.classList.contains('reel-media-chip'))
+    const openIdx = filesChildren.findIndex((c) => c.classList.contains('reel-file-open'))
+    const notesIdx = filesChildren.findIndex((c) => c.classList.contains('reel-slide-notes'))
+    assert.ok(mediaIdx >= 0 && openIdx === mediaIdx + 1 && notesIdx === openIdx + 1, 'order: media chip -> open button -> notes badge')
+    const openSide = filesChildren[openIdx]
+    assert.equal(openSide.getAttribute('title'), 'Open s0.png in a new tab')
+    assert.equal(openSide.getAttribute('aria-label'), 'Open s0.png in a new tab')
+    assert.ok(openSide.innerHTML.includes('M18 13v6'), 'media side button uses extLink icon')
+    rChips.querySelector('[data-story-idx="1"]').click()
+    assert.equal(openSide.getAttribute('title'), 'Open s1.mp4 in a new tab')
+    assert.equal(openSide.getAttribute('aria-label'), 'Open s1.mp4 in a new tab')
+
+    // Snoozed pills on For You (future vs past).
+    const snzPill = reelOf('p_snz_fut').querySelector('.reel-closed-pill')
+    assert.ok(snzPill, 'future snoozedUntil shows snoozed pill')
+    assert.ok(snzPill.querySelector('span')?.textContent.startsWith('Snoozed until '), `snooze text: ${snzPill.innerHTML}`)
+    assert.ok(snzPill.innerHTML.includes('polyline points="12 7 12 12 15.5 14"'), 'snoozed pill has clock icon')
+    assert.equal(reelOf('p_snz_fut').querySelector('.reel-sheet-status'), null, 'open snoozed post has no sheet status')
+    assert.equal(reelOf('p_snz_past').querySelector('.reel-closed-pill'), null, 'expired snoozedUntil shows no pill')
+
+    // Closed pills & capitalised sheet status across user, agent, terminal, dismissed.
+    app.shell.querySelector('[data-feed-subtab="resolved"]').click()
+    assert.equal(reelOf('p_res_user').querySelector('.reel-closed-pill span')?.textContent, 'Resolved by you')
+    assert.equal(reelOf('p_res_user').querySelector('.reel-sheet-status')?.textContent, 'Resolved')
+    assert.equal(reelOf('p_res_empty').querySelector('.reel-closed-pill span')?.textContent, 'Resolved by you')
+    assert.equal(reelOf('p_res_agent').querySelector('.reel-closed-pill span')?.textContent, 'Resolved by pi')
+    assert.equal(reelOf('p_res_name').querySelector('.reel-closed-pill span')?.textContent, 'Resolved by claude')
+    assert.equal(reelOf('p_res_term').querySelector('.reel-closed-pill span')?.textContent, 'Resolved by the terminal')
+    const disPill = reelOf('p_dis').querySelector('.reel-closed-pill')
+    assert.equal(disPill?.querySelector('span')?.textContent, 'Dismissed by you')
+    assert.ok(disPill?.innerHTML.includes('line x1="8" y1="12" x2="16" y2="12"'), 'dismissed pill has minus-circle icon')
+    assert.equal(reelOf('p_dis').querySelector('.reel-sheet-status')?.textContent, 'Dismissed')
+
+    // Empty sheet copy + comment flash on user comment and agent push.
+    app.shell.querySelector('[data-feed-subtab="forYou"]').click()
+    assert.equal(reelOf('p_snz_fut').querySelector('.reel-comments-empty b')?.textContent, 'No comments yet')
+    assert.equal(reelOf('p_snz_fut').querySelector('.reel-comments-empty span')?.textContent, 'Write a note or add an image below.')
+
+    const openSheetBtn = reelOf('p_chips').querySelector('.reel-rail [data-reel-thread]')
+    openSheetBtn.click()
+    const sheetInp = () => reelOf('p_chips').querySelector('.reel-comments-sheet [data-feed-draft]')
+    sheetInp().value = 'flash user note'
+    app.doc._dispatch('input', {target: sheetInp()})
+    app.press('Enter', {target: sheetInp()})
+    await app.flush()
+    let comments = reelOf('p_chips').querySelectorAll('.ig-comment')
+    assert.equal(comments[comments.length - 1].classList.contains('flash'), true, 'new user comment flashes')
+    app.advanceTimeouts(1200)
+    assert.equal(comments[comments.length - 1].classList.contains('flash'), false, 'user comment flash clears after 1.2s')
+
+    const withAgent = {
+      ...chipsPost,
+      replies: [
+        ...chipsPost.replies,
+        {id: 'r_u_new', author: 'user', authorLabel: 'You', body: 'flash user note', at: Date.now() - 200},
+        {id: 'r_a_new', author: 'box/t1', authorLabel: 'claude', body: 'agent reply', at: Date.now()},
+      ],
+    }
+    await app.pushUpdate(
+      {feed: {rev: 3, open: 3, urgent: 3}},
+      {rev: 3, open: 3, urgent: 3, forYou: [withAgent, snoozedFuture, snoozedPast], all: [withAgent, snoozedFuture, snoozedPast], resolved: []},
+    )
+    comments = reelOf('p_chips').querySelectorAll('.ig-comment')
+    assert.equal(comments[comments.length - 1].classList.contains('flash'), true, 'new agent comment flashes')
+    app.advanceTimeouts(1200)
+    assert.equal(comments[comments.length - 1].classList.contains('flash'), false, 'agent comment flash clears after 1.2s')
+
+    // No-clipboard fallback toast (with and without machine).
+    const noClipApp = await bootApp({
+      noClipboard: true,
+      forYou: [
+        samplePost({
+          id: 'p_nc',
+          machine: 'vps',
+          media: [{path: '/repo/report.pdf', displayPath: 'report.pdf', kind: 'file', machine: 'vps'}],
+          options: [],
+        }),
+        samplePost({
+          id: 'p_nc_local',
+          machine: '',
+          authorPane: '',
+          media: [{path: '/local/out.pdf', displayPath: 'out.pdf', kind: 'file', machine: ''}],
+          options: [],
+        }),
+      ],
+    })
+    noClipApp.shell.querySelector('[data-open-file="/repo/report.pdf"]').click()
+    await noClipApp.flush()
+    assert.equal(
+      noClipApp.els.get('toast').querySelector('.toast span')?.textContent,
+      "This page can't open report.pdf. It's at /repo/report.pdf on vps.",
+    )
+    noClipApp.shell.querySelector('[data-open-file="/local/out.pdf"]').click()
+    await noClipApp.flush()
+    assert.equal(
+      noClipApp.els.get('toast').querySelector('.toast span')?.textContent,
+      "This page can't open out.pdf. It's at /local/out.pdf.",
+    )
+
+    // Empty For You feed copy.
+    const emptyApp = await bootApp({inbox: [], forYou: []})
+    assert.equal(emptyApp.shell.querySelector('.reel-empty b')?.textContent, 'Nothing is waiting for you')
+    assert.equal(
+      emptyApp.shell.querySelector('.reel-empty span')?.textContent,
+      'When an agent asks or posts, it shows here. Press SUPER+R to give one a task.',
+    )
   }
 }
 

@@ -4408,6 +4408,9 @@ html.feed-mode #feedTop {
 }
 
 .reel-sheet-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10.5px;
   font-weight: 650;
   text-transform: capitalize;
@@ -4415,6 +4418,20 @@ html.feed-mode #feedTop {
   padding: 3px 8px;
   border-radius: 99px;
   background: var(--raise);
+}
+
+.reel-sheet-status svg {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
+.reel-sheet-status.resolved svg {
+  color: var(--green);
+}
+
+.reel-sheet-status.dismissed svg {
+  color: var(--ink3);
 }
 
 .reel-sheet-title {
@@ -4477,6 +4494,14 @@ html.feed-mode #feedTop {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  padding: 6px 8px;
+  margin: -6px -8px;
+  border-radius: 10px;
+  transition: background-color 0.35s ease;
+}
+
+.ig-comment.flash {
+  background: rgba(110, 148, 255, 0.10);
 }
 
 .ig-av {
@@ -4864,6 +4889,7 @@ html.feed-mode #feedTop {
   color: var(--ink2);
 }
 .reel.adaptive .reel-doc-chip:hover,
+.reel.adaptive .reel-open-chip:hover,
 .reel.adaptive .reel-media-chip:hover {
   background: var(--raise2);
   color: var(--ink);
@@ -5576,18 +5602,39 @@ html.feed-mode #feedTop {
 }
 
 .reel-file-name {
+  min-width: 0;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.reel-file-name.mid {
+  display: inline-flex;
+}
+
+.reel-file-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reel-file-tail {
+  flex: none;
+  white-space: nowrap;
+}
+
 .reel-media-chip,
-.reel-doc-chip {
+.reel-doc-chip,
+.reel-open-chip {
   cursor: pointer;
 }
 
 .reel-media-chip:hover,
-.reel-doc-chip:hover {
+.reel-doc-chip:hover,
+.reel-open-chip:hover {
   background: rgba(255, 255, 255, 0.22);
 }
 
@@ -6389,10 +6436,22 @@ textarea.reel-reply-input {
   color: rgba(255, 255, 255, 0.84);
 }
 
-/* The closed pill's own check or minus, and the sent pill's check. */
+/* The closed pill's own check, clock, or minus, and the sent pill's check. */
 .reel-closed-pill svg,
 .reel-sent-pill svg {
   flex: none;
+}
+
+.reel-closed-pill.resolved svg {
+  color: var(--green);
+}
+
+.reel-closed-pill.dismissed svg {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.reel.adaptive .reel-closed-pill.dismissed svg {
+  color: var(--ink3);
 }
 
 /* The post's own "Sent on 1/3 · clip.mp4" confirmation, inside the card and gone

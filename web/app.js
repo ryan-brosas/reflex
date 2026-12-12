@@ -371,6 +371,7 @@
   let feedLiveLeaving = new Set()
   let feedOptPressed = new Map()
   let feedCommentsScrollTo = new Set()
+  let feedCommentFlashTimers = new Map()
   let feedReplyCounts = new Map()
 
   function loadFeedPosition() {
@@ -5275,7 +5276,8 @@
     warnSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
     warn14: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
     pauseSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>`,
-    minus: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>`,
+    minus: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`,
+    clockSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     clock: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     thumbsDown: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>`,
     dismiss: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
@@ -5288,6 +5290,8 @@
     photo: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/></svg>`,
     audio: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 8v8M16 7v10M4 11v2M20 10v4"/></svg>`,
     doc: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+    extLink: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+    copy: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     bubbleFill: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6.2l-3.6 3.2A.8.8 0 0 1 9 20.6V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>`,
     imageAdd: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>`,
     send: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
@@ -5345,6 +5349,8 @@
       userReason: post.userReason,
       source: post.source,
       resolvedBy: post.resolvedBy,
+      snoozedUntil: post.snoozedUntil || 0,
+      snoozed: Boolean(post.status === 'open' && Number(post.snoozedUntil || 0) > Date.now()),
       expanded: feedExpanded.has(post.id),
       sending: feedSending.has(post.id),
       uploading: feedDraftHasPending(feedReelDraftKey(post.id)) || feedUploading.has(post.id),
@@ -5454,6 +5460,34 @@
     return `<div class="feed-carousel" data-feed-carousel="${esc(post.id)}" aria-label="Media previews">${slidesHtml}</div>${storiesHtml}`
   }
 
+  function renderChipNameHtml(label) {
+    const s = String(label || '')
+    const chars = Array.from(s)
+    if (chars.length <= 16) return `<span class="reel-file-name">${esc(s)}</span>`
+    const dot = s.lastIndexOf('.')
+    const extLen = dot > 0 && s.length - dot <= 8 ? Array.from(s.slice(dot)).length : 0
+    const tailLen = Math.min(12, Math.max(8, extLen ? extLen + 4 : 8), Math.floor(chars.length / 2))
+    const head = chars.slice(0, chars.length - tailLen).join('')
+    const tail = chars.slice(chars.length - tailLen).join('')
+    return `<span class="reel-file-name mid"><span class="reel-file-head">${esc(head)}</span><span class="reel-file-tail">${esc(tail)}</span></span>`
+  }
+
+  function byWord(post) {
+    const raw = String(post?.resolvedBy || '').trim()
+    if (!raw || raw === 'user' || raw === 'you') return 'you'
+    if (raw === 'terminal') return 'the terminal'
+    if (post?.authorPane && raw === post.authorPane) {
+      const h = baseHarness(post.authorKind || String(post.authorName || post.author || '').split(' · ')[0])
+      if (h) return h
+    }
+    const ag = (state?.agents || []).find((a) => a && a.pane === raw)
+    if (ag) {
+      const h = baseHarness(ag.kind || '')
+      if (h) return h
+    }
+    return raw
+  }
+
   function renderReelChromeHtml(post) {
     const km = feedKindMeta(post.kind)
     const urgent = post.userUrgency === 'urgent' || post.urgency === 'urgent' || post.userTier === 'urgent' || post.kind === 'blocker'
@@ -5541,33 +5575,31 @@
           <span class="reel-media-name" data-reel-mname>${esc(activeLabel)}</span>${
             visuals.length > 1 ? `<span class="reel-counter" data-reel-counter>${savedIdx + 1}/${visuals.length}</span>` : ''
           }
-        </button>${
-          slideNotes > 0
-            ? `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes title="Notes on this slide" aria-label="${slideNotes} ${slideNotes === 1 ? 'note' : 'notes'} on this slide">${REEL_ICONS.bubbleFill}<span>${slideNotes}</span></button>`
-            : `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes hidden></button>`
-        }`
+        </button>`
       : ''
-    // Mac InboxView.swift:1352 — the chip beside the media opens the slide's
-    // file in the desktop's own player; the media itself still goes fullscreen.
+    const slideNotesHtml = activeSlide
+      ? slideNotes > 0
+        ? `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes title="Notes on this slide" aria-label="${slideNotes} ${slideNotes === 1 ? 'note' : 'notes'} on this slide">${REEL_ICONS.bubbleFill}<span>${slideNotes}</span></button>`
+        : `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes hidden></button>`
+      : ''
+    // Board 16: the side button beside the media chip opens the file in a new tab.
     const mediaOpenHtml = activeSlide
-      ? `<button type="button" class="reel-file-open" data-open-file="${esc(activeSlide.path || '')}" data-file-machine="${esc(activeSlide.machine || mach)}" data-file-label="${esc(activeLabel)}" title="Open ${esc(activeLabel)}" aria-label="Open ${esc(activeLabel)} in the desktop">${REEL_ICONS.open}</button>`
+      ? `<button type="button" class="reel-file-open" data-open-file="${esc(activeSlide.path || '')}" data-file-machine="${esc(activeSlide.machine || mach)}" data-file-label="${esc(activeLabel)}" title="Open ${esc(activeLabel)} in a new tab" aria-label="Open ${esc(activeLabel)} in a new tab">${REEL_ICONS.extLink}</button>`
       : ''
 
     const filesHtml =
       mediaChipHtml || mediaOpenHtml || files.length
-        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${mediaOpenHtml}${files
+        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${mediaOpenHtml}${slideNotesHtml}${files
             .map((f) => {
               const label = f.displayPath || f.label || leaf(f.path) || f.path
               const fMach = f.machine || mach
               if (isReadableDocPath(f.path)) {
-                return `<button type="button" class="reel-file-chip reel-doc-chip" data-read-doc="${esc(f.path)}" data-doc-machine="${esc(fMach)}" data-doc-label="${esc(label)}" title="Read ${esc(f.path)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span><span class="reel-file-name">${esc(label)}</span></button>`
+                return `<button type="button" class="reel-file-chip reel-doc-chip" data-read-doc="${esc(f.path)}" data-doc-machine="${esc(fMach)}" data-doc-label="${esc(label)}" title="Read ${esc(f.path)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span>${renderChipNameHtml(label)}</button>`
               }
-              // Mac InboxView.swift:1405 — servable media opens via /api/media;
-              // extensions reflexd rejects (e.g. .pdf/.html) copy the path instead of 403ing.
-              const tip = isServableMediaPath(f.path)
-                ? `Open ${f.path}`
-                : `Copy path ${f.path} (reflexd only serves media and text files)`
-              return `<button type="button" class="reel-file-chip reel-open-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="${esc(tip)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span><span class="reel-file-name">${esc(label)}</span></button>`
+              if (isServableMediaPath(f.path)) {
+                return `<button type="button" class="reel-file-chip reel-open-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="Open ${esc(label)} in a new tab"><span class="reel-media-ico">${REEL_ICONS.extLink}</span>${renderChipNameHtml(label)}</button>`
+              }
+              return `<button type="button" class="reel-file-chip reel-open-chip reel-copy-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="Copy where ${esc(label)} is"><span class="reel-media-ico">${REEL_ICONS.copy}</span>${renderChipNameHtml(label)}</button>`
             })
             .join('')}</div></div>`
         : ''
@@ -5605,10 +5637,16 @@
     const sheetPlaceholder = activeSlide
       ? `Add a comment on ${visuals.length > 1 ? `${savedIdx + 1}/${visuals.length} · ` : ''}${leaf(activeSlide.displayPath || activeSlide.label || activeSlide.path)}…`
       : `Add a comment for ${authorName}…`
-    const resolvedBy = post.resolvedBy === 'user' ? 'you' : post.resolvedBy
+    const snoozedUntil = Number(post.snoozedUntil || 0)
+    const isSnoozed = isOpen && snoozedUntil > Date.now()
+    const snoozeTime = snoozedUntil > Date.now() ? new Date(snoozedUntil).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : ''
     const closedPillHtml = !isOpen
-      ? `<div class="reel-closed-pill">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))}${resolvedBy ? ` by ${esc(resolvedBy)}` : ''}</span></div>`
-      : ''
+      ? post.status === 'snoozed'
+        ? `<div class="reel-closed-pill snoozed">${REEL_ICONS.clockSm}<span>${snoozeTime ? `Snoozed until ${esc(snoozeTime)}` : 'Snoozed'}</span></div>`
+        : `<div class="reel-closed-pill ${post.status === 'resolved' ? 'resolved' : 'dismissed'}">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))} by ${esc(byWord(post))}</span></div>`
+      : isSnoozed
+        ? `<div class="reel-closed-pill snoozed">${REEL_ICONS.clockSm}<span>Snoozed until ${esc(snoozeTime)}</span></div>`
+        : ''
     // Mac InboxView.swift:1188 — the post's own pill (adding, sent, or amber error).
     const pendingCount = attached.filter((a) => a && a.pending).length
     const banner = feedBanners.get(post.id)
@@ -5638,7 +5676,7 @@
           <div class="reel-sheet-top">
             <div class="reel-sheet-handle" data-close-comments="${esc(post.id)}" aria-hidden="true"></div>
             <div class="reel-sheet-head">
-              ${!isOpen ? `<span class="reel-sheet-status">${esc(post.status)}</span>` : '<span class="reel-sheet-spacer"></span>'}
+              ${!isOpen ? `<span class="reel-sheet-status ${post.status === 'resolved' ? 'resolved' : 'dismissed'}">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}${esc(capFirstLetter(post.status))}</span>` : '<span class="reel-sheet-spacer"></span>'}
               <span class="reel-sheet-title">Comments${replies.length ? ` <em>${replies.length}</em>` : ''}</span>
               <button type="button" class="reel-sheet-close" data-close-comments="${esc(post.id)}" aria-label="Close comments">×</button>
             </div>
@@ -5683,7 +5721,7 @@
                     </div>`
                   })
                   .join('')
-              : `<div class="reel-comments-empty"><b>No comments yet</b><span>Add a follow-up note or attach an image below.</span></div>`
+              : `<div class="reel-comments-empty"><b>No comments yet</b><span>Write a note or add an image below.</span></div>`
           }</div>
           <div class="reel-sheet-dock">
             ${bannerHtml}
@@ -6106,8 +6144,8 @@
       } catch {}
       toast(
         copied
-          ? `Copied path for ${name} — reflexd only serves media and text files`
-          : `${name} cannot open in browser — reflexd only serves media and text files`,
+          ? `Copied where ${name} is. This page can only open pictures, video, sound and text.`
+          : `This page can't open ${name}. It's at ${p}${machine ? ` on ${machine}` : ''}.`,
       )
       return
     }
@@ -6130,7 +6168,8 @@
     el.style.height = `${Math.min(maxH, Math.max(minH, sh || minH))}px`
   }
 
-  // Mac InboxView.swift:1525 — an added comment scrolls the sheet to it.
+  // Mac InboxView.swift:1525 — an added comment scrolls the sheet to it, and
+  // Board 16 flashes it blue 10% for 1.2 s.
   function scrollFeedCommentsToEnd(postId) {
     const track = $('shell')?.querySelector?.('#feedTrack')
     if (!track || !postId) return
@@ -6142,6 +6181,18 @@
     const comments = list.querySelectorAll?.('.ig-comment') || []
     const last = comments.length ? comments[comments.length - 1] : null
     last?.scrollIntoView?.({block: 'end'})
+    if (last) {
+      for (const c of comments) if (c !== last) c.classList?.remove('flash')
+      last.classList?.add('flash')
+      clearTimeout(feedCommentFlashTimers.get(postId))
+      const timer = setTimeout(() => {
+        feedCommentFlashTimers.delete(postId)
+        last.classList?.remove('flash')
+        const curList = $('shell')?.querySelector?.(`#feedTrack [data-post-id="${id}"] .reel-comments-list`)
+        for (const c of curList?.querySelectorAll?.('.ig-comment.flash') || []) c.classList?.remove('flash')
+      }, 1200)
+      feedCommentFlashTimers.set(postId, timer)
+    }
   }
 
   function syncFeedMuteUi() {
@@ -6167,9 +6218,13 @@
       return `<div class="reel-empty"><b>Loading your feed…</b><span>Fetching decisions, reviews, and media from your agents.</span></div>`
     }
     // Mac InboxView emptyStage: a title and a hint per tab.
+    const forYouHint =
+      isLinuxHost || linuxHubHere()
+        ? 'When an agent asks or posts, it shows here. Press SUPER+R to give one a task.'
+        : 'When an agent asks or posts, it shows here.'
     const emptyCopy =
       feedSubTab === 'forYou'
-        ? ['All clear', 'Nothing needs you right now. Agents can post decisions, images, video, or audio via `reflex post`.']
+        ? ['Nothing is waiting for you', forYouHint]
         : feedSubTab === 'all'
           ? ['No board posts yet', 'Posts across your sessions, projects, and machines appear here.']
           : ['Nothing resolved yet', 'Posts across your sessions, projects, and machines appear here.']
@@ -6530,8 +6585,8 @@
       const openLabel = label || leaf(active.dataset.slidePath)
       openFileBtn.dataset.openFile = active.dataset.slidePath
       openFileBtn.dataset.fileLabel = openLabel
-      openFileBtn.setAttribute('title', `Open ${openLabel}`)
-      openFileBtn.setAttribute('aria-label', `Open ${openLabel} in the desktop`)
+      openFileBtn.setAttribute('title', `Open ${openLabel} in a new tab`)
+      openFileBtn.setAttribute('aria-label', `Open ${openLabel} in a new tab`)
     }
     const postObj = findFeedPostById(postId)
     const visuals = Array.isArray(postObj?.media) ? postObj.media.filter(isRichMedia) : []
