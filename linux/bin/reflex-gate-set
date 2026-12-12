@@ -1,0 +1,165 @@
+#!/bin/sh
+# reflex-gate-set: the Permission Guard's settings on Linux (Settings-1.4,
+# board 13). The Mac has the same knobs in RoutingPane's Permission Guard
+# section; here they are one command, and the bar's Peek and the web UI's
+# Settings page both reach it. The mode, the away rule, the TUI undo delay and
+# the shadow switch live in reflexd.env, which is where the rail reads them and
+# pushes them to reflexd as soon as the file changes (Client-2.6).
+#
+#   reflex-gate-set                      the knobs as they are now
+#   reflex-gate-set mode off|harmless|intent
+#   reflex-gate-set away auto|on|off
+#   reflex-gate-set away-idle SECONDS    how long until auto away (30 or more)
+#   reflex-gate-set undo MS              TUI undo delay (0 to 10000)
+#   reflex-gate-set shadow on|off
+#
+# `--no-restart` first writes the file and leaves the running reflexd alone:
+# the push above applies the change without dropping the link the open Peek
+# card is using, which is why the rail passes it. Without it the new values are
+# made the ones reflexd starts with, by restarting it.
+#
+# The guard stays opt-in: nothing here turns it on by itself. The value is
+# checked against the set reflexd accepts before it is written, and a bad one
+# changes nothing.
+set -eu
+
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+restart=1
+
+if [ "${1:-}" = "--no-restart" ]; then
+  restart=0
+  shift
+fi
+
+usage() {
+  echo "usage: reflex-gate-set [--no-restart] [mode off|harmless|intent | away auto|on|off | away-idle SECONDS | undo MS | shadow on|off]" >&2
+  exit 2
+}
+
+# One setting's value, last line wins, as the rail (Rail.parseGate) and
+# reflexd's loadGateConfigFromEnv read it. No file yet is no setting, not a
+# failure: reading the knobs before the first install says the defaults.
+setting() {
+  [ -f "$envfile" ] || return 0
+  sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1
+}
+
+value() {
+  v=$(setting "$1")
+  printf '%s' "${v:-$2}"
+}
+
+# The knobs as they are. REFLEX_GATE_UNDO_MS is what reflexd reads; the unit
+# still sets the older REFLEX_UNDO_MS, so both are looked at.
+show() {
+  undo=$(setting REFLEX_GATE_UNDO_MS)
+  [ -n "$undo" ] || undo=$(setting REFLEX_UNDO_MS)
+  printf 'mode=%s\n' "$(value REFLEX_GATE_MODE off)"
+  printf 'away=%s\n' "$(value REFLEX_GATE_AWAY auto)"
+  printf 'away_idle_sec=%s\n' "$(value REFLEX_GATE_AWAY_IDLE_SEC 600)"
+  printf 'undo_ms=%s\n' "${undo:-0}"
+  printf 'shadow=%s\n' "$(value REFLEX_GATE_SHADOW 0)"
+}
+
+is_uint() {
+  case $1 in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  return 0
+}
+
+# One knob, replacing the line it already has (the last one, if it somehow has
+# several, since that is the one that wins), or appended when it has none. The
+# file is written through a temporary with the umask closed so it keeps the
+# 0600 it is created with: it sits beside the token.
+write() {
+  key=$1
+  val=$2
+  dir=${envfile%/*}
+  [ -d "$dir" ] || mkdir -p "$dir"
+  [ -f "$envfile" ] || (umask 077; : > "$envfile")
+  tmp=$envfile.new.$$
+  old_umask=$(umask)
+  umask 077
+  awk -v k="$key" -v v="$val" '
+    { lines[NR] = $0; if (index($0, k "=") == 1) last = NR }
+    END {
+      added = 0
+      for (i = 1; i <= NR; i++) {
+        if (index(lines[i], k "=") == 1) {
+          if (i == last && !added) { print k "=" v; added = 1 }
+          continue
+        }
+        print lines[i]
+      }
+      if (!added) print k "=" v
+    }
+  ' "$envfile" > "$tmp"
+  umask "$old_umask"
+  mv "$tmp" "$envfile"
+}
+
+if [ $# -eq 0 ]; then
+  show
+  exit 0
+fi
+
+[ $# -eq 2 ] || usage
+key=$1
+val=$2
+
+case $key in
+  mode)
+    case $val in
+      off | harmless | intent) ;;
+      *) usage ;;
+    esac
+    write REFLEX_GATE_MODE "$val"
+    ;;
+  away)
+    case $val in
+      auto | on | off) ;;
+      *) usage ;;
+    esac
+    write REFLEX_GATE_AWAY "$val"
+    ;;
+  away-idle)
+    is_uint "$val" || usage
+    if [ "$val" -lt 30 ] || [ "$val" -gt 86400 ]; then
+      echo "reflex-gate-set: away-idle is 30 or more seconds (reflexd keeps 30 as its floor)" >&2
+      exit 2
+    fi
+    write REFLEX_GATE_AWAY_IDLE_SEC "$val"
+    ;;
+  undo)
+    is_uint "$val" || usage
+    if [ "$val" -gt 10000 ]; then
+      echo "reflex-gate-set: undo is at most 10000 ms (reflexd caps it there)" >&2
+      exit 2
+    fi
+    write REFLEX_GATE_UNDO_MS "$val"
+    ;;
+  shadow)
+    case $val in
+      on | 1 | true | yes) write REFLEX_GATE_SHADOW 1 ;;
+      off | 0 | false | no) write REFLEX_GATE_SHADOW 0 ;;
+      *) usage ;;
+    esac
+    ;;
+  *) usage ;;
+esac
+
+if [ "$restart" = 1 ]; then
+  if command -v systemctl > /dev/null 2>&1; then
+    if ! systemctl --user restart reflexd; then
+      echo "reflex-gate-set: wrote $envfile, but reflexd did not restart; the file applies when it does" >&2
+      show
+      exit 1
+    fi
+  else
+    echo "reflex-gate-set: no systemctl here; $envfile applies when reflexd starts" >&2
+  fi
+fi
+
+show

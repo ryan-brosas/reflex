@@ -82,4 +82,10 @@ reset
 if STUB_GRANT='abc";rm -rf x;"' "$subject" --open 2>/dev/null; then fail "bad grant exited 0"; fi
 [ "$(count '^omarchy-launch-webapp')" = 0 ] || fail "opened a bad grant"
 
+# web/ is shipped to the Mac app as well (scripts/build-app.sh copies it), so
+# the Permission Guard's Settings section has to hang off the platform check: a
+# Mac that sees it would offer knobs it does not have.
+grep -qF 'if (isLinuxHost) h += renderGateSection()' web/app.js || fail "the Permission Guard section is not gated on Linux"
+grep -qF "} else if (next === 'settings' && isLinuxHost) {" web/app.js || fail "the Permission Guard is read on every platform"
+
 echo "ok: reflex-web"

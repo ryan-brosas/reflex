@@ -138,6 +138,18 @@
   let agentsMounted = false
   let searchQuery = ''
 
+  // The Permission Guard's page (board 13, Models-1.1). Linux is the only place
+  // its settings live here: the Mac app has its own RoutingPane, and this page is
+  // shipped to both, so every row below hangs off this one check.
+  const isLinuxHost = /Linux/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`)
+  // Rail.js's own pane pattern, checked here as well so nothing but a pane id
+  // ever reaches a Veto body.
+  const GATE_PANE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$/
+  let gateStatus = null
+  let gateLog = null
+  let gateBusy = false
+  let gateNote = ''
+
   // Harness logo assets served from /logos/<kind>.png (exact match to macOS HarnessLogo)
   const KNOWN_LOGOS = new Set(['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'amp', 'grok', 'opencode'])
   const LOGO_FILES = {'pi-fabric': 'pi'}
@@ -2317,6 +2329,160 @@
     return h
   }
 
+  // ---------- Permission Guard (Linux) ----------
+  // What reflexd is running, in the ranges it keeps: awayIdleSec at least 30,
+  // undoMs at most 10000 (daemon/src/gate-runtime.ts updateConfig). A field it
+  // does not answer falls back to reflexd's own default.
+  function gateKnobs(source) {
+    const s = source && typeof source === 'object' ? source : {}
+    const idle = Number(s.awayIdleSec)
+    const undo = Number(s.undoMs)
+    return {
+      mode: ['off', 'harmless', 'intent'].includes(s.mode) ? s.mode : 'off',
+      away: ['auto', 'on', 'off'].includes(s.away) ? s.away : 'auto',
+      awayIdleSec: Number.isFinite(idle) && idle >= 30 && idle <= 86400 ? Math.floor(idle) : 600,
+      undoMs: Number.isFinite(undo) && undo >= 0 && undo <= 10000 ? Math.floor(undo) : 0,
+      shadow: s.shadow === true,
+    }
+  }
+
+  // The body POSTed to /api/gate/config, Rail.gateConfigBody's fields minus
+  // idleSec: this page cannot read how long the screen has been idle, and
+  // sending 0 would tell reflexd you are here every time a tile is clicked.
+  function gateConfigBody(source) {
+    const k = gateKnobs(source)
+    return {mode: k.mode, away: k.away, awayIdleSec: k.awayIdleSec, undoMs: k.undoMs, shadow: k.shadow}
+  }
+
+  async function loadGate() {
+    try {
+      const [s, l] = await Promise.all([api('/api/gate/status'), api('/api/gate/log?limit=20')])
+      if (s && typeof s === 'object') gateStatus = s
+      if (l && Array.isArray(l.events)) gateLog = l
+    } catch (e) {
+      gateNote = e && e.message === 'token' ? 'Sign in again to read the Permission Guard.' : 'Could not reach the Permission Guard.'
+    }
+    if (activeTab === 'settings') render()
+  }
+
+  // A tile or a switch: reflexd applies it now, and the bar writes the same
+  // knobs into reflexd.env, so a restart comes back with what was picked here.
+  async function saveGate(patch) {
+    if (gateBusy) return
+    gateBusy = true
+    gateNote = ''
+    try {
+      const out = await api('/api/gate/config', gateConfigBody({...gateKnobs(gateStatus), ...patch}))
+      if (out && typeof out === 'object') gateStatus = out
+    } catch (e) {
+      gateNote =
+        e && e.message === 'token'
+          ? 'Sign in again to change the Permission Guard.'
+          : "Could not change the Permission Guard; the bar's Peek writes reflexd.env directly."
+    }
+    gateBusy = false
+    if (activeTab === 'settings') render()
+    void loadGate()
+  }
+
+  // "Veto: never run it": reflexd stops the deferred command from running when
+  // the turn settles (POST /api/gate/veto {pane}).
+  async function vetoGateDecision(pane) {
+    const p = String(pane || '')
+    if (gateBusy || !GATE_PANE.test(p) || p.includes('..')) return
+    gateBusy = true
+    gateNote = ''
+    try {
+      await api('/api/gate/veto', {pane: p})
+      gateNote = 'Vetoed: that command will not run when the turn settles.'
+    } catch {
+      gateNote = 'Could not veto that command.'
+    }
+    gateBusy = false
+    if (activeTab === 'settings') render()
+    void loadGate()
+  }
+
+  function renderGateSection() {
+    const k = gateKnobs(gateStatus)
+    const st = gateStatus || {}
+    const counts = st.counts && typeof st.counts === 'object' ? st.counts : {}
+    const n = (v) => Number(v) || 0
+    const off = gateBusy ? ' disabled' : ''
+    const seg = (attr, current, items) =>
+      `<div class="seg">${items
+        .map(([v, l]) => `<button type="button" ${attr}="${esc(v)}" aria-pressed="${current === v}"${off}>${l}</button>`)
+        .join('')}</div>`
+    const modeDetail =
+      k.mode === 'intent'
+        ? 'Approves safe progress and workflow actions; overrides cautious harness blocks.'
+        : k.mode === 'harmless'
+          ? 'Approves clearly safe checks and read commands.'
+          : 'Every permission prompt asks you directly.'
+    const words = {approve: 'Approved', defer: 'Deferred', reject_hard: 'Blocked', ask: 'Escalated'}
+    const events = gateLog && Array.isArray(gateLog.events) ? gateLog.events.slice(0, 8) : []
+    const rows = events
+      .map((e) => {
+        const raw = String((e && e.rawVerdict) || (e && e.verdict) || 'ask')
+        const badge = `${e && e.shadow ? 'Shadow \u00b7 ' : ''}${words[raw] || 'Escalated'}`
+        const pane = String((e && e.pane) || '')
+        const folder = String((e && e.cwd) || '').split('/').filter(Boolean).pop() || ''
+        const where = [String((e && e.harness) || ''), pane, folder].filter(Boolean).join(' \u00b7 ')
+        const canVeto = (raw === 'defer' || raw === 'reject_hard') && GATE_PANE.test(pane) && !pane.includes('..')
+        const detail = String((e && (e.command || e.reason)) || '')
+        const tail = canVeto
+          ? `<button type="button" class="btn sm danger" data-gate-veto="${esc(pane)}"${off}>Veto</button>`
+          : ''
+        const label = `<b>${esc(badge)}</b>${where ? `<span>${esc(where)}</span>` : ''}${
+          detail ? `<span>${esc(detail)}</span>` : ''
+        }`
+        return `<div class="pref-row"><div>${label}</div>${tail}</div>`
+      })
+      .join('')
+
+    return `<div class="section"><div class="label">Permission Guard</div><div class="group">
+      <div class="pref-row">
+        <div><b>Mode</b><span>${modeDetail}</span></div>
+        ${seg('data-gate-mode', k.mode, [
+          ['off', 'Off'],
+          ['harmless', 'Harmless'],
+          ['intent', 'Intent-aligned'],
+        ])}
+      </div>
+      <div class="pref-row">
+        <div><b>When away</b><span>Approve on your behalf once the screen has been idle this long.</span></div>
+        ${seg('data-gate-away', k.away, [
+          ['auto', `Auto (after ${Math.round(k.awayIdleSec / 60)}m idle)`],
+          ['on', 'Overnight (Away now)'],
+          ['off', 'Always active'],
+        ])}
+      </div>
+      <div class="pref-row">
+        <div><b>TUI undo delay</b><span>How long an auto-approval waits before the terminal gets the key.</span></div>
+        ${seg('data-gate-undo', String(k.undoMs), [
+          ['0', 'Instant (0 s)'],
+          ['500', '0.5 s'],
+        ])}
+      </div>
+      <div class="pref-row">
+        <div><b>Shadow mode</b><span>Log the verdict and answer nothing.</span></div>
+        <button type="button" class="btn sm" data-gate-shadow="${k.shadow ? 'off' : 'on'}"${off}>${k.shadow ? 'On' : 'Off'}</button>
+      </div>
+      <div class="pref-row">
+        <div><b>Harness hooks</b><span>Installed per harness from the bar: Peek's chips, or <code class="md-code">reflex gate install</code>. reflexd does not report which hooks exist, so this page does not guess.</span></div>
+      </div>
+      <div class="pref-row">
+        <div><b>Recent decisions</b><span>${
+          k.mode === 'off'
+            ? 'The guard is off: nothing is being decided.'
+            : `${n(counts.approve)} approved \u00b7 ${n(counts.defer)} deferred \u00b7 ${n(counts.reject_hard)} blocked \u00b7 ${n(counts.ask)} escalated`
+        }</span></div>
+      </div>
+      ${rows || '<div class="pref-row"><div><span>No permission prompts evaluated yet.</span></div></div>'}
+      ${gateNote ? `<div class="pref-row"><div><span>${esc(gateNote)}</span></div></div>` : ''}
+    </div></div>`
+  }
+
   function renderSettingsTab() {
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
@@ -2332,6 +2498,10 @@
         .map(([v, l]) => `<button type="button" data-set-appearance="${v}" aria-pressed="${appearance === v}">${l}</button>`)
         .join('')}</div>
     </div></div>`
+
+    // Linux only: the Mac app has this page too (scripts/build-app.sh ships
+    // web/), and its Permission Guard lives in RoutingPane.
+    if (isLinuxHost) h += renderGateSection()
 
     h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
       <div class="themes">${themeTile('Auto', autoTheme, 'Auto')}${Object.keys(THEMES)
@@ -4369,6 +4539,10 @@
     } else if (next === 'desktops') {
       void refreshDesktops()
       desktopListTimer = setInterval(() => void refreshDesktops(true), 4000)
+    } else if (next === 'settings' && isLinuxHost) {
+      // The Permission Guard's knobs and verdicts come from reflexd, not from
+      // this page's own storage.
+      void loadGate()
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()
@@ -6507,6 +6681,34 @@
       const advBody = advBtn.parentElement?.querySelector('[data-ds-adv-body]')
       if (advBody) advBody.hidden = !desktopAdvOpen
       else render(true)
+      return
+    }
+
+    // Permission Guard (Linux): a mode tile, When away, the TUI undo delay,
+    // Shadow mode, or a Veto on a deferred decision.
+    const gateMode = target.closest('[data-gate-mode]')
+    if (gateMode) {
+      void saveGate({mode: gateMode.dataset.gateMode})
+      return
+    }
+    const gateAway = target.closest('[data-gate-away]')
+    if (gateAway) {
+      void saveGate({away: gateAway.dataset.gateAway})
+      return
+    }
+    const gateUndo = target.closest('[data-gate-undo]')
+    if (gateUndo) {
+      void saveGate({undoMs: Number(gateUndo.dataset.gateUndo) || 0})
+      return
+    }
+    const gateShadow = target.closest('[data-gate-shadow]')
+    if (gateShadow) {
+      void saveGate({shadow: gateShadow.dataset.gateShadow === 'on'})
+      return
+    }
+    const gateVeto = target.closest('[data-gate-veto]')
+    if (gateVeto) {
+      void vetoGateDecision(gateVeto.dataset.gateVeto)
       return
     }
 

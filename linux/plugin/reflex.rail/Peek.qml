@@ -28,6 +28,109 @@ KeyboardPanel {
   function t(key) { return strings ? strings.t(key) : key }
   function key(k) { if (rail) rail.peekKey(k) }
 
+  // The Permission Guard (board 13): the last decision the guard made, in the
+  // board's words (Rail.gateLine), and one chip per harness showing whether
+  // its hook is installed. Both are read from Service, which pushes the
+  // guard's settings and reads `reflex gate status --json`; nothing here
+  // answers a permissions question.
+  readonly property var gateLast: rail ? rail.gateLast : null
+  readonly property string gateMode: rail ? rail.gateMode : "off"
+  readonly property string gateColour: gateLast && gateLast.shadow !== true ? Rail.gateColour(gateLast) : ""
+  readonly property string gateText: gateLast ? Rail.gateLine(gateLast, gateWords()) : (gateMode === "off" ? t("gate.off") : "")
+  readonly property var hookRows: Rail.gateHooks(rail ? rail.hookStatus : null)
+  readonly property var hookBusy: rail ? rail.hookBusy : ({})
+  readonly property string hookError: rail ? rail.hookError : ""
+  readonly property bool hookWorking: !!rail && (Object.keys(rail.hookBusy).length > 0 || rail.hookQueue.length > 0)
+
+  // The guard's settings (board 13): the knobs reflexd is running with (parsed
+  // from reflexd.env, pushed live), the mode tiles with the Mac's one-liners,
+  // the pills that say which way it runs and whether it reads you as away, and
+  // the decisions it made for this agent. A click writes one knob through
+  // linux/bin/reflex-gate-set; this card never answers a permissions question.
+  readonly property var gateKnobs: rail && rail.gate ? rail.gate : { mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false }
+  readonly property var gateStatus: rail ? rail.gateStatus : null
+  readonly property bool gateDeferredOnly: !!rail && rail.gateDeferredOnly
+  readonly property bool gateIdleKnown: !rail || rail.idleKnown
+  readonly property string gateSetError: rail ? rail.gateSetError : ""
+  // Veto (board 13, Models-1.1): the pane the POST in flight is about, and why
+  // one was refused. A deferred command stops here instead of running when the
+  // turn settles.
+  readonly property bool vetoBusy: !!rail && rail.vetoBusy
+  readonly property string vetoPane: rail ? rail.vetoPane : ""
+  readonly property string vetoError: rail ? rail.vetoError : ""
+  readonly property string gatePane: v && v.pane ? String(v.pane) : ""
+  // The settings fold away by default: the card's job is the question, and the
+  // picker is one click under its own header.
+  property bool gateSettingsOpen: false
+  property bool gateShowAll: false
+  property string gateOpenId: ""
+  readonly property string gateKey: v ? v.pane : ""
+  onGateKeyChanged: {
+    gateOpenId = ""
+    gateShowAll = false
+    gateSettingsOpen = false
+  }
+
+  // The decisions the card lists: the pane it is about, never another agent's.
+  // Deferred only narrows those rows (the count stays the log's own, the way
+  // the Mac counts gateStatus.recent), and Show all opens past the first five.
+  readonly property var gateScoped: rail ? Rail.gateDecisions(rail.gateLog, v ? v.pane : "", false, 64) : []
+  readonly property var gateAll: panel.gateDeferredOnly ? Rail.gateDecisions(rail.gateLog, v ? v.pane : "", true, 64) : panel.gateScoped
+  readonly property var gateRows: panel.gateShowAll ? panel.gateAll : panel.gateAll.slice(0, 5)
+  readonly property int gateDeferredCount: Rail.gateDeferredCount(panel.gateScoped)
+  readonly property var gateModeRows: Rail.gateModes(panel.gateWords())
+
+  // The header's pills: Active, Shadow or Off, then Present or Away. "" means
+  // the card says nothing (Off says nothing about presence).
+  function gatePillRows() {
+    var rows = []
+    var p = Rail.gatePill(panel.gateStatus, panel.gateMode, !!rail && rail.connected)
+    if (p === "") return rows
+    rows.push({ text: p === "Active" ? t("gate.active") : p === "Shadow" ? t("gate.shadowPill") : p === "Offline" ? t("gate.offline") : t("gate.offPill"),
+      tone: p === "Active" ? "#40D187" : p === "Shadow" ? "#FFB021" : "" })
+    var presence = Rail.gatePresence(panel.gateStatus, panel.gateMode)
+    if (presence !== "") {
+      rows.push({ text: presence === "Away" ? t("gate.away") : t("gate.present"), tone: presence === "Away" ? "#9E7AFF" : "#40D187" })
+    }
+    return rows
+  }
+
+  // The row under a decision when it is open: pane, folder, session, the way
+  // the Mac's GateDecisionRow writes them.
+  function gateMeta(e) {
+    var parts = []
+    if (e.pane !== "") parts.push(e.pane)
+    var folder = Rail.folderOf(e.cwd)
+    if (folder !== "") parts.push(folder)
+    if (e.session !== "") parts.push(Rail.clip(e.session, 12))
+    return parts.join(" \u00b7 ")
+  }
+
+  // The colour of one badge, from Rail.gateColour's fixed tones.
+  function gateTone(e) {
+    var c = Rail.gateColour(e)
+    return c === "" ? "transparent" : c
+  }
+
+  // The parts of the verdict line the catalog can say; Rail.gateLine keeps
+  // the English for anything missing.
+  function gateWords() {
+    return {
+      approve: t("gate.approve"), defer: t("gate.defer"),
+      reject_hard: t("gate.reject_hard"), ask: t("gate.ask"),
+      "would.approve": t("gate.wouldApprove"), "would.defer": t("gate.wouldDefer"),
+      "would.reject_hard": t("gate.wouldBlock"), "would.ask": t("gate.wouldEscalate"),
+      "tail.approve": t("gate.tailApprove"), "tail.defer": t("gate.tailDefer"),
+      "tail.reject_hard": t("gate.tailBlock"), "tail.ask": t("gate.tailAsk"),
+      shadowPrefix: t("gate.shadowPrefix"), shadow: t("gate.shadow"),
+      "mode.off": t("gate.mode.off"), "mode.harmless": t("gate.mode.harmless"), "mode.intent": t("gate.mode.intent"),
+      "modeDetail.off": t("gate.modeDetail.off"), "modeDetail.harmless": t("gate.modeDetail.harmless"),
+      "modeDetail.intent": t("gate.modeDetail.intent"),
+      awayAuto: t("gate.awayAuto"), awayOn: t("gate.awayOn"), awayOff: t("gate.awayOff"),
+      undoInstant: t("gate.undoInstant"), undoHalf: t("gate.undoHalf")
+    }
+  }
+
   // As approved on Paper: 340 wide; type from the theme's scale (13, 12, 11).
   contentWidth: panel.fittedContentWidth(340)
   contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
@@ -98,6 +201,349 @@ KeyboardPanel {
             return panel.v.machine !== "" ? Rail.clip(panel.v.machine, 24) + " \u00b7" + age : panel.t("waiting") + age
           }
           color: panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      // Permission Guard: a 2 px rule and a 12 px shield, then what the
+      // guard last decided on 8% of its colour. It sits above the question
+      // because the guard answered that itself; the question below is still
+      // the one waiting for you.
+      Item {
+        id: gateRule
+        visible: panel.gateText !== ""
+        width: parent.width
+        height: gateRow.height + 12
+
+        Rectangle {
+          anchors.fill: parent
+          radius: Style.cornerRadius > 0 ? 4 : 0
+          color: panel.gateColour !== "" ? panel.gateColour : panel.foreground
+          opacity: 0.08
+        }
+
+        Rectangle {
+          id: gateTop
+          width: parent.width
+          height: 2
+          color: panel.gateColour !== "" ? panel.gateColour : panel.foreground
+          opacity: 0.6
+        }
+
+        Row {
+          id: gateRow
+          anchors.left: parent.left
+          anchors.leftMargin: 8
+          anchors.right: parent.right
+          anchors.rightMargin: 8
+          anchors.top: gateTop.bottom
+          anchors.topMargin: 5
+          spacing: 6
+
+          Text {
+            textFormat: Text.PlainText
+            text: "\uf132"
+            color: panel.gateColour !== "" ? panel.gateColour : panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: 12
+          }
+
+          Text {
+            width: parent.width - 24
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            text: panel.gateText
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+      }
+
+      // The guard's settings (board 13), Linux's Settings section for it: the
+      // mode tiles with the Mac's one-liners, the pills, When away, the TUI undo
+      // delay, Shadow mode and the hard-block sentence. A click on a tile or a
+      // row writes that one knob into reflexd.env (linux/bin/reflex-gate-set) and
+      // the service's 15 s push applies it, so the guard is turned on here, not by
+      // editing a unit.
+      Column {
+        id: gateSettings
+        visible: !!panel.rail && panel.phase !== "sent"
+        width: parent.width
+        spacing: 8
+
+        Rectangle {
+          width: parent.width
+          height: 1
+          color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+        }
+
+        Item {
+          id: gateHead
+          width: parent.width
+          height: 18
+
+          Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: panel.t("gate.title") + " \u00b7 " + Rail.gateModeName(panel.gateMode)
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 4
+
+            Repeater {
+              model: panel.gatePillRows()
+
+              delegate: Rectangle {
+                id: pill
+                required property var modelData
+                readonly property color tone: modelData.tone !== "" ? modelData.tone : panel.secondary
+
+                width: pillWords.implicitWidth + 10
+                height: 15
+                radius: Style.cornerRadius > 0 ? 7 : 0
+                color: Qt.rgba(pill.tone.r, pill.tone.g, pill.tone.b, 0.14)
+
+                Text {
+                  id: pillWords
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: pill.modelData.text
+                  color: pill.tone
+                  font.family: panel.fontFamily
+                  font.pixelSize: 9
+                  font.bold: true
+                }
+              }
+            }
+          }
+
+          // A click anywhere on this row opens the picker: the mode tiles,
+          // When away, the TUI undo delay, Shadow mode and the hard-block line.
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: panel.gateSettingsOpen = !panel.gateSettingsOpen
+          }
+        }
+
+        Column {
+          width: parent.width
+          spacing: 3
+          visible: panel.gateSettingsOpen
+
+          Repeater {
+            model: panel.gateModeRows
+
+            delegate: Item {
+              id: tile
+              required property var modelData
+              readonly property bool selected: tile.modelData.mode === panel.gateMode
+
+              width: gateSettings.width
+              height: tileColumn.implicitHeight + 2
+
+              Column {
+                id: tileColumn
+                width: parent.width
+                spacing: 1
+
+                Row {
+                  spacing: 6
+
+                  Rectangle {
+                    width: 6
+                    height: 6
+                    radius: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: tile.selected
+                      ? (tile.modelData.mode === "off" ? panel.secondary : "#40D187")
+                      : Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.3)
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: tile.modelData.name
+                    color: tile.selected ? panel.foreground : panel.secondary
+                    font.family: panel.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: tile.selected
+                  }
+                }
+
+                Text {
+                  visible: tile.selected
+                  x: 12
+                  width: parent.width - 12
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                  text: tile.modelData.detail
+                  color: panel.secondary
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (panel.rail) panel.rail.setGate("mode", tile.modelData.mode)
+              }
+            }
+          }
+        }
+
+        // When away, the TUI undo delay and Shadow mode, each a row that steps
+        // through the Mac's own values; the guard is off, they say nothing.
+        Item {
+          width: parent.width
+          height: 18
+          visible: panel.gateSettingsOpen && panel.gateMode !== "off"
+
+          Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: panel.t("gate.whenAway")
+            color: panel.secondary
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: Rail.gateAwayName(panel.gateKnobs.away, panel.gateKnobs.awayIdleSec, panel.gateWords())
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (panel.rail) panel.rail.setGate("away", Rail.gateNextAway(panel.gateKnobs.away))
+          }
+        }
+
+        Item {
+          width: parent.width
+          height: 18
+          visible: panel.gateSettingsOpen && panel.gateMode !== "off"
+
+          Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: panel.t("gate.undo")
+            color: panel.secondary
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: Rail.gateUndoName(panel.gateKnobs.undoMs, panel.gateWords())
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (panel.rail) panel.rail.setGate("undo", Rail.gateNextUndo(panel.gateKnobs.undoMs))
+          }
+        }
+
+        Item {
+          width: parent.width
+          height: 18
+          visible: panel.gateSettingsOpen && panel.gateMode !== "off"
+
+          Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: panel.t("gate.shadowMode")
+            color: panel.secondary
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: panel.gateKnobs.shadow === true ? panel.t("gate.on") : panel.t("gate.offSwitch")
+            color: panel.gateKnobs.shadow === true ? "#FFB021" : panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (panel.rail) panel.rail.setGate("shadow", panel.gateKnobs.shadow === true ? "off" : "on")
+          }
+        }
+
+        // An idle time this machine cannot report makes the away rule inert; say
+        // it here rather than showing Present for ever.
+        Text {
+          visible: panel.gateSettingsOpen && !!panel.rail && !panel.gateIdleKnown && panel.gateMode !== "off" && panel.gateKnobs.away === "auto"
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          maximumLineCount: 3
+          elide: Text.ElideRight
+          text: panel.t("gate.idleUnknown")
+          color: "#FFB021"
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Text {
+          visible: panel.gateSettingsOpen
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          maximumLineCount: 4
+          elide: Text.ElideRight
+          text: panel.t("gate.hardBlock")
+          color: panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Text {
+          visible: panel.gateSetError !== ""
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: Rail.fill(panel.t("gate.setFailed"), { why: panel.gateSetError })
+          color: "#FFB021"
           font.family: panel.fontFamily
           font.pixelSize: Style.font.bodySmall
         }
@@ -356,6 +802,504 @@ KeyboardPanel {
           text: !panel.rail ? "" : panel.rail.peekFailure === "moved" ? panel.t("peek.nothingSent")
             : panel.rail.peekDetail === "down" ? panel.t("down") : panel.rail.peekDetail
           color: panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      // Harness hooks (board 13): one chip per harness, a green dot when its
+      // hook is installed, grey when not, faded when the harness is not on
+      // PATH; codex says whether its native Hook or its terminal (TUI) is
+      // what carries the guard. A click installs or removes that one; the
+      // bulk row does every harness in turn. An argv each time, never a shell.
+      Column {
+        width: parent.width
+        spacing: 8
+        visible: !!panel.rail && panel.phase !== "sent" && panel.hookRows.length > 0
+
+        Rectangle {
+          width: parent.width
+          height: 1
+          color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+        }
+
+        Row {
+          width: parent.width
+          spacing: 8
+
+          Text {
+            textFormat: Text.PlainText
+            text: panel.t("gate.hooks")
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: panel.hookWorking ? panel.t("gate.working") : Rail.gateModeName(panel.gateMode)
+            color: panel.secondary
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+
+        Flow {
+          width: parent.width
+          spacing: 6
+
+          Repeater {
+            model: panel.hookRows
+
+            delegate: Rectangle {
+              id: chip
+              required property var modelData
+              // On PATH: the chip names a program (claude, codex, ...) and
+              // the check answers for those five names, a profile of that kind
+              // counting as its program. Until the check answers, nothing
+              // fades: an unread PATH must leave the hooks installable.
+              readonly property bool onPath: !panel.rail || !panel.rail.gateOnPathKnown ||
+                Rail.gateOnPath(panel.rail.gateOnPath, chip.modelData.kind)
+              readonly property bool busy: !!panel.hookBusy[chip.modelData.kind]
+
+              width: chipRow.implicitWidth + 16
+              height: 28
+              radius: Style.cornerRadius > 0 ? 14 : 0
+              color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, chipHit.containsMouse ? 0.16 : 0.08)
+              opacity: !chip.onPath ? 0.45 : (chip.busy ? 0.5 : 1)
+
+              Row {
+                id: chipRow
+                anchors.centerIn: parent
+                spacing: 6
+
+                Item {
+                  width: 6
+                  height: chip.height
+
+                  Rectangle {
+                    width: 6
+                    height: 6
+                    radius: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: chip.modelData.installed ? "#40D187" : Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.35)
+                  }
+                }
+
+                Text {
+                  height: chip.height
+                  verticalAlignment: Text.AlignVCenter
+                  textFormat: Text.PlainText
+                  text: chip.modelData.kind + (chip.modelData.note !== "" ? " \u00b7 " + chip.modelData.note : "")
+                  color: panel.foreground
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+
+              MouseArea {
+                id: chipHit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: chip.onPath && !chip.busy ? Qt.PointingHandCursor : Qt.ArrowCursor
+                enabled: chip.onPath && !chip.busy
+                onClicked: if (panel.rail) panel.rail.setHook(chip.modelData.kind, chip.modelData.installed ? "uninstall" : "install")
+              }
+            }
+          }
+        }
+
+        Row {
+          spacing: 14
+
+          Repeater {
+            model: [
+              { label: panel.t("gate.installAll"), action: "install" },
+              { label: panel.t("gate.reinstallAll"), action: "install" },
+              { label: panel.t("gate.removeAll"), action: "uninstall" }
+            ]
+
+            delegate: Text {
+              required property var modelData
+              textFormat: Text.PlainText
+              text: modelData.label
+              color: !panel.hookWorking && hookHit.containsMouse ? panel.foreground : panel.secondary
+              opacity: panel.hookWorking ? 0.5 : 1
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.bodySmall
+
+              MouseArea {
+                id: hookHit
+                anchors.fill: parent
+                anchors.margins: -4
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                enabled: !panel.hookWorking
+                onClicked: if (panel.rail) panel.rail.queueHooks(modelData.action)
+              }
+            }
+          }
+        }
+
+        Text {
+          visible: panel.hookError !== ""
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: panel.hookError
+          color: panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      // Recent decisions (RoutingPane-3.2): the guard's verdicts for this agent,
+      // newest first, Approved / Deferred / Blocked / Escalated with the
+      // "Shadow \u00b7" prefix, the command and where it came from, how long Jev
+      // took and how long ago. A row opens to the full command, pane, cwd,
+      // session and reason; Deferred only re-reads the log filtered to the
+      // deferred and blocked decisions.
+      Column {
+        visible: !!panel.rail && panel.phase !== "sent"
+        width: parent.width
+        spacing: 6
+
+        Rectangle {
+          width: parent.width
+          height: 1
+          color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+        }
+
+        Item {
+          width: parent.width
+          height: 18
+
+          Text {
+            id: decisionsTitle
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: panel.t("gate.decisions")
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          Rectangle {
+            visible: panel.gateAll.length > 0
+            anchors.left: decisionsTitle.right
+            anchors.leftMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            width: decisionsCount.implicitWidth + 10
+            height: 14
+            radius: Style.cornerRadius > 0 ? 7 : 0
+            color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.08)
+
+            Text {
+              id: decisionsCount
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: String(panel.gateAll.length)
+              color: panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: 9
+              font.bold: true
+            }
+          }
+
+          Text {
+            id: decisionsFilter
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: panel.gateDeferredOnly
+              ? Rail.fill(panel.t("gate.deferredN"), { n: panel.gateDeferredCount })
+              : panel.t("gate.deferredOnly")
+            color: panel.gateDeferredOnly ? "#9E7AFF" : (filterHit.containsMouse ? panel.foreground : panel.secondary)
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+
+            MouseArea {
+              id: filterHit
+              anchors.fill: parent
+              anchors.margins: -4
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: if (panel.rail) panel.rail.setGateDeferredOnly(!panel.gateDeferredOnly)
+            }
+          }
+        }
+
+        Text {
+          visible: panel.gateAll.length === 0
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          maximumLineCount: 3
+          elide: Text.ElideRight
+          text: panel.gateDeferredOnly ? panel.t("gate.noneDeferred") : panel.t("gate.none")
+          color: panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Column {
+          width: parent.width
+          spacing: 4
+
+          Repeater {
+            model: panel.gateRows
+
+            delegate: Item {
+              id: decRow
+              required property var modelData
+              readonly property bool open: panel.gateOpenId === decRow.modelData.id
+              readonly property color tone: panel.gateTone(decRow.modelData)
+
+              width: parent.width
+              height: decBody.implicitHeight + 12
+
+              Rectangle {
+                anchors.fill: parent
+                radius: Style.cornerRadius > 0 ? 6 : 0
+                color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, decRow.open ? 0.09 : 0.05)
+              }
+
+              Column {
+                id: decBody
+                x: 7
+                y: 6
+                width: parent.width - 14
+                spacing: 4
+
+                Item {
+                  id: decHead
+                  width: parent.width
+                  height: 16
+
+                  Rectangle {
+                    id: decBadge
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: decBadgeText.implicitWidth + 10
+                    height: 15
+                    radius: Style.cornerRadius > 0 ? 7 : 0
+                    color: Qt.rgba(decRow.tone.r, decRow.tone.g, decRow.tone.b, 0.14)
+
+                    Text {
+                      id: decBadgeText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: Rail.gateBadge(decRow.modelData)
+                      color: decRow.tone
+                      font.family: panel.fontFamily
+                      font.pixelSize: 10
+                      font.bold: true
+                    }
+                  }
+
+                  Text {
+                    visible: !decRow.open
+                    anchors.left: decBadge.right
+                    anchors.leftMargin: 6
+                    anchors.right: decMeta.left
+                    anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: decRow.modelData.command !== "" ? decRow.modelData.command : decRow.modelData.harness
+                    color: panel.foreground
+                    font.family: panel.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+
+                  Row {
+                    id: decMeta
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 5
+
+                    Text {
+                      textFormat: Text.PlainText
+                      text: decRow.modelData.source
+                      color: panel.secondary
+                      font.family: panel.fontFamily
+                      font.pixelSize: 9
+                    }
+
+                    Text {
+                      visible: decRow.modelData.jevMs > 0
+                      textFormat: Text.PlainText
+                      text: decRow.modelData.jevMs > 0 ? decRow.modelData.jevMs + "ms" : ""
+                      color: panel.secondary
+                      font.family: panel.fontFamily
+                      font.pixelSize: 9
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      text: Rail.gateAgo(decRow.modelData, 0)
+                      color: panel.secondary
+                      font.family: panel.fontFamily
+                      font.pixelSize: 9
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      text: decRow.open ? "\u25be" : "\u25b8"
+                      color: panel.secondary
+                      font.family: panel.fontFamily
+                      font.pixelSize: 9
+                    }
+                  }
+
+                  // The row's own handle: a click on the badge line opens or
+                  // closes it, always. The body below keeps its own clicks, so
+                  // a Veto inside an open row is not swallowed by the row.
+                  MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: panel.gateOpenId = decRow.open ? "" : decRow.modelData.id
+                  }
+                }
+
+                // Open: the whole command, then where it happened and why.
+                Text {
+                  visible: decRow.open && decRow.modelData.command !== ""
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  wrapMode: Text.WrapAnywhere
+                  text: decRow.modelData.command
+                  color: panel.foreground
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Text {
+                  visible: decRow.open && panel.gateMeta(decRow.modelData) !== ""
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  text: panel.gateMeta(decRow.modelData)
+                  color: panel.secondary
+                  font.family: panel.fontFamily
+                  font.pixelSize: 9
+                }
+
+                Text {
+                  visible: decRow.modelData.reason !== ""
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  maximumLineCount: decRow.open ? 8 : 2
+                  elide: Text.ElideRight
+                  text: decRow.modelData.reason
+                  color: panel.secondary
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                // The steering the guard sent with its verdict, and Veto: the
+                // deferred command never runs once this turn settles
+                // (POST /api/gate/veto). Only a deferred or blocked decision can
+                // still be stopped; an approved one already ran.
+                Text {
+                  visible: decRow.modelData.steer !== ""
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  maximumLineCount: decRow.open ? 3 : 2
+                  elide: Text.ElideRight
+                  text: Rail.fill(panel.t("gate.steer"), { steer: decRow.modelData.steer })
+                  color: panel.secondary
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Item {
+                  id: decVeto
+                  visible: decRow.open && Rail.gateIsDeferred(decRow.modelData)
+                  width: parent.width
+                  height: 20
+                  readonly property string pane: Rail.gateVetoPane(decRow.modelData, panel.gatePane)
+                  readonly property bool busy: panel.vetoBusy && panel.vetoPane === decVeto.pane
+
+                  Rectangle {
+                    readonly property bool usable: decVeto.pane !== "" && !decVeto.busy
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: vetoWords.implicitWidth + 16
+                    height: 18
+                    radius: Style.cornerRadius > 0 ? 9 : 0
+                    color: Qt.rgba(1, 0.42, 0.42, vetoHit.containsMouse && usable ? 0.22 : 0.12)
+                    opacity: decVeto.pane === "" ? 0.4 : (decVeto.busy ? 0.5 : 1)
+
+                    Text {
+                      id: vetoWords
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: panel.t("gate.veto")
+                      color: "#FF6B6B"
+                      font.family: panel.fontFamily
+                      font.pixelSize: 10
+                      font.bold: true
+                    }
+
+                    MouseArea {
+                      id: vetoHit
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: parent.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                      enabled: parent.usable
+                      onClicked: if (panel.rail) panel.rail.vetoGate(decVeto.pane)
+                    }
+                  }
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                // Open, the body takes its own clicks (the Veto pill); the
+                // badge line above closes the row either way.
+                enabled: !decRow.open
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: panel.gateOpenId = decRow.modelData.id
+              }
+            }
+          }
+        }
+
+        Text {
+          visible: panel.gateAll.length > 5
+          textFormat: Text.PlainText
+          text: panel.gateShowAll
+            ? panel.t("gate.showFewer")
+            : Rail.fill(panel.t("gate.showAll"), { n: panel.gateAll.length })
+          color: showAllHit.containsMouse ? panel.foreground : panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+
+          MouseArea {
+            id: showAllHit
+            anchors.fill: parent
+            anchors.margins: -4
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: panel.gateShowAll = !panel.gateShowAll
+          }
+        }
+
+        Text {
+          visible: panel.vetoError !== ""
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: Rail.fill(panel.t("gate.vetoFailed"), { why: panel.vetoError })
+          color: "#FFB021"
           font.family: panel.fontFamily
           font.pixelSize: Style.font.bodySmall
         }

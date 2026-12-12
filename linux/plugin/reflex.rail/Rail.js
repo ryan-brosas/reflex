@@ -458,6 +458,399 @@ function parseEnv(text) {
   return out
 }
 
+// The Permission Guard (daemon/src/gate-runtime.ts, board 13): the gate a
+// harness's permission prompt goes through instead of you. reflexd owns the
+// decisions and the log; these turn the log and `reflex gate status --json`
+// into the words Peek and the chips draw. Nothing here answers a question.
+
+// The Mac's decision badges (RoutingPane.swift:1169): Approved green,
+// Deferred violet, Blocked amber, Escalated grey; a shadow decision says so.
+var GATE_BADGES = { approve: "Approved", defer: "Deferred", reject_hard: "Blocked", ask: "Escalated" }
+var GATE_COLOURS = { approve: "#40D187", defer: "#9E7AFF", reject_hard: "#FFB021", ask: "#9A9A9A" }
+var GATE_LINES = {
+  approve: "Permission Guard approved",
+  defer: "Deferred by Permission Guard",
+  reject_hard: "Permission Guard blocked",
+  ask: "Permission Guard escalated"
+}
+var GATE_WOULD = { approve: "would approve", defer: "would defer", reject_hard: "would block", ask: "would escalate" }
+var GATE_TAILS = {
+  approve: "harmless check.",
+  defer: "runs once the turn settles, then asks.",
+  reject_hard: "never runs.",
+  ask: "a question only you can answer."
+}
+var GATE_MODES = { off: "Off", harmless: "Harmless", intent: "Intent-aligned" }
+// The Mac's mode tiles (RoutingPane GateModeInfo), in the order it draws them,
+// with the one line under each.
+var GATE_MODE_LIST = ["off", "harmless", "intent"]
+var GATE_MODE_DETAIL = {
+  off: "Every permission prompt asks you directly.",
+  harmless: "Approves clearly safe checks and read commands.",
+  intent: "Approves safe progress & workflow actions; overrides cautious harness blocks."
+}
+// The undo windows the Mac's picker offers, in milliseconds.
+var GATE_UNDO_STEPS = [0, 500, 1000, 2000, 3000, 5000]
+// The harnesses the Mac's "Harness hooks" row lists. codex is last: its
+// guard rides its native hook when it has one, its terminal (TUI) otherwise.
+var GATE_HARNESSES = ["claude", "pi", "opencode", "agy", "codex"]
+
+// The verdict an event shows, as the Mac's list counts it: a shadow event
+// logged as "ask" carries what the guard would have done in rawVerdict.
+function gateVerdict(verdict, rawVerdict) {
+  var v = String(verdict === undefined || verdict === null ? "" : verdict)
+  var r = String(rawVerdict === undefined || rawVerdict === null ? "" : rawVerdict)
+  if (v === "ask" && GATE_BADGES.hasOwnProperty(r) && r !== "ask") v = r
+  return GATE_BADGES.hasOwnProperty(v) ? v : "ask"
+}
+
+// "Deferred", or "Shadow \u00b7 Deferred" in shadow mode: the badge the
+// decisions list draws in place of a verdict.
+function gateBadge(event) {
+  if (!event) return ""
+  var word = GATE_BADGES[gateVerdict(event.verdict, event.rawVerdict)]
+  return event.shadow === true ? "Shadow \u00b7 " + word : word
+}
+
+// The badge's colour, from the fixed tones above (the theme is all greys).
+function gateColour(event) {
+  if (!event) return ""
+  return GATE_COLOURS[gateVerdict(event.verdict, event.rawVerdict)] || ""
+}
+
+// The verdict line Peek draws under its 2 px rule, in the board's words:
+//   "Deferred by Permission Guard: runs once the turn settles, then asks."
+//   "Shadow \u00b7 would approve: read-only command. Nothing was answered."
+// words overrides any part from the plugin's catalog; without it the
+// English above stands, which is what tests/rail.test.mjs checks.
+function gateLine(event, words) {
+  if (!event) return ""
+  var w = words || {}
+  var v = gateVerdict(event.verdict, event.rawVerdict)
+  var detail = clip(String(event.reason || event.command || "").replace(/\s+/g, " ").trim(), 160)
+  if (detail === "") detail = w["tail." + v] || GATE_TAILS[v]
+  else if (!/[.!?]$/.test(detail)) detail += "."
+  if (event.shadow === true) {
+    return (w.shadowPrefix || "Shadow \u00b7 ") + (w["would." + v] || GATE_WOULD[v]) + ": " + detail + " " + (w.shadow || "Nothing was answered.")
+  }
+  return (w[v] || GATE_LINES[v]) + ": " + detail
+}
+
+// The mode as the settings name it: Off, Harmless, Intent-aligned.
+function gateModeName(mode) {
+  var m = String(mode === undefined || mode === null ? "" : mode)
+  return GATE_MODES.hasOwnProperty(m) ? GATE_MODES[m] : GATE_MODES.off
+}
+
+// `reflex gate status|install|uninstall --json` (scripts/reflex-gate.sh
+// check_status) or null: {agy, claude, pi, opencode: bool, codex: hook|tui}.
+function parseGateStatus(text) {
+  var s = String(text || "").trim()
+  if (s === "" || s.length > 4096 || s.charAt(0) !== "{") return null
+  var v
+  try { v = JSON.parse(s) } catch (e) { return null }
+  return v && typeof v === "object" && !Array.isArray(v) ? v : null
+}
+
+function gateHarness(kind) {
+  var k = String(kind === undefined || kind === null ? "" : kind)
+  return GATE_HARNESSES.indexOf(k) >= 0
+}
+
+// The bare harness names the chips list, as the PATH check asks for them: the
+// chips name programs (claude, codex, ...), never /api/config's specs, and a
+// profile hides its kind's bare name from those choices.
+function gateKinds() {
+  return GATE_HARNESSES.slice()
+}
+
+// Whether a chip's harness is on PATH here. The list may hold specs
+// ("claude[tom]"): a profile runs that kind's own program, so it answers for
+// its kind. Peek fades and disables a chip only when this is false, and an
+// unread list is not "missing": the chip stays clickable.
+function gateOnPath(list, kind) {
+  var k = String(kind === undefined || kind === null ? "" : kind)
+  var hs = Array.isArray(list) ? list : []
+  if (k === "") return false
+  for (var i = 0; i < hs.length; i++) {
+    var h = String(hs[i] === undefined || hs[i] === null ? "" : hs[i])
+    if (h === k) return true
+    var open = h.indexOf("[")
+    if (open > 0 && h.slice(0, open) === k) return true
+  }
+  return false
+}
+
+// The chips' rows, one per harness the Mac lists: whether its hook is
+// installed, and for codex whether a native hook or the terminal (TUI) is
+// what carries the guard.
+function gateHooks(status) {
+  var s = status && typeof status === "object" ? status : {}
+  var rows = []
+  for (var i = 0; i < GATE_HARNESSES.length; i++) {
+    var kind = GATE_HARNESSES[i]
+    var v = s[kind]
+    var note = ""
+    var installed = v === true
+    if (kind === "codex") {
+      installed = v === "hook"
+      note = installed ? "Hook" : "TUI"
+    }
+    rows.push({ kind: kind, installed: installed, note: note })
+  }
+  return rows
+}
+
+// One gate event with every string clipped: it holds a harness's command
+// line, which reaches a Text element.
+function gateEvent(e) {
+  if (!e || typeof e !== "object") return null
+  var at = Number(e.at)
+  return {
+    id: clip(e.id, 96),
+    at: at > 0 ? Math.floor(at) : 0,
+    pane: clip(e.pane, 96),
+    session: clip(e.session, 96),
+    cwd: clip(e.cwd, 400),
+    harness: clip(e.harness || "unknown", 24),
+    profile: clip(e.profile, 24),
+    source: e.source === "hook" ? "hook" : "tui",
+    verdict: gateVerdict(e.verdict, e.rawVerdict),
+    rawVerdict: gateVerdict(e.rawVerdict || e.verdict, e.rawVerdict),
+    command: clip(e.command, 400),
+    reason: clip(e.reason, 400),
+    steer: clip(e.steer, 160),
+    // How long Jev took over this decision; 0 when the event has no such field
+    // (an auto-block never asked it).
+    jevMs: jevMs(e.jevMs),
+    shadow: e.shadow === true,
+    away: e.away === true
+  }
+}
+
+function jevMs(v) {
+  var n = Number(v)
+  return n > 0 ? Math.min(Math.floor(n), 600000) : 0
+}
+
+// A decision counts as deferred for the Deferred-only filter the way the
+// Mac's row counts it: its raw verdict, so a shadow "ask" that would have
+// deferred is listed too.
+function gateIsDeferred(event) {
+  if (!event) return false
+  var raw = String(event.rawVerdict || "")
+  return raw === "defer" || raw === "reject_hard"
+}
+
+// Veto (board 13, Models-1.1): the pane a "Veto: never run it" posts to
+// /api/gate/veto, which silences the guard on that pane until the next turn.
+// The decision's own pane, else the pane the card is about, and "" when
+// neither is one: an unchecked string never reaches the body.
+function gateVetoPane(event, cardPane) {
+  var own = event && typeof event === "object" ? String(event.pane === undefined || event.pane === null ? "" : event.pane) : ""
+  if (validPane(own)) return own
+  var card = String(cardPane === undefined || cardPane === null ? "" : cardPane)
+  return validPane(card) ? card : ""
+}
+
+// The rows a card lists, newest first: only the pane the card is about, so
+// the log above one agent's question never describes another agent's command.
+// An empty pane keeps every row (a caller that has no card open), max caps the
+// list at 5 by default.
+function gateDecisions(log, pane, onlyDeferred, max) {
+  var list = log && Array.isArray(log.events) ? log.events : []
+  var want = String(pane === undefined || pane === null ? "" : pane)
+  var cap = Number(max)
+  if (!(cap > 0)) cap = 5
+  var rows = []
+  for (var i = 0; i < list.length && i < 64; i++) {
+    var e = gateEvent(list[i])
+    if (!e) continue
+    if (want !== "" && e.pane !== want) continue
+    if (onlyDeferred === true && !gateIsDeferred(e)) continue
+    rows.push(e)
+    if (rows.length >= cap) break
+  }
+  return rows
+}
+
+// "Deferred (3)": how many of the rows the card holds are deferred or blocked.
+function gateDeferredCount(rows) {
+  var list = Array.isArray(rows) ? rows : []
+  var n = 0
+  for (var i = 0; i < list.length && i < 64; i++) if (gateIsDeferred(list[i])) n++
+  return n
+}
+
+// The newest decision in /api/gate/log's payload (reflexd lists newest first),
+// or null when the guard has decided nothing yet. A pane keeps it to that
+// agent's own decisions, the same rows the card draws.
+function gateLatest(log, pane) {
+  var rows = gateDecisions(log, pane, false, 1)
+  return rows.length > 0 ? rows[0] : null
+}
+
+// "12s", "3m", "2h" since the decision; "" when its time is not known.
+function gateAgo(event, now) {
+  if (!event || !(Number(event.at) > 0)) return ""
+  var n = Number(now)
+  if (!(n > 0)) n = Date.now()
+  var ms = n - Number(event.at)
+  return age(ms > 0 ? ms : 0)
+}
+
+// The header's pills (RoutingPane's status): which way the guard is running,
+// and whether it reads you as away. "Offline" when reflexd is not answering.
+function gatePill(status, mode, connected) {
+  if (connected === false) return "Offline"
+  if (gateModeName(mode) === GATE_MODES.off) return "Off"
+  return status && status.shadow === true ? "Shadow" : "Active"
+}
+
+// "Present" or "Away", from the status reflexd last answered; "" when the
+// guard is off or the status has not arrived (nothing to say).
+function gatePresence(status, mode) {
+  if (!status || typeof status !== "object") return ""
+  if (gateModeName(mode) === GATE_MODES.off) return ""
+  return status.isAway === true ? "Away" : "Present"
+}
+
+// The mode tiles: mode, the Mac's name, and the line under it. words overrides
+// any of them from the plugin's catalog.
+function gateModes(words) {
+  var w = words || {}
+  var rows = []
+  for (var i = 0; i < GATE_MODE_LIST.length; i++) {
+    var m = GATE_MODE_LIST[i]
+    rows.push({
+      mode: m,
+      name: w["mode." + m] || GATE_MODES[m],
+      detail: w["modeDetail." + m] || GATE_MODE_DETAIL[m]
+    })
+  }
+  return rows
+}
+
+// "Auto (after 10m idle)", "Overnight (Away now)", "Always active": the
+// When away row, in the Mac's words (the minutes come from reflexd.env).
+function gateAwayName(away, awayIdleSec, words) {
+  var w = words || {}
+  var a = String(away === undefined || away === null ? "" : away)
+  if (a === "on") return w.awayOn || "Overnight (Away now)"
+  if (a === "off") return w.awayOff || "Always active"
+  var mins = Number(awayIdleSec)
+  if (!(mins >= 60)) mins = 600
+  mins = Math.floor(mins / 60)
+  return fill(w.awayAuto || "Auto (after {min}m idle)", { min: mins })
+}
+
+// "Instant (0 s)", "0.5 s", "2 s": the TUI undo delay in the Mac's words.
+function gateUndoName(undoMs, words) {
+  var w = words || {}
+  var ms = Number(undoMs)
+  if (!(ms >= 0)) ms = 0
+  if (ms >= 10000) ms = 10000
+  if (ms === 0) return w.undoInstant || "Instant (0 s)"
+  if (ms === 500) return w.undoHalf || "0.5 s"
+  return Math.round(ms / 1000) + " s"
+}
+
+// The next value in the picker, for a click that cycles: Instant, 0.5 s, 1 s,
+// 2 s, 3 s, 5 s and back to Instant.
+function gateNextUndo(undoMs) {
+  var ms = Number(undoMs)
+  if (!(ms >= 0)) ms = 0
+  for (var i = 0; i < GATE_UNDO_STEPS.length; i++) if (GATE_UNDO_STEPS[i] > ms) return GATE_UNDO_STEPS[i]
+  return GATE_UNDO_STEPS[0]
+}
+
+// Auto, Overnight, Always active, and back to Auto.
+function gateNextAway(away) {
+  var a = String(away === undefined || away === null ? "" : away)
+  if (a === "auto") return "on"
+  if (a === "on") return "off"
+  return "auto"
+}
+
+// The Permission Guard's knobs in reflexd.env, read with the same names
+// daemon/src/gate-runtime.ts:loadGateConfigFromEnv reads them
+// (REFLEX_UNDO_MS is the older name for the undo window).
+function parseGate(text) {
+  var out = { mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false }
+  var lines = String(text || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var m = /^(REFLEX_GATE_MODE|REFLEX_GATE_AWAY|REFLEX_GATE_AWAY_IDLE_SEC|REFLEX_GATE_UNDO_MS|REFLEX_UNDO_MS|REFLEX_GATE_SHADOW)=["']?([^"'\s]*)["']?\s*$/.exec(lines[i])
+    if (!m) continue
+    var v = m[2]
+    if (m[1] === "REFLEX_GATE_MODE") {
+      if (v === "off" || v === "harmless" || v === "intent") out.mode = v
+    } else if (m[1] === "REFLEX_GATE_AWAY") {
+      if (v === "auto" || v === "on" || v === "off") out.away = v
+    } else if (m[1] === "REFLEX_GATE_AWAY_IDLE_SEC") {
+      var idle = Number(v)
+      if (idle >= 30) out.awayIdleSec = Math.floor(idle)
+    } else if (m[1] === "REFLEX_GATE_SHADOW") {
+      out.shadow = v === "1" || v === "true" || v === "yes" || v === "on"
+    } else {
+      var undo = Number(v)
+      if (undo >= 0 && undo <= 10000) out.undoMs = Math.floor(undo)
+    }
+  }
+  return out
+}
+
+// The body POSTed to /api/gate/config: the knobs above plus how long the screen
+// has been idle, in the ranges reflexd keeps (awayIdleSec at least 30, undoMs at
+// most 10000). An idle time it could not read is 0, so an unknown one never
+// reads as away. Sent when reflexd.env changes; the idle time alone goes every
+// 15 s (Service.pushGateIdle), so the knobs are never pushed over a change made
+// somewhere else.
+function gateConfigBody(knobs, idleSec) {
+  var k = knobs && typeof knobs === "object" ? knobs : {}
+  var idle = Number(idleSec)
+  var away = Number(k.awayIdleSec)
+  return {
+    mode: k.mode === "harmless" || k.mode === "intent" ? k.mode : "off",
+    away: k.away === "on" || k.away === "off" ? k.away : "auto",
+    awayIdleSec: away >= 30 ? Math.floor(away) : 600,
+    undoMs: k.undoMs >= 0 && k.undoMs <= 10000 ? Math.floor(k.undoMs) : 0,
+    shadow: k.shadow === true,
+    idleSec: idle > 0 ? Math.min(Math.floor(idle), 86400) : 0
+  }
+}
+
+// The knobs reflexd is running that reflexd.env does not say, in reflex-gate-set's
+// own keys and values: the web Settings page POSTs /api/gate/config and cannot
+// write the file reflexd starts from, so the bar writes that difference into the
+// file it already watches and pushes. Only values the helper accepts come back
+// (mode, away, away-idle 30..86400, undo 0..10000, shadow on|off), so a write is
+// never refused and retried for ever; an empty list is "nothing to adopt".
+function gateAdopt(knobs, status) {
+  var k = knobs && typeof knobs === "object" ? knobs : {}
+  var s = status && typeof status === "object" && !Array.isArray(status) ? status : {}
+  var out = []
+  var mode = String(s.mode === undefined || s.mode === null ? "" : s.mode)
+  if ((mode === "off" || mode === "harmless" || mode === "intent") && mode !== k.mode) {
+    out.push({ key: "mode", value: mode })
+  }
+  var away = String(s.away === undefined || s.away === null ? "" : s.away)
+  if ((away === "auto" || away === "on" || away === "off") && away !== k.away) {
+    out.push({ key: "away", value: away })
+  }
+  var idle = Number(s.awayIdleSec)
+  if (idle >= 30 && idle <= 86400 && Math.floor(idle) !== Number(k.awayIdleSec)) {
+    out.push({ key: "away-idle", value: String(Math.floor(idle)) })
+  }
+  var undo = Number(s.undoMs)
+  if (s.undoMs !== undefined && s.undoMs !== null && undo >= 0 && undo <= 10000 && Math.floor(undo) !== Number(k.undoMs)) {
+    out.push({ key: "undo", value: String(Math.floor(undo)) })
+  }
+  if (typeof s.shadow === "boolean" && s.shadow !== (k.shadow === true)) {
+    out.push({ key: "shadow", value: s.shadow ? "on" : "off" })
+  }
+  return out
+}
+
 // Reconnect delay after n failures in a row: 0.5 s doubling to 30 s.
 function backoff(n) {
   return Math.min(30000, 500 * Math.pow(2, Math.max(0, Math.min(n, 7) - 1)))
@@ -475,6 +868,15 @@ if (typeof module !== "undefined") {
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
-    fill: fill, arrivals: arrivals, notice: notice
+    fill: fill, arrivals: arrivals, notice: notice,
+    gateVerdict: gateVerdict, gateBadge: gateBadge, gateColour: gateColour, gateLine: gateLine,
+    gateModeName: gateModeName, parseGateStatus: parseGateStatus, gateHarness: gateHarness,
+    gateKinds: gateKinds, gateOnPath: gateOnPath, gateHooks: gateHooks,
+    gateEvent: gateEvent, gateLatest: gateLatest, parseGate: parseGate,
+    gateConfigBody: gateConfigBody, gateIsDeferred: gateIsDeferred, gateDecisions: gateDecisions,
+    gateVetoPane: gateVetoPane, gateAdopt: gateAdopt,
+    gateDeferredCount: gateDeferredCount, gateAgo: gateAgo, gatePill: gatePill, gatePresence: gatePresence,
+    gateModes: gateModes, gateAwayName: gateAwayName, gateUndoName: gateUndoName,
+    gateNextUndo: gateNextUndo, gateNextAway: gateNextAway
   }
 }
