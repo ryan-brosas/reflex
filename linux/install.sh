@@ -94,6 +94,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-doctor" \
   "$repo/linux/bin/reflex-index" "$repo/linux/bin/reflex-session-remove" \
   "$repo/linux/bin/reflex-pair" \
+  "$repo/linux/bin/reflex-route" \
   "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
@@ -176,6 +177,15 @@ if [ ! -f "$envfile" ]; then
       echo "# (plain http, so only on networks you trust) and --off closes it again."
       echo "# 127.0.0.1: this machine only. 0.0.0.0: your Wi-Fi and tailnet."
       echo "# REFLEX_BIND=127.0.0.1"
+      echo "# Routing (Settings › Routing, $share/bin/reflex-route): the decision model,"
+      echo "# one keyring entry per model, and TypeSafe's opt-in 262k window."
+      echo "# DECISION_PROVIDER=typesafe"
+      echo "# typesafe, openrouter, vercel and subq are also named in JEV_PROVIDER, and"
+      echo "# the 262k window reads DECISION_CREDENTIAL_COMMAND."
+      echo "# JEV_PROVIDER=typesafe"
+      echo "# REFLEX_JEV_LONG_CONTEXT=1"
+      echo "# A JSON argv that prints the key, instead of the keyring; it wins."
+      echo "# DECISION_CREDENTIAL_COMMAND='[\"op\",\"read\",\"op://Vault/Jev/credential\"]'"
     } > "$envfile"
   )
   echo "Wrote $envfile"
