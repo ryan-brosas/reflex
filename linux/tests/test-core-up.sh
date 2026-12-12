@@ -10,6 +10,10 @@
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-core-up
+# reflex-core-up reads HC_SESSION and REFLEX_START_CORE from the environment
+# before reflexd.env, and a shell inside an hc terminal has HC_SESSION. Each
+# case below sets what it needs, so start without the caller's.
+unset HC_SESSION REFLEX_START_CORE
 # linux/check.sh runs this file directly, so it has to be mode 755 like every
 # other test here; the helper itself is run through sh below, so what this
 # measures is reflex-core-up's own work: one status probe, a start only when

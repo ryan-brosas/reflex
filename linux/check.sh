@@ -9,6 +9,15 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 
+# Every step starts from the same clean slate. A shell inside an hc terminal,
+# or one that sourced reflexd.env, carries HC_* and REFLEX_* values that the
+# helpers read before their own files (reflex-core-up takes HC_SESSION and
+# REFLEX_START_CORE from the environment first), so the tests would measure
+# the caller's setup instead of the code.
+for v in $(env | sed -n 's/^\(\(HC\|REFLEX\)_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  unset "$v"
+done
+
 linux_only=0
 case "${1:-}" in
   "") ;;

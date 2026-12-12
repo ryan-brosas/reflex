@@ -19,6 +19,9 @@
 # terminal.
 set -eu
 cd "$(dirname "$0")/../.."
+# Start without the caller's core: a shell inside an hc terminal has
+# HC_SOCKET, HC_SESSION and HC_TERMINAL_ID, which the helpers read first.
+unset HC_SOCKET HC_SESSION HC_TERMINAL_ID REFLEX_HC_SESSION REFLEX_CORE_SOCKET
 attach=$PWD/linux/bin/reflex-attach
 socket=$PWD/linux/bin/reflex-core-socket
 
