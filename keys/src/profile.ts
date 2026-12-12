@@ -3,6 +3,7 @@
 // harness (`claude`, no name) is your own home and login.
 import {homedir} from 'node:os'
 import {join} from 'node:path'
+import {available as secretAvailable} from './secret'
 import {fail, sha256} from './util'
 
 export const HARNESSES = ['claude', 'codex', 'pi', 'pi-fabric', 'agy', 'opencode', 'amp', 'grok'] as const
@@ -22,6 +23,8 @@ export const home = () => process.env.HOME || homedir()
 export const os = (): 'darwin' | 'linux' => (process.env.REFLEX_KEYS_OS as any) || (process.platform === 'darwin' ? 'darwin' : 'linux')
 // Where a Claude or agy login lives: the Keychain on a Mac (REFLEX_KEYS_STORE=file for tests).
 export const keychainStore = () => (process.env.REFLEX_KEYS_STORE ? process.env.REFLEX_KEYS_STORE === 'keychain' : os() === 'darwin')
+// Linux Secret Service (secret-tool), when on Linux, not forced to file, and available.
+export const secretStore = () => os() === 'linux' && process.env.REFLEX_KEYS_STORE !== 'file' && secretAvailable()
 
 export function parse(spec: string): Profile {
   const m = /^([a-z][a-z0-9-]*)(?:\[([^\]]*)\])?$/.exec(spec) ?? fail(`not a profile: ${spec} (claude, claude[NAME], codex[NAME], ...)`)

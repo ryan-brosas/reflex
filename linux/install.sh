@@ -187,6 +187,40 @@ mkdir -p "$bin" "$share" "$units"
 install -m 755 "$repo/build/reflexd-linux-x64" "$bin/reflexd.new"
 mv "$bin/reflexd.new" "$bin/reflexd"
 
+# reflex-keys, the login holder (keys/, the Mac's Boat.installKeys): its watch
+# service keeps this machine's agent logins fresh and shares them with your
+# other machines. Built here for Linux only (a Mac's is the app's own) and put
+# in $share/bin below, after the copy of share/bin. A build that fails warns
+# and skips it, the way the Mac leaves a build without the binary alone,
+# instead of failing the rest of the install.
+keys_built=0
+keys_err=$(mktemp)
+mkdir -p "$repo/build"
+rm -f "$repo/build/reflex-keys-linux-x64"
+if (cd "$repo/keys" && bun build --compile --target=bun-linux-x64 src/cli.ts --outfile "$repo/build/reflex-keys-linux-x64" > /dev/null) 2> "$keys_err" &&
+  [ -f "$repo/build/reflex-keys-linux-x64" ]; then
+  keys_built=1
+else
+  keys_why=$(tail -n 1 "$keys_err" 2> /dev/null || true)
+  echo "install: reflex-keys did not build${keys_why:+: $keys_why}" >&2
+  echo "  skipped it: logins still arrive from the machines that hold them" >&2
+fi
+rm -f "$keys_err"
+
+echo "Building reflex-link"
+link_err=$(mktemp)
+mkdir -p "$repo/build"
+rm -f "$repo/build/reflex-link-linux-x64"
+if (cd "$repo" && bun build --compile --target=bun-linux-x64 linux/link/reflex-link.ts --outfile "$repo/build/reflex-link-linux-x64" > /dev/null) 2> "$link_err" &&
+  [ -f "$repo/build/reflex-link-linux-x64" ]; then
+  rm -f "$link_err"
+else
+  status=$?
+  echo "install: reflex-link did not build: $(sh "$repo/linux/bin/reflex-updates" --failure "$status" "$link_err")" >&2
+  rm -f "$link_err"
+  exit 1
+fi
+
 # The Ask bar's unsent draft lives here (Service.qml's draftPath): state, not
 # the runtime dir, so it is still there after a logout or a reboot, as the
 # Mac's Draft file is. Private: it holds what you typed.
@@ -238,6 +272,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-gate-hooks" "$repo/linux/bin/reflex-gate-idle" \
   "$repo/linux/bin/reflex-gate-set" \
   "$repo/linux/bin/reflex-image" \
+  "$repo/linux/bin/reflex-paste-image" \
   "$repo/linux/bin/reflex-add-folder" \
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
@@ -247,10 +282,29 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
 # to scripts/reflex.sh): without it a session Reflex moves here arrives with no
 # `reflex home`, and the install only fails in a line nobody sees.
 install -m 644 "$repo/integrations/skills/reflex/SKILL.md" "$share/skills.new/reflex/SKILL.md"
+# Stage reflex-keys into bin.new before swapping so a failed rebuild on a rerun
+# keeps an already-installed $share/bin/reflex-keys intact.
+if [ "$keys_built" = 1 ]; then
+  install -m 755 "$repo/build/reflex-keys-linux-x64" "$share/bin.new/reflex-keys"
+elif [ -x "$share/bin/reflex-keys" ]; then
+  cp -p "$share/bin/reflex-keys" "$share/bin.new/reflex-keys"
+fi
+install -m 755 "$repo/build/reflex-link-linux-x64" "$share/bin.new/reflex-link"
 for d in web scripts bin integrations skills; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
+# reflex-keys, where reflex-profiles' keys_bin looks ($share/bin) and where its
+# service runs it from (~/.local/bin, the path keys/src/net.ts hands a box).
+# The link is only made on a machine that has none, or has ours: one you put
+# there yourself stays.
+if [ "$keys_built" = 1 ]; then
+  if [ ! -e "$bin/reflex-keys" ] || [ -L "$bin/reflex-keys" ]; then
+    ln -sfn "$share/bin/reflex-keys" "$bin/reflex-keys"
+  else
+    echo "install: left your own $bin/reflex-keys; Reflex's is $share/bin/reflex-keys"
+  fi
+fi
 # The rail's keep-awake helper writes $share/awake.json and reflex-remote
 # writes $share/remote.json, but reflexd serves only $share/web (no daemon
 # change, ADR 0002): the links are how the web Settings can say "Awake - 1
@@ -459,7 +513,7 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-updates.service reflex-updates.timer \
   reflex-sessions.service reflex-sessions.timer \
   reflex-bg-watch.service reflex-bg-watch.timer \
-  reflex-bus.service reflex-mesh.service reflex-mesh.timer; do
+  reflex-bus.service reflex-link.service reflex-keys.service reflex-mesh.service reflex-mesh.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
@@ -467,11 +521,17 @@ systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-machines-ui.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-bus.service reflex-link.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-bus.service reflex-link.service reflex-mesh.timer
+# reflex-keys' service starts the binary this install just linked, so a build
+# that was skipped above (no binary) also skips its enable and start.
+if [ "$keys_built" = 1 ]; then
+  systemctl --user enable --quiet reflex-keys.service
+  systemctl --user restart reflex-keys.service
+fi
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
@@ -696,16 +756,83 @@ printKeysCrib() {
         ;;
     esac
   fi
+  pasteCribLine=""
+  case "${pasteChordNow:-}" in
+    SUPER+*|ALT+*|CTRL+*|SHIFT+*)
+      pasteCribLine=$(printf '\n  %-14s %s' "$pasteChordNow" "paste a clipboard image into an agent terminal")
+      ;;
+  esac
   cat <<EOF
 
 Keys:
 $askCribLine
   up/down        pick the agent or folder when TypeSafe is unsure
   /pi            start a new agent: /pi, /claude, /codex
-  SUPER+SPACE    the web app: inbox, feed, settings
+  SUPER+SPACE    the web app: inbox, feed, settings$pasteCribLine
 EOF
 }
 # ask-bar-functions-end
+
+# paste-image-functions-start
+# Terminal image paste chord: SUPER+CTRL+V when free, else SUPER+ALT+V
+# (stock Omarchy binds SUPER+CTRL+V to the clipboard manager, leaving
+# Omarchy's SUPER+V untouched). Never creates bindings.lua and never overwrites
+# a bind the user already added.
+pasteBind() {
+  # shellcheck disable=SC2016 # $HOME expands when Hyprland runs the bind, not here
+  printf 'o.bind("%s", "Reflex Paste Image", '\''"$HOME/.local/share/reflex/bin/reflex-paste-image"'\'')' "$1"
+}
+pasteOf() {
+  sed -n 's/.*o\.rebind("\([^"]*\)".*/\1/p; t; s/.*o\.bind("\([^"]*\)".*/\1/p' | head -n 1 | tr -d ' '
+}
+# Hyprland modmask bits: SUPER 64, CTRL 4, ALT 8 (SUPER+CTRL=68, SUPER+ALT=72).
+# Ignore Reflex's own still-loaded bind and non-root submaps.
+pasteFree() {
+  # shellcheck disable=SC2016
+  hyprctl binds -j 2> /dev/null |
+    jq -r --argjson m "$1" --arg k "$2" \
+      'if any(.[]; .modmask == $m and ((.key // "") | ascii_upcase) == $k and (.submap // "") == "" and .description != "Reflex Paste Image") then "taken" else "free" end' 2> /dev/null
+}
+bindPasteImage() {
+  pasteChordNow=""
+  binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
+  if [ ! -f "$binds" ]; then
+    echo "Terminal image paste: no $binds yet, so no chord was bound. Create it and add: $(pasteBind 'SUPER + CTRL + V')"
+  elif grep -q 'reflex-paste-image' "$binds"; then
+    pasteChordNow=$(grep 'reflex-paste-image' "$binds" | pasteOf)
+    if [ -n "$pasteChordNow" ]; then
+      echo "Terminal image paste: $pasteChordNow"
+    else
+      echo "Terminal image paste: bound in $binds"
+    fi
+  else
+    pasteChordNow=""
+    case "$(pasteFree 68 V)" in
+      free) pasteChordNow=SUPER+CTRL+V ;;
+      taken)
+        case "$(pasteFree 72 V)" in
+          free) pasteChordNow=SUPER+ALT+V ;;
+          taken)
+            echo "Terminal image paste: SUPER+CTRL+V and SUPER+ALT+V are both taken, so no chord was bound"
+            ;;
+          *)
+            echo "Terminal image paste: SUPER+CTRL+V is taken and Hyprland did not answer about SUPER+ALT+V, so nothing was bound"
+            ;;
+        esac
+        ;;
+      *)
+        echo "Terminal image paste: Hyprland did not answer about SUPER+CTRL+V, so nothing was bound"
+        ;;
+    esac
+    if [ -n "$pasteChordNow" ]; then
+      pasteSpaced=$(printf '%s' "$pasteChordNow" | sed 's/+/ + /g')
+      printf '\n-- Reflex: %s pastes a clipboard image into an agent terminal.\n%s\n' "$pasteChordNow" "$(pasteBind "$pasteSpaced")" >> "$binds"
+      hyprctl reload > /dev/null 2>&1 || true
+      echo "Terminal image paste: $pasteChordNow"
+    fi
+  fi
+}
+# paste-image-functions-end
 
 # The rail: Reflex's plugin in the Omarchy bar (beads, Peek, a notification
 # when an agent waits). Copied, not linked. It goes at the start of the
@@ -732,6 +859,7 @@ if command -v omarchy-shell > /dev/null 2>&1; then
   fi
 
   bindAskBar
+  bindPasteImage
 fi
 
 # Links in the bar's terminal (Alacritty [[hints.enabled]], AgentPopout-2.3).

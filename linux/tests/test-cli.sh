@@ -145,4 +145,96 @@ grep -qx 'add=box' "$d/out" || fail "reflex machine add did not reach reflex-mac
 env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" machine new box > "$d/out"
 grep -qx 'arg=machine' "$d/out" || fail "reflex machine new did not reach scripts/reflex.sh"
 
+# `reflex keys install` on Linux (Boat-1.9, the Mac's Boat.installKeys): the
+# binary linux/install.sh built and linked into ~/.local/bin, and its service
+# started. This used to die with "a Mac's" on Linux, so no login holder ran.
+kk=$d/keys
+mkdir -p "$kk/home/.local/bin" "$kk/share/bin" "$kk/share/scripts" "$kk/local" "$kk/shim"
+printf '#!/bin/sh\necho Linux\n' > "$kk/shim/uname"
+cat > "$kk/shim/systemctl" <<'EOF'
+#!/bin/sh
+if [ "$*" != "--user enable --now reflex-keys.service" ]; then
+  echo "unexpected systemctl args: $*" >&2
+  exit 2
+fi
+if [ "${SHIM_SYSCTL_FAIL:-0}" = 1 ]; then
+  echo "Failed to enable unit" >&2
+  exit 1
+fi
+printf 'systemctl %s\n' "$*" >> "$SHIM_LOG"
+EOF
+chmod +x "$kk/shim/uname" "$kk/shim/systemctl"
+cat > "$kk/share/bin/reflex-keys" <<'EOF'
+#!/bin/sh
+echo "reflex-keys $*"
+EOF
+chmod +x "$kk/share/bin/reflex-keys"
+cp scripts/reflex.sh "$kk/share/scripts/reflex.sh"
+cp linux/bin/reflex "$kk/share/bin/reflex"
+chmod +x "$kk/share/bin/reflex"
+ln -s "$kk/share/bin/reflex" "$kk/local/reflex"
+
+# 1. Normal install via linux/bin/reflex wrapper: links ~/.local/bin/reflex-keys and enables service.
+: > "$d/sysctl"
+SHIM_LOG="$d/sysctl" env -u REFLEX_DATA HOME="$kk/home" PATH="$kk/shim:$PATH" \
+  "$kk/local/reflex" keys install > "$d/out" 2>&1 ||
+  fail "reflex keys install failed on Linux: $(cat "$d/out")"
+grep -qx 'systemctl --user enable --now reflex-keys.service' "$d/sysctl" ||
+  fail "reflex keys install did not start reflex-keys.service"
+[ -L "$kk/home/.local/bin/reflex-keys" ] ||
+  fail "reflex keys install did not link reflex-keys into ~/.local/bin"
+[ "$(readlink "$kk/home/.local/bin/reflex-keys")" = "$(cd "$kk/share/bin" && pwd -P)/reflex-keys" ] ||
+  fail "reflex keys install linked something else"
+grep -q 'running as reflex-keys.service' "$d/out" || fail "reflex keys install never said what runs it"
+
+# 2. Existing non-link ~/.local/bin/reflex-keys stays intact while service still enables.
+rm -f "$kk/home/.local/bin/reflex-keys"
+printf '#!/bin/sh\n# custom\n' > "$kk/home/.local/bin/reflex-keys"
+chmod +x "$kk/home/.local/bin/reflex-keys"
+: > "$d/sysctl"
+SHIM_LOG="$d/sysctl" env -u REFLEX_DATA HOME="$kk/home" PATH="$kk/shim:$PATH" \
+  "$kk/local/reflex" keys install > "$d/out" 2>&1 ||
+  fail "reflex keys install failed with custom binary: $(cat "$d/out")"
+[ ! -L "$kk/home/.local/bin/reflex-keys" ] || fail "reflex keys install replaced custom ~/.local/bin/reflex-keys"
+grep -q '# custom' "$kk/home/.local/bin/reflex-keys" || fail "reflex keys install overwrote custom ~/.local/bin/reflex-keys"
+grep -qx 'systemctl --user enable --now reflex-keys.service' "$d/sysctl" ||
+  fail "reflex keys install did not enable service with custom binary"
+
+# 3. Only ~/.local/bin/reflex-keys present (no share/bin/reflex-keys): no self-link failure.
+rm -f "$kk/share/bin/reflex-keys"
+: > "$d/sysctl"
+SHIM_LOG="$d/sysctl" env -u REFLEX_DATA HOME="$kk/home" PATH="$kk/shim:$PATH" \
+  "$kk/local/reflex" keys install > "$d/out" 2>&1 ||
+  fail "reflex keys install failed when only ~/.local/bin/reflex-keys exists: $(cat "$d/out")"
+grep -q '# custom' "$kk/home/.local/bin/reflex-keys" || fail "reflex keys install touched ~/.local/bin/reflex-keys during fallback"
+grep -qx 'systemctl --user enable --now reflex-keys.service' "$d/sysctl" ||
+  fail "reflex keys install did not enable service during fallback"
+
+# 4. No reflex-keys anywhere: dies cleanly without calling systemctl.
+rm -f "$kk/home/.local/bin/reflex-keys"
+: > "$d/sysctl"
+if SHIM_LOG="$d/sysctl" env -u REFLEX_DATA HOME="$kk/home" PATH="$kk/shim:$PATH" \
+  "$kk/local/reflex" keys install > "$d/out" 2>&1; then
+  fail "reflex keys install succeeded with no binary"
+fi
+[ ! -s "$d/sysctl" ] || fail "reflex keys install called systemctl with no binary"
+
+# 5. systemctl failure propagates as non-zero exit.
+cat > "$kk/share/bin/reflex-keys" <<'EOF'
+#!/bin/sh
+echo "reflex-keys $*"
+EOF
+chmod +x "$kk/share/bin/reflex-keys"
+if SHIM_LOG="$d/sysctl" SHIM_SYSCTL_FAIL=1 env -u REFLEX_DATA HOME="$kk/home" PATH="$kk/shim:$PATH" \
+  "$kk/local/reflex" keys install > "$d/out" 2>&1; then
+  fail "reflex keys install succeeded when systemctl failed"
+fi
+
+# 6. `reflex keys status` finds $share/bin/reflex-keys via keys_bin even when not on PATH.
+rm -f "$kk/home/.local/bin/reflex-keys"
+env -u REFLEX_DATA HOME="$kk/home" PATH="$kk/shim:/usr/bin:/bin" \
+  "$kk/local/reflex" keys status > "$d/out" 2>&1 ||
+  fail "reflex keys status failed via keys_bin: $(cat "$d/out")"
+grep -qx 'reflex-keys status' "$d/out" || fail "reflex keys status did not run share/bin/reflex-keys"
+
 echo "ok: reflex"

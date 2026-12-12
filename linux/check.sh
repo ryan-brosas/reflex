@@ -52,14 +52,17 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-updates"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-link"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-roots"
-  chmod +x "$tmp/.local/bin/reflexd" \
+  printf '#!/bin/sh\n' > "$tmp/.local/bin/reflex-keys"
+  chmod +x "$tmp/.local/bin/reflexd" "$tmp/.local/bin/reflex-keys" \
     "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
     "$tmp/.local/share/reflex/bin/reflex-machines-ui" \
     "$tmp/.local/share/reflex/bin/reflex-index" \
     "$tmp/.local/share/reflex/bin/reflex-updates" \
     "$tmp/.local/share/reflex/bin/reflex-bus" \
+    "$tmp/.local/share/reflex/bin/reflex-link" \
     "$tmp/.local/share/reflex/bin/reflex" \
     "$tmp/.local/share/reflex/bin/reflex-roots"
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$tmp/run" HOME="$tmp" \
@@ -74,6 +77,8 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     linux/systemd/reflex-sessions.service \
     linux/systemd/reflex-sessions.timer \
     linux/systemd/reflex-bus.service \
+    linux/systemd/reflex-link.service \
+    linux/systemd/reflex-keys.service \
     linux/systemd/reflex-mesh.service \
     linux/systemd/reflex-mesh.timer
   rm -rf "$tmp"
@@ -142,6 +147,9 @@ bun test linux/tests/web-settings-panes.test.mjs
 
 step "web setup settings unit tests"
 bun test linux/tests/web-setup-settings.test.mjs
+
+step "link socket unit tests"
+bun test linux/link
 
 if [ "$linux_only" = 0 ]; then
   step "daemon typecheck & tests"

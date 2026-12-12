@@ -7,8 +7,9 @@ import {existsSync, mkdirSync, readFileSync} from 'node:fs'
 import {dirname, join} from 'node:path'
 import * as kc from '../keychain'
 import {flock} from '../lock'
-import {home, keychainStore, type Profile} from '../profile'
-import {atomicWrite, clone, fail, readJson, writeJson} from '../util'
+import {home, keychainStore, secretStore, type Profile} from '../profile'
+import * as ss from '../secret'
+import {atomicWrite, clone, fail, readJson, say, writeJson} from '../util'
 import {fp, type Content, type Store} from './store'
 
 const NO_TRIGGER = async () => 'no harness command refreshes it early: it refreshes itself when used on the holder'
@@ -17,29 +18,65 @@ const NO_TRIGGER = async () => 'no harness command refreshes it early: it refres
 // "antigravity" (in the profile's own Keychain, which Reflex keeps unlocked with a password
 // held in your login Keychain). Google refresh tokens don't rotate: copied as they are.
 export const PROFILE_KEYCHAIN = 'Reflex profile keychain'
+const warnedNamedAgy = new Set<string>()
 export function agyStore(p: Profile): Store {
   if (!keychainStore()) {
     // Off a Mac (no Keychain service): agy keeps the same login as JSON in
-    // <home>/.gemini/antigravity-cli/antigravity-oauth-token (0600). Carried between
-    // machines as the Keychain's value, "go-keyring-base64:" + base64 of that JSON.
+    // <home>/.gemini/antigravity-cli/antigravity-oauth-token (0600), or on Linux for your
+    // own profile in Secret Service ({service: 'gemini', username: 'antigravity'}). Carried
+    // between machines as the Keychain's value, "go-keyring-base64:" + base64 of that JSON.
     const file = join(p.hhome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
     const PREFIX = 'go-keyring-base64:'
+    const item: ss.Item = {service: 'gemini', username: 'antigravity', label: 'Antigravity (gemini)'}
+    const useSecret = () => !p.name && secretStore()
+    if (p.name && secretStore() && !warnedNamedAgy.has(p.key)) {
+      warnedNamedAgy.add(p.key)
+      say(`${p.key}: using ${file} instead of Secret Service (Secret Service is per D-Bus session, not per HOME, so ${p.key} would share your agy login)`)
+    }
     const toJson = (v: string) => (v.startsWith(PREFIX) ? Buffer.from(v.slice(PREFIX.length), 'base64').toString('utf8') : v)
+    const toWire = (raw: string): Content | null => {
+      const t = raw.trim()
+      if (!t) return null
+      return {value: t.startsWith(PREFIX) ? t : PREFIX + Buffer.from(t, 'utf8').toString('base64')}
+    }
+    let active: 'secret' | 'file' | null = null
     return {
       rotates: false,
-      where: file,
+      get where() {
+        return useSecret() && (active === 'secret' || (!active && (!existsSync(file) || ss.present(item))))
+          ? 'Secret Service "gemini"'
+          : file
+      },
       async read() {
+        if (useSecret()) {
+          const v = ss.read(item)
+          if (v != null) {
+            const w = toWire(v)
+            if (w) { active = 'secret'; return w }
+          }
+        }
         if (!existsSync(file)) return null
-        const t = readFileSync(file, 'utf8').trim()
-        return t ? {value: PREFIX + Buffer.from(t, 'utf8').toString('base64')} : null
+        const w = toWire(readFileSync(file, 'utf8'))
+        if (w) active = 'file'
+        return w
       },
       usable: (c: Content) => typeof c?.value === 'string' && c.value !== '',
       strip: (c: Content) => c,
       async write(c: Content) {
+        if (typeof c?.value !== 'string') fail('no agy login value in this copy')
         const json = toJson(c.value)
         JSON.parse(json) // (never write what agy couldn't read)
-        mkdirSync(dirname(file), {recursive: true})
-        atomicWrite(file, json, '.antigravity-oauth-token-')
+        const dest: 'secret' | 'file' = useSecret()
+          ? (active ?? (ss.present(item) ? 'secret' : existsSync(file) ? 'file' : 'secret'))
+          : 'file'
+        if (dest === 'secret') {
+          ss.write(item, json)
+          active = 'secret'
+        } else {
+          mkdirSync(dirname(file), {recursive: true})
+          atomicWrite(file, json, '.antigravity-oauth-token-')
+          active = 'file'
+        }
       },
       expiry: () => null, loginEnd: () => null,
       fingerprint: (c: Content) => fp(c?.value ? toJson(c.value) : ''),

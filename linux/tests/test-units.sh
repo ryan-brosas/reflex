@@ -5,8 +5,9 @@
 # can turn that off. Also: the PATH the unit gives reflexd holds the places hc,
 # agent CLIs and jev-fabric are installed, as the Mac's daemon gets your login
 # PATH, and reflex-core.service + .timer keep the core up after that (the
-# Mac's CoreServer). Runs the unit's own command line with a fake hc that
-# records what it saw.
+# Mac's CoreServer). Also reflex-keys.service, the Linux side of the Mac's
+# LaunchAgent (Boat.installKeys, Boat.swift:240). Runs the unit's own command
+# line with a fake hc that records what it saw.
 set -eu
 cd "$(dirname "$0")/../.."
 d=$(mktemp -d)
@@ -79,14 +80,74 @@ for unit in linux/systemd/reflexd.service linux/systemd/reflex-sessions.service;
   done
 done
 
+# reflex-keys, the login holder: `reflex-keys watch` runs as its own service,
+# as the Mac's LaunchAgent does (Boat.installKeys, Boat.swift:240), and
+# install.sh enables and restarts it with the other units. A build of it that
+# was skipped leaves no binary, so install.sh skips those two calls too.
+k=linux/systemd/reflex-keys.service
+[ -f "$k" ] || fail "no $k: install.sh would install a unit that does not exist"
+grep -qx 'Type=simple' "$k" || fail "$k is not a simple service"
+grep -qx 'ExecStart=%h/.local/bin/reflex-keys watch --quiet' "$k" ||
+  fail "$k does not run reflex-keys watch --quiet, the command the Mac's LaunchAgent runs"
+grep -qx 'Restart=always' "$k" || fail "$k does not restart a watch that stops"
+grep -qx 'RestartSec=5s' "$k" || fail "$k is not 5 s before a restart"
+grep -qx 'After=graphical-session.target' "$k" ||
+  fail "$k can start before the session, when the Secret Service that holds logins is not up"
+grep -qx 'WantedBy=default.target' "$k" || fail "$k is not wanted at login"
+keys_path=$(sed -n 's/^Environment=PATH=//p' "$k")
+for dir in %h/.local/bin %h/.bun/bin /usr/local/bin /usr/bin /bin; do
+  case ":$keys_path:" in
+    *":$dir:"*) ;;
+    *) fail "$k PATH lacks $dir: watch could not find the agent CLIs" ;;
+  esac
+done
+unit_list=$(sed -n '/^for u in /,/; do$/p' linux/install.sh)
+case "$unit_list" in
+  *reflex-keys.service*) ;;
+  *) fail "install.sh never copies reflex-keys.service into the units folder" ;;
+esac
+grep -q 'systemctl --user enable --quiet reflex-keys.service' linux/install.sh ||
+  fail "install.sh never enables reflex-keys.service"
+grep -q 'systemctl --user restart reflex-keys.service' linux/install.sh ||
+  fail "install.sh never restarts reflex-keys.service"
+
+# reflex-link.service: serves $REFLEX_DATA/link.sock for typing into herdr-core
+# terminals and answering whether an Omarchy window holds one open.
+ls_unit=linux/systemd/reflex-link.service
+[ -f "$ls_unit" ] || fail "no $ls_unit"
+grep -qx 'Type=simple' "$ls_unit" || fail "$ls_unit is not a simple service"
+grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-link' "$ls_unit" ||
+  fail "$ls_unit does not run %h/.local/share/reflex/bin/reflex-link"
+grep -qx 'Restart=always' "$ls_unit" || fail "$ls_unit does not restart on failure"
+grep -qx 'WantedBy=default.target' "$ls_unit" || fail "$ls_unit is not wanted at login"
+grep -qx 'Environment=REFLEX_DATA=%h/.local/share/reflex' "$ls_unit" ||
+  fail "$ls_unit does not set REFLEX_DATA"
+! grep -q 'REFLEX_TOKEN' "$ls_unit" || fail "$ls_unit must not contain REFLEX_TOKEN"
+link_path=$(sed -n 's/^Environment=PATH=//p' "$ls_unit")
+for dir in %h/.local/bin /usr/local/bin /usr/bin /bin; do
+  case ":$link_path:" in
+    *":$dir:"*) ;;
+    *) fail "$ls_unit PATH lacks $dir" ;;
+  esac
+done
+case "$unit_list" in
+  *reflex-link.service*) ;;
+  *) fail "install.sh never copies reflex-link.service into the units folder" ;;
+esac
+grep -q 'reflex-link\.service' linux/install.sh || fail "install.sh never references reflex-link.service"
+
 if command -v systemd-analyze > /dev/null 2>&1; then
   u=$d/unit
-  mkdir -p "$u/run" "$u/.local/share/reflex/bin"
+  mkdir -p "$u/run" "$u/.local/share/reflex/bin" "$u/.local/bin"
   printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-core-up"
-  chmod +x "$u/.local/share/reflex/bin/reflex-core-up"
+  printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-link"
+  printf '#!/bin/sh\n' > "$u/.local/bin/reflex-keys"
+  chmod +x "$u/.local/share/reflex/bin/reflex-core-up" "$u/.local/share/reflex/bin/reflex-link" "$u/.local/bin/reflex-keys"
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$u/run" HOME="$u" \
     systemd-analyze --user verify \
-    linux/systemd/reflex-core.service linux/systemd/reflex-core.timer > /dev/null
+    linux/systemd/reflex-core.service linux/systemd/reflex-core.timer \
+    linux/systemd/reflex-link.service \
+    linux/systemd/reflex-keys.service > /dev/null
 fi
 
 # The daily update check is its own unit, with its own PATH: a hc or jev-fabric
