@@ -81,7 +81,9 @@ Item {
       "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack",
       "ask.placeholderResume", "ask.cmdResume", "ask.resumeGroup", "ask.resume", "ask.fork", "ask.forkInstead", "ask.attach",
       "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
-      "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel"]
+      "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel",
+      "ask.tryRouting", "ask.dryRoute", "ask.dryAsk", "ask.dryNew", "ask.dryNone", "ask.dryNoMs",
+      "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -168,6 +170,11 @@ Item {
   property string armed: ""
   property string armedLabel: ""
   property string problem: ""
+  // A dry run's line (RoutingPane's Try routing, on DRY_KEY): where Enter
+  // would send the words, how long TypeSafe took, and that nothing went.
+  // Cleared when you type again.
+  property var dryData: null
+  readonly property string dry: dryData ? dryData.line : ""
   property int closing: 0
   // Sessions whose close is in flight: gone from the list at once, back only
   // if reflexd refuses (the Mac's optimistic Store.close).
@@ -216,6 +223,8 @@ Item {
   // Enter before TypeSafe read these words: send when it has, if it is sure.
   property bool sendWhenReady: false
   property bool waitOpen: false
+  // The same for a dry run: rank the words once TypeSafe has read them.
+  property bool dryWhenReady: false
   property int nudges: 0
 
   // Sending: typing, sending, sent (closes 0.7 s later), failed. A send that
@@ -236,7 +245,7 @@ Item {
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
     lastToken: Ask.lastToken(tokens), offline: offline, images: images.length, imagesBlocked: imageProblem,
-    restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
+    dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
   // The list scrolled past TypeSafe's pick: a button at its top says so.
@@ -310,6 +319,8 @@ Item {
     field.text = rest
     field.cursorPosition = field.length
     userPicked = false
+    dryData = null
+    dryWhenReady = false
     schedule()
     settle()
     field.forceActiveFocus()
@@ -383,6 +394,7 @@ Item {
     queued = false
     thinking = false
     sendWhenReady = false
+    dryWhenReady = false
     pendingId = -1
     copyPlan = null
     copyLine = ""
@@ -441,6 +453,8 @@ Item {
     userPicked = false
     held = null
     problem = ""
+    dryData = null
+    dryWhenReady = false
     imageProblem = ""
     restoredNow = false
     hoverImage = -1
@@ -604,6 +618,8 @@ Item {
     held = null
     answer = null
     answerText = ""
+    dryData = null
+    dryWhenReady = false
     if (!opened || !service) return
     var gen = generation
     var words = request
@@ -666,6 +682,64 @@ Item {
     })
   }
 
+  // The dry run's result, for the words as they are and the answer they have.
+  function dryResult() {
+    return Ask.dryOf({
+      mode: mode, request: request, pick: rawPick, rows: rows,
+      answer: answer, answerText: answerText, newFolder: tokNew, machine: tokMachine
+    }, words)
+  }
+
+  // ctrl+shift+enter: rank the words and say where Enter would send them,
+  // with nothing sent (RoutingPane's Try routing). It never calls submit, so
+  // this cannot send; Enter still does.
+  function dryRoute() {
+    if (!opened) return "closed"
+    if (busy) return "busy"
+    // Naming a folder: the words are not going anywhere yet.
+    if (naming) return "naming"
+    sendWhenReady = false
+    problem = ""
+    disarm()
+    imageProblem = ""
+    restoredNow = false
+    if (phase === "failed") {
+      phase = "typing"
+      failure = ""
+    }
+    // reflexd runs the ranking: with it down there is nothing to ask.
+    if (!service || offline) {
+      dryWhenReady = false
+      problem = t("ask.offline")
+      nudge()
+      return "offline"
+    }
+    if (mode !== "ask" || request === "") {
+      // A lookup only ever opens a session: there is nothing to rank.
+      dryWhenReady = false
+      problem = t("ask.dryRequest")
+      nudge()
+      return "nothing"
+    }
+    catchUp()
+    if (tokNew && !tokMachine) {
+      dryWhenReady = false
+      askPause.stop()
+      dryData = dryResult()
+      return dry !== "" ? "dry" : "nothing"
+    }
+    if (!fresh) {
+      dryData = null
+      dryWhenReady = true
+      askPause.stop()
+      askNow()
+      return dryWhenReady ? "asking" : (dry !== "" ? "dry" : "nothing")
+    }
+    dryWhenReady = false
+    dryData = dryResult()
+    return dry !== "" ? "dry" : "nothing"
+  }
+
   function land(r, words) {
     thinking = false
     answer = r
@@ -673,8 +747,12 @@ Item {
     settle()
     if (sendWhenReady) {
       sendWhenReady = false
+      dryWhenReady = false
       if (sure) submit(waitOpen)
       else nudge()
+    } else if (dryWhenReady) {
+      dryWhenReady = false
+      dryData = dryResult()
     }
   }
 
@@ -732,6 +810,7 @@ Item {
       return "opened"
     }
     if (plan.act === "wait") {
+      dryWhenReady = false
       sendWhenReady = true
       waitOpen = !!openAfter
       if (askPause.running) {
@@ -760,6 +839,7 @@ Item {
   // Attachments.copy). A machine that isn't connected stops the send: a path
   // it can't read is worse than nothing.
   function withImages(plan, openAfter) {
+    dryWhenReady = false
     var paths = Ask.imagePaths(images)
     var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : plan.act === "resume" ? Ask.machineOfPath(plan.cwd) : Ask.machineOfPath(plan.path)
     var going = plan.act === "send" ? "sending" : "starting"
@@ -808,6 +888,8 @@ Item {
     imageProblem = ""
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
     nextCopy()
   }
 
@@ -936,6 +1018,8 @@ Item {
   function sendTo(pane, text, words, label, openAfter) {
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
     forgetDraft()
     remember("s:" + pane, words)
     var tk = ++ticket
@@ -961,6 +1045,8 @@ Item {
     var reopenPlan = o.plan || null
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
     forgetDraft()
     remember(isNew ? "new" : "f:" + path, words, o.pick, o.answerText, k)
     if (!opened) clearRequest()
@@ -990,6 +1076,8 @@ Item {
   function resumeTo(plan, openAfter, text) {
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
     forgetDraft()
     remember("r:" + plan.session, plan.text)
     var tk = ++ticket
@@ -1313,6 +1401,9 @@ Item {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
     if (name === "enter") return submit(false)
+    // A dry run: no send is armed, and nothing goes (RoutingPane's Try
+    // routing, reachable from the bar).
+    if (name === Ask.DRY_KEY) return dryRoute()
     // Send, then open the terminal (in a lookup Enter already opens it); on
     // an earlier session in a lookup, a fork instead (CommandBar.forkSelected).
     if (name === "ctrl+enter") return mode === "search" ? submit(true, true) : submit(true)
@@ -1384,6 +1475,7 @@ Item {
       nameFocused: !!(nameInput && nameInput.activeFocus),
       parent: newParent,
       problem: problem,
+      dry: dry,
       imageProblem: imageProblem,
       images: Ask.imagePaths(images),
       hoverImage: hoverImage,
@@ -1811,6 +1903,9 @@ Item {
               root.arrowAt = ""
               root.disarm()
               root.problem = ""
+              // A dry run is about the words that were there.
+              root.dryData = null
+              root.dryWhenReady = false
               root.imageProblem = ""
               root.restoredNow = false
               if (root.phase === "failed") root.phase = "typing"
@@ -1841,6 +1936,11 @@ Item {
               }
               // Alt and Super chords are shortcuts, never text.
               if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                event.accepted = true
+              } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                // A dry run: the words are ranked and the bar says where they
+                // would go; nothing is sent, so Enter still sends.
+                root.act(Ask.DRY_KEY)
                 event.accepted = true
               } else if (k === Qt.Key_Escape) {
                 root.act("esc")
@@ -2259,6 +2359,11 @@ Item {
                         var k = event.key
                         if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
                           event.accepted = true
+                        } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                          // Never a send from here: a dry run only says where the
+                          // words would go, and naming has nothing to say yet.
+                          root.act(Ask.DRY_KEY)
+                          event.accepted = true
                         } else if (k === Qt.Key_Escape) {
                           root.act("esc")
                           event.accepted = true
@@ -2587,6 +2692,7 @@ Item {
             id: left
             x: 16
             width: parent.width - 32 - (enterSide.visible ? enterSide.width + 12 : 0)
+            readonly property real statusMax: Math.max(0, width - (metaText.visible ? metaText.implicitWidth + spacing : 0))
             anchors.verticalCenter: parent.verticalCenter
             spacing: 12
             clip: true
@@ -2594,7 +2700,7 @@ Item {
             Row {
               visible: root.foot.status !== ""
               spacing: 6
-              width: Math.min(implicitWidth, left.width)
+              width: Math.min(implicitWidth, left.statusMax)
 
               Text {
                 id: statusIcon
@@ -2611,7 +2717,7 @@ Item {
               }
 
               Text {
-                width: Math.min(implicitWidth, left.width - (statusIcon.visible ? statusIcon.width + 6 : 0))
+                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : 0)))
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
@@ -2625,6 +2731,7 @@ Item {
 
             // "263 ms": how long TypeSafe took.
             Text {
+              id: metaText
               visible: root.foot.meta !== ""
               height: 16
               verticalAlignment: Text.AlignVCenter

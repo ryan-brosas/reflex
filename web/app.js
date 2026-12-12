@@ -2536,6 +2536,15 @@
     paintRouteTest()
   }
 
+  // The Mac's actionSymbol (RoutingPane.swift:1158): a row leads with a mark
+  // for what would happen, and its title says the word.
+  function routeActionSymbol(type) {
+    if (type === 'prompt') return {sym: '▮', what: 'Send'}
+    if (type === 'spawn') return {sym: '⊞', what: 'New agent'}
+    if (type === 'resume') return {sym: '↺', what: 'Resume'}
+    return {sym: '→', what: 'Run'}
+  }
+
   // ProbeResultCard: "Would route" or "Would ask you", the pick and why, the
   // top four with their weight, the latency, and a way to dismiss it. A dry
   // run: /api/candidates weighs your live agents and folders and sends nothing.
@@ -2543,9 +2552,10 @@
     if (routeProbeError) return `<div class="route-err">${esc(routeProbeError)}</div>`
     if (!routeProbeResult) return ''
     const dec = routeProbeResult.decision || {}
-    const unsure = dec.decision === 'choose'
+    const unsure = dec.decision !== 'go'
     const threshold = Number(routeProbeResult.threshold) || 6000
-    const ms = Number(routeProbeResult.ms) || 0
+    // A dash when the model could not be reached (Onboarding.swift:2117).
+    const msText = typeof routeProbeResult.ms === 'number' && Number.isFinite(routeProbeResult.ms) ? `${Math.max(0, Math.round(routeProbeResult.ms))} ms` : '—'
     const label = String(dec.label || '').replace(/^→\s*/, '')
     const why = String(dec.why || '')
     const rows = (routeProbeResult.ranked || [])
@@ -2553,19 +2563,23 @@
       .map((c, idx) => {
         const pct = Math.max(0, Math.min(100, Math.round((c.bp || 0) / 100)))
         const ahead = idx === 0 && (c.bp || 0) >= threshold
-        const type = c.action && c.action.type
-        const what = type === 'spawn' ? 'new' : type === 'resume' ? 'resume' : 'send'
-        return `<div class="route-row${ahead ? ' lead' : ''}"><span class="route-what">${what}</span><span class="route-lbl">${esc(String(c.label || '').replace(/^→\s*/, ''))}</span><span class="route-bar"><i style="width:${pct}%"></i></span><span class="route-pct">${pct}%</span></div>`
+        const sym = routeActionSymbol(c.action && c.action.type)
+        return `<div class="route-row${ahead ? ' lead' : ''}"><span class="route-what" title="${esc(sym.what)}" aria-label="${esc(sym.what)}">${sym.sym}</span><span class="route-lbl">${esc(String(c.label || '').replace(/^→\s*/, ''))}</span><span class="route-bar"><i style="width:${pct}%"></i></span><span class="route-pct">${pct}%</span></div>`
       })
       .join('')
-    return `<div class="route-card-head"><span class="route-verdict${unsure ? ' ask' : ''}">${unsure ? 'Would ask you' : 'Would route'}</span><span class="route-ms">${ms} ms</span><button type="button" class="route-x" data-route-dismiss aria-label="Dismiss result">×</button></div>${
+    return `<div class="route-card-head"><span class="route-verdict${unsure ? ' ask' : ''}">${unsure ? 'Would ask you' : 'Would route'}</span><span class="route-ms">${esc(msText)}</span><button type="button" class="route-x" data-route-dismiss aria-label="Dismiss result">×</button></div>${
       label || why
         ? `<div class="route-dec">${label ? `<b>${esc(label)}</b>` : ''}${why ? `<span>${esc(why)}</span>` : ''}</div>`
         : ''
-    }${rows ? `<div class="route-rows">${rows}</div>` : ''}`
+    }${rows ? `<div class="route-rows">${rows}</div>` : ''}<div class="route-dry">Dry run · nothing sent</div>`
   }
 
   function paintRouteCard(html) {
+    const btn = $('shell')?.querySelector?.('[data-route-run]')
+    if (btn) {
+      btn.textContent = routeProbeBusy ? 'Routing…' : 'Route'
+      btn.classList.toggle('primary', !routeProbeBusy)
+    }
     const el = $('routeCard')
     if (!el) return
     el.innerHTML = html
@@ -2583,7 +2597,8 @@
     paintRouteCard('<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>')
     try {
       const res = await api('/api/candidates', {text})
-      if (res && res.ok === false) routeProbeError = String(res.error || 'Routing unavailable')
+      const err = (res && res.ok === false && (res.error || 'Routing unavailable')) || (res && res.decision && res.decision.error) || ''
+      if (!res || res.ok === false || err) routeProbeError = String(err || 'Routing unavailable')
       else routeProbeResult = res
     } catch {
       routeProbeError = 'reflexd is not answering yet.'
@@ -3437,6 +3452,10 @@
         routeRow('Remove the key', 'Deletes that key from your keyring and restarts reflexd.', `${ROUTE_BIN} key --remove`)
       : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe’s extended-context switch; on Linux, ~/.local/share/reflex/bin/reflex-route in a terminal.</span></div></div>'
 
+    const routeCard = routeProbeBusy
+      ? '<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>'
+      : routeCardHtml()
+
     h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
       <div class="pref-row">
         <div><b>Test the model</b><span id="routeTest">${esc(routeTestLine())}</span></div>
@@ -3448,7 +3467,7 @@
         </div>
         <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
       </div>
-      <div id="routeCard" class="route-card" hidden></div>
+      <div id="routeCard" class="route-card"${routeCard ? '' : ' hidden'}>${routeCard}</div>
       ${routeCmdRows}
     </div></div>`
 
@@ -6204,6 +6223,9 @@
   let askCandLoading = false
   let askCandIdx = 0
   let askCandManualPick = false
+  // A dry run in the composer: the line it printed, and it never sends
+  // (Try routing, RoutingPane.swift:1080).
+  let askDryLine = ''
 
   const autosizeAsk = () => {
     askText.style.height = 'auto'
@@ -6249,6 +6271,7 @@
     askCandLoading = false
     askCandIdx = 0
     askCandManualPick = false
+    askDryLine = ''
     if (!askPickerMode && askAcItems.length === 0) {
       askLive.hidden = true
       askLive.innerHTML = ''
@@ -6589,6 +6612,21 @@
     return {kind, machine, sub}
   }
 
+  // A dry run in the composer: where Enter would send these words, the
+  // model's latency, and that nothing went. The same words as the card in
+  // Settings › Routing (Try routing, RoutingPane.swift:1080).
+  function askDryLineOf(res) {
+    if (!res) return ''
+    if (res.ok === false) return 'No ranking · — · dry run, nothing sent'
+    const dec = res.decision || {}
+    const go = dec.decision === 'go'
+    const ms = typeof res.ms === 'number' && Number.isFinite(res.ms) ? `${Math.max(0, Math.round(res.ms))} ms` : '—'
+    const bare = (s) => String(s || '').replace(/^→\s*/, '')
+    const top = Array.isArray(res.ranked) && res.ranked[0] ? bare(res.ranked[0].label) : ''
+    const target = bare(dec.label) || top || 'nothing to route to yet'
+    return `${go ? 'Would route' : 'Would ask you'} → ${target} · ${ms} · dry run, nothing sent`
+  }
+
   function renderAskCandidates() {
     if (askPickerMode || askAcItems.length > 0) return
     const text = askText.value.trim()
@@ -6631,8 +6669,13 @@
     } else {
       body = `<div class="ask-live-empty">${esc(askCandData?.error || 'Keep typing or tap + New / Resume.')}</div>`
     }
-
-    askLive.innerHTML = `<div class="ask-live-head"><span>${esc(headText)}</span><button type="button" class="ask-live-close" data-ask-close aria-label="Dismiss suggestions">×</button></div>${body}`
+    // The dry run's line, under the rows: it says where Enter would send these
+    // words and that nothing went, and stays until the words change.
+    if (askDryLine) body += `<div class="ask-live-dry">${esc(askDryLine)}</div>`
+    const canDry = !askCandLoading && Boolean(askCandData) && ranked.length > 0
+    askLive.innerHTML = `<div class="ask-live-head"><span>${esc(headText)}</span>${
+      canDry ? '<button type="button" class="ask-live-dry-btn" data-ask-dry>Dry run</button>' : ''
+    }<button type="button" class="ask-live-close" data-ask-close aria-label="Dismiss suggestions">×</button></div>${body}`
     askLive.hidden = false
   }
 
@@ -6647,6 +6690,7 @@
       askCandQuery = cacheKey
       askCandIdx = 0
       askCandManualPick = false
+      askDryLine = ''
       renderAskCandidates()
       return res
     } catch {
@@ -6660,6 +6704,8 @@
 
   function scheduleAskCandidates() {
     clearTimeout(askCandTimer)
+    // New words: the last dry run's line was about the old ones.
+    askDryLine = ''
     if (askPickerMode || askAcItems.length > 0) return
     const rawText = askText.value.trim()
     const {text} = resolveAskPayload(rawText)
@@ -6808,6 +6854,13 @@
   })
 
   askLive.addEventListener('click', (e) => {
+    if (e.target.closest('[data-ask-dry]')) {
+      // A dry run: where Enter would send these words, and nothing is sent.
+      // The words stay in the field, so Enter still sends them.
+      askDryLine = askDryLineOf(askCandData)
+      renderAskCandidates()
+      return
+    }
     if (e.target.closest('[data-ask-close]')) {
       if (askPickerMode || askAcItems.length > 0) {
         closeAskAutocomplete(true)

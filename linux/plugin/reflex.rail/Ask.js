@@ -29,6 +29,12 @@ function place(width, height, reserved) {
 var CLOSE_KEY = "ctrl+shift+backspace"
 var CLOSE_MS = 3000
 
+// A dry run (RoutingPane's Try routing, in the bar): rank the words, say
+// where Enter would send them, and send nothing. It is a free
+// /api/candidates call, and it never arms a send, so Enter still sends and
+// this key never does.
+var DRY_KEY = "ctrl+shift+enter"
+
 // Recents kept, as on the Mac.
 var MAX_RECENTS = 60
 
@@ -1131,6 +1137,90 @@ function confident(o, pick) {
   return !!(r && r.ok && r.decision && r.decision.decision === "go" && pick && pick !== "new")
 }
 
+// A label without the arrow TypeSafe puts in front of it (RoutingPane's
+// `label.bare`).
+function bareLabel(label) {
+  return String(label === undefined || label === null ? "" : label).replace(new RegExp("^\\u2192\\s*"), "")
+}
+
+// What a pick names, in words: TypeSafe's own label for it, else the row's
+// title, else the path. o: { answer, rows }, pick "s:…", "f:…", "r:…",
+// "new" or "".
+function pickName(o, pick) {
+  if (pick === "new") return ""
+  var r = o && o.answer ? o.answer : null
+  if (r && r.decision && r.decision.decision === "go" && r.decision.label) return bareLabel(r.decision.label)
+  var ranked = r && Array.isArray(r.ranked) ? r.ranked : []
+  for (var i = 0; i < ranked.length; i++) {
+    var c = ranked[i]
+    if (!c || !c.action) continue
+    var hit = (c.action.type === "prompt" && c.action.pane && pick === "s:" + c.action.pane)
+      || (c.action.type === "spawn" && c.action.cwd && pick === "f:" + c.action.cwd)
+      || (c.action.type === "resume" && c.action.session && pick === "r:" + c.action.session)
+    if (hit) {
+      var lbl = bareLabel(c.label)
+      if (lbl !== "") return lbl
+    }
+  }
+  var rows = o && Array.isArray(o.rows) ? o.rows : []
+  for (var j = 0; j < rows.length; j++) if (rows[j] && rows[j].id === pick) return String(rows[j].title || "")
+  return bareLabel(pick.replace(/^[sfr]:/, ""))
+}
+
+// The dry run's line (RoutingPane's ProbeResultCard): "Would route" or
+// "Would ask you", where it would go, the ms TypeSafe took (a dash when it
+// could not be reached), and that nothing was sent. null when there is no
+// request, or no answer for these words yet. o: { mode, request, pick, answer,
+// answerText, rows, newFolder, machine }.
+function dryOf(o, words) {
+  var w = words || {}
+  if (!o || o.mode !== "ask") return null
+  var request = String(o.request === undefined || o.request === null ? "" : o.request).trim()
+  if (request === "") return null
+  var noMs = w["ask.dryNoMs"] || "\u2014"
+  if (o.newFolder && !o.machine) {
+    var newVerdict = w["ask.dryAsk"] || "Would ask you"
+    var newTarget = Rail.clip(w["ask.dryNew"] || "a new agent in a new folder", 60)
+    return {
+      verdict: newVerdict,
+      target: newTarget,
+      ms: null,
+      status: Rail.fill(w["ask.dryHead"] || "{verdict} \u2192 {target}", { verdict: newVerdict, target: newTarget }),
+      meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: noMs }),
+      line: Rail.fill(w["ask.dryLine"] || "{verdict} \u2192 {target} \u00b7 {ms} \u00b7 dry run, nothing sent", { verdict: newVerdict, target: newTarget, ms: noMs })
+    }
+  }
+  var r = o.answer
+  if (!r || o.answerText !== request) return null
+  // reflexd could not rank them at all: no verdict, the dash, nothing sent.
+  if (r.ok !== true) {
+    return {
+      verdict: "",
+      target: "",
+      ms: null,
+      status: w["ask.dryNoRank"] || "No ranking",
+      meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: noMs }),
+      line: Rail.fill(w["ask.dryFailed"] || "No ranking \u00b7 {ms} \u00b7 dry run, nothing sent", { ms: noMs })
+    }
+  }
+  var ms = typeof r.ms === "number" && isFinite(r.ms) ? Math.max(0, Math.round(r.ms)) : null
+  var msText = ms === null ? noMs : ms + " ms"
+  var pick = String(o.pick || "")
+  // The pill is TypeSafe's own word (RoutingPane's isUnsure), not the pick's.
+  var go = !!(r.decision && r.decision.decision === "go")
+  var verdict = go ? (w["ask.dryRoute"] || "Would route") : (w["ask.dryAsk"] || "Would ask you")
+  var target = pick === "new" ? (w["ask.dryNew"] || "a new agent in a new folder") : pick === "" ? (w["ask.dryNone"] || "nothing to route to yet") : pickName(o, pick)
+  target = Rail.clip(target, 60)
+  return {
+    verdict: verdict,
+    target: target,
+    ms: ms,
+    status: Rail.fill(w["ask.dryHead"] || "{verdict} \u2192 {target}", { verdict: verdict, target: target }),
+    meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: msText }),
+    line: Rail.fill(w["ask.dryLine"] || "{verdict} \u2192 {target} \u00b7 {ms} \u00b7 dry run, nothing sent", { verdict: verdict, target: target, ms: msText })
+  }
+}
+
 // Sessions whose title, agent, folder, place, name or machine contain every
 // word, in the order given.
 function matches(list, text) {
@@ -1464,7 +1554,7 @@ function notAnswering(error, w) {
 //      label or "", problem: "" or a message, multiline, thinking,
 //      indexing, answer (fresh, or null), unsure, kind, images (a count),
 //      imagesBlocked (the machine that can't take them, or ""), restored
-//      (a draft just brought back) }
+//      (a draft just brought back), dry (a dry run's line, or "") }
 function footer(o, words) {
   var w = words || {}
   var out = { tone: "plain", icon: "", status: "", meta: "", hints: [], enter: "" }
@@ -1484,6 +1574,7 @@ function footer(o, words) {
   // words: a command, or the folder picker (CommandBar.swift:1643).
   var enterable = o.text || numberOf(o.images) > 0 || (o.selected && (o.selected.kind === "chooseFolder" || o.selected.kind === "command"))
   if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  var hasDry = typeof o.dry === "string" ? o.dry !== "" : !!(o.dry && (o.dry.status || o.dry.line))
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
   // An image the machine can't take: the send stops, and the footer says why
   // (board 9, state 5).
@@ -1514,13 +1605,25 @@ function footer(o, words) {
       out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
       out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
     }
+  } else if (hasDry && typing && o.text) {
+    // A dry run (DRY_KEY): where Enter would send these words, how long
+    // TypeSafe took, and that nothing went. Typing again takes it away.
+    if (typeof o.dry === "string") {
+      out.status = o.dry
+    } else {
+      out.status = o.dry.status || o.dry.line
+      out.meta = o.dry.meta || ""
+    }
   } else if (o.thinking) out.status = w["ask.reading"] || ""
   else if (o.indexing && o.text) out.status = w["ask.indexing"] || ""
   else if (o.answer && o.text) {
     if (o.answer.ok) {
       out.status = o.unsure ? (w["ask.notSure"] || "") : (w["ask.typesafe"] || "")
       if (typeof o.answer.ms === "number") out.meta = Math.round(o.answer.ms) + " ms"
-      if (typing) out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+      if (typing) {
+        out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+        out.hints.push({ key: DRY_KEY, what: w["ask.tryRouting"] || "" })
+      }
     } else warn(notAnswering(o.answer.error, w))
   } else if (numberOf(o.images) > 0 && typing) {
     // Board 9, state 1: how an image got here, and how to take it off.
@@ -1790,6 +1893,7 @@ if (typeof module !== "undefined") {
     closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
     folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
+    DRY_KEY: DRY_KEY, dryOf: dryOf, pickName: pickName, bareLabel: bareLabel,
     pastsOf: pastsOf, pastMatches: pastMatches, resumeRow: resumeRow, pastMode: pastMode, pastAgo: pastAgo,
     pastById: pastById, pastOfAction: pastOfAction, MAX_PASTS: MAX_PASTS, MAX_RESUME_ROWS: MAX_RESUME_ROWS,
     MAX_ASK_RESUME: MAX_ASK_RESUME,

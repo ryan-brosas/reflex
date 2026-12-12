@@ -208,6 +208,113 @@ test("TypeSafe's pick: sure, its best row, a new folder when nothing fits, never
   expect(Ask.localNamed([{ name: "acme-web", path: "/p/acme-web" }], "fix acm login")).toBe("")
 })
 
+// A dry run (ctrl+shift+enter): the words ranked, where Enter would send them,
+// TypeSafe's ms, and nothing sent. The Mac's Try routing card
+// (RoutingPane.swift:1080), in the bar.
+test("dry run: where it would go, its ms, and that nothing was sent", () => {
+  const rows = [
+    { id: "s:t7", kind: "session", title: "Ask bar designs on Paper" },
+    { id: "f:/mnt/hdd2/projects/reflex", kind: "folder", title: "reflex" },
+    { id: "r:abc", kind: "resume", title: "herdr migration" }
+  ]
+  const dry = (over = {}) => Ask.dryOf({ mode: "ask", request: words, answer: answer(), answerText: words, rows, ...over })
+  // Not sure: TypeSafe's best row, named by its own label, and the bar says so.
+  expect(plain(dry({ pick: "s:t7" }))).toEqual({
+    verdict: "Would ask you", target: "pi \u00b7 reflex", ms: 263,
+    status: "Would ask you \u2192 pi \u00b7 reflex",
+    meta: "263 ms \u00b7 dry run, nothing sent",
+    line: "Would ask you \u2192 pi \u00b7 reflex \u00b7 263 ms \u00b7 dry run, nothing sent"
+  })
+  // Sure: the arrow TypeSafe puts on its label is not doubled.
+  const go = answer({ decision: { decision: "go", label: "\u2192 pi \u00b7 captain", why: "names the folder", action: { type: "prompt", pane: "t5" } } })
+  expect(plain(dry({ answer: go, pick: "s:t5" }))).toEqual({
+    verdict: "Would route", target: "pi \u00b7 captain", ms: 263,
+    status: "Would route \u2192 pi \u00b7 captain",
+    meta: "263 ms \u00b7 dry run, nothing sent",
+    line: "Would route \u2192 pi \u00b7 captain \u00b7 263 ms \u00b7 dry run, nothing sent"
+  })
+  // Nothing fits: a new folder, said in words (the Mac's pick is a new agent).
+  expect(plain(dry({ pick: "new" })).target).toBe("a new agent in a new folder")
+  expect(plain(dry({ pick: "new" })).verdict).toBe("Would ask you")
+  // The pill is TypeSafe's word, on the words alone: sure, even for a new folder.
+  expect(plain(dry({ pick: "new", answer: answer({ decision: { decision: "go", action: { type: "spawn", cwd: "/x" } } }) })).line)
+    .toBe("Would route \u2192 a new agent in a new folder \u00b7 263 ms \u00b7 dry run, nothing sent")
+  // /new token formats directly without needing a paid /api/candidates reply,
+  // and never mixes an unrelated decision: "go" with "new".
+  expect(plain(dry({ newFolder: true, machine: "", answer: null, answerText: "", pick: "new" }))).toEqual({
+    verdict: "Would ask you", target: "a new agent in a new folder", ms: null,
+    status: "Would ask you \u2192 a new agent in a new folder",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "Would ask you \u2192 a new agent in a new folder \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  expect(plain(dry({ newFolder: true, machine: "", answer: go, pick: "new" }))).toEqual({
+    verdict: "Would ask you", target: "a new agent in a new folder", ms: null,
+    status: "Would ask you \u2192 a new agent in a new folder",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "Would ask you \u2192 a new agent in a new folder \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  // No pick at all, an earlier session, a folder: still said, never sent.
+  expect(plain(dry({ pick: "" })).line).toBe("Would ask you \u2192 nothing to route to yet \u00b7 263 ms \u00b7 dry run, nothing sent")
+  // An earlier session and a folder: TypeSafe's label for that action first,
+  // else the row it sits on.
+  expect(plain(dry({ pick: "f:/mnt/hdd2/projects/reflex" })).target).toBe("new pi in reflex")
+  expect(plain(dry({ pick: "r:abc" })).target).toBe("resume")
+  expect(plain(dry({ pick: "f:/mnt/hdd2/projects/reflex", answer: answer({ ranked: [] }) })).target).toBe("reflex")
+  expect(plain(dry({ pick: "r:abc", answer: answer({ ranked: [] }) })).target).toBe("herdr migration")
+  // Real daemon ranked resume candidates carry cwd: a higher-bp resume in the
+  // same cwd as a spawn must not hijack pickName() for f:<cwd>.
+  const collision = answer({
+    decision: { decision: "choose", label: "", why: "", action: null },
+    ranked: [
+      { bp: 9100, label: "resume claude \u00b7 old thread", action: { type: "resume", session: "abc", cwd: "/mnt/hdd2/projects/reflex", kind: "claude" } },
+      { bp: 7200, label: "new pi in reflex", action: { type: "spawn", cwd: "/mnt/hdd2/projects/reflex" } }
+    ]
+  })
+  const collisionPick = Ask.pickOf(ask({ answer: collision }))
+  expect(collisionPick).toBe("f:/mnt/hdd2/projects/reflex")
+  expect(plain(dry({ answer: collision, pick: collisionPick })).target).toBe("new pi in reflex")
+  expect(plain(dry({ answer: collision, pick: "r:abc" })).target).toBe("resume claude \u00b7 old thread")
+  // A row is named by its title when TypeSafe's answer has no label for it.
+  expect(plain(dry({ pick: "s:t7", answer: answer({ ranked: [] }) })).target).toBe("Ask bar designs on Paper")
+  // Not reachable: no verdict, a dash for the ms (even when reflexd includes
+  // numeric ms on !ok replies), and still nothing sent.
+  expect(plain(dry({ pick: "", answer: { ok: false, error: "no credential" } }))).toEqual({
+    verdict: "", target: "", ms: null,
+    status: "No ranking",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "No ranking \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  expect(plain(dry({ pick: "", answer: { ok: false, error: "no credential", ms: 14 } }))).toEqual({
+    verdict: "", target: "", ms: null,
+    status: "No ranking",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "No ranking \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  expect(plain(dry({ pick: "s:t7", answer: { ok: true, ranked: [] } })).ms).toBe(null)
+  expect(plain(dry({ pick: "s:t7", answer: { ok: true, ranked: [] } })).line).toBe("Would ask you \u2192 Ask bar designs on Paper \u00b7 \u2014 \u00b7 dry run, nothing sent")
+  // Nothing to dry run: a lookup, no request, no answer, a stale answer.
+  expect(dry({ mode: "search" })).toBe(null)
+  expect(dry({ request: "" })).toBe(null)
+  expect(dry({ answer: null })).toBe(null)
+  expect(dry({ answerText: "fix the flaky" })).toBe(null)
+  expect(Ask.DRY_KEY).toBe("ctrl+shift+enter")
+  // Passing the i18n catalog or custom translations overrides the defaults.
+  expect(plain(Ask.dryOf({ mode: "ask", request: words, answer: answer(), answerText: words, rows, pick: "s:t7" }, en)))
+    .toEqual(plain(dry({ pick: "s:t7" })))
+  expect(plain(Ask.dryOf({ mode: "ask", request: words, answer: answer(), answerText: words, rows, pick: "s:t7" }, {
+    "ask.dryAsk": "Ask", "ask.dryHead": "{verdict}: {target}", "ask.dryMeta": "{ms}", "ask.dryLine": "{verdict}: {target} ({ms})"
+  }))).toEqual({
+    verdict: "Ask", target: "pi \u00b7 reflex", ms: 263,
+    status: "Ask: pi \u00b7 reflex", meta: "263 ms", line: "Ask: pi \u00b7 reflex (263 ms)"
+  })
+  expect(plain(Ask.dryOf({ mode: "ask", request: words, answer: { ok: false, ms: 14 }, answerText: words, rows, pick: "" }, {
+    "ask.dryNoRank": "Down", "ask.dryMeta": "({ms})", "ask.dryFailed": "Down ({ms})", "ask.dryNoMs": "?"
+  }))).toEqual({
+    verdict: "", target: "", ms: null,
+    status: "Down", meta: "(?)", line: "Down (?)"
+  })
+})
+
 test("rows: search lists matching sessions, then matching folders", () => {
   const s = Ask.sessions(state, ord, [], "/home/me")
   const local = Ask.folders(folderList)
@@ -385,7 +492,7 @@ test("footer: TypeSafe reading, its answer, not sure, not answering; sending and
   const o = { mode: "ask", text: "fix the rail now", count: 3, selected: row, armed: "", problem: "", phase: "typing" }
   expect(plain(Ask.footer({ ...o, thinking: true }, en))).toMatchObject({ status: "TypeSafe is reading\u2026", hints: [], enter: "Send to pi" })
   expect(plain(Ask.footer({ ...o, answer: { ok: true, ms: 263.4 } }, en))).toEqual({
-    tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [{ key: "ctrl+enter", what: "send & open" }], enter: "Send to pi"
+    tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [{ key: "ctrl+enter", what: "send & open" }, { key: "ctrl+shift+enter", what: "try routing" }], enter: "Send to pi"
   })
   expect(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, unsure: true }, en).status).toBe("TypeSafe isn\u2019t sure \u2014 \u2191\u2193 to choose")
   // A failure says what to do about it (Onboarding.plain): no key yet,
@@ -401,6 +508,37 @@ test("footer: TypeSafe reading, its answer, not sure, not answering; sending and
   expect(why("pane t7 is gone")).toBe("TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key")
   expect(why("")).toBe("TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key")
   expect(Ask.footer({ ...o, indexing: true }, en).status).toBe("Indexing your projects\u2026")
+  // A dry run's line takes the left and "{ms} · dry run, nothing sent" stays
+  // in meta so long targets elide without hiding the dry-run suffix.
+  const dryLine = "Would route \u2192 pi \u00b7 reflex \u00b7 263 ms \u00b7 dry run, nothing sent"
+  expect(plain(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, dry: dryLine }, en))).toEqual({
+    tone: "plain", icon: "", status: dryLine, meta: "", hints: [], enter: "Send to pi"
+  })
+  const dryObj = Ask.dryOf({ mode: "ask", request: o.text, answer: { ok: true, ms: 263, decision: { decision: "go", label: "pi \u00b7 reflex" }, ranked: [] }, answerText: o.text, rows: [row], pick: "s:t7" }, en)
+  expect(plain(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, dry: dryObj }, en))).toEqual({
+    tone: "plain", icon: "", status: "Would route \u2192 pi \u00b7 reflex", meta: "263 ms \u00b7 dry run, nothing sent", hints: [], enter: "Send to pi"
+  })
+  const dryFailObj = Ask.dryOf({ mode: "ask", request: o.text, answer: { ok: false, error: "missing provider key", ms: 14 }, answerText: o.text, rows: [row], pick: "" }, en)
+  expect(plain(Ask.footer({ ...o, answer: { ok: false, error: "missing provider key" }, dry: dryFailObj }, en))).toEqual({
+    tone: "plain", icon: "", status: "No ranking", meta: "\u2014 \u00b7 dry run, nothing sent", hints: [], enter: "Send to pi"
+  })
+  expect(Ask.footer({ ...o, dry: dryLine, phase: "sending" }, en).status).toBe("")
+  expect(Ask.footer({ ...o, dry: dryObj, phase: "sending" }, en).status).toBe("")
+  expect(Ask.footer({ ...o, dry: dryLine, text: "" }, en).status).toBe("")
+  // Stale banners outrank dry output in footer(), which is why AskBar.qml's
+  // dryRoute() must clear armed, imagesBlocked, phase === "failed", problem,
+  // and restored before showing dryData.
+  expect(Ask.footer({ ...o, dry: dryObj, armed: row.label }, en)).toMatchObject({ tone: "urgent", icon: "warn" })
+  expect(Ask.footer({ ...o, dry: dryObj, imagesBlocked: "vps isn't connected" }, en)).toMatchObject({ tone: "urgent", status: "vps isn't connected" })
+  expect(Ask.footer({ ...o, dry: dryObj, phase: "failed", failure: "pane t7 is gone" }, en)).toMatchObject({ tone: "urgent", status: "pane t7 is gone", meta: "" })
+  expect(Ask.footer({ ...o, dry: dryObj, problem: "Couldn't close it" }, en)).toMatchObject({ tone: "urgent", status: "Couldn't close it" })
+  expect(Ask.footer({ ...o, dry: dryObj, restored: true }, en)).toMatchObject({ status: en["ask.requestBack"], meta: "" })
+  expect(plain(Ask.footer({
+    ...o, answer: { ok: true, ms: 263 }, dry: dryObj,
+    armed: "", imagesBlocked: "", phase: "typing", failure: "", problem: "", restored: false
+  }, en))).toEqual({
+    tone: "plain", icon: "", status: "Would route \u2192 pi \u00b7 reflex", meta: "263 ms \u00b7 dry run, nothing sent", hints: [], enter: "Send to pi"
+  })
   // Sending: TypeSafe's line stays, nothing to press.
   expect(plain(Ask.footer({ ...o, phase: "sending", answer: { ok: true, ms: 263 } }, en))).toEqual({
     tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [], enter: ""
@@ -1560,4 +1698,40 @@ test("the bar's /resume is wired end to end: the list, the call, the restart", (
   // The command list carries it, and the tokens row draws it.
   expect(bar).toMatch(/"ask\.placeholderResume"/)
   expect(bar).toMatch(/if \(root\.tokResume\) out\.push\(\{ text: "\/resume"/)
+})
+
+// RoutingPane / Onboarding-4.4: dryRoute() must never fall through to a send,
+// must clear stale warnings/banners/timers, and must keep meta visible in the footer.
+test("AskBar.qml dry-run state machine and footer layout invariants", () => {
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  const dryStart = bar.indexOf("function dryRoute()")
+  const landStart = bar.indexOf("function land(")
+  expect(dryStart).toBeGreaterThan(-1)
+  expect(landStart).toBeGreaterThan(dryStart)
+  const dryFn = bar.slice(dryStart, landStart)
+  const clearEnd = dryFn.indexOf("if (!service || offline)")
+  expect(clearEnd).toBeGreaterThan(-1)
+  const dryPrelude = dryFn.slice(0, clearEnd)
+  expect(dryPrelude).toContain("sendWhenReady = false")
+  expect(dryPrelude).toContain('problem = ""')
+  expect(dryPrelude).toContain("disarm()")
+  expect(dryPrelude).toContain('imageProblem = ""')
+  expect(dryPrelude).toContain("restoredNow = false")
+  expect(dryPrelude).toMatch(/if \(phase === "failed"\) \{[^}]*phase = "typing"[^}]*failure = ""[^}]*\}/)
+  // dryRoute() must never fall through to a send or session mutation.
+  expect(dryFn).not.toMatch(/\b(submit|withImages|runPlan|sendTo|startIn|resumeTo|startCopy)\s*\(/)
+  expect(dryFn).not.toMatch(/\bservice\.(send|sendPrompt|spawn|startIn|resume|open|closeAgent|post)\s*\(/)
+  // catchUp() runs before checking !fresh, and both /new and !fresh stop askPause
+  // inside their own branch (the !fresh branch right before askNow()).
+  expect(dryFn).toMatch(/catchUp\(\)[\s\S]+if \(!fresh\)/)
+  expect(dryFn).toMatch(/if \(tokNew && !tokMachine\) \{[^}]*askPause\.stop\(\)[^}]*dryData = dryResult\(\)/)
+  expect(dryFn).toMatch(/if \(!fresh\) \{[^}]*askPause\.stop\(\)[^}]*askNow\(\)/)
+  expect(bar).toMatch(/function applyTokens\([\s\S]{0,300}dryData = null\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function schedule\([\s\S]{0,250}dryData = null\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function stopAll\([\s\S]{0,300}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function sendTo\([\s\S]{0,200}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function startIn\([\s\S]{0,300}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function resumeTo\([\s\S]{0,200}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toContain("readonly property real statusMax: Math.max(0, width - (metaText.visible ? metaText.implicitWidth + spacing : 0))")
+  for (const key of ["ask.dryHead", "ask.dryNoRank", "ask.dryMeta"]) expect(bar).toContain(`"${key}"`)
 })

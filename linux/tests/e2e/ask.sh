@@ -550,6 +550,25 @@ if until_ask 40 --arg t "$ask2" '.ask.fresh and .ask.answerText == $t' && sleep 
   ok "typed in 6 bursts: one call, for the whole request"
 else bad "bursts: $(jq -c '[.ask.asked, .ask.answerText]' "$w/dump")"; fi
 
+# A dry run (ctrl+shift+enter): with the answer just made it costs no call;
+# the bar says where Enter would send these words and that nothing went, and
+# it stays open with the words, so Enter still sends (RoutingPane's Try
+# routing, with no send armed by the key).
+if dump && jq -e '.ask.open and .ask.fresh' "$w/dump" > /dev/null; then
+  askedDry=$(jq '.ask.asked' "$w/dump")
+  sentDry=$(jq '.ask.sent' "$w/dump")
+  r=$(omarchy-shell reflex.rail askKey "ctrl+shift+enter" 2> /dev/null)
+  if [ "$r" = dry ] && dump &&
+    jq -e --argjson a "$askedDry" --argjson s "$sentDry" '
+      .ask.open and .ask.asked == $a and .ask.sent == $s
+      and (.ask.dry | contains("dry run, nothing sent"))
+      and (.ask.dry | test("Would route|Would ask you|No ranking"))' "$w/dump" > /dev/null; then
+    ok "dry run, nothing sent: $(jq -r '.ask.dry' "$w/dump")"
+  else bad "dry run said '$r', line '$(dump && jq -r '.ask.dry' "$w/dump")'"; fi
+else
+  echo "note: no answer in the field to dry run; dry run checks skipped"
+fi
+
 # Enter on the fake agent's row: sending, sent, the bar closes 0.7 s later;
 # the request is on its screen, it went to work, its bead bumped, and it is
 # the most recent.
