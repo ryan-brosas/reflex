@@ -258,6 +258,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-gate-hooks" "$repo/linux/bin/reflex-gate-idle" \
   "$repo/linux/bin/reflex-gate-set" \
   "$repo/linux/bin/reflex-image" \
+  "$repo/linux/bin/reflex-paste-image" \
   "$repo/linux/bin/reflex-add-folder" \
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
@@ -740,16 +741,83 @@ printKeysCrib() {
         ;;
     esac
   fi
+  pasteCribLine=""
+  case "${pasteChordNow:-}" in
+    SUPER+*|ALT+*|CTRL+*|SHIFT+*)
+      pasteCribLine=$(printf '\n  %-14s %s' "$pasteChordNow" "paste a clipboard image into an agent terminal")
+      ;;
+  esac
   cat <<EOF
 
 Keys:
 $askCribLine
   up/down        pick the agent or folder when TypeSafe is unsure
   /pi            start a new agent: /pi, /claude, /codex
-  SUPER+SPACE    the web app: inbox, feed, settings
+  SUPER+SPACE    the web app: inbox, feed, settings$pasteCribLine
 EOF
 }
 # ask-bar-functions-end
+
+# paste-image-functions-start
+# Terminal image paste chord: SUPER+CTRL+V when free, else SUPER+ALT+V
+# (stock Omarchy binds SUPER+CTRL+V to the clipboard manager, leaving
+# Omarchy's SUPER+V untouched). Never creates bindings.lua and never overwrites
+# a bind the user already added.
+pasteBind() {
+  # shellcheck disable=SC2016 # $HOME expands when Hyprland runs the bind, not here
+  printf 'o.bind("%s", "Reflex Paste Image", '\''"$HOME/.local/share/reflex/bin/reflex-paste-image"'\'')' "$1"
+}
+pasteOf() {
+  sed -n 's/.*o\.rebind("\([^"]*\)".*/\1/p; t; s/.*o\.bind("\([^"]*\)".*/\1/p' | head -n 1 | tr -d ' '
+}
+# Hyprland modmask bits: SUPER 64, CTRL 4, ALT 8 (SUPER+CTRL=68, SUPER+ALT=72).
+# Ignore Reflex's own still-loaded bind and non-root submaps.
+pasteFree() {
+  # shellcheck disable=SC2016
+  hyprctl binds -j 2> /dev/null |
+    jq -r --argjson m "$1" --arg k "$2" \
+      'if any(.[]; .modmask == $m and ((.key // "") | ascii_upcase) == $k and (.submap // "") == "" and .description != "Reflex Paste Image") then "taken" else "free" end' 2> /dev/null
+}
+bindPasteImage() {
+  pasteChordNow=""
+  binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
+  if [ ! -f "$binds" ]; then
+    echo "Terminal image paste: no $binds yet, so no chord was bound. Create it and add: $(pasteBind 'SUPER + CTRL + V')"
+  elif grep -q 'reflex-paste-image' "$binds"; then
+    pasteChordNow=$(grep 'reflex-paste-image' "$binds" | pasteOf)
+    if [ -n "$pasteChordNow" ]; then
+      echo "Terminal image paste: $pasteChordNow"
+    else
+      echo "Terminal image paste: bound in $binds"
+    fi
+  else
+    pasteChordNow=""
+    case "$(pasteFree 68 V)" in
+      free) pasteChordNow=SUPER+CTRL+V ;;
+      taken)
+        case "$(pasteFree 72 V)" in
+          free) pasteChordNow=SUPER+ALT+V ;;
+          taken)
+            echo "Terminal image paste: SUPER+CTRL+V and SUPER+ALT+V are both taken, so no chord was bound"
+            ;;
+          *)
+            echo "Terminal image paste: SUPER+CTRL+V is taken and Hyprland did not answer about SUPER+ALT+V, so nothing was bound"
+            ;;
+        esac
+        ;;
+      *)
+        echo "Terminal image paste: Hyprland did not answer about SUPER+CTRL+V, so nothing was bound"
+        ;;
+    esac
+    if [ -n "$pasteChordNow" ]; then
+      pasteSpaced=$(printf '%s' "$pasteChordNow" | sed 's/+/ + /g')
+      printf '\n-- Reflex: %s pastes a clipboard image into an agent terminal.\n%s\n' "$pasteChordNow" "$(pasteBind "$pasteSpaced")" >> "$binds"
+      hyprctl reload > /dev/null 2>&1 || true
+      echo "Terminal image paste: $pasteChordNow"
+    fi
+  fi
+}
+# paste-image-functions-end
 
 # The rail: Reflex's plugin in the Omarchy bar (beads, Peek, a notification
 # when an agent waits). Copied, not linked. It goes at the start of the
@@ -776,6 +844,7 @@ if command -v omarchy-shell > /dev/null 2>&1; then
   fi
 
   bindAskBar
+  bindPasteImage
 fi
 
 # Links in the bar's terminal (Alacritty [[hints.enabled]], AgentPopout-2.3).
