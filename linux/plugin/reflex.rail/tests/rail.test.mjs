@@ -161,6 +161,15 @@ test("tooltip: kind, folder, machine, state, wait", () => {
   expect(Rail.tooltip(b({ mark: "waiting" }), words, 0)).toBe("pi \u00b7 herdr \u00b7 waiting")
   expect(Rail.tooltip(b({ folder: "" , mark: "stopped" }), {}, 0)).toBe("pi \u00b7 stopped")
   expect(Rail.tooltip(null, words, 0)).toBe("")
+  // Where a click goes is the last part, and only when there is one; it is
+  // clipped like the rest and stays plain text (BarWidget.tip, board 8).
+  expect(Rail.tooltip(b({}), words, 0, "click: open Files \u00b7 right-click: more"))
+    .toBe("pi \u00b7 herdr \u00b7 working \u00b7 click: open Files \u00b7 right-click: more")
+  expect(Rail.tooltip(b({}), words, 0, "")).toBe("pi \u00b7 herdr \u00b7 working")
+  expect(Rail.tooltip(b({}), words, 0, null)).toBe("pi \u00b7 herdr \u00b7 working")
+  const hinted = Rail.tooltip(b({}), words, 0, "<b>" + "x".repeat(200))
+  expect(hinted.split(" \u00b7 ").pop().length).toBe(96)
+  expect(hinted.split(" \u00b7 ").pop().startsWith("<b>")).toBe(true)
   // Markup-shaped parts come back as the same text, clipped; the bar draws it plain.
   const evil = Rail.tooltip(b({ kind: "<b>pi</b>", folder: "<img src=x>" + "a".repeat(80) }), words, 0)
   expect(evil.startsWith("<b>pi</b> \u00b7 <img src=x>")).toBe(true)
@@ -505,6 +514,111 @@ test("fill: placeholders filled as text, never as replace patterns", () => {
   expect(Rail.fill("Sent {key} · {label}", { key: "2", label: "No $& $' $`" })).toBe("Sent 2 · No $& $' $`")
   expect(Rail.fill("{kind} moved on", { kind: null })).toBe(" moved on")
   expect(Rail.fill(undefined, {})).toBe("")
+})
+
+// Rail.fill leaves a placeholder it was not given as it is, so a string asked
+// for with half its values reaches the user as "Couldn't close t7: {error}".
+// Read every Rail.fill call in the plugin and hold it against i18n/en.json:
+// each placeholder the string has is passed, and each value passed to a string
+// that takes names is one of them (a name nobody reads is a typo on one side or
+// the other). A string with no placeholder names nobody, so a value handed to
+// one lands nowhere without mistaking a name.
+const railDir = new URL("../", import.meta.url)
+const catalog = JSON.parse(fs.readFileSync(new URL("i18n/en.json", railDir), "utf8"))
+
+// The source between the parentheses of the call starting at `at` (a "(").
+function callArgs(src, at) {
+  let depth = 0
+  let quote = ""
+  for (let i = at; i < src.length; i++) {
+    const c = src[i]
+    if (quote) {
+      if (c === "\\") i++
+      else if (c === quote) quote = ""
+      continue
+    }
+    if (c === '"' || c === "'" || c === "`") { quote = c; continue }
+    if (c === "(") depth++
+    else if (c === ")" && --depth === 0) return src.slice(at + 1, i)
+  }
+  return ""
+}
+
+// A call's arguments, split at the commas that are not inside brackets.
+function argsIn(text) {
+  const out = []
+  let depth = 0
+  let quote = ""
+  let cur = ""
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quote) {
+      cur += c
+      if (c === "\\") cur += text[++i] || ""
+      else if (c === quote) quote = ""
+      continue
+    }
+    if (c === '"' || c === "'" || c === "`") { quote = c; cur += c; continue }
+    if (c === "(" || c === "[" || c === "{") depth++
+    else if (c === ")" || c === "]" || c === "}") depth--
+    else if (c === "," && depth === 0) { out.push(cur.trim()); cur = ""; continue }
+    cur += c
+  }
+  if (cur.trim() !== "") out.push(cur.trim())
+  return out
+}
+
+// The names a values object literally supplies, `{ name: value }` at its top
+// level, stepping over quoted text, nested calls and dotted lookups.
+function namesIn(obj) {
+  const out = []
+  let depth = 0
+  let quote = ""
+  for (let i = 0; i < obj.length; i++) {
+    const c = obj[i]
+    if (quote) {
+      if (c === "\\") i++
+      else if (c === quote) quote = ""
+      continue
+    }
+    if (c === '"' || c === "'" || c === "`") { quote = c; continue }
+    if (c === "{" || c === "[" || c === "(") { depth++; continue }
+    if (c === "}" || c === "]" || c === ")") { depth--; continue }
+    if (depth !== 1) continue
+    const m = /^([A-Za-z_$][\w$]*):/.exec(obj.slice(i))
+    if (m && !/[\w$.\]]/.test(obj.charAt(i - 1))) {
+      out.push(m[1])
+      i += m[0].length - 1
+    }
+  }
+  return out
+}
+
+test("fill: every Rail.fill call passes what its string asks for", () => {
+  const files = fs.readdirSync(railDir).filter((f) => f.endsWith(".qml") || f.endsWith(".js"))
+  const seen = []
+  const missing = []
+  const unused = []
+  for (const file of files) {
+    const src = fs.readFileSync(new URL(file, railDir), "utf8")
+    for (let at = src.indexOf("Rail.fill("); at !== -1; at = src.indexOf("Rail.fill(", at + 1)) {
+      const args = argsIn(callArgs(src, at + "Rail.fill".length))
+      // strings.t("key"), root.t("key"), w["key"]: anything else (a default
+      // written in the code) is Rail.js's own and is not a catalog string.
+      const key = (/(?:\.t\(|\[\s*)"([^"]+)"/.exec(args[0] || "") || [])[1]
+      if (!key || typeof catalog[key] !== "string") continue
+      seen.push(key)
+      const given = namesIn(args[1] || "{}")
+      const want = [...catalog[key].matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1])
+      for (const name of want) if (!given.includes(name)) missing.push(file + " " + key + " {" + name + "}")
+      if (want.length > 0) for (const name of given) if (!want.includes(name)) unused.push(file + " " + key + " " + name)
+    }
+  }
+  // A scanner that saw nothing proves nothing: the calls are there.
+  expect(seen.length).toBeGreaterThanOrEqual(15)
+  for (const key of ["ask.couldNotClose", "menu.couldNotOpen", "peek.sent"]) expect(seen).toContain(key)
+  expect(missing).toEqual([])
+  expect(unused).toEqual([])
 })
 
 test("arrivals: a new wait is fresh once, staying blocked is not, a new span is", () => {
@@ -1155,4 +1269,79 @@ test("the stopped card's selection moves a row and stops at the ends", () => {
 test("a stopped mark is its own, and takes the bar's own colour", () => {
   expect(Rail.markOf("stopped")).toBe("stopped")
   expect(Rail.colour("stopped")).toBe("")
+})
+
+// Open in (C1): the menu's listing, and the place a click runs.
+test("open in: a place is one plain id, or nothing", () => {
+  for (const ok of ["attach", "files", "shell", "editor", "code", "subl", "x1"]) expect(Rail.openPlace(ok)).toBe(ok)
+  for (const bad of ["", " t7", "-x", "--target", "a b", "a/b", "$(id)", "t7;", 7, null, undefined, "x".repeat(65)]) {
+    expect(Rail.openPlace(bad)).toBe("")
+  }
+})
+
+test("open in: --list is read, clipped and refused", () => {
+  const text = JSON.stringify({
+    preferred: "zed", machine: "", ssh: false,
+    targets: [
+      { id: "attach", name: "Open terminal", kind: "herdr" },
+      { id: "files", name: "Files", kind: "files" },
+      { id: "zed", name: "Zed", kind: "editor" },
+      { id: "shell", name: "Shell", kind: "shell" },
+      // Refused: an option-shaped id, an unknown kind, a bare name.
+      { id: "--exec", name: "x", kind: "editor" },
+      { id: "weird", name: "x", kind: "browser" },
+      { id: "code" },
+    ],
+  })
+  const v = plain(Rail.openList(text))
+  expect(v.machine).toBe("")
+  expect(v.ssh).toBe(false)
+  expect(v.preferred).toBe("zed")
+  expect(v.targets).toEqual([
+    { id: "attach", name: "Open terminal", kind: "herdr" },
+    { id: "files", name: "Files", kind: "files" },
+    { id: "zed", name: "Zed", kind: "editor" },
+    { id: "shell", name: "Shell", kind: "shell" },
+  ])
+  // A name that is missing or too long is clipped, never empty.
+  const odd = plain(Rail.openList(JSON.stringify({ targets: [{ id: "code", name: "C".repeat(90), kind: "editor" }, { id: "attach", kind: "herdr" }] })))
+  expect(odd.preferred).toBe("attach")
+  expect(odd.targets[0].name.length).toBe(48)
+  expect(odd.targets[1].name).toBe("attach")
+  // Anything else is nothing at all.
+  for (const bad of ["", "not json", "{}", '{"targets":[]}', '{"targets":[{"id":"-x","kind":"shell"}]}', null, undefined]) {
+    expect(Rail.openList(bad)).toBe(null)
+  }
+})
+
+// Sessions-1.3, AgentPopout-3.0: one press arms, a second inside three
+// seconds ends the agent.
+test("close: armed for three seconds, then a second press fires", () => {
+  expect(Rail.CLOSE_MS).toBe(3000)
+  let step = plain(Rail.closeStep(null, "t7", 1000))
+  expect(step).toEqual({ armed: { pane: "t7", at: 1000 }, fire: false })
+  // A second press on the same bead inside the window fires, and clears it.
+  expect(plain(Rail.closeStep(step.armed, "t7", 3999))).toEqual({ armed: null, fire: true })
+  expect(plain(Rail.closeStep(step.armed, "t7", 4001))).toEqual({ armed: { pane: "t7", at: 4001 }, fire: false })
+  // Another bead's press arms that one instead.
+  expect(plain(Rail.closeStep(step.armed, "t8", 1500))).toEqual({ armed: { pane: "t8", at: 1500 }, fire: false })
+  // A clock that went backwards does not fire.
+  expect(plain(Rail.closeStep(step.armed, "t7", 900)).fire).toBe(false)
+  // Nothing a refused pane says is armed, and an unreadable state fires nothing.
+  expect(plain(Rail.closeStep(null, "$(id)", 1000))).toEqual({ armed: null, fire: false })
+  expect(plain(Rail.closeStep(step.armed, "t7\n", 1100))).toEqual({ armed: null, fire: false })
+  expect(plain(Rail.closeStep({ pane: "t7" }, "t7", 1100))).toEqual({ armed: { pane: "t7", at: 1100 }, fire: false })
+  expect(plain(Rail.closeStep({ pane: "t7", at: "x" }, "t7", 1100)).fire).toBe(false)
+})
+
+// Client-1.7: a pane that has just gone closes quietly.
+test("close: a pane reflexd says is gone counts as closed", () => {
+  for (const gone of ["not_found", "no terminal", "no terminal \"t7\"", "Not Found", "NOT_FOUND: x", "hc: not found"]) {
+    expect(Rail.alreadyGone(gone)).toBe(true)
+  }
+  for (const real of ["refused", "HTTP 500", "reflexd is not answering", "", "not_foundish"]) {
+    expect(Rail.alreadyGone(real)).toBe(real === "not_foundish")
+  }
+  expect(Rail.alreadyGone(null)).toBe(false)
+  expect(Rail.alreadyGone(undefined)).toBe(false)
 })

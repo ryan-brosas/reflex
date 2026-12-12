@@ -37,14 +37,17 @@ agent=""
 piagent=""
 # Panes step 3f starts (and one it resumes): killed and removed at the end.
 extra=""
+# The throw-away pane the close-agent step ends, killed and removed there too.
+gone=""
 stopped=0
 mon=""
 cleanup() {
   [ -n "$mon" ] && kill "$mon" 2> /dev/null
   omarchy-shell reflex.rail peekKey esc > /dev/null 2>&1
   omarchy-shell reflex.rail stoppedKey esc > /dev/null 2>&1
+  omarchy-shell reflex.rail askClose > /dev/null 2>&1
   # shellcheck disable=SC2086 # extra is a list of panes, split on purpose
-  for a in "$agent" "$piagent" ${extra:-}; do
+  for a in "$agent" "$piagent" ${extra:-} "$gone"; do
     [ -n "$a" ] || continue
     addr=$(hyprctl clients -j 2> /dev/null | jq -r --arg c "reflex.$a" '[.[] | select(.class == $c) | .address] | first // empty' 2> /dev/null)
     [ -n "$addr" ] && hyprctl dispatch "hl.dsp.window.close({ window = \"address:$addr\" })" > /dev/null 2>&1
@@ -123,6 +126,8 @@ agrees() {
 
 # 0. The checkout's plugin is the code running in the bar.
 if linux/bin/reflex-rail-sync > "$w/sync" 2>&1; then ok "plugin in the bar is this checkout ($(tail -n 1 "$w/sync" | awk '{print $NF}'))"; else bad "sync: $(cat "$w/sync")"; exit 1; fi
+# A bead click runs reflex-open-in, so it is installed beside reflex-attach.
+if [ -x "$data/bin/reflex-open-in" ]; then ok "the sync put reflex-open-in beside reflex-attach"; else bad "the sync did not install $data/bin/reflex-open-in"; fi
 
 # Every notification the notification server gets, for slice 5's checks.
 dbus-monitor --session "type='method_call',interface='org.freedesktop.Notifications',member='Notify'" > "$w/notify.log" 2>&1 &
@@ -275,6 +280,103 @@ if [ "$refused" = 4 ] && [ "$(hyprctl clients -j | jq '[.[] | select(.class | st
 else
   bad "hostile ids: $refused of 4 refused"
 fi
+
+# 3b2. The two halves of a bead's right-click menu that open no window: the
+#      places this machine has (reflex-open-in --list, installed by the sync
+#      in step 0), a machine asked while another listing is in flight, Close
+#      agent's two presses (Sessions-1.3, AgentPopout-3.0) and its 3 s
+#      arming, and the Ask bar aimed at one session (ReflexApp-3.3).
+places=""
+i=0
+while [ "$i" -lt 40 ]; do
+  places=$(omarchy-shell reflex.rail openPlaces "" 2> /dev/null)
+  [ -n "$places" ] && [ "$places" != null ] && break
+  sleep 0.25
+  i=$((i + 1))
+done
+if printf '%s' "$places" | jq -e '(.targets | map(.id) | .[0]) == "attach"
+    and any(.targets[]; .id == "files") and any(.targets[]; .id == "shell")
+    and (.targets | all(.name != ""))' > /dev/null 2>&1; then
+  ok "open in: this machine lists $(printf '%s' "$places" | jq -c '[.targets[].id]') for a bead's folder"
+else
+  bad "open in: the listing is $places"
+fi
+# A machine asked while another listing runs is kept and asked again, or its
+# menu stays on the terminal-only fallback for the rest of the shell.
+omarchy-shell reflex.rail openRefresh "" > /dev/null 2>&1
+omarchy-shell reflex.rail openRefresh e2e-nowhere > /dev/null 2>&1
+far=""
+i=0
+while [ "$i" -lt 60 ]; do
+  far=$(omarchy-shell reflex.rail openPlaces e2e-nowhere 2> /dev/null)
+  [ -n "$far" ] && [ "$far" != null ] && break
+  sleep 0.25
+  i=$((i + 1))
+done
+if printf '%s' "$far" | jq -e 'any(.targets[]; .id == "shell")' > /dev/null 2>&1; then
+  ok "open in: a machine asked while another listing ran still got listed"
+else
+  bad "open in: the queued machine's listing is $far"
+fi
+# Close agent, on a throw-away pane so the fake agent used by the rest of the
+# run is never touched: the first press only arms, the second ends it.
+gone=$(hc run --bg --json --name reflex-e2e-close --no-parent --no-notify --label reflex.e2e=1 -- sh -c 'sleep 120' 2> /dev/null | jq -r '.address // empty')
+if [ -z "$gone" ]; then
+  bad "could not start a pane to close"
+else
+  dump && arms0=$(jq '.arms' "$w/dump") && closed0=$(jq '.closed' "$w/dump")
+  said=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
+  dump && armpane=$(jq -r '.closeArmed' "$w/dump") && arms1=$(jq '.arms' "$w/dump")
+  if [ "$said" = "armed" ] && [ "$armpane" = "$gone" ] && [ "$arms1" = "$(( ${arms0:-0} + 1 ))" ] &&
+    hc get "$gone" --json > /dev/null 2>&1; then
+    ok "close agent: the first press only armed it (arms ${arms0:-0} -> $arms1, $gone still there)"
+  else
+    bad "close agent: first press said \"$said\", closeArmed \"$armpane\", arms $arms0 -> $arms1"
+  fi
+  # Armed for Ask.CLOSE_MS only: 3 s later it is back to Close agent.
+  sleep 3.4
+  dump && armpane=$(jq -r '.closeArmed' "$w/dump")
+  if [ "$armpane" = "" ]; then ok "close agent: the arming ran out after 3 s"; else bad "close agent: still armed as \"$armpane\" after 3 s"; fi
+  said=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
+  said2=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
+  if [ "$said" = "armed" ] && [ "$said2" = "closing" ] &&
+    until_rail 20 --arg q "$gone" 'all(.beads[]; .pane != $q) and .closeArmed == ""' &&
+    dump && [ "$(jq '.closed' "$w/dump")" -gt "${closed0:-0}" ]; then
+    ok "close agent: the second press ended $gone, its bead left (closed $(jq '.closed' "$w/dump"))"
+  else
+    bad "close agent: presses said \"$said\", \"$said2\"; closed $(jq '.closed' "$w/dump" 2> /dev/null) was ${closed0:-0}"
+  fi
+fi
+# Ask this agent: the bar opens with that session picked (QML's
+# AskBar.openFor, board 8's "Ask this agent…"), and the pin belongs to that
+# bar only: a plain open afterwards starts from nothing picked, not from the
+# pane a bead asked for.
+said=$(omarchy-shell reflex.rail askFor "$agent" 2> /dev/null)
+i=0
+while [ "$i" -lt 40 ]; do
+  dump && jq -e --arg s "s:$agent" '.ask.open and .ask.selected == $s' "$w/dump" > /dev/null 2>&1 && break
+  sleep 0.25
+  i=$((i + 1))
+done
+if dump && jq -e --arg s "s:$agent" '.ask.open and .ask.selected == $s' "$w/dump" > /dev/null 2>&1; then
+  ok "ask this agent: the bar opened on $agent (\"$said\")"
+else
+  bad "ask this agent: said \"$said\", ask $(jq -c '.ask | {open, selected}' "$w/dump" 2> /dev/null)"
+fi
+omarchy-shell reflex.rail askClose > /dev/null 2>&1
+omarchy-shell reflex.rail askFor tzzz9 > /dev/null 2>&1
+omarchy-shell reflex.rail askClose > /dev/null 2>&1
+omarchy-shell reflex.rail ask > /dev/null 2>&1
+i=0
+until dump && jq -e '.ask.open' "$w/dump" > /dev/null 2>&1 || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
+sleep 0.5
+if dump && jq -e '.ask.open and .ask.selected != "" and .ask.selected != "s:tzzz9" and (.ask.userPicked | not)' "$w/dump" > /dev/null 2>&1; then
+  ok "ask: a pin whose row never landed left nothing picked on the next open ($(jq -r '.ask.selected' "$w/dump"))"
+else
+  bad "ask after a dropped pin: open $(jq -r '.ask.open' "$w/dump" 2> /dev/null), selected \"$(jq -r '.ask.selected' "$w/dump" 2> /dev/null)\""
+fi
+omarchy-shell reflex.rail askClose > /dev/null 2>&1
+until_rail 5 '.ask.open == false' || bad "the Ask bar did not close"
 
 # 3c. Peek through reflexd: the fake agent asks a numbered
 #     question; the card shows it with its choices; 2 is sent, the card
@@ -540,18 +642,20 @@ if [ -n "$lost" ] && [ -n "$lost2" ]; then
     bad "row 2 not reached and dismissed (said \"$moved\", then \"$del_armed\", then \"$del_gone\")"
   fi
   i=0
-  gone=0
+  # Not $gone: that is the throw-away pane the close-agent step ends, and
+  # cleanup kills it on the way out.
+  dropped=0
   while [ "$i" -lt 80 ]; do
     if dump && jq -e --arg p "$lost" --arg q "$lost2" '
       (.stopped | map(split(" ")[0])) as $s
       | ($s | index($q)) == null and ($s | index($p)) != null' "$w/dump" > /dev/null 2>&1; then
-      gone=1
+      dropped=1
       break
     fi
     sleep 0.25
     i=$((i + 1))
   done
-  if [ "$gone" = 1 ]; then ok "dismissed $lost2: /api/stopped no longer lists it, $lost still listed"; else bad "dismissed row 2 but /api/stopped still lists $lost2 (or dropped $lost)"; fi
+  if [ "$dropped" = 1 ]; then ok "dismissed $lost2: /api/stopped no longer lists it, $lost still listed"; else bad "dismissed row 2 but /api/stopped still lists $lost2 (or dropped $lost)"; fi
   # 1 resumes the row left, the lost pane is forgotten once its close lands,
   # and the last row leaving closes the card. Skipped without a real pi (the
   # resumed harness's own CLI), as step 3d is.

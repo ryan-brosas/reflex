@@ -1,0 +1,515 @@
+#!/bin/sh
+# reflex-open-in: open an agent's folder somewhere other than its terminal.
+# The Linux side of app/Sources/Reflex/OpenIn.swift: the session's own
+# terminal (attach), the folder in the file manager (Files), in an editor
+# ($VISUAL/$EDITOR in a terminal, or an installed GUI editor), or a shell in
+# it. On another machine a shell is a throw-away terminal there through hc,
+# and an editor that speaks ssh opens it over ssh.
+#
+#   reflex-open-in --list [--machine M]      the places this machine has, JSON
+#   reflex-open-in --preferred t7            the place picked last (attach first)
+#   reflex-open-in --target files t7         that place, and remember it
+#   reflex-open-in --no-remember --target attach t7   that place, and not
+#   reflex-open-in --target files vps/t7     ...for another machine's folder
+#   reflex-open-in --shell --machine vps --cwd /srv/api
+#   reflex-open-in --target zed t7 --cwd /src/api
+#
+# The place picked last is kept in $REFLEX_DATA/open-in.json ({"preferred":
+# "attach"}); a bead's plain click runs it, the bead's menu lists them all. A
+# place that cannot run on the machine the click is for falls back to the
+# agent's terminal, the way the Mac falls back to herdr (OpenIn.swift:193),
+# and is not remembered. The folder is what hc knows the pane's cwd to be,
+# unless --cwd says otherwise; it is read only when the place needs one, and a
+# place that needs one the pane has not got falls back the same way.
+#
+# Every value here goes to one argv word and nothing runs through a shell, so
+# a folder name may hold a space. A pane is checked exactly as reflex-attach
+# checks it, a machine is a plain name (the Mac's rule: an ssh target with a
+# space in it, a command like "boat ssh", opens nothing over ssh,
+# OpenIn.swift:95), and a folder is an absolute path with no control
+# character or ";" in it. An editor is $VISUAL/$EDITOR split on spaces, so
+# "code --wait" is a program and its flag.
+set -u
+
+self=$0
+case $self in
+  */*) here=$(cd "$(dirname "$self")" && pwd) ;;
+  *) here=$(pwd) ;;
+esac
+attach=${REFLEX_ATTACH:-$here/reflex-attach}
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+pref_file=$data/open-in.json
+ssh_file=$data/open-in.tsv
+
+usage() {
+  cat >&2 <<'EOF'
+usage: reflex-open-in --list [--machine M]
+       reflex-open-in --preferred PANE
+       reflex-open-in --target PLACE PANE [--cwd PATH]
+       reflex-open-in --no-remember --target PLACE PANE
+       reflex-open-in --shell [--machine M] [--cwd PATH]
+EOF
+}
+
+die() {
+  echo "reflex-open-in: $1" >&2
+  exit "${2:-1}"
+}
+
+have() {
+  command -v "$1" > /dev/null 2>&1
+}
+
+# The same shape reflex-attach and Rail.js take: t7, t1b, vps/t7, w1:p2.
+valid_pane() {
+  case $1 in
+    '' | *[!A-Za-z0-9._:/-]* | *..*) return 1 ;;
+  esac
+  printf '%s\n' "$1" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?'
+}
+
+# An absolute folder, and nothing that would surprise a caller: control
+# characters, or a ";" that only mattered if it reached a shell (it never
+# does here). grep matches line by line and so can never see the newline
+# that ends a line; a control character is caught by taking them away and
+# finding the folder changed instead.
+valid_path() {
+  case $1 in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in
+    *';'*) return 1 ;;
+  esac
+  [ "$(printf '%s' "$1" | tr -d '[:cntrl:]')" = "$1" ]
+}
+
+# A machine's name as hc lists it: no space, no ";" or "/", not an option.
+valid_machine() {
+  case $1 in
+    '' | -* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  return 0
+}
+
+# A place's id: what --list prints, what open-in.json keeps.
+valid_place() {
+  case $1 in
+    '' | -* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  return 0
+}
+
+place=
+pane=
+cwd=
+machine=
+list=0
+preferred=0
+shell_only=0
+remember=1
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --list) list=1 ;;
+    --preferred)
+      shift
+      [ $# -gt 0 ] || die "--preferred needs a pane" 2
+      preferred=1
+      pane=$1
+      ;;
+    --target | --open-in)
+      shift
+      [ $# -gt 0 ] || die "--target needs a place" 2
+      place=$1
+      ;;
+    --cwd)
+      shift
+      [ $# -gt 0 ] || die "--cwd needs a folder" 2
+      cwd=$1
+      ;;
+    --machine)
+      shift
+      [ $# -gt 0 ] || die "--machine needs a machine" 2
+      machine=$1
+      ;;
+    --shell) shell_only=1 ;;
+    --no-remember) remember=0 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      while [ $# -gt 0 ]; do
+        [ -z "$pane" ] || die "one pane at a time" 2
+        pane=$1
+        shift
+      done
+      continue
+      ;;
+    -*)
+      usage
+      die "unknown option $1" 2
+      ;;
+    *)
+      [ -z "$pane" ] || die "one pane at a time" 2
+      pane=$1
+      ;;
+  esac
+  shift
+done
+
+[ "$shell_only" = 1 ] && place=shell
+
+[ -z "$pane" ] || valid_pane "$pane" || die "not a terminal address" 2
+[ -z "$machine" ] || valid_machine "$machine" || die "not a machine name" 2
+[ -z "$cwd" ] || valid_path "$cwd" || die "not a folder" 2
+[ -z "$place" ] || valid_place "$place" || die "not a place" 2
+
+# Another machine's folder is its pane's machine unless --machine says so.
+if [ -n "$pane" ] && [ -z "$machine" ]; then
+  case $pane in
+    */*) machine=${pane%%/*} ;;
+  esac
+fi
+
+# --- what this machine has -------------------------------------------------
+
+# The GUI editors this machine has, in the Mac's order (OpenIn.editors).
+editors() {
+  for c in code cursor zed windsurf subl; do
+    have "$c" && printf '%s\n' "$c"
+  done
+}
+
+# The name a place is listed under. App names stay as they are.
+place_name() {
+  case $1 in
+    attach) printf '%s\n' "Open terminal" ;;
+    files) printf '%s\n' "Files" ;;
+    shell) printf '%s\n' "Shell" ;;
+    editor) printf 'Editor \302\267 %s\n' "$(basename "$(terminal_editor)" | cut -d ' ' -f 1)" ;;
+    code) printf '%s\n' "VS Code" ;;
+    cursor) printf '%s\n' "Cursor" ;;
+    zed) printf '%s\n' "Zed" ;;
+    windsurf) printf '%s\n' "Windsurf" ;;
+    subl) printf '%s\n' "Sublime Text" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# An editor that can open a folder over ssh (OpenIn.sshEditors).
+ssh_place() {
+  case $1 in
+    code | cursor | windsurf) return 0 ;;
+  esac
+  return 1
+}
+
+# The editor this machine opens a folder with, from $VISUAL/$EDITOR, else the
+# first of nvim, vim, nano. Empty: no terminal editor.
+terminal_editor() {
+  if [ -n "${VISUAL:-}" ]; then
+    printf '%s\n' "$VISUAL"
+    return 0
+  fi
+  if [ -n "${EDITOR:-}" ]; then
+    printf '%s\n' "$EDITOR"
+    return 0
+  fi
+  for c in nvim vim nano; do
+    if have "$c"; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# The machine's ssh host: $REFLEX_DATA/open-in.tsv ("<machine><TAB><host>"),
+# else what `hc machine ls --json` says its host is. Only a plain ssh
+# target counts (no space, no control character), as on the Mac.
+ssh_host() {
+  m=$1
+  host=
+  if [ -f "$ssh_file" ]; then
+    host=$(awk -F '\t' -v m="$m" '$1 == m { print $2; exit }' "$ssh_file" 2> /dev/null)
+  fi
+  if [ -z "$host" ] && have hc; then
+    host=$(hc machine ls --json 2> /dev/null |
+      jq -r --arg m "$m" '.machines[]? | select(.name == $m) | (.target // .host // .ssh // empty)' 2> /dev/null |
+      head -n 1)
+  fi
+  case $host in
+    '' | *' '* | *[[:cntrl:]]*) return 0 ;;
+  esac
+  printf '%s\n' "$host"
+}
+
+# The places for a machine ("" = this one), "place<TAB>name" per line.
+# Another machine gets a shell through hc, and only the editors that speak
+# ssh, and only when hc reaches it with plain ssh.
+places() {
+  printf '%s\t%s\n' attach "$(place_name attach)"
+  if [ -z "$1" ]; then
+    printf '%s\t%s\n' files "$(place_name files)"
+    # A $VISUAL that is not installed, or is a name with a flag in it, is not
+    # a place: it is offered only when its first word is a command here.
+    ed=$(terminal_editor)
+    if [ -n "$ed" ] && have "${ed%% *}"; then
+      printf '%s\t%s\n' editor "$(place_name editor)"
+    fi
+    # shellcheck disable=SC2046 # one word per installed editor, fixed names
+    for c in $(editors); do
+      printf '%s\t%s\n' "$c" "$(place_name "$c")"
+    done
+    printf '%s\t%s\n' shell "$(place_name shell)"
+    return 0
+  fi
+  printf '%s\t%s\n' shell "$(place_name shell)"
+  if [ -n "$(ssh_host "$1")" ]; then
+    # shellcheck disable=SC2046 # one word per installed editor, fixed names
+    for c in $(editors); do
+      if ssh_place "$c"; then printf '%s\t%s\n' "$c" "$(place_name "$c")"; fi
+    done
+  fi
+  return 0
+}
+
+# Whether a machine's listing offers a place: a place that cannot run there
+# (Files, a terminal editor, an editor with no ssh) is not offered, and a
+# click that asks for it anyway falls back to the terminal.
+place_runs() { # place_runs MACHINE PLACE
+  places "$1" | cut -f 1 | grep -qFx -- "$2"
+}
+
+# --- the place picked last -------------------------------------------------
+
+read_pref() {
+  p=
+  if [ -f "$pref_file" ]; then
+    p=$(jq -r '.preferred // empty' "$pref_file" 2> /dev/null | head -n 1)
+  fi
+  if valid_place "${p:-}"; then
+    printf '%s\n' "$p"
+  else
+    printf '%s\n' attach
+  fi
+}
+
+write_pref() {
+  [ "$(read_pref)" = "$1" ] && return 0
+  mkdir -p "$data" || return 1
+  printf '{"preferred":"%s"}\n' "$1" > "$pref_file.new" || return 1
+  mv "$pref_file.new" "$pref_file"
+}
+
+# --- listing ---------------------------------------------------------------
+
+if [ "$list" = 1 ]; then
+  listed=$(places "$machine")
+  [ -n "$listed" ] || die "no places" 1
+  ssh=false
+  if [ -n "$machine" ] && [ -n "$(ssh_host "$machine")" ]; then ssh=true; fi
+  keep=$(read_pref)
+  # What a click on this machine's bead runs: the place kept, unless it
+  # cannot run there — then the terminal, where the click falls back.
+  if [ -n "$machine" ] && ! printf '%s\n' "$listed" | cut -f 1 | grep -qFx -- "$keep"; then
+    keep=attach
+  fi
+  printf '%s\n' "$listed" |
+    jq -Rn --arg preferred "$keep" --arg machine "$machine" --argjson ssh "$ssh" '
+      [inputs | split("\t") | { id: .[0], name: .[1], kind: (
+          if .[0] == "attach" then "herdr"
+          elif .[0] == "files" then "files"
+          elif .[0] == "shell" then "shell"
+          else "editor" end) }]
+      | { preferred: $preferred, machine: $machine, ssh: $ssh, targets: . }'
+  exit 0
+fi
+
+# --- the folder ------------------------------------------------------------
+
+# An argv, never a shell: the folder's own name, never the whole path.
+folder_name() {
+  b=${1##*/}
+  [ -n "$b" ] || b=/
+  printf '%s\n' "$b"
+}
+
+# What hc knows the pane's folder to be, unless --cwd says otherwise. Read
+# only when a place needs a folder: a terminal does not, so a pane whose cwd
+# holds a ";" (a valid pane, not a valid path) or that hc knows no cwd for
+# still opens its terminal.
+cwd_read=0
+read_cwd() {
+  [ "$cwd_read" = 1 ] && return 0
+  cwd_read=1
+  if [ -z "$cwd" ] && [ -n "$pane" ]; then
+    cwd=$(hc get "$pane" --json 2> /dev/null |
+      jq -r '.foreground.cwd // .cwd // empty' 2> /dev/null | head -n 1)
+    valid_path "$cwd" || cwd=
+  fi
+  return 0
+}
+
+require_cwd() {
+  read_cwd
+  [ -n "$cwd" ] || die "no folder known for ${pane:-this machine}" 1
+}
+
+# --- running a place -------------------------------------------------------
+
+open_local_shell() {
+  require_cwd
+  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
+  # --dir, not --working-directory: xdg-terminal-exec knows only --app-id,
+  # --title, --dir and --hold, and quietly *discards* anything else (its own
+  # "discarding unknown option"), so a wrong flag opens the window in
+  # reflexd's cwd. --dir becomes the terminal's X-TerminalArgDir, or a cd.
+  # shellcheck disable=SC2016 # $SHELL expands in the window, not here
+  setsid -f xdg-terminal-exec --app-id=reflex.shell --title="$(folder_name "$cwd")" \
+    --dir="$cwd" -- sh -lc 'exec "${SHELL:-/bin/sh}" -l' \
+    < /dev/null > /dev/null 2>&1
+}
+
+open_terminal_editor() { # open_terminal_editor EDITOR [ARG...]
+  require_cwd
+  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
+  setsid -f xdg-terminal-exec --app-id=reflex.editor --title="$(folder_name "$cwd")" \
+    --dir="$cwd" -- "$@" "$cwd" \
+    < /dev/null > /dev/null 2>&1
+}
+
+open_gui_editor() { # open_gui_editor COMMAND
+  require_cwd
+  setsid -f "$1" "$cwd" < /dev/null > /dev/null 2>&1
+}
+
+open_remote_shell() {
+  have hc || die "herdr-core isn't running or isn't installed" 1
+  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
+  # shellcheck disable=SC2016 # $SHELL expands on that machine, not here
+  login='exec "${SHELL:-/bin/sh}" -l'
+  if [ -n "$cwd" ]; then
+    out=$(hc run --bg --no-parent --rm --on "$machine" --cwd "$cwd" --json -- sh -lc "$login" 2>&1)
+  else
+    out=$(hc run --bg --no-parent --rm --on "$machine" --json -- sh -lc "$login" 2>&1)
+  fi
+  rc=$?
+  address=$(printf '%s' "$out" | jq -r '.address // empty' 2> /dev/null | head -n 1)
+  if [ "$rc" != 0 ] || ! valid_pane "$address"; then
+    why=$(printf '%s' "$out" | head -n 1 | cut -c1-200)
+    case $why in
+      *"no machine"* | *"not connected"* | *unknown* | *unreachable*)
+        die "$machine isn't connected (hc machine ls). Its terminal still opens from the bead." 1 ;;
+    esac
+    die "Couldn't open a shell on $machine${why:+: $why}" 1
+  fi
+  setsid -f xdg-terminal-exec --app-id="reflex.$address" \
+    --title="$(folder_name "${cwd:-$address}")" -- hc attach "$address" \
+    < /dev/null > /dev/null 2>&1
+}
+
+open_remote_editor() { # open_remote_editor EDITOR
+  host=$(ssh_host "$machine")
+  [ -n "$host" ] || die "$machine isn't reached with plain ssh (hc machine ls), so an editor can't open it over ssh" 1
+  require_cwd
+  setsid -f "$1" --folder-uri "vscode-remote://ssh-remote+$host$cwd" \
+    < /dev/null > /dev/null 2>&1
+}
+
+if [ "$preferred" = 1 ] && [ -z "$place" ]; then
+  place=$(read_pref)
+  remember=0
+fi
+[ -z "$place" ] && place=$(read_pref)
+
+# A place that cannot run on the machine this click is for falls back to the
+# agent's terminal instead of dying at a choice made here, the way the Mac
+# falls back to herdr (OpenIn.swift:193); and a place that never ran is not
+# remembered for a machine it cannot serve.
+if [ -n "$machine" ] && ! place_runs "$machine" "$place"; then
+  case $place in
+    files) why="Files opens folders on this machine, and ${pane:-that folder} is on $machine" ;;
+    editor) why="a terminal editor can't open another machine's folder" ;;
+    *)
+      if ssh_place "$place"; then
+        why="$place opens a folder over ssh only when hc reaches $machine with plain ssh"
+      else
+        why="$place can't open another machine's folder"
+      fi
+      ;;
+  esac
+  echo "reflex-open-in: $why; opening its terminal instead" >&2
+  remember=0
+  place=attach
+fi
+
+# A place that opens a folder cannot run without one. A pane hc knows no
+# folder for, or whose folder cannot be spelled, keeps its terminal instead,
+# the way the Mac falls back to herdr (OpenIn.swift:193), and the place kept
+# is left alone: the click did not run it.
+if [ "$place" != attach ]; then
+  read_cwd
+  needs_cwd=1
+  if [ "$place" = shell ] && [ -n "$machine" ]; then needs_cwd=0; fi
+  if [ "$needs_cwd" = 1 ] && [ -z "$cwd" ]; then
+    [ -n "$pane" ] || die "no folder known for this machine; pass --cwd PATH" 1
+    echo "reflex-open-in: no folder known for $pane; opening its terminal instead" >&2
+    remember=0
+    place=attach
+  fi
+fi
+
+# The place picked last is written once the place has run, so a click that
+# fails leaves the earlier choice alone.
+remember_place() { # remember_place PLACE
+  [ "$remember" = 1 ] || return 0
+  write_pref "$1" || echo "reflex-open-in: could not remember $1" >&2
+  return 0
+}
+
+case $place in
+  attach)
+    [ -x "$attach" ] || die "reflex-attach isn't installed beside reflex-open-in" 1
+    [ -n "$pane" ] || die "no pane to attach" 2
+    remember_place attach
+    exec "$attach" "$pane"
+    ;;
+  files)
+    [ -z "$machine" ] || die "Files opens folders on this machine; ${pane:-that folder} is on $machine" 1
+    require_cwd
+    have xdg-open || die "xdg-open isn't installed" 1
+    setsid -f xdg-open "$cwd" < /dev/null > /dev/null 2>&1
+    remember_place files
+    ;;
+  shell)
+    if [ -n "$machine" ]; then open_remote_shell; else open_local_shell; fi
+    remember_place shell
+    ;;
+  editor)
+    ed=$(terminal_editor)
+    [ -n "$ed" ] || die "no editor: set \$VISUAL or \$EDITOR" 1
+    [ -n "$machine" ] && die "a terminal editor can't open another machine's folder; a GUI editor can" 1
+    # "$VISUAL=code --wait" is a program and its flags: one argv word each,
+    # split on spaces but never globbed, and never through a shell.
+    set -f
+    # shellcheck disable=SC2086 # deliberate word splitting of the editor name
+    set -- $ed
+    set +f
+    open_terminal_editor "$@"
+    remember_place editor
+    ;;
+  *)
+    # An editor that is gone: say so, and put the click back on its terminal
+    # (board 8's "opening fails" state).
+    if ! have "$place"; then
+      write_pref attach || true
+      die "$place isn't installed any more; the bead's click is back to Open terminal" 1
+    fi
+    if [ -n "$machine" ]; then open_remote_editor "$place"; else open_gui_editor "$place"; fi
+    remember_place "$place"
+    ;;
+esac
