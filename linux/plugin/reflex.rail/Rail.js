@@ -362,8 +362,11 @@ function fill(template, values) {
 // and keeps it through working blips. quiet: the first listing since the
 // link came up (shell start, reconnect, reflexd restart, which renumbers its
 // items): its waits are taken as known and none is fresh, so a reconnect
-// never announces a wait again.
-function arrivals(state, known, quiet) {
+// never announces a wait again. front: the pane whose terminal has the keys
+// (Service.qml's frontPane); a wait there is being read as it lands, so it is
+// known like any other and never fresh, as the Mac's quiet closure has it
+// (Client.swift:907).
+function arrivals(state, known, quiet, front) {
   var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k) }
   var next = {}
   var fresh = []
@@ -377,9 +380,51 @@ function arrivals(state, known, quiet) {
     var before = has(was, a.pane) ? was[a.pane] : null
     next[a.pane] = id || before || 0
     if (quiet) continue
+    if (a.pane === front) continue
     if (before === null || (id && before && id !== before)) fresh.push(a.pane)
   }
   return { known: next, fresh: fresh }
+}
+
+// Seen
+// ----
+// Opening a pane's terminal reads it: its replies, notes and questions stop
+// being unread. reflexd drops each item on POST /api/dismiss {item}.
+
+// An item opening this pane reads: that pane's own, never the decision
+// model's route picks, which are not the session's (Client.clears,
+// Client.swift:918).
+function clears(item, pane) {
+  return !!item && validPane(pane) && item.pane === pane && item.kind !== "route" && typeof item.id === "number"
+}
+
+// The ids to dismiss for a pane, its newest first as reflexd lists them,
+// minus those whose dismissal has gone out and not come back yet (pending):
+// a focus change between two states would post one twice.
+function readsOf(inbox, pane, pending) {
+  var out = []
+  var list = Array.isArray(inbox) ? inbox : []
+  var p = pending || {}
+  for (var i = 0; i < list.length; i++) {
+    if (!clears(list[i], pane)) continue
+    if (Object.prototype.hasOwnProperty.call(p, String(list[i].id))) continue
+    out.push(list[i].id)
+  }
+  return out
+}
+
+// The dismissals still in flight after a state: the ids it still lists. An id
+// it dropped is dismissed; one a failed call left is forgotten, so the next
+// look posts it again (Client.dismiss rolls back what failed).
+function pendingOf(inbox, pending) {
+  var next = {}
+  var list = Array.isArray(inbox) ? inbox : []
+  var p = pending || {}
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (it && typeof it.id === "number" && Object.prototype.hasOwnProperty.call(p, String(it.id))) next[it.id] = true
+  }
+  return next
 }
 
 // One line of agent text as a notification argument: no control characters,
@@ -475,6 +520,7 @@ if (typeof module !== "undefined") {
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
-    fill: fill, arrivals: arrivals, notice: notice
+    fill: fill, arrivals: arrivals, notice: notice,
+    clears: clears, readsOf: readsOf, pendingOf: pendingOf
   }
 }

@@ -72,7 +72,54 @@ Item {
     Util.execArgv([attachBin, pane])
     opened++
     touch(pane)
+    // Opening it is reading it: its replies, notes and questions stop being
+    // unread, as the Mac's showPane does (ReflexApp.swift:1450).
+    seen(pane)
     return true
+  }
+
+  // Seen: the inbox items a pane's terminal just showed you, dismissed
+  // through reflexd, as Client.seen does (Client.swift:939). dismissing is
+  // id -> true for the items whose call has gone out and whose state has not
+  // come back yet, so a focus change between two states posts each once;
+  // dismissed counts what went out (tests/e2e/rail.sh step 3b2 reads it
+  // from dump and checks reflexd's inbox, the QML wiring's only proof).
+  property var dismissing: ({})
+  property int dismissed: 0
+
+  // A dismissal that failed (reflexd down, an error reply) leaves the pending
+  // set, so the next look posts it again, as the Mac's `clearing.subtract
+  // (failed)` has it (Client.swift:844). A call that got through stays pending
+  // until the state that drops its id ends it (Rail.pendingOf). One callback
+  // per id: a `var` in the loop below would be shared by every closure.
+  function dismissFail(id) {
+    return function (status, v) {
+      if (status === 0 || status >= 400 || (v && v.ok === false)) unfail(id)
+    }
+  }
+
+  function unfail(id) {
+    var pending = dismissing || {}
+    if (!Object.prototype.hasOwnProperty.call(pending, String(id))) return
+    var next = {}
+    for (var k in pending) if (String(k) !== String(id)) next[k] = pending[k]
+    dismissing = next
+  }
+
+  function seen(pane) {
+    if (!Rail.validPane(pane) || !agentState) return 0
+    var pending = dismissing || {}
+    var ids = Rail.readsOf(agentState.inbox, pane, pending)
+    if (ids.length === 0) return 0
+    var next = {}
+    for (var k in pending) next[k] = pending[k]
+    for (var j = 0; j < ids.length; j++) next[ids[j]] = true
+    // Pending before the calls go out, so a failure's callback always finds
+    // its id to take back.
+    dismissing = next
+    for (var i = 0; i < ids.length; i++) post("/api/dismiss", { item: ids[i] }, dismissFail(ids[i]))
+    dismissed += ids.length
+    return ids.length
   }
 
   // Panes most recently switched to, first (the Mac's Recents), for the
@@ -80,7 +127,13 @@ Item {
   // reflex.<pane> window takes focus. Kept in <data>/ask-recents.json.
   property var recents: []
   readonly property string frontPane: Ask.paneOfApp(ToplevelManager.activeToplevel ? ToplevelManager.activeToplevel.appId : "")
-  onFrontPaneChanged: if (frontPane !== "") touch(frontPane)
+  // Switching to a terminal is reading it, as clicking between the Mac's
+  // terminal windows is (ReflexApp.swift:1500).
+  onFrontPaneChanged: {
+    if (frontPane === "") return
+    touch(frontPane)
+    seen(frontPane)
+  }
 
   function touch(pane) {
     var next = Ask.touch(recents, pane)
@@ -504,8 +557,16 @@ Item {
   }
 
   onAgentStateChanged: {
+    // A dismissal reflexd took is gone from its inbox; one a failed call left
+    // is forgotten, so the next look posts it again.
+    if (agentState) dismissing = Rail.pendingOf(agentState.inbox, dismissing || {})
     checkReceipt()
     checkStarts()
+    // Whatever arrives for the session whose terminal has the keys, you have
+    // seen (Client.swift:511): a reply, a note or a new ask that lands while
+    // you sit there is dismissed on this refresh, not when you look away.
+    // The prune above keeps an id already in flight from being posted twice.
+    if (frontPane !== "") seen(frontPane)
   }
 
   // Every call to reflexd gives up after this, as the Mac's Client revision
@@ -643,10 +704,12 @@ Item {
 
   // Waits: a new one bumps its bead once and sends one
   // Omarchy notification, "pi is waiting · herdr" over its question, whose
-  // Answer opens Peek. Nothing takes focus. The waits in the first listing
-  // since the link came up (shell start, reconnect, reflexd restart) are
-  // taken as known, silently: settled is false until a listing has agents,
-  // as a restarted reflexd lists none for its first seconds.
+  // Answer opens Peek. Nothing takes focus. A wait on the pane whose terminal
+  // has the keys is not announced at all: you are reading it as it lands, as
+  // the Mac's quiet closure has it. The waits in the first listing since the
+  // link came up (shell start, reconnect, reflexd restart) are taken as
+  // known, silently: settled is false until a listing has agents, as a
+  // restarted reflexd lists none for its first seconds.
   property var waits: ({})
   property bool settled: false
   // pane -> when its wait arrived (Date.now()); a bead built within the bump
@@ -667,7 +730,7 @@ Item {
   function toggleAsk() { return askBar.toggle() }
 
   function arrive(s) {
-    var r = Rail.arrivals(s, waits, !settled)
+    var r = Rail.arrivals(s, waits, !settled, frontPane)
     waits = r.known
     if (s.agents.length > 0) settled = true
     if (!r.fresh.length) return
@@ -759,6 +822,10 @@ Item {
     connected = false
     settled = false
     agentState = null
+    // reflexd renumbers its inbox items on a restart, so a pending id kept
+    // across the drop would shadow a new item that got the same number and
+    // readsOf would skip it for good.
+    dismissing = {}
     lastError = Rail.redact(reason, token)
     failures++
     retry.interval = Rail.backoff(failures)
@@ -812,6 +879,7 @@ Item {
       screens: screens,
       recents: recents.slice(0, 8),
       frontPane: frontPane,
+      dismissed: dismissed,
       closed: closed,
       harness: harness,
       harnesses: harnesses,
