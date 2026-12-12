@@ -5,7 +5,9 @@
 # has the keyboard, and that closing gives focus back. Then search, with a
 # fake agent started in a folder named for the run: that word finds it and
 # only it, the rows agree with reflexd, Enter opens its terminal, and
-# ctrl+shift+backspace twice ends it. Keys go over IPC
+# ctrl+shift+backspace twice ends it. A click outside the bar closes it and
+# reaches the window beneath (Panels-1.2); that one needs a virtual pointer,
+# which the run says it lacked instead of passing. Keys go over IPC
 # (askType, askKey), never typed: the bar takes the keyboard, and typed keys
 # would land in your windows if focus moved. Puts monitor and window focus
 # back as it found them.
@@ -54,6 +56,7 @@ agent=""
 agent2=""
 agent3=""
 agent4=""
+agent5=""
 stopped=0
 newdir=""
 # The new folder section 7 makes: removed only if it is the one it named.
@@ -66,7 +69,7 @@ rm_newdir() {
 cleanup() {
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
   [ "$stopped" = 1 ] && systemctl --user start reflexd
-  for p in $agent $agent2 $agent3 $agent4; do
+  for p in $agent $agent2 $agent3 $agent4 $agent5; do
     hc kill "$p" > /dev/null 2>&1
     hc rm "$p" > /dev/null 2>&1
     for a in $(wins_of "$p"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
@@ -140,6 +143,16 @@ while read -r m; do
     ok "$name: centred, 680 wide, at y $(jq .ask.y "$w/dump") under a $(printf '%s' "$m" | jq .r) px bar"
   else bad "$name: placed wrong (monitor $m)"; fi
   jq -e '.ask.focused' "$w/dump" > /dev/null && ok "$name: the field has the keyboard" || bad "$name: field not focused"
+  # Panels-1.2: the surface is keyboard-exclusive only while it maps; once it
+  # is up it is on-demand, which is what lets the click that closes it reach
+  # the window beneath. 2 is ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND.
+  ki=$(hyprctl layers -j 2> /dev/null | jq -r --arg n "$name" '[to_entries[] | select(.key == $n) | .value.levels[][] | select(.namespace == "reflex-ask") | .keyboardInteractivity] | .[0] // empty' 2> /dev/null)
+  case $ki in
+    "") echo "     note: hyprctl layers says nothing about keyboard interactivity here; the on-demand switch is not checked" ;;
+    2 | ON_DEMAND | on_demand | on-demand | onDemand) ok "$name: the layer is on-demand, not keyboard-exclusive" ;;
+    1 | EXCLUSIVE | exclusive) bad "$name: the layer is still keyboard-exclusive; the click cannot reach the window beneath" ;;
+    *) echo "     note: hyprctl layers reports keyboard interactivity '$ki'; expected 2 (on-demand)" ;;
+  esac
   printf '%s' "$m" | jq -r --slurpfile d "$w/dump" '"\((.x + $d[0].ask.x - 20) | floor),\((.y + $d[0].ask.y - 20) | floor) 720x\($d[0].ask.height + 40)"' > "$w/geo"
   # Revealed is the frame Qt drew; give the compositor a moment to show it.
   sleep 0.3
@@ -150,6 +163,107 @@ while read -r m; do
   after=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
   [ "$after" = "$before" ] && ok "$name: focus back on the window you were in" || bad "$name: focus went from '$before' to '$after'"
 done < "$w/monitors"
+
+# 3b. A click outside the bar reaches the window beneath and closes the bar
+#     (Panels-1.2): the surface's input region is the bar alone, and its
+#     keyboard is on-demand once it is up (Exclusive only while it maps), so
+#     Hyprland hit-tests the window below and the focus grab clears. The press
+#     is a real one, from a virtual pointer, and Omarchy ships none (wlrctl
+#     speaks zwlr_virtual_pointer_v1; ydotool needs its daemon running): without
+#     one this says it was skipped rather than claim a pass.
+have_pointer() { command -v wlrctl > /dev/null 2>&1 || command -v ydotool > /dev/null 2>&1; }
+# The cursor and the press both come from the virtual pointer: Hyprland 0.57
+# drops the old `movecursor` dispatcher, so nothing here may rely on it.
+pointer_click() {
+  if command -v wlrctl > /dev/null 2>&1; then
+    wlrctl pointer move "$1" "$2" > /dev/null 2>&1 || return 1
+    sleep 0.2
+    wlrctl pointer click left > /dev/null 2>&1
+  else
+    ydotool mousemove --absolute -x "$1" -y "$2" > /dev/null 2>&1 || return 1
+    sleep 0.2
+    ydotool click 1 > /dev/null 2>&1
+  fi
+}
+# Click in a window of our own (a fake agent's terminal), low and to the left,
+# where the bar at the top of the screen is not, and say what the bar and the
+# focus did.
+click_outside_bar() {
+  cwin=""
+  linux/bin/reflex-attach "$1" > /dev/null 2>&1
+  i=0
+  until [ -n "$(wins_of "$1")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+  cwin=$(wins_of "$1" | head -n 1)
+  if [ -z "$cwin" ]; then bad "click: $1's terminal never opened"; return 0; fi
+  focus_window "$cwin"
+  sleep 0.4
+  omarchy-shell reflex.rail ask > /dev/null 2>&1
+  if ! until_ask 3 '.ask.revealed'; then bad "click: the bar did not open on $cwin's monitor"; return 0; fi
+  hyprctl clients -j | jq -r --arg a "$cwin" '.[] | select(.address == $a) | .at[0], .at[1], .size[1]' > "$w/clickwin"
+  cwx=""; cwy=""; cwh=""
+  { read -r cwx; read -r cwy; read -r cwh; } < "$w/clickwin"
+  if [ -z "$cwh" ]; then bad "click: $cwin has no geometry"; return 0; fi
+  cpx=$((cwx + 30))
+  cpy=$((cwy + cwh - 30))
+  # The dump places the bar on its monitor; clients are in the layout, so the
+  # point is compared on that monitor's own origin.
+  cmon=$(hyprctl monitors -j | jq -r --arg m "$(jq -r .ask.screen "$w/dump")" '.[] | select(.name == $m) | "\(.x) \(.y)"' | head -n 1)
+  [ -n "$cmon" ] || cmon="0 0"
+  cmx=${cmon%% *}
+  cmy=${cmon##* }
+  if jq -e --argjson x "$((cpx - cmx))" --argjson y "$((cpy - cmy))" \
+    '.ask | .x <= $x and $x <= (.x + .width) and .y <= $y and $y <= (.y + .height)' "$w/dump" > /dev/null; then
+    echo "note: $cpx,$cpy in $cwin is under the bar; the outside click is not checked"
+    return 0
+  fi
+  if ! pointer_click "$cpx" "$cpy"; then bad "click: could not press at $cpx,$cpy"; return 0; fi
+  if ! until_ask 2 '.ask.open == false and .ask.visible == false'; then
+    bad "a click at $cpx,$cpy outside the bar left it open: $(jq -c '.ask | [.open, .visible]' "$w/dump")"
+    return 0
+  fi
+  sleep 0.4
+  cafter=$(active)
+  [ "$cafter" = "$cwin" ] &&
+    ok "a click at $cpx,$cpy outside the bar closed it, and $cwin beneath has the focus" ||
+    bad "a click outside the bar closed it, but the focus went to '$cafter', not $cwin"
+}
+if have_pointer; then
+  fold3="$w/reflex-ask-click-$$"
+  mkdir -p "$fold3"
+  agent5=$(cd "$fold3" && hc run --bg --json --name reflex-ask-click --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+  seen=0
+  if [ -n "$agent5" ]; then
+    i=0
+    while [ "$i" -lt 80 ]; do
+      if state && jq -e --arg p "$agent5" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then seen=1; break; fi
+      sleep 0.25
+      i=$((i + 1))
+    done
+  fi
+  if [ "$seen" = 1 ]; then
+    click_outside_bar "$agent5"
+  else
+    bad "click: a fake agent for the window under the click never reached reflexd (address '$agent5')"
+  fi
+  omarchy-shell reflex.rail askClose > /dev/null 2>&1
+  clickpane=$agent5
+  agent5=""
+  if [ -n "$clickpane" ]; then
+    for a in $(wins_of "$clickpane"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+    hc kill "$clickpane" > /dev/null 2>&1
+    hc rm "$clickpane" > /dev/null 2>&1
+    i=0
+    while [ "$i" -lt 40 ]; do
+      if state && ! jq -e --arg p "$clickpane" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then break; fi
+      sleep 0.25
+      i=$((i + 1))
+    done
+  fi
+  focus_monitor "$start_monitor"
+  focus_window "$start_window"
+else
+  echo "skip: a click outside the bar (Panels-1.2): no virtual pointer to press with (wlrctl or ydotool)"
+fi
 
 # 4. Esc clears what you typed, then closes.
 focus_monitor "$start_monitor"
@@ -389,8 +503,9 @@ if jq -e '.ask.answer.ok' "$w/dump" > /dev/null; then
     ok "weights: $(jq '[.ask.rows[] | select(.bp != null)] | length' "$w/dump") rows carry TypeSafe's weight" || bad "weights do not match the answer"
 else
   echo "note: TypeSafe did not answer ($(jq -r '.ask.answer.error' "$w/dump")); pick checks skipped"
-  jq -e '.ask.footer.tone == "urgent" and (.ask.footer.status | contains("isn\u2019t answering"))' "$w/dump" > /dev/null &&
-    ok "no answer: the footer says so, you choose" || bad "no answer, and the footer does not say so"
+  jq -e '.ask.footer.tone == "urgent"
+    and (.ask.footer.status | test("No TypeSafe key yet|isn\u2019t answering|took too long"))' "$w/dump" > /dev/null &&
+    ok "no answer: the footer says what to do, you choose" || bad "no answer, and the footer does not say what to do"
 fi
 
 # The same words again within a minute: from memory, no call, no line.
@@ -781,7 +896,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   r2=$(omarchy-shell reflex.rail askNoAnswer "no credential (e2e)" 2> /dev/null)
   if [ "$r" = restored ] && [ "$r2" = ok ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) and .ask.mode == "ask" and .ask.lost == ""
     and .ask.fresh and (.ask.answer.ok | not) and .ask.pick == "" and all(.ask.rows[]; .pick | not)
-    and .ask.footer.tone == "urgent" and .ask.footer.status == "TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key"
+    and .ask.footer.tone == "urgent" and .ask.footer.status == "No TypeSafe key yet \u2014 paste one with reflex-decision-key"
     and (.ask.footer.enter | test("^(Send to|Start) "))'; then
     shot ask-nokey.png
     ok "ctrl+z brought it back; no key: amber, no pick, \"$(jq -r .ask.footer.enter "$w/dump")\" (board 6 state 10)"

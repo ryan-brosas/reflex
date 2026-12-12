@@ -3,7 +3,7 @@
 # reaches secret-tool on stdin only, never an argument or the screen; nothing
 # is stored for an empty answer; Enter keeps a stored key; only a new key
 # restarts reflexd; the token reaches curl on stdin; the exit code follows
-# reflexd's live check.
+# reflexd's live check, and a failure is said in words you can act on.
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-decision-key
@@ -48,6 +48,15 @@ run() {
   : > "$LOG"
   printf '%s\n' "$1" | "$subject" ${2:+"$2"} > "$d/out" 2>&1 && code=0 || code=$?
 }
+# A live check whose reflexd says it failed, in $1's words. The stub reads its
+# answer from the environment, so it goes in and comes back out here: some
+# shells keep an assignment made in front of a function call, and the case
+# after this one must not inherit it.
+refused() {
+  export STUB_PING="$1"
+  run "$key"
+  unset STUB_PING
+}
 
 # A key is stored from stdin only, then checked live.
 run "$key"
@@ -79,13 +88,32 @@ run ""
 [ ! -f "$STORE" ] || fail "empty answer stored something"
 ! grep -q curl "$LOG" || fail "empty answer still called reflexd"
 
-# A failed live check fails and shows reflexd's reason.
-STUB_PING='{"ok":false,"ms":3,"error":"unauthorized"}' run "$key"
+# A failed live check fails and says what to do about it, the way the Ask bar
+# tells the three apart (Onboarding.plain).
+refused '{"ok":false,"ms":3,"error":"unauthorized"}'
 [ "$code" = 1 ] || fail "a rejected key should exit 1"
-grep -q "The check failed: unauthorized" "$d/out" || fail "reason not shown"
+grep -q "The check failed: No TypeSafe key yet" "$d/out" || fail "a rejected key not put in words"
+
+refused '{"ok":false,"ms":3,"error":"Private credential command failed"}'
+[ "$code" = 1 ] || fail "a credential failure should exit 1"
+grep -q "The check failed: No TypeSafe key yet" "$d/out" || fail "a credential failure not put in words"
+
+refused '{"ok":false,"ms":3,"error":"jev-fabric not found"}'
+[ "$code" = 1 ] || fail "a missing jev should exit 1"
+grep -q "The check failed: jev-fabric isn't answering" "$d/out" || fail "a missing jev not put in words"
+
+refused '{"ok":false,"ms":3,"error":"jev request timed out"}'
+[ "$code" = 1 ] || fail "a timeout should exit 1"
+grep -q "The check failed: TypeSafe took too long" "$d/out" || fail "a timeout not put in words"
+
+# Anything else stays in reflexd's own words.
+refused '{"ok":false,"ms":3,"error":"provider refused setup check"}'
+grep -q "The check failed: provider refused setup check" "$d/out" || fail "an unknown reason was rewritten"
 
 # reflexd down says so.
-STUB_DOWN=1 run "$key"
+export STUB_DOWN=1
+run "$key"
+unset STUB_DOWN
 [ "$code" = 1 ] || fail "reflexd down should exit 1"
 grep -q "reflexd is not running" "$d/out" || fail "no not-running message"
 
