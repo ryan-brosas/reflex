@@ -397,11 +397,15 @@ Item {
   }
 
   // The last request the Ask bar let go unsent (ctrl+z brings it back), in
-  // $XDG_RUNTIME_DIR: yours alone (0700), kept across a shell restart, gone
-  // at logout. Without that directory it is kept in memory only.
+  // ~/.local/state/reflex, which is yours (0700) and outlives a logout and a
+  // reboot, as the Mac's Draft file does (CommandBar.swift:256, Draft.write
+  // under Application Support). The write is the same atomic one through
+  // draftFile as before; without that folder it is kept in memory only (an
+  // install makes the folder: linux/install.sh).
   // (Not "lost": that is the link's own function, below.)
   property var unsent: null
-  readonly property string draftPath: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") + "/reflex-ask-draft.json" : ""
+  readonly property string stateDir: Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") ? Quickshell.env("HOME") + "/.local/state" : "")
+  readonly property string draftPath: stateDir !== "" ? stateDir + "/reflex/ask-draft.json" : ""
 
   function keepUnsent(d) {
     unsent = d
@@ -526,18 +530,50 @@ Item {
   property string harness: "pi"
 
   // The commands "/" lists: config's harnesses that are on PATH here (one
-  // check each time the choices change); the machines "@" lists; where a
-  // new folder goes (reflexd.env).
+  // check each time the choices change); the machines "@" lists and the one a
+  // fresh bar starts on (Settings → Machines' default target, validated
+  // against that list); where a new folder goes (reflexd.env).
   property var harnesses: []
   property var machineList: []
+  property string defaultMachine: ""
   property string newParent: ""
   property string checkedKinds: ""
+
+  // The machines as reflexd has them now, for a lone "@" typed in the bar
+  // (CommandBar.textChanged, CommandBar.swift:405: herdr-core's live list, so
+  // one added a moment ago is in it) and for a fresh bar open picking up a
+  // live `reflex settings machine` change. Lighter than readConfig: machines
+  // and the default target, nothing else.
+  function refreshMachines(done) {
+    getJson("/api/config", function (status, v) {
+      if (status !== 200 || !v) {
+        if (done) done(false)
+        return
+      }
+      root.machineList = Ask.machinesOf(v)
+      root.defaultMachine = Ask.defaultMachineOf(v, root.machineList)
+      if (done) done(true)
+    })
+  }
+
+  // settings.json holds the default harness and default target machine
+  // (written by `reflex settings`, read by reflexd on every /api/config).
+  FileView {
+    id: settingsFile
+    path: root.dataDir + "/settings.json"
+    printErrors: false
+    watchChanges: true
+    onLoaded: if (root.connected) root.readConfig()
+    onLoadFailed: if (root.connected) root.readConfig()
+    onFileChanged: reload()
+  }
 
   function readConfig() {
     getJson("/api/config", function (status, v) {
       if (status !== 200 || !v) return
       if (typeof v.harness === "string" && Ask.validSpec(v.harness)) root.harness = v.harness
       root.machineList = Ask.machinesOf(v)
+      root.defaultMachine = Ask.defaultMachineOf(v, root.machineList)
       root.readGatePath()
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return

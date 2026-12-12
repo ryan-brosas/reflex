@@ -313,8 +313,9 @@ Seams measured 2026-12-11:
 ```
 Draft      { text, harness: "" | kind, machine: "" | name, newFolder }
            a request (ask mode, typing or failed, words typed); kept in
-           $XDG_RUNTIME_DIR/reflex-ask-draft.json (0700: yours; survives
-           a shell restart, not a logout); memory only without it
+           ~/.local/state/reflex/ask-draft.json (0700 folder: yours;
+           survives a logout and a reboot, as the Mac's Draft file does);
+           memory only without it
 PickAbove  null | { id, title, guess }   scrolled > 8 px, the answer is
            for these words, the pick is listed above the first row shown
 Footer     + offline: amber, "reflexd offline", hint

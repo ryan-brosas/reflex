@@ -181,6 +181,22 @@ function machinesOf(v) {
   return out
 }
 
+// The machine a fresh bar starts with (CommandModel.defaultMachine,
+// CommandBar.swift:119 and :215): Settings → Machines' default target, kept
+// only when it is a machine reflexd lists right now. One that is gone (removed
+// on the other machine, or renamed) seeds nothing, so a request never goes to
+// a machine no agent can start on. `machines` is machinesOf's list, or names.
+function defaultMachineOf(v, machines) {
+  var m = v && typeof v.defaultMachine === "string" ? v.defaultMachine : ""
+  if (m === "") return ""
+  var list = Array.isArray(machines) ? machines : []
+  for (var i = 0; i < list.length; i++) {
+    var name = typeof list[i] === "string" ? list[i] : list[i] && typeof list[i].name === "string" ? list[i].name : ""
+    if (name === m) return m
+  }
+  return ""
+}
+
 // A machine you add yourself (MachineSetup.swift): what is typed after "@"
 // that is not one of reflexd's machines yet, tested and then added with
 // linux/bin/reflex-machine-add. The host reaches ssh as one argument word,
@@ -1267,15 +1283,17 @@ var LEFT_MS = 90000
 
 // The bar opens with what it was left holding (CommandBar.open): a request
 // waits until you send it or Esc lets it go, a lookup is only worth 90 s
-// after you left it, and a token with no words counts as something to come
-// back to. o: { text, tokens, leftAt, now }. true: open with it.
+// after you left it, and a token with no words (or a cleared default target)
+// counts as something to come back to.
+// o: { text, tokens, images, defaultMachine, leftAt, now }. true: open with it.
 function keepOnOpen(o) {
   var k = tokensOf(o.tokens)
+  var defMachine = typeof o.defaultMachine === "string" ? o.defaultMachine : ""
   // Trimmed, as the bar's request is: "why? " is still a question.
   var text = String(o.text === undefined || o.text === null ? "" : o.text).trim()
   // An image is something to come back to, however little was typed.
   if (imagePaths(o.images).length > 0) return true
-  if (text === "" && k.harness === "" && k.machine === "" && !k.newFolder) return false
+  if (text === "" && k.harness === "" && k.machine === defMachine && !k.newFolder) return false
   if (modeOf(text, k) === "ask") return true
   var left = Number(o.leftAt) || 0
   return left > 0 && (Number(o.now) || 0) - left < LEFT_MS
@@ -1502,7 +1520,7 @@ if (typeof module !== "undefined") {
     wantsAnswer: wantsAnswer, answerKey: answerKey, recall: recall, remember: remember, enterPlan: enterPlan,
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
     lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,
-    startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
+    startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, defaultMachineOf: defaultMachineOf, kindsOf: kindsOf, onPath: onPath,
     splitSpec: splitSpec, validSpec: validSpec, spawnSpec: spawnSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     validHost: validHost, machineHost: machineHost, machineArgv: machineArgv, machineFix: machineFix,

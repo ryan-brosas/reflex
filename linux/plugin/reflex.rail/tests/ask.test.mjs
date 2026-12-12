@@ -449,6 +449,29 @@ test("config: plain kinds, checked machines, and which kinds are on PATH", () =>
   expect(Ask.onPath(["pi"], "")).toEqual([])
 })
 
+// CommandBar-1.6: a fresh bar starts on Settings → Machines' default target,
+// and only when that target is a machine reflexd lists now (CommandBar
+// .defaultMachine, CommandBar.swift:119).
+test("the default target: kept when reflexd lists it, nothing otherwise", () => {
+  expect(config.defaultMachine).toBe("")
+  expect(Ask.defaultMachineOf(config, machines)).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, machines)).toBe("vps")
+  expect(Ask.defaultMachineOf({ defaultMachine: "work.lan" }, machines)).toBe("work.lan")
+  // Gone, misspelt, a different case, spaced or a Mac sandbox name: no token,
+  // so a request never goes where no agent can start.
+  for (const m of ["gone", "VPS", " vps", "vps ", "boat", "instabox", "-x"]) {
+    expect(Ask.defaultMachineOf({ defaultMachine: m }, machines)).toBe("")
+  }
+  // No list yet (reflexd did not answer, or answered junk): nothing to seed.
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, null)).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, "vps")).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, [])).toBe("")
+  // Names work where only names were passed.
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, ["vps"])).toBe("vps")
+  expect(Ask.defaultMachineOf(null, machines)).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: 7 }, machines)).toBe("")
+})
+
 // A default harness may be a profile's spec: ~/.reflex/profiles has
 // claude/tom and its defaults say "claude tom", so reflexd's /api/config
 // answers harness "claude[tom]" and its choices are specs. A session
@@ -932,6 +955,18 @@ test("the bar opens with what it was left holding; a lookup lasts 90 s", () => {
   expect(Ask.keepOnOpen({ text: "  ", tokens: tok(), leftAt: 1, now: 2 })).toBe(false)
   expect(Ask.keepOnOpen({ text: "", tokens: tok(), leftAt: 1, now: 2 })).toBe(false)
   expect(plain(Ask.keepOnOpen({}))).toBe(false)
+  // Default target machine (CommandBar.swift:234: machine != Self.defaultMachine):
+  // an untouched bar holding only the seeded default machine opens fresh,
+  // while clearing or changing that machine counts as something to come back
+  // to for 90 s.
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + 5000 })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS - 1 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "work" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS - 1 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "work" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS })).toBe(false)
+  expect(Ask.keepOnOpen({ text: words, tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1e12 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "reflex", tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS - 1 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "reflex", tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS })).toBe(false)
 })
 
 test("↑↓: the caret first, then the rows, and an arrow the list took keeps it", () => {
@@ -1210,4 +1245,32 @@ test("Panels-1.2: the bar's mask is the window's own, not an attached write", ()
   const qml = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
   expect(qml).not.toMatch(/WlrLayershell\.mask/)
   expect(qml).toMatch(/^\s*mask: Region \{ item: bar \}/m)
+})
+
+// CommandBar-1.6/1.8/1.9: what a fresh bar starts on, when the machines are
+// read again, and where the draft lives. All three sit in the QML, so this
+// reads the shell's own source: the pieces must stay wired to each other.
+test("ask bar state: default target, a fresh machine list on @, a draft that survives a reboot", () => {
+  const service = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  // 1.6: /api/config's defaultMachine is kept, watched for live settings.json
+  // edits, refreshed on a fresh bar open, passed into keepOnOpen, and cleared
+  // when openFor() targets an agent on another machine.
+  expect(service).toMatch(/function readConfig\(\) \{[\s\S]{0,400}?root\.defaultMachine = Ask\.defaultMachineOf\(v, root\.machineList\)/)
+  expect(service).toMatch(/FileView \{[\s\S]{0,160}?path: root\.dataDir \+ "\/settings\.json"[\s\S]{0,200}?onLoaded: if \(root\.connected\) root\.readConfig\(\)/)
+  expect(bar).toMatch(/readonly property string defaultMachine: service \? service\.defaultMachine : ""/)
+  expect(bar).toMatch(/function clearRequest\(\) \{\n\s*tokMachine = defaultMachine/)
+  expect(bar).toMatch(/Ask\.keepOnOpen\(\{[\s\S]{0,140}?defaultMachine: defaultMachine/)
+  expect(bar).toMatch(/function openFor\(pane\) \{[\s\S]{0,420}?var paneMachine = Rail\.machineOf\(pane\)[\s\S]{0,120}?if \(tokMachine !== "" && tokMachine !== paneMachine\) \{[\s\S]{0,100}?tokMachine = ""[\s\S]{0,80}?schedule\(\)[\s\S]{0,80}?settle\(\)/)
+  expect(bar).toMatch(/if \(fresh && service && !offline\) \{[\s\S]{0,240}?service\.refreshMachines\(function \(ok\) \{/)
+  // 1.8: a lone @ re-reads the machines before it lists them.
+  expect(service).toMatch(/function refreshMachines\(done\) \{[\s\S]{0,340}?root\.machineList = Ask\.machinesOf\(v\)[\s\S]{0,120}?root\.defaultMachine = Ask\.defaultMachineOf\(v, root\.machineList\)/)
+  expect(bar).toMatch(/if \(text === "@" && root\.service\) root\.service\.refreshMachines\(\)/)
+  // 1.9: the draft is under ~/.local/state/reflex, not the runtime dir, so it
+  // is still there after a reboot, as the Mac's Draft file is, and an open
+  // bar flushes its unsent request on clean shell shutdown.
+  expect(service).toMatch(/readonly property string stateDir: Quickshell\.env\("XDG_STATE_HOME"\) \|\| \(Quickshell\.env\("HOME"\) \? Quickshell\.env\("HOME"\) \+ "\/\.local\/state" : ""\)/)
+  expect(service).toMatch(/readonly property string draftPath: stateDir !== "" \? stateDir \+ "\/reflex\/ask-draft\.json" : ""/)
+  expect(service).not.toMatch(/XDG_RUNTIME_DIR[\s\S]{0,200}?ask-draft\.json/)
+  expect(bar).toMatch(/Component\.onDestruction:\s*if \(opened\) keepDraft\(\)/)
 })

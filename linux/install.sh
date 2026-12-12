@@ -71,6 +71,14 @@ mkdir -p "$bin" "$share" "$units"
 install -m 755 "$repo/build/reflexd-linux-x64" "$bin/reflexd.new"
 mv "$bin/reflexd.new" "$bin/reflexd"
 
+# The Ask bar's unsent draft lives here (Service.qml's draftPath): state, not
+# the runtime dir, so it is still there after a logout or a reboot, as the
+# Mac's Draft file is. Private: it holds what you typed.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
+if mkdir -p "$state" 2> /dev/null; then
+  chmod 700 "$state" 2> /dev/null || true
+fi
+
 # The web UI, the scripts, their integrations and the helpers, copied so a
 # branch switch in the checkout cannot change the running app. integrations/
 # goes beside scripts/ because scripts/reflex-gate.sh writes its pi and

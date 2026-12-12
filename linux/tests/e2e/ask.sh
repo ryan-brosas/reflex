@@ -38,7 +38,7 @@ start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 since=$(date '+%Y-%m-%d %H:%M:%S')
 # Your own unsent request (ctrl+z): the run's requests replace it; put back
 # at the end.
-draft=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/reflex-ask-draft.json}
+draft=${XDG_STATE_HOME:-$HOME/.local/state}/reflex/ask-draft.json
 [ -n "$draft" ] && [ -f "$draft" ] && cp "$draft" "$w/draft.keep"
 start_window=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
 
@@ -76,6 +76,8 @@ cleanup() {
   done
   rm_newdir
   if [ -n "$draft" ]; then
+    mkdir -p "$(dirname "$draft")"
+    chmod 700 "$(dirname "$draft")" 2> /dev/null || true
     if [ -f "$w/draft.keep" ]; then cp "$w/draft.keep" "$draft"; else printf 'null\n' > "$draft"; fi
   fi
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
@@ -877,6 +879,10 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" && bad "the request reached $agent4 while reflexd was down" || ok "nothing reached $agent4"
   omarchy-shell reflex.rail askKey esc > /dev/null
   until_ask 1 '.ask.chars == 0 and .ask.lost != ""' && ok "esc let it go: kept as $(jq -r .ask.lost "$w/dump")" || bad "esc kept nothing"
+  # CommandBar-1.9: the draft is a file under ~/.local/state, not the runtime
+  # dir, so it is still there after a reboot.
+  jq -e --arg t "$req4" '.text == $t' "$draft" > /dev/null 2>&1 &&
+    ok "the draft is on disk ($draft), so it survives a reboot" || bad "no draft at $draft after esc"
   omarchy-shell reflex.rail askClose > /dev/null
 
   systemctl --user start reflexd

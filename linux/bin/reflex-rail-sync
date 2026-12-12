@@ -52,6 +52,11 @@ if [ "$hash" != "$had" ] || [ -L "$dest" ]; then
   echo "reflex-rail-sync: installed $hash"
 fi
 
+state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
+if mkdir -p "$state" 2> /dev/null; then
+  chmod 700 "$state" 2> /dev/null || true
+fi
+
 share=$HOME/.local/share/reflex
 # A bead click runs reflex-open-in (Service.open -> openWith), and that runs
 # reflex-attach for the terminal: both come from this checkout, the way

@@ -89,6 +89,9 @@ Item {
   property string tokHarness: ""
   property bool tokNew: false
   readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew })
+  // Settings → Machines' default target, the @ token a fresh bar starts with
+  // (CommandBar.defaultMachine, CommandBar.swift:119, set on reset at :215).
+  readonly property string defaultMachine: service ? service.defaultMachine : ""
   // What new sessions start with: the /harness token, else your default.
   readonly property string kind: tokHarness !== "" ? tokHarness : (service ? service.harness : "pi")
   // Where a new folder goes (reflexd.env). Not "parent": Item's own.
@@ -374,10 +377,21 @@ Item {
   // pick waits for its row (onRowsChanged, above) instead of landing on
   // another one.
   property string pinTo: ""
+  property bool freshOpen: false
 
   function openFor(pane) {
     open()
     if (!opened) return "closed"
+    freshOpen = false
+    // A seeded default (or kept) @machine scopes listed() to that machine and
+    // would hide an agent on this desktop or another machine, leaving pinTo
+    // stuck. Drop a mismatched @machine so the chosen agent can land.
+    var paneMachine = Rail.machineOf(pane)
+    if (tokMachine !== "" && tokMachine !== paneMachine) {
+      tokMachine = ""
+      schedule()
+      settle()
+    }
     if (ids.indexOf("s:" + pane) >= 0) {
       choose("s:" + pane)
       return "ok"
@@ -398,7 +412,11 @@ Item {
     // The bar opens with what it was left holding (CommandBar.open): a
     // request waits until you send it or Esc lets it go, a lookup is worth
     // 90 s. What Esc let go is not in the field; ctrl+z brings that back.
-    if (!Ask.keepOnOpen({ text: field.text, tokens: tokens, images: images, leftAt: leftAt, now: Date.now() })) clearRequest()
+    var fresh = !Ask.keepOnOpen({
+      text: field.text, tokens: tokens, images: images,
+      defaultMachine: defaultMachine, leftAt: leftAt, now: Date.now()
+    })
+    if (fresh) clearRequest()
     arrowAt = ""
     selection = ""
     userPicked = false
@@ -416,8 +434,25 @@ Item {
     disarm()
     front = service ? service.frontPane : ""
     opened = true
+    freshOpen = fresh
     schedule()
     settle()
+    // reflexd re-reads settings.json on every /api/config without restarting;
+    // refresh on a fresh open so a live `reflex settings machine` change lands
+    // even if settings.json was just created or atomically replaced, without
+    // touching the bar once the user (or openFor) has acted.
+    if (fresh && service && !offline) {
+      var gen = generation
+      var seeded = tokMachine
+      service.refreshMachines(function (ok) {
+        if (!ok || !root.opened || !root.freshOpen || root.generation !== gen) return
+        if (root.userPicked || root.pinTo !== "" || root.naming || field.text !== "" || root.tokHarness !== "" || root.tokNew || root.images.length > 0) return
+        if (root.tokMachine !== seeded || root.tokMachine === root.defaultMachine) return
+        root.tokMachine = root.defaultMachine
+        root.schedule()
+        root.settle()
+      })
+    }
     Qt.callLater(function () { field.forceActiveFocus() })
   }
 
@@ -428,6 +463,7 @@ Item {
     var was = opened
     if (was) keepDraft()
     opened = false
+    freshOpen = false
     hoverImage = -1
     pinTo = ""
     stopAll()
@@ -436,9 +472,14 @@ Item {
     if (keep) leftAt = Date.now()
   }
 
-  // Nothing in the bar: the words, the tokens and the images.
+  // Flush an open bar's unsent request on clean shell shutdown (ReflexApp.swift:174).
+  Component.onDestruction: if (opened) keepDraft()
+
+  // Nothing in the bar: the words, the tokens and the images. A fresh bar
+  // starts on the default target, not on this machine, so a new session goes
+  // there without typing "@".
   function clearRequest() {
-    tokMachine = ""
+    tokMachine = defaultMachine
     tokHarness = ""
     tokNew = false
     images = []
@@ -1571,8 +1612,9 @@ Item {
                 root.applyTokens(tk.tokens, tk.rest)
                 return
               }
-              // "@": the machines as reflexd has them now.
-              if (text === "@" && root.service) root.service.readConfig()
+              // "@": the machines as reflexd has them now, so one added a
+              // moment ago is in the list (CommandBar.swift:405).
+              if (text === "@" && root.service) root.service.refreshMachines()
               if (root.naming) root.stopNaming()
               root.arrowAt = ""
               root.disarm()

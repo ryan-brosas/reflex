@@ -56,6 +56,7 @@ case $age in ''|*[!0-9]*) age=999 ;; esac
 [ "$age" -ge 30 ] || exit 0
 
 mkdir -p "$state"
+chmod 700 "$state" 2> /dev/null || true
 
 # At most one restart every two minutes, whatever this sees.
 now=$(date +%s)
