@@ -178,13 +178,18 @@ Item {
   // are held: one bar copy at a time, so two monitors never both take them.
   property string beadKeysScreen: ""
   property bool beadKeysHeld: false
+  property bool beadKeysFocused: false
+  signal closeMenus()
   // Nothing else may be waiting for the keys: Peek, the stopped card, the
   // inbox and the Ask bar each own them while they are up (one card at a
   // time, as everywhere else on the rail).
   readonly property bool beadKeysFree: peekPhase === "" && !stoppedOpen && inboxScreen === "" && !askOpen
-  // Where the selection is now: clamped to the beads the query kept, and -1
-  // when the rail draws none.
-  readonly property int beadSelAt: view && Array.isArray(view.beads) && view.beads.length > 0 ? Rail.clampIndex(beadSel, view.beads.length) : -1
+  // Where the selection is now: snapped to a matching bead on the rail, or -1
+  // when none match.
+  readonly property int beadSelAt: {
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    return Rail.snapMatch(beadSel, Rail.matchingIndices(list))
+  }
 
   // Freeze rail order (EdgeStrip-1.2): snapshot the bead keys whenever a
   // pointer sits on any monitor's rail or while Peek, Stopped, Inbox, Find, or
@@ -258,46 +263,77 @@ Item {
     return true
   }
 
+  // Start Find on `screen` with the plate on `index` (from a click on the rail
+  // strip or SUPER+SHIFT+R), closing any other rail card or bead menu first.
+  // Calling again on the same screen keeps the typed query and moves the plate.
+  function startFind(screen, index) {
+    var s = String(screen === undefined || screen === null ? "" : screen)
+    if (s === "") return false
+    var alreadyHere = beadKeysHeld && beadKeysScreen === s
+    if (peekPhase !== "") closePeek()
+    if (stoppedOpen) closeStopped()
+    if (inboxScreen !== "") closeInbox()
+    if (askBar.opened) askBar.close(true)
+    if (beadMenuOpen) closeMenus()
+    if (!alreadyHere) agentQuery = ""
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    var target = list.length > 0 ? Rail.clampIndex(index, list.length) : -1
+    beadSel = alreadyHere ? Rail.snapMatch(target, Rail.matchingIndices(list)) : target
+    beadSelShown = true
+    beadKeysScreen = s
+    beadKeysHeld = true
+    return true
+  }
+
   // The keys go, and the filter with them: what is typed at the bar is a way
   // of looking now, not a setting (Esc clears it on the Mac).
   function closeBeadKeys() {
     beadKeysHeld = false
+    beadKeysFocused = false
     beadKeysScreen = ""
     beadSel = 0
     beadSelShown = false
     agentQuery = ""
   }
 
-  // A key while the keys are held: "esc", "back", "up"/"left", "down"/"right",
-  // "enter", or the character typed. Pure state transitions live in
-  // Rail.beadKeyStep: Esc clears a filter first and a second one lets go,
-  // Enter opens only when a filter or arrow selection is active, and a ";" or
-  // "/" is ignored.
+  // A key while the rail holds Find: "esc", "back", "up"/"left",
+  // "down"/"right", "enter", or the character typed. Esc clears a query
+  // first and a second Esc closes Find; Enter opens the plated match; arrows
+  // wrap across matching beads only.
   function beadKey(key) {
     if (!beadKeysHeld || !beadKeysFree) return "closed"
     var list = view && Array.isArray(view.beads) ? view.beads : []
-    var step = Rail.beadKeyStep({ query: agentQuery, sel: beadSel, shown: beadSelShown }, key, list.length)
+    var prevQuery = agentQuery
+    var matching = Rail.matchingIndices(list)
+    var step = Rail.beadKeyStep({ query: prevQuery, sel: beadSelAt, shown: beadSelShown }, key, matching)
     if (step.close) {
       closeBeadKeys()
       return step.result
     }
     if (step.open) return openBeadSel()
     agentQuery = step.query
-    beadSel = Rail.clampIndex(step.sel, view && Array.isArray(view.beads) ? view.beads.length : 0)
+    var nextList = view && Array.isArray(view.beads) ? view.beads : []
+    var nextMatching = Rail.matchingIndices(nextList)
+    if (step.query !== prevQuery && step.result === "ok" && String(key) !== "back") {
+      beadSel = nextMatching.length > 0 ? nextMatching[0] : -1
+    } else {
+      beadSel = Rail.snapMatch(step.sel, nextMatching)
+    }
     beadSelShown = step.shown
     return step.result
   }
 
-  // Enter on the selection: the four things a click on that bead does
-  // (BarWidget.clicked), read from the same model: a state row opens All
-  // agents, the ring opens the lost list, a waiting bead opens Peek, and any
-  // other opens the place picked last. Ignored when neither a filter nor an
-  // arrow selection is active, so an idle Enter never opens bead 0.
+  // Enter on the selection: the things a click on that bead does
+  // (BarWidget.clicked): a waiting chip opens Peek on the newest question, any
+  // other state chip opens All agents filtered to that state, the ring opens
+  // the lost list, a waiting bead opens Peek, and any other opens the place
+  // picked last.
   function openBeadSel() {
     if (agentQuery === "" && !beadSelShown) return "idle"
     var list = view && Array.isArray(view.beads) ? view.beads : []
-    var b = list[Rail.clampIndex(beadSel, list.length)]
-    if (!b) return "empty"
+    var at = beadSelAt
+    var b = at >= 0 && at < list.length ? list[at] : null
+    if (!b || b.dim === true) return "empty"
     var screen = beadKeysScreen
     if (b.state === true) {
       if (b.mark === "waiting") {
@@ -313,6 +349,8 @@ Item {
     } else if (b.starting === true) {
       return "starting"
     } else if (b.mark === "waiting" && b.askId !== null && view.stale !== true && openPeek(b.pane, screen, "keys")) {
+      // Peek owns the keys now.
+    } else if (view.stale !== true && hasMoveNote(b.pane) && openPeek(b.pane, screen, "keys")) {
       // Peek owns the keys now.
     } else if (!openPreferred(b.pane)) {
       return "refused"
@@ -4067,10 +4105,12 @@ Item {
       railKeys: {
         query: agentQuery,
         held: beadKeysHeld,
+        focused: beadKeysFocused,
         screen: beadKeysScreen,
         sel: beadSelAt,
         shown: beadSelShown,
-        drawn: view.beads.length
+        drawn: view.beads.length,
+        found: view.found || { n: 0, of: 0 }
       },
       recents: recents.slice(0, 8),
       memory: { sends: memory.sends.length, corrections: memory.corrections.length },
@@ -4281,8 +4321,12 @@ Item {
     }
     function stoppedKey(key: string): string { return root.stoppedKey(key) }
     function stoppedResume(pane: string): string { return root.resumeStopped(pane) ? "ok" : "refused" }
-    // The rail's filter keys (EdgeStrip-2.0/1.8, Panels-1.6): the e2e holds
-    // the keys as hovering the rail does, types at them, and lets go.
+    // Find on the rail (ReflexApp-2.5, EdgeStrip-2.0/1.8, Panels-1.6):
+    // SUPER+SHIFT+R starts Find on the focused monitor with the plate on the
+    // first bead.
+    function find(): string {
+      return root.startFind(Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", 0) ? "ok" : "refused"
+    }
     function beadsHold(screen: string): string {
       return root.holdBeadKeys(screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), true) ? "held" : "refused"
     }

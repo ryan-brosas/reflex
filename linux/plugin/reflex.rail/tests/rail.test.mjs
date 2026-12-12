@@ -219,8 +219,8 @@ test("a state row's tooltip has two lines with count, mark, and hint", () => {
 
 test("view: down or empty state draws nothing, and no count", () => {
   // herdr true is "not known to be down": reflexd never said, so no warning.
-  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true })
-  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true })
+  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } })
+  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } })
 })
 
 test("herdr: a core that stopped answering reaches the rail, a healthy or older one does not", () => {
@@ -1864,12 +1864,18 @@ test("filter: filterAdd appends allowed characters, queryOf caps length, filterT
   expect(Rail.filterTrim(null)).toBe("")
 })
 
-test("filter: matches over title, folder, kind, spec, machine, pane and state", () => {
+test("filter: matches splits on whitespace across title, folder, kind, spec, machine and state, dropping pane", () => {
   const bead = { pane: "vps/t7", machine: "vps", kind: "claude", spec: "claude[tom]", folder: "reflex", mark: "waiting", title: "Wire the rail" }
   expect(Rail.matches(bead, "")).toBe(true)
   expect(Rail.matches(bead, "   ")).toBe(true)
-  for (const kept of ["wire", "WIRE", "refl", "claude[tom]", "vps", "wait", "t7"]) expect(Rail.matches(bead, kept)).toBe(true)
-  expect(Rail.matches(bead, "hermes")).toBe(false)
+  for (const kept of ["wire", "WIRE", "refl", "claude[tom]", "vps", "wait", "wire reflex", "vps wait"]) {
+    expect(Rail.matches(bead, kept)).toBe(true)
+  }
+  expect(Rail.matches(bead, "t7")).toBe(false)
+  expect(Rail.matches(bead, "wire t7")).toBe(false)
+  expect(Rail.matches(bead, "wire hermes")).toBe(false)
+  expect(Rail.matches({ kind: "pi", folder: "reflex", mark: "working" }, "pi reflex")).toBe(true)
+  expect(Rail.matches({ kind: "pi", folder: "jev", mark: "working" }, "pi reflex")).toBe(false)
   // A state row, a stopped row and a starting bead match their state word.
   expect(Rail.matches({ state: true, mark: "done", count: 3 }, "done")).toBe(true)
   expect(Rail.matches(Rail.stoppedRows([stoppedRow({})])[0], "stopped")).toBe(true)
@@ -1884,7 +1890,7 @@ test("filter: matches over title, folder, kind, spec, machine, pane and state", 
   expect(Rail.filtered(null, "x")).toEqual([])
 })
 
-test("filter: the rail's view narrows by it, and draws nothing rather than the held beads", () => {
+test("filter: the rail's view dims non-matches instead of removing them and tracks found counts", () => {
   const agents = [
     agent("t1", "working", { title: "boat work" }),
     agent("t2", "blocked", { kind: "hermes", cwd: "/p/jev" }),
@@ -1893,41 +1899,58 @@ test("filter: the rail's view narrows by it, and draws nothing rather than the h
   const ord = Rail.order([], agents)
   const all = plain(Rail.view({ agents, inbox: [] }, ord, true))
   expect(all.beads.map((b) => b.pane)).toEqual(["t2", "t1", "vps/t3"])
-  // Typing an agent's own title keeps it: the title is not drawn on the bar,
-  // but the Mac filters on it, so the rail does.
+  expect(all.found).toEqual({ n: 3, of: 3 })
+  // Typing dims non-matching beads without hiding them; title matches too.
   const boat = plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "boat"))
-  expect(boat.beads.map((b) => b.pane)).toEqual(["t1"])
-  expect(boat.beads[0].title).toBe("boat work")
-  // Folder, machine and state narrow too, and it is one string for every bead.
-  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "reflex")).beads.map((b) => b.pane)).toEqual(["vps/t3"])
-  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "hermes")).beads.map((b) => b.pane)).toEqual(["t2"])
-  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "waiting")).beads.map((b) => b.pane)).toEqual(["t2"])
-  // Nothing matches: nothing drawn, and the held beads do not stand in for
-  // it (those are for a machine that went quiet, not for typing).
+  expect(boat.beads.map((b) => [b.pane, !!b.dim])).toEqual([["t2", true], ["t1", false], ["vps/t3", true]])
+  expect(boat.found).toEqual({ n: 1, of: 3 })
+  expect(boat.beads[1].title).toBe("boat work")
+  // Folder, machine, kind, state and multi-token queries dim everything else.
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "reflex")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["vps/t3"])
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "hermes")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["t2"])
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "waiting")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["t2"])
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "vps idle")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["vps/t3"])
+  // Nothing matches: every bead stays drawn (dimmed), found is 0 of 3, held does not stand in.
   const none = plain(Rail.view({ agents, inbox: [] }, ord, true, { beads: all.beads, more: 0 }, null, null, null, null, null, "zzz"))
-  expect(none.beads).toEqual([])
+  expect(none.beads.map((b) => [b.pane, !!b.dim])).toEqual([["t2", true], ["t1", true], ["vps/t3", true]])
+  expect(none.found).toEqual({ n: 0, of: 3 })
   expect(none.stale).toBe(false)
-  // A start narrows with the panes it will join, and matches "starting".
+  // A start keeps its spot on the bar, matching "starting" and its folder.
   const starting = [{ id: "5", at: 1, kind: "claude", folder: "fresh", machine: "" }]
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "fresh")).beads.map((b) => b.key)).toEqual(["start:5"])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "starting")).beads.map((b) => b.key)).toEqual(["start:5"])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "pi")).beads).toEqual([])
-  // A folded row counts what the query kept, not what it took away.
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "fresh")).beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", false]])
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "starting")).beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", false]])
+  const startMiss = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "pi"))
+  expect(startMiss.beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", true]])
+  expect(startMiss.found).toEqual({ n: 0, of: 1 })
+  // A folded row stays folded and reports how many of its members matched.
   const many = []
-  for (let i = 1; i <= 14; i++) many.push(agent("t" + i, i <= 12 ? "idle" : "working", { cwd: "/p/keep" }))
-  const foldedAll = plain(Rail.view({ agents: many }, Rail.order([], many), true)).beads
-  expect(foldedAll.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["t13", "t14", "idle:12"])
-  const narrowed = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "t1")).beads
-  expect(narrowed.map((b) => b.pane)).toEqual(["t13", "t14", "t1", "t10", "t11", "t12"])
-  // The ring of lost agents narrows by the rows the query keeps, and matches "stopped".
+  for (let i = 1; i <= 14; i++) many.push(agent("t" + i, i <= 12 ? "idle" : "working", {
+    cwd: i === 1 || i >= 10 ? "/p/alpha" : "/p/beta",
+  }))
+  const foldedAll = plain(Rail.view({ agents: many }, Rail.order([], many), true))
+  expect(foldedAll.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["t13", "t14", "idle:12"])
+  expect(foldedAll.found).toEqual({ n: 14, of: 14 })
+  const narrowed = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "alpha"))
+  expect(narrowed.beads.map((b) => b.state ? b.mark + ":" + b.matches + "/" + b.count + ":" + !!b.dim : b.pane + ":" + !!b.dim))
+    .toEqual(["t13:false", "t14:false", "idle:4/12:false"])
+  expect(narrowed.found).toEqual({ n: 6, of: 14 })
+  const workingOnly = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "working"))
+  expect(workingOnly.beads.map((b) => b.state ? b.matches + ":" + !!b.dim : b.pane + ":" + !!b.dim))
+    .toEqual(["t13:false", "t14:false", "0:true"])
+  expect(workingOnly.found).toEqual({ n: 2, of: 14 })
+  // The ring of stopped agents stays on the bar, tracking matching rows and found count.
   const lost = Rail.stoppedRows([
     { pane: "t8", kind: "claude", cwd: "/p/reflex", why: "signaled" },
     { pane: "t9", kind: "hermes", cwd: "/p/jev", why: "signaled" },
   ])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost)).beads.map((b) => b.count)).toEqual([2])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "stopped")).beads.map((b) => b.count)).toEqual([2])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "working")).beads).toEqual([])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "jev")).beads.map((b) => b.count)).toEqual([1])
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost)).beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 2, false]])
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "stopped")).beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 2, false]])
+  const lostMiss = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "working"))
+  expect(lostMiss.beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 0, true]])
+  expect(lostMiss.found).toEqual({ n: 0, of: 2 })
+  const lostJev = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "jev"))
+  expect(lostJev.beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 1, false]])
+  expect(lostJev.found).toEqual({ n: 1, of: 2 })
 })
 
 test("keys: the selection stays on a bead that is drawn", () => {
@@ -1936,51 +1959,162 @@ test("keys: the selection stays on a bead that is drawn", () => {
   // After a filter took beads away, the index is clamped before it steps.
   expect(Rail.stepIndex(Rail.clampIndex(9, 3), -1, 3)).toBe(1)
   expect(Rail.stepIndex(Rail.clampIndex(0, 3), 1, 3)).toBe(1)
+  expect(Rail.snapMatch(2, [1, 3])).toBe(1)
+  expect(Rail.snapMatch(3, [1, 3])).toBe(3)
+  expect(Rail.snapMatch(0, [])).toBe(-1)
 })
 
-test("keys: beadKeyStep handles typing, backspace, two-esc clear/close, arrows, and idle enter guard", () => {
-  // Idle Enter (no filter and no arrow selection) refuses to open bead 0.
+test("keys: beadKeyStep wraps over matching indices, keeps card shown, and double-esc closes", () => {
+  // Idle Enter refuses to act without active Find; active Find Enter opens selected match.
   expect(Rail.beadKeyStep({ query: "", sel: 0, shown: false }, "enter", 3)).toEqual({
     result: "idle", query: "", sel: 0, shown: false, close: false, open: false,
   })
-  // Typing appends allowed characters and resets selection; disallowed chars are ignored.
-  const typed1 = Rail.beadKeyStep({ query: "", sel: 1, shown: true }, "a", 3)
-  expect(typed1).toEqual({ result: "ok", query: "a", sel: 0, shown: false, close: false, open: false })
-  expect(Rail.beadKeyStep(typed1, "/", 3)).toEqual({
-    result: "no such key", query: "a", sel: 0, shown: false, close: false, open: false,
+  // Typing appends allowed characters (including spaces for multi-word queries) and snaps to first match.
+  const typed1 = Rail.beadKeyStep({ query: "", sel: 2, shown: true }, "a", [1, 2])
+  expect(typed1).toEqual({ result: "ok", query: "a", sel: 1, shown: true, close: false, open: false })
+  expect(Rail.beadKeyStep(typed1, "/", [1, 2])).toEqual({
+    result: "no such key", query: "a", sel: 1, shown: true, close: false, open: false,
   })
-  const typed2 = Rail.beadKeyStep(typed1, "p", 3)
-  expect(typed2.query).toBe("ap")
-  // Enter with an active filter opens the top match, or reports empty when 0 match.
-  expect(Rail.beadKeyStep(typed2, "enter", 2)).toEqual({
-    result: "open", query: "ap", sel: 0, shown: false, close: false, open: true,
+  const typedSp = Rail.beadKeyStep(typed1, " ", [1, 2])
+  expect(typedSp.query).toBe("a ")
+  const typed2 = Rail.beadKeyStep(typedSp, "p", [2])
+  expect(typed2).toEqual({ result: "ok", query: "a p", sel: 2, shown: true, close: false, open: false })
+  // No match sets sel: -1 and Enter reports empty without acting.
+  expect(Rail.beadKeyStep(typed2, "enter", [2])).toEqual({
+    result: "open", query: "a p", sel: 2, shown: true, close: false, open: true,
   })
-  expect(Rail.beadKeyStep(typed2, "enter", 0)).toEqual({
-    result: "empty", query: "ap", sel: 0, shown: false, close: false, open: false,
+  expect(Rail.beadKeyStep(typed2, "enter", [])).toEqual({
+    result: "empty", query: "a p", sel: -1, shown: true, close: false, open: false,
   })
-  // Backspace trims one character; on empty query it reports empty.
-  expect(Rail.beadKeyStep(typed2, "back", 3).query).toBe("a")
-  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: false }, "back", 3).result).toBe("empty")
-  // First Esc clears the filter and keeps keys open; second Esc closes keys.
-  const esc1 = Rail.beadKeyStep(typed2, "esc", 3)
-  expect(esc1).toEqual({ result: "cleared", query: "", sel: 0, shown: false, close: false, open: false })
-  const esc2 = Rail.beadKeyStep(esc1, "esc", 3)
+  // Backspace trims one character; on empty query it reports empty while leaving Find open.
+  expect(Rail.beadKeyStep(typed2, "back", [1, 2]).query).toBe("a ")
+  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: true }, "back", 3).result).toBe("empty")
+  // First Esc clears the query and keeps Find open; second Esc closes Find.
+  const esc1 = Rail.beadKeyStep(typed2, "esc", [0, 1, 2])
+  expect(esc1).toEqual({ result: "cleared", query: "", sel: 2, shown: true, close: false, open: false })
+  const esc2 = Rail.beadKeyStep(esc1, "esc", [0, 1, 2])
   expect(esc2).toEqual({ result: "closed", query: "", sel: 0, shown: false, close: true, open: false })
-  // Arrow keys reveal the selection ring, clamp at ends, and allow Enter to open.
-  const moved = Rail.beadKeyStep({ query: "", sel: 0, shown: false }, "down", 3)
-  expect(moved).toEqual({ result: "moved", query: "", sel: 1, shown: true, close: false, open: false })
-  expect(Rail.beadKeyStep(moved, "left", 3)).toEqual({
-    result: "moved", query: "", sel: 0, shown: true, close: false, open: false,
+  // Arrows step and wrap across sparse matching indices only.
+  const step1 = Rail.beadKeyStep({ query: "r", sel: 1, shown: true }, "right", [1, 3])
+  expect(step1).toEqual({ result: "moved", query: "r", sel: 3, shown: true, close: false, open: false })
+  const wrapFwd = Rail.beadKeyStep(step1, "down", [1, 3])
+  expect(wrapFwd).toEqual({ result: "moved", query: "r", sel: 1, shown: true, close: false, open: false })
+  const wrapBack = Rail.beadKeyStep(wrapFwd, "left", [1, 3])
+  expect(wrapBack).toEqual({ result: "moved", query: "r", sel: 3, shown: true, close: false, open: false })
+  expect(Rail.beadKeyStep({ query: "z", sel: 0, shown: true }, "right", [])).toEqual({
+    result: "empty", query: "z", sel: -1, shown: true, close: false, open: false,
   })
-  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: false }, "up", 3)).toEqual({
-    result: "no such bead", query: "", sel: 0, shown: true, close: false, open: false,
+  expect(Rail.beadKeyStep(wrapBack, "enter", [1, 3])).toEqual({
+    result: "open", query: "r", sel: 3, shown: true, close: false, open: true,
   })
-  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: false }, "right", 0)).toEqual({
-    result: "empty", query: "", sel: 0, shown: false, close: false, open: false,
+})
+
+test("findCard builds Board 17.4 header, body variants, and verb footer", () => {
+  const words = {
+    of: "{n} of {of}", agentOne: "1 agent", agents: "{n} agents",
+    noMatch: "Nothing on the rail matches “{q}”",
+    noMatchHint: "backspace trims · esc clears",
+    noAgents: "No agents on the rail", noAgentsHint: "esc closes",
+    chipWaitingHint: "enter answers the newest question",
+    chipHint: "enter shows them all, filtered",
+    stoppedCount: "{n} stopped",
+    clear: "clear", close: "close",
+    waiting: "waiting", working: "working", done: "done", idle: "idle", starting: "starting",
+    away: "{machine} isn’t connected", startedBy: "started by {title}",
+    answer: "answer", moveStatus: "show move status", openTerminal: "open terminal", openIn: "open {folder} in {place}",
+    openInBare: "open in {place}", resumeOrDismiss: "resume or dismiss", showAll: "show all",
+  }
+  const beads = [
+    {
+      pane: "vps/t1", mark: "waiting", machine: "vps", kind: "claude", profile: "work",
+      spec: "claude[work]", folder: "reflex", title: "Wire card", waitedMs: 45000,
+      away: true, dim: false,
+    },
+    {
+      pane: "t2", mark: "working", machine: "", kind: "pi", profile: "",
+      spec: "pi", folder: "jev", title: "Background work", startedBy: "claude · root", dim: false,
+    },
+    { state: true, mark: "waiting", count: 5, matches: 2, dim: false },
+    { state: true, mark: "done", count: 4, matches: 0, dim: true },
+    { stopped: true, count: 3, matches: 1, why: "signaled", dim: false },
+  ]
+  const waitingCard = Rail.findCard(beads, 0, "", words, {
+    placeName: "Terminal", question: "Approve migration?\n1. Yes", sinceMs: 20000,
   })
-  expect(Rail.beadKeyStep(moved, "enter", 3)).toEqual({
-    result: "open", query: "", sel: 1, shown: true, close: false, open: true,
-  })
+  expect(waitingCard.countLabel).toBe("14 agents")
+  expect(waitingCard.meta).toBe("vps · 1m")
+  expect(waitingCard.title).toBe("claude[work] · reflex")
+  expect(waitingCard.line2).toBe("Approve migration?")
+  expect(waitingCard.line2Accent).toBe(true)
+  expect(waitingCard.line3).toBe("vps isn’t connected")
+  expect(waitingCard.verb).toBe("answer")
+  expect(waitingCard.escAction).toBe("close")
+
+  const localWaiting = Rail.findCard([{
+    pane: "t5", mark: "waiting", machine: "", kind: "claude", folder: "reflex",
+    waitedMs: 120000, askId: "q5", dim: false,
+  }], 0, "", words)
+  expect(localWaiting.meta).toBe("waiting 2m")
+
+  const remoteWorking = Rail.findCard([{
+    pane: "vps/t6", mark: "working", machine: "vps", kind: "pi", folder: "api", dim: false,
+  }], 0, "", words)
+  expect(remoteWorking.meta).toBe("vps · working")
+
+  const remoteNoAge = Rail.findCard([{
+    pane: "vps/t7", mark: "waiting", machine: "vps", kind: "pi", folder: "api", waitedMs: null, dim: false,
+  }], 0, "", words)
+  expect(remoteNoAge.meta).toBe("vps · waiting")
+
+  const childCard = Rail.findCard(beads, 1, "work", words, { placeName: "Kitty" })
+  expect(childCard.countLabel).toBe("5 of 14")
+  expect(childCard.line2).toBe("Background work")
+  expect(childCard.line2Accent).toBe(false)
+  expect(childCard.line3).toBe("↳ started by claude · root")
+  expect(childCard.verb).toBe("open jev in Kitty")
+  expect(childCard.escAction).toBe("clear")
+
+  const moveCard = Rail.findCard(beads, 1, "work", words, { placeName: "Zed", hasMoveNote: true })
+  expect(moveCard.verb).toBe("show move status")
+
+  const chipCard = Rail.findCard(beads, 2, "work", words)
+  expect(chipCard.title).toBe("2 waiting")
+  expect(chipCard.line2).toBe("enter answers the newest question")
+  expect(chipCard.verb).toBe("answer")
+
+  const stoppedCard = Rail.findCard(beads, 4, "work", words)
+  expect(stoppedCard.title).toBe("1 stopped")
+  expect(stoppedCard.line2).toBe("crashed")
+  expect(stoppedCard.verb).toBe("resume or dismiss")
+
+  // findVerb covers waiting bead, move-note bead, stopped ring, waiting vs other state chips,
+  // terminal vs editor open-in places, and starting beads.
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1" }, "", words)).toBe("answer")
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1" }, "Zed", words, { hasMoveNote: true })).toBe("answer")
+  expect(Rail.findVerb({ mark: "waiting", askId: null }, "", words, { hasMoveNote: true })).toBe("show move status")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words, { hasMoveNote: true })).toBe("show move status")
+  expect(Rail.findVerb({ stopped: true }, "", words)).toBe("resume or dismiss")
+  expect(Rail.findVerb({ state: true, mark: "idle" }, "", words)).toBe("show all")
+  expect(Rail.findVerb({ state: true, mark: "waiting" }, "", words)).toBe("answer")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "", words)).toBe("open terminal")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Terminal", words)).toBe("open terminal")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words)).toBe("open reflex in Zed")
+  expect(Rail.findVerb({ starting: true }, "", words)).toBe("")
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1", folder: "reflex" }, "", words, { stale: true })).toBe("open terminal")
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1", folder: "reflex" }, "Zed", words, { stale: true })).toBe("open reflex in Zed")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words, { hasMoveNote: true, stale: true })).toBe("open reflex in Zed")
+  expect(Rail.findVerb({ state: true, mark: "waiting" }, "", words, { stale: true })).toBe("")
+  expect(Rail.findVerb({ state: true, mark: "idle" }, "", words, { stale: true })).toBe("show all")
+  expect(Rail.findCard(beads, 0, "", words, { placeName: "Zed", stale: true }).verb).toBe("open reflex in Zed")
+  expect(Rail.findCard(beads, 2, "", words, { stale: true }).verb).toBe("")
+
+  const missCard = Rail.findCard([{ pane: "t9", dim: true }], 0, "nope", words)
+  expect(missCard.noMatch).toBe(true)
+  expect(missCard.countLabel).toBe("0 of 1")
+  expect(missCard.title).toBe("Nothing on the rail matches “nope”")
+  expect(missCard.line2).toBe("backspace trims · esc clears")
+  expect(missCard.verb).toBe("")
+  expect(Rail.findCard([], 0, "", words).title).toBe("No agents on the rail")
 })
 
 test("unknown status stays on the bead while drawing as idle, and tooltip explains reporting agents", () => {
@@ -2512,4 +2646,22 @@ test("identity: QML wiring matches Board 17.2 header, link line, tooltip questio
 
   expect(inboxQml).toContain("* 16 : 0")
   expect(inboxQml).toContain("color: panel.secondary")
+})
+
+test("find: QML wiring covers click-away/focus-loss release, menu/query handling, stale verb, and footer dot", () => {
+  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+
+  expect(barQml).not.toContain("mask: Region {}")
+  expect(barQml).toContain("keysPanel.barThickness")
+  expect(barQml).toContain("checkKeysFocusLoss")
+  expect(barQml).toContain("onFocusPrimedChanged:")
+  expect(barQml).toContain("onActiveFocusChanged:")
+  expect(barQml).toContain("function onCloseMenus()")
+  expect(barQml).toContain("stale: stale")
+  expect(barQml).toContain('text: "\\u00b7"; color: root.popupSecondary')
+
+  expect(svcQml).toContain("signal closeMenus()")
+  expect(svcQml).toContain("if (!alreadyHere) agentQuery = \"\"")
+  expect(svcQml).toContain("focused: beadKeysFocused")
 })

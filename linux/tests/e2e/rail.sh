@@ -46,6 +46,7 @@ cleanup() {
   omarchy-shell reflex.rail peekKey esc > /dev/null 2>&1
   omarchy-shell reflex.rail stoppedKey esc > /dev/null 2>&1
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
+  omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
   # shellcheck disable=SC2086 # extra is a list of panes, split on purpose
   for a in "$agent" "$piagent" ${extra:-} "$gone"; do
     [ -n "$a" ] || continue
@@ -705,6 +706,115 @@ if [ -n "$lost" ] && [ -n "$lost2" ]; then
   fi
   lost=""
   lost2=""
+fi
+
+# 3g. Find on the rail (ReflexApp-2.5, EdgeStrip-2.0/1.8, Panels-1.6):
+#     SUPER+SHIFT+R (ipc find) holds keys on empty query; typing dims
+#     non-matches without removing them; double esc clears then releases.
+if dump; then
+  drawn_before=$(jq '.beads | length' "$w/dump")
+  total_before=$(jq '.railKeys.found.of' "$w/dump")
+  if [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
+    until_rail 5 --argjson n "${total_before:-0}" '.railKeys.held and .railKeys.shown and .railKeys.query == "" and .railKeys.found.of == $n and .railKeys.found.n == $n'; then
+    ok "find holds rail keys ($total_before agents)"
+  else
+    bad "find did not hold rail keys"
+  fi
+  omarchy-shell reflex.rail beadsType re > /dev/null 2>&1
+  if until_rail 5 --argjson d "${drawn_before:-0}" --argjson of "${total_before:-0}" '.railKeys.query == "re" and .railKeys.drawn == $d and .railKeys.found.of == $of and (.railKeys.found.n >= 0) and (.railKeys.found.n <= $of) and (([.beads[] | if (.state == true or .stopped == true) then (.matches // 0) else (if .dim == true then 0 else 1 end) end] | add // 0) == .railKeys.found.n) and all(.beads[] | select(.state == true or .stopped == true); (.dim == true) == ((.matches // 0) == 0)) and (if .railKeys.found.n > 0 then (.railKeys.sel >= 0 and .beads[.railKeys.sel].dim != true) else (.railKeys.sel == -1) end)'; then
+    ok "find keeps all $drawn_before beads drawn for 're'"
+  else
+    bad "find 're' changed drawn count or found count"
+  fi
+  omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
+  omarchy-shell reflex.rail beadsType zzzzzz > /dev/null 2>&1
+  if until_rail 5 --argjson d "${drawn_before:-0}" '.railKeys.query == "zzzzzz" and .railKeys.drawn == $d and .railKeys.found.n == 0 and .railKeys.sel == -1 and all(.beads[]; .dim == true)'; then
+    ok "find no-match dims every bead with sel -1"
+  else
+    bad "find no-match did not dim every bead"
+  fi
+  omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
+  if until_rail 5 '.railKeys.held and .railKeys.shown and .railKeys.query == ""'; then
+    omarchy-shell reflex.rail beadsType re > /dev/null 2>&1
+    if until_rail 5 '.railKeys.query == "re"' &&
+      [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
+      until_rail 5 '.railKeys.held and .railKeys.query == "re"'; then
+      ok "re-invoking find on the same screen preserves the query"
+    else
+      bad "re-invoking find on the same screen dropped the query"
+    fi
+    omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
+    omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
+    if until_rail 5 '(.railKeys.held | not) and (.railKeys.shown | not) and .railKeys.query == ""'; then
+      ok "esc clears query then releases rail keys"
+    else
+      bad "second esc did not release rail keys"
+    fi
+  else
+    bad "first esc did not clear find query while keeping Find open"
+    omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
+  fi
+
+  # Click-away / focus loss releases Find on the same monitor.
+  prev_win=$(active)
+  if [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
+    until_rail 5 '.railKeys.held and .railKeys.shown and .railKeys.focused'; then
+    omarchy-shell reflex.rail beadsType re > /dev/null 2>&1
+    sleep 0.2
+    find_scr=$(jq -r '.railKeys.screen // empty' "$w/dump")
+    released=0
+    if command -v wlrctl > /dev/null 2>&1 || command -v ydotool > /dev/null 2>&1; then
+      coords=$(hyprctl monitors -j 2> /dev/null | jq -r --arg s "$find_scr" '[.[] | select(.name == $s) | "\(.x + 40) \(.y + ((.height / .scale) | floor) - 40)"][0] // empty')
+      if [ -n "$coords" ]; then
+        cx=${coords%% *}
+        cy=${coords##* }
+        if command -v wlrctl > /dev/null 2>&1; then
+          wlrctl pointer move "$cx" "$cy" > /dev/null 2>&1 && sleep 0.1 && wlrctl pointer click left > /dev/null 2>&1
+        else
+          ydotool mousemove --absolute -x "$cx" -y "$cy" > /dev/null 2>&1 && sleep 0.1 && ydotool click 1 > /dev/null 2>&1
+        fi
+        released=1
+      fi
+    fi
+    tmp_win=""
+    if [ "$released" = 0 ]; then
+      target_win=$(hyprctl clients -j 2> /dev/null | jq -r --arg a "$prev_win" '[.[] | select(.mapped == true and .address != $a) | .address] | first // empty')
+      if [ -z "$target_win" ] && [ -n "$agent" ]; then
+        linux/bin/reflex-attach "$agent" > /dev/null 2>&1
+        i=0
+        while [ "$i" -lt 20 ]; do
+          tmp_win=$(win)
+          [ -n "$tmp_win" ] && break
+          sleep 0.25
+          i=$((i + 1))
+        done
+        target_win=$tmp_win
+      fi
+      [ -n "$target_win" ] || target_win=$prev_win
+      if [ -n "$target_win" ]; then
+        hyprctl dispatch "hl.dsp.focus({ window = \"address:$target_win\" })" > /dev/null 2>&1 ||
+          hyprctl dispatch focuswindow "address:$target_win" > /dev/null 2>&1
+        released=1
+      fi
+    fi
+    if [ "$released" = 1 ] && until_rail 5 '(.railKeys.held | not) and (.railKeys.shown | not) and .railKeys.query == ""'; then
+      ok "click-away / focus loss releases Find"
+    else
+      bad "click-away / focus loss left Find open: $(dump && jq -c .railKeys "$w/dump" 2> /dev/null)"
+      omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
+    fi
+    if [ -n "$tmp_win" ]; then
+      hyprctl dispatch "hl.dsp.window.close({ window = \"address:$tmp_win\" })" > /dev/null 2>&1
+    fi
+    if [ -n "$prev_win" ]; then
+      hyprctl dispatch "hl.dsp.focus({ window = \"address:$prev_win\" })" > /dev/null 2>&1
+    fi
+  else
+    bad "find did not take keyboard focus before click-away check"
+    omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
+  fi
+else
+  bad "dump failed before find test"
 fi
 
 # 5. reflexd down: the last beads stay, dimmed, while it retries; still
