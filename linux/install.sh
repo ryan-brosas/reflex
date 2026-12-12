@@ -18,6 +18,61 @@
 # Settings live in ~/.local/share/reflex/reflexd.env (private, yours to edit;
 # `systemctl --user restart reflexd` after a change).
 set -eu
+
+# Links in the bar's terminal: ctrl+click opens the URL under the pointer, as a
+# command-click does in the Mac's agent window (AgentPopout.swift:920, :1132).
+# The window is what xdg-terminal-exec opens, which on Omarchy is Alacritty.
+# Alacritty 0.13+ uses TOML and supports both OSC 8 hyperlinks (hyperlinks = true)
+# and regex-matched plain URLs via [[hints.enabled]] with command = "xdg-open"
+# and mouse = { enabled = true, mods = "Control" }. An older Alacritty or a
+# config that already defines hints is left untouched so Alacritty never rejects
+# the file. The block goes into alacritty.toml, told apart by its marker line so
+# a rerun writes nothing twice and one you deleted comes back.
+configure_alacritty_hints() {
+  alac=${XDG_CONFIG_HOME:-$HOME/.config}/alacritty/alacritty.toml
+  marker='# Reflex: ctrl+click opens the link under the pointer'
+  if [ -f "$alac" ]; then
+    if grep -qF "$marker" "$alac"; then
+      echo "Links: ctrl+click opens one in the bar's terminal"
+    elif grep -Eq '^[[:space:]]*(\[\[?[[:space:]]*hints([[:space:]]*\.[^]]*)?[[:space:]]*\]\]?|hints[[:space:]]*[.=])' "$alac"; then
+      echo "Links: your alacritty.toml sets [hints] itself; add a [[hints.enabled]] entry with command = \"xdg-open\", hyperlinks = true, and mouse = { enabled = true, mods = \"Control\" } if ctrl+click does not open links"
+    else
+      ver=
+      if command -v alacritty > /dev/null 2>&1; then
+        ver=$(alacritty --version 2> /dev/null | sed -n 's/^alacritty \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1.\2/p' | head -n 1) || ver=
+      fi
+      case $ver in '' | .* | *. | *[!0-9.]*) ver=0.0 ;; esac
+      major=${ver%%.*}
+      minor=${ver#*.}
+      minor=${minor%%.*}
+      # 0.13 and later uses TOML [[hints.enabled]]; 1.0 would too.
+      if { [ "$major" -gt 0 ] || { [ "$major" -eq 0 ] && [ "$minor" -ge 13 ]; }; }; then
+        {
+          printf '\n'
+          printf '%s\n' "$marker" \
+            '# Matches OSC 8 hyperlinks and plain printed URLs (https, http, file, mailto).' \
+            '[[hints.enabled]]' \
+            'command = "xdg-open"' \
+            'hyperlinks = true' \
+            'post_processing = true' \
+            'persist = false' \
+            'binding = { key = "O", mods = "Control|Shift" }' \
+            'mouse = { enabled = true, mods = "Control" }' \
+            'regex = "(?:(?:https?|file)://|mailto:)[^\\s\"<>]+"'
+        } >> "$alac"
+        echo "Links: ctrl+click opens one in the bar's terminal (added a hints block to $alac)"
+      else
+        echo "Links: the bar's terminal is Alacritty, and ctrl+click needs Alacritty 0.13 (this machine has ${ver}), so a link opens in the web app's terminal"
+      fi
+    fi
+  fi
+}
+
+if [ "${1:-}" = "--configure-alacritty-hints" ]; then
+  configure_alacritty_hints
+  exit 0
+fi
+
 repo=$(cd "$(dirname "$0")/.." && pwd)
 share=${XDG_DATA_HOME:-$HOME/.local/share}/reflex
 bin=$HOME/.local/bin
@@ -462,6 +517,9 @@ if command -v omarchy-shell > /dev/null 2>&1; then
     fi
   fi
 fi
+
+# Links in the bar's terminal (Alacritty [[hints.enabled]], AgentPopout-2.3).
+configure_alacritty_hints
 
 # pi's extension, the reflex skill, and — only where a legacy `herdr` is on
 # PATH — that herdr's per-agent hooks. herdr-core, which is what this installs,

@@ -21,8 +21,6 @@
   const QUERY_REPLY_RE =
     /^(?:\x1b\[[?>=]?[0-9;]*[cRn]|(?:\x1b\[[0-9;]+R)+|\x1b\]1[012];[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[?>]?[0-9;]*\$y|\x1bP[01]\+r[^\x1b]*\x1b\\|\x1b\[[?>]?[0-9;]*u)$/
 
-  const URL_RE = /https?:\/\/[^\s<>"'`)\]}]+/g
-
   const TERM_FONT_FAMILY =
     '"Reflex Mono", "Reflex Symbols", "Reflex Nerd Symbols", "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, monospace'
 
@@ -200,6 +198,11 @@
     _initXterm() {
       const TermCtor = window.Terminal
       if (!TermCtor) throw new Error('xterm.js failed to load')
+      const activateLink = (event, uri) => {
+        if (event && typeof event.button === 'number' && event.button !== 0) return
+        if (this.term?.hasSelection()) return
+        this._openLink(uri)
+      }
       const term = new TermCtor({
         cursorBlink: true,
         cursorStyle: 'bar',
@@ -213,6 +216,13 @@
         allowProposedApi: true,
         macOptionIsMeta: true,
         smoothScrollDuration: 0,
+        // An OSC 8 hyperlink (pi and Claude Code print them) is xterm's own
+        // link, and activating it lands here instead of a popup with no scheme
+        // read first (AgentPopout-2.3).
+        linkHandler: {
+          allowNonHttpProtocols: true,
+          activate: activateLink,
+        },
         theme: hexThemeToXterm(this.getThemeTuple()),
       })
 
@@ -224,6 +234,22 @@
           term.loadAddon(u11)
           term.unicode.activeVersion = '11'
         } catch {}
+      }
+      // Web links: underlines a URL printed on a row and gives the pointer a
+      // hand, and its activation goes through the same _openLink as a tap, so
+      // one link opens once. Vendored with the other addons
+      // (xterm-addon-web-links 0.13.0): the page is served without a CDN.
+      if (window.WebLinksAddon) {
+        try {
+          const urlRegex = window.ReflexLinks?.WEB_LINK_RE
+          this.linksAddon = new window.WebLinksAddon.WebLinksAddon(
+            activateLink,
+            urlRegex ? {urlRegex} : undefined,
+          )
+          term.loadAddon(this.linksAddon)
+        } catch {
+          this.linksAddon = null
+        }
       }
 
       term.open(this.mountEl)
@@ -886,20 +912,57 @@
       return {col, row}
     }
 
+    // The link under a cell of the screen: an OSC 8 hyperlink's URI first,
+    // then a URL printed on that row, with the Mac's rules for both
+    // (web/links.js; AgentPopout.swift:1132).
     _urlAtCell(col, row) {
       const buf = this.term?.buffer?.active
       if (!buf) return null
       const line = buf.getLine(buf.viewportY + row)
       if (!line) return null
-      const text = line.translateToString(true)
-      let m
-      URL_RE.lastIndex = 0
-      while ((m = URL_RE.exec(text))) {
-        if (col >= m.index && col <= m.index + m[0].length) {
-          return m[0].replace(/[.,;:!?)]+$/, '')
+      const links = window.ReflexLinks
+      if (!links) return null
+      const cell = line.getCell(col)
+      if (cell) {
+        const urlId = cell.hasExtendedAttrs?.() ? cell.extended?.urlId : 0
+        if (urlId) {
+          const uri = this.term?._core?._oscLinkService?.getLinkData?.(urlId)?.uri
+          if (uri && links.opens(uri)) return uri
         }
       }
-      return null
+      // Build a 1-char-per-column projection so wide glyphs (CJK, emoji) and
+      // multi-unit cells never shift column offsets (AgentPopout.swift:1145).
+      let rowText = ''
+      const reusable = typeof buf.getNullCell === 'function' ? buf.getNullCell() : undefined
+      for (let c = 0; c < line.length; c++) {
+        const chCell = line.getCell(c, reusable)
+        const ch = chCell && typeof chCell.getChars === 'function' ? chCell.getChars() : ''
+        const w = chCell && typeof chCell.getWidth === 'function' ? chCell.getWidth() : 1
+        rowText += ch && ch.length === 1 && w === 1 ? ch : ' '
+      }
+      return links.urlOn(rowText, col) || null
+    }
+
+    // One link, opened once: a tap and xterm's own link activation can both
+    // land on it, and the same link a moment later is the same click. Only a
+    // scheme the Mac opens gets through, since a payload can name any
+    // (AgentPopout.swift:1166).
+    _openLink(url) {
+      const links = window.ReflexLinks
+      if (!links || !links.opens(url)) return false
+      // The page is served over http, so a browser refuses a file:// link rather
+      // than opening it the way the Mac opens one in Finder. Say so instead of
+      // a popup that never appears.
+      if (String(url).slice(0, 5).toLowerCase() === 'file:') {
+        this.onToast('A file link opens on the machine it is on, not here', {bad: true})
+        return false
+      }
+      const now = Date.now()
+      if (this.lastOpenUrl === url && now - (this.lastOpenAt || 0) < 800) return true
+      this.lastOpenUrl = url
+      this.lastOpenAt = now
+      window.open(url, '_blank', 'noopener,noreferrer')
+      return true
     }
 
     _isEditorCell(col, row) {
@@ -1112,7 +1175,7 @@
           const {col, row} = this._clientToCell(e.clientX, e.clientY)
           const url = this._urlAtCell(col, row)
           if (url) {
-            window.open(url, '_blank', 'noopener,noreferrer')
+            this._openLink(url)
           } else {
             const inEditor = this._isEditorCell(col, row)
             if (this.term?.modes?.mouseTrackingMode && this.term.modes.mouseTrackingMode !== 'none') {
@@ -1180,6 +1243,9 @@
       this._ro?.disconnect()
       try {
         this.webglAddon?.dispose()
+      } catch {}
+      try {
+        this.linksAddon?.dispose()
       } catch {}
       try {
         this.term?.dispose()

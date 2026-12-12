@@ -177,6 +177,21 @@ node linux/tests/agents-tab.test.mjs || fail "agents tab grouping, starting, and
 # (OptimisticEcho-1.8): a wide glyph or an emoji before a marker must not
 # shorten the inspected prefix.
 node linux/tests/optimistic-echo.test.mjs || fail "optimistic echo secret-prompt check"
+# A link in an agent's output opens on a click, an OSC 8 hyperlink or a URL
+# printed plain (AgentPopout-2.3): web/links.js holds the Mac's rules for both
+# (its row/column reading, the punctuation after a link, and the schemes that
+# open), and term.js asks it for the cell a tap lands on.
+node linux/tests/term-links.test.mjs || fail "terminal link rules"
+# The web-links addon is vendored beside the other addons, so the page needs no
+# CDN under the served CSP; a page that names it and a folder without it would
+# leave a URL printed on a row with no underline and no hand.
+grep -qx '<script src="/xterm-addon-web-links-0.13.0.js"></script>' web/index.html ||
+  fail "the web page does not load the vendored web-links addon"
+[ -s web/xterm-addon-web-links-0.13.0.js ] || fail "the web-links addon is not vendored in web/"
+grep -qF "window.WebLinksAddon.WebLinksAddon" web/term.js ||
+  fail "the terminal never loads the web-links addon"
+grep -qF "registerLinkProvider" web/xterm-addon-web-links-0.13.0.js ||
+  fail "the vendored web-links addon is not the addon (no link provider in it)"
 
 echo "ok: reflex-web"
 
