@@ -422,13 +422,135 @@ function spawnBody(cwd, kind, dflt, text, manual) {
   return body
 }
 
+// With no profiles at all, Onboarding's order puts agy last instead of
+// daemon R.HARNESSES order (Onboarding.harnesses, Profiles.swift:62).
+var ONBOARDING_ORDER = ["claude", "codex", "pi", "pi-fabric", "grok", "opencode", "amp", "agy"]
+// Every harness kind Reflex shows, in the Mac's order (ProfilesModel.harnesses,
+// ProfilesPane.swift:176). Another machine keeps its own profiles and its own
+// sign-ins, so its bare list is this one, not what is installed or signed in
+// here (CommandBar.swift:75, all(remote:)).
+var HARNESS_ORDER = ["claude", "codex", "agy", "pi", "pi-fabric", "opencode", "amp", "grok"]
+var BARE_ALLOWED = ["pi", "pi-fabric", "opencode"]
+var MAX_TOKEN_PROFILE = 16
+
 // /api/config's harness choices as specs, the default among them.
 function kindsOf(v) {
   var list = v && Array.isArray(v.choices) ? v.choices : []
   var out = []
   for (var i = 0; i < list.length && out.length < 16; i++) if (typeof list[i] === "string" && SPEC.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
   if (v && typeof v.harness === "string" && SPEC.test(v.harness) && out.indexOf(v.harness) < 0) out.unshift(v.harness)
+  var hasProfile = false
+  for (var j = 0; j < out.length; j++) if (out[j].indexOf("[") >= 0) { hasProfile = true; break }
+  if (!hasProfile && out.length > 1) {
+    out = out.map(function (k, idx) {
+      var ord = ONBOARDING_ORDER.indexOf(k)
+      return { k: k, ord: ord < 0 ? ONBOARDING_ORDER.length : ord, idx: idx }
+    }).sort(function (a, b) {
+      return a.ord !== b.ord ? a.ord - b.ord : a.idx - b.idx
+    }).map(function (e) { return e.k })
+  }
   return out
+}
+
+// Login status rows from $REFLEX_DATA/web/profiles.json (logins.rows).
+function profileLogins(text) {
+  var v = null
+  try { v = JSON.parse(String(text || "")) } catch (e) { return [] }
+  var rows = v && v.logins && Array.isArray(v.logins.rows) ? v.logins.rows : []
+  return rows.filter(function (r) { return r && typeof r.profile === "string" && r.profile !== "" })
+}
+
+// What reflex-keys says about one profile's login: true, false, or null
+// when nothing is known (same rule as web/app.js loginWorks).
+function loginWorks(row) {
+  if (!row) return null
+  if (row.error) return false
+  var state = String(row.login || "")
+  if (state === "") return null
+  return state !== "none" && state !== "unreadable"
+}
+
+// The bare kinds to offer when every profile is signed out, in Onboarding's
+// order and only those on PATH (Profiles.swift:62, Onboarding.swift:98).
+function starterFallback(pathKinds, specs) {
+  var list = Array.isArray(pathKinds) ? pathKinds : (Array.isArray(specs) ? specs : [])
+  var kinds = []
+  for (var i = 0; i < list.length; i++) {
+    var k = splitSpec(list[i]).kind
+    if (k !== "" && kinds.indexOf(k) < 0) kinds.push(k)
+  }
+  return kinds.map(function (k, idx) {
+    var ord = ONBOARDING_ORDER.indexOf(k)
+    return { k: k, ord: ord < 0 ? ONBOARDING_ORDER.length : ord, idx: idx }
+  }).sort(function (a, b) {
+    return a.ord !== b.ord ? a.ord - b.ord : a.idx - b.idx
+  }).map(function (e) { return e.k })
+}
+
+// Profiles whose login is signed in, plus unknown ones and bare harnesses
+// (Profiles.choices signedIn filter, Profiles.swift:61). With every profile
+// signed out, the list falls back to the bare kinds on PATH (pathKinds) in
+// Onboarding's order, as Profiles.choices does at :62.
+function startable(specs, rows, pathKinds) {
+  var list = Array.isArray(specs) ? specs : []
+  var byProfile = Object.create(null)
+  var rs = Array.isArray(rows) ? rows : []
+  for (var i = 0; i < rs.length; i++) {
+    var r = rs[i]
+    if (r && typeof r.profile === "string" && r.profile !== "" && !Object.prototype.hasOwnProperty.call(byProfile, r.profile)) {
+      byProfile[r.profile] = r
+    }
+  }
+  var kept = list.filter(function (s) {
+    if (splitSpec(s).profile === "") return true
+    return loginWorks(byProfile[s]) !== false
+  })
+  // A profile that was offered and then dropped every one of them: no profile
+  // is left to start in, so the bare kinds on PATH stand in for it. If some
+  // profiles remain, restore any bare-allowed kind (pi, pi-fabric, opencode)
+  // whose profile(s) were all dropped, as Profiles.swift:63 does.
+  if (!hasProfile(list)) return kept
+  if (!hasProfile(kept)) return starterFallback(pathKinds, list)
+  var hasKindInList = Object.create(null)
+  var hasKindInKept = Object.create(null)
+  for (var j = 0; j < list.length; j++) {
+    var lk = splitSpec(list[j]).kind
+    if (lk) hasKindInList[lk] = true
+  }
+  for (var m = 0; m < kept.length; m++) {
+    var kk = splitSpec(kept[m]).kind
+    if (kk) hasKindInKept[kk] = true
+  }
+  var restored = []
+  for (var b = 0; b < BARE_ALLOWED.length; b++) {
+    var bk = BARE_ALLOWED[b]
+    if (hasKindInList[bk] && !hasKindInKept[bk] && (!Array.isArray(pathKinds) || pathKinds.indexOf(bk) >= 0)) {
+      restored.push(bk)
+    }
+  }
+  if (restored.length === 0) return kept
+  return kept.concat(restored).map(function (s, idx) {
+    var ord = HARNESS_ORDER.indexOf(splitSpec(s).kind)
+    return { s: s, ord: ord < 0 ? HARNESS_ORDER.length : ord, idx: idx }
+  }).sort(function (a, b) {
+    return a.ord !== b.ord ? a.ord - b.ord : a.idx - b.idx
+  }).map(function (e) { return e.s })
+}
+
+// Whether one of these specs starts in a profile.
+function hasProfile(specs) {
+  var list = Array.isArray(specs) ? specs : []
+  for (var i = 0; i < list.length; i++) if (splitSpec(list[i]).profile !== "") return true
+  return false
+}
+
+// Cut long profile names inside a token to 15 chars plus an ellipsis before
+// ']', 16 in all: '/claude[a-very-long-pro...]' (boards-spec-18.md:203).
+function tokenLabel(s) {
+  var raw = String(s === undefined || s === null ? "" : s)
+  var sp = splitSpec(raw)
+  if (sp.profile.length <= MAX_TOKEN_PROFILE) return raw
+  return sp.kind + "[" + sp.profile.slice(0, MAX_TOKEN_PROFILE - 1) + "\u2026]"
 }
 
 // The one command that finds which kinds are on PATH: the names go as
@@ -438,6 +560,19 @@ function pathCheck(kinds) {
   var ks = (Array.isArray(kinds) ? kinds : []).filter(function (k) { return validSpec(k) })
     .map(function (k) { return splitSpec(k).kind })
   return ["sh", "-c", "for h do command -v \"$h\" >/dev/null 2>&1 && printf '%s\\n' \"$h\"; done", "sh"].concat(ks)
+}
+
+// What the PATH check is asked about: the specs' kinds, then every kind
+// Reflex knows, bare. A box with no profile left offers those bare kinds
+// (Profiles.swift:62), and the check has to have looked for them.
+function probeKinds(specs) {
+  var list = (Array.isArray(specs) ? specs : []).concat(HARNESS_ORDER)
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var k = splitSpec(list[i]).kind
+    if (k !== "" && validSpec(k) && out.indexOf(k) < 0) out.push(k)
+  }
+  return out
 }
 
 // The specs whose kind the check printed, in their order: a profile rides
@@ -464,26 +599,52 @@ function machineNamed(machines, word) {
 // sessions reflexd serves (the Mac's SlashCommand.all, CommandBar.swift:76).
 // o: { harnesses, harness (the default), machine }.
 function commands(o) {
-  var dflt = o.harness || "pi"
-  var hs = Array.isArray(o.harnesses) ? o.harnesses : []
+  var remote = !!(o.machine && o.machine !== ".")
+  var dflt = remote ? splitSpec(o.harness || "pi").kind : (o.harness || "pi")
+  var raw = Array.isArray(o.harnesses) ? o.harnesses : []
+  var hs
+  if (remote) {
+    // The full known list, in the Mac's harness order: the other machine's own
+    // profiles and sign-ins decide what works there, so a kind is not dropped
+    // for being absent or signed out here. A kind this desktop knows and the
+    // Mac's list does not goes after them, in config order.
+    hs = HARNESS_ORDER.slice()
+    for (var i = 0; i < raw.length; i++) {
+      var k = splitSpec(raw[i]).kind
+      if (k !== "" && hs.indexOf(k) < 0) hs.push(k)
+    }
+  } else {
+    hs = raw
+  }
   var order = hs.indexOf(dflt) >= 0 ? [dflt].concat(hs.filter(function (h) { return h !== dflt })) : hs.slice()
   var out = [{ token: "/resume", apply: { resume: true } }]
   out = out.concat(order.map(function (h) { return { token: "/" + h, apply: { harness: h } } }))
-  if (!o.machine) out.push({ token: "/new", apply: { newFolder: true } })
+  if (!o.machine) {
+    out.push({ token: "/new", apply: { newFolder: true } })
+    out.push({ token: "/folder", apply: { folder: true } })
+  }
   return out
 }
 
 function commandRow(c, o, w) {
   var a = c.apply
-  var dflt = o.harness || "pi"
+  var remote = !!(o.machine && o.machine !== ".")
+  var dflt = remote ? splitSpec(o.harness || "pi").kind : (o.harness || "pi")
   var mLabel = a.machine === "." ? (w["move.here"] || "this machine") : a.machine
-  var detail = a.harness ? (a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness }) : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt }))
+  var sp = a.harness ? splitSpec(a.harness) : null
+  var away = !!(a.machine && c.state && c.state !== "connected")
+  var detail = a.harness ? (
+      a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness })
+      : sp.profile !== "" ? Rail.fill(w["ask.cmdProfile"], { kind: sp.kind, profile: sp.profile })
+      : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt })
+    )
     : a.newFolder ? (w["ask.cmdNew"] || "")
+    : a.folder ? (w["ask.cmdFolder"] || "")
     : a.resume ? (w["ask.cmdResume"] || "")
-    : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (c.state && c.state !== "connected" ? " \u00b7 " + c.state : "")
+    : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (away ? " \u00b7 " + (w["ask.away"] || "away") : "")
   return {
     id: "c:" + c.token, kind: "command", icon: a.machine ? "machine" : "command", apply: a, title: c.token, detail: detail,
-    chip: "", mark: "", bp: null, pick: false, label: c.token, header: ""
+    chip: "", mark: "", bp: null, pick: false, dim: away, label: c.token, header: ""
   }
 }
 
@@ -514,10 +675,33 @@ function tokenOf(text, o) {
   for (var i = 0; i < cs.length; i++) {
     // Lowercased kinds, but a profile keeps its own case ("claude[Tom]").
     if (cs[i].token.toLowerCase() !== "/" + sl[1].toLowerCase()) continue
+    if (cs[i].apply.folder) return { tokens: k, rest: "", choose: true }
     if (cs[i].apply.harness) k.harness = cs[i].apply.harness
     if (cs[i].apply.newFolder) k.newFolder = true
     if (cs[i].apply.resume) k.resume = true
     return { tokens: k, rest: "" }
+  }
+  if (k.machine && k.machine !== ".") {
+    var sp = splitSpec(sl[1])
+    var kind = sp.kind.toLowerCase()
+    // A profile is a name reflex.sh accepts ([A-Za-z0-9._-]): anything else,
+    // an empty [] too, is no token here, rather than a start that fails with
+    // no reason.
+    var typedProfile = sl[1].indexOf("[") >= 0
+    var okay = !typedProfile || (sp.profile !== "" && PROFILE.test(sp.profile))
+    var hs = Array.isArray(o.harnesses) ? o.harnesses : []
+    var known = HARNESS_ORDER.indexOf(kind) >= 0 || ONBOARDING_ORDER.indexOf(kind) >= 0
+    if (!known) {
+      for (var j = 0; j < hs.length; j++) if (splitSpec(hs[j]).kind === kind) { known = true; break }
+    }
+    var full = sp.profile !== "" ? kind + "[" + sp.profile + "]" : kind
+    // A bare kind is a token under a machine too, because '/' lists bare
+    // harnesses there; a fully typed /kind[profile] is yours there as on the
+    // Mac (CommandBar.swift:432-436).
+    if (okay && known && validSpec(full)) {
+      k.harness = full
+      return { tokens: k, rest: "" }
+    }
   }
   return null
 }
@@ -544,7 +728,11 @@ function placeholder(tokens, w, images) {
   if (numberOf(images) === 1) return w["ask.placeholderImage"] || ""
   if (k.newFolder) return w["ask.placeholderNew"] || ""
   if (k.resume) return w["ask.placeholderResume"] || ""
-  if (k.harness) return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
+  if (k.harness) {
+    var sp = splitSpec(k.harness)
+    if (sp.profile !== "") return Rail.fill(w["ask.placeholderProfile"], { kind: sp.kind, profile: sp.profile })
+    return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
+  }
   if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine === "." ? (w["move.here"] || "this machine") : k.machine })
   return w["ask.placeholder"] || ""
 }
@@ -642,6 +830,14 @@ function machineState(machines, name) {
   return ""
 }
 
+// Whether a named machine is known to hc and not connected (Board 18.2).
+function machineAway(machines, name) {
+  var n = String(name || "")
+  if (n === "" || n === ".") return false
+  var st = machineState(machines, n)
+  return st !== "" && st !== "connected"
+}
+
 // The folder a new project gets: up to three of the request's words
 // (CommandModel.suggestedName; no keyword setting on Linux).
 var STOP = setOf(["a", "an", "the", "called", "named", "for", "to", "of", "and", "with", "in", "on", "new", "project",
@@ -731,35 +927,42 @@ function startLabel(kind, path) {
   return String(kind || "pi") + " in " + leaf(path)
 }
 
-// The folder dialog this shell has (zenity, or KDE's kdialog; yad speaks
-// zenity's arguments): the first of them on PATH, or "". `found` is what
-// Ask.onPath printed, or the names themselves.
-var PICKERS = ["zenity", "kdialog", "yad"]
-function pickerOf(found) {
-  var list = Array.isArray(found) ? found.map(function (x) { return String(x) }) : []
-  for (var i = 0; i < PICKERS.length; i++) if (list.indexOf(PICKERS[i]) >= 0) return PICKERS[i]
-  return ""
+// The secondary text on a newly added chosen folder's Sent row (Board 18.3
+// state 5): "pi · notes".
+function startedLabel(kind, path) {
+  return String(kind || "pi") + " \u00b7 " + leaf(path)
 }
 
-// The argv that opens it in `parent` (Settings.newFolderParent), so the
-// dialog starts where new folders go. The path is one argument word, never
-// shell source; a missing or odd parent just starts it at the dialog's own
-// place. Cancel exits 1 (zenity) or 1/2 (kdialog): no path, nothing done.
-function folderArgv(tool, parent, title) {
-  var t = String(tool === undefined || tool === null ? "" : tool)
-  if (PICKERS.indexOf(t) < 0) return []
+// Only ask-mode words are sent as a prompt when starting in a chosen folder;
+// lookup, command, and machine text opens the terminal empty (CommandBar.swift:888).
+function chooseWords(mode, request) {
+  if (mode !== "ask") return ""
+  return String(request === undefined || request === null ? "" : request).trim()
+}
+
+// The folder dialog's title (CommandBar.chooseFolder, CommandBar.swift:1207):
+// one line when words were typed, else naming the session kind it will start.
+function folderTitle(words, kind, w) {
+  var ws = w || {}
+  var text = String(words === undefined || words === null ? "" : words).trim()
+  if (text !== "") return ws["ask.folderTitleWords"] || "Start this request in a folder"
+  return Rail.fill(ws["ask.folderTitleNew"] || "Start a new {kind} session in a folder", { kind: String(kind || "pi") })
+}
+
+// The argv that opens `bin` (reflex-pick-folder) with TITLE, ACCEPT, and START
+// (Settings.newFolderParent), so the dialog starts where new folders go. The
+// path is one argument word, never shell source; a missing or odd parent passes
+// "" and lets the dialog open on its own place.
+function folderArgv(bin, title, accept, parent) {
+  var b = String(bin === undefined || bin === null ? "" : bin)
+  if (b === "") return []
   var p = String(parent === undefined || parent === null ? "" : parent)
   var ok = p.length > 1 && p.length <= 1024 && p.charAt(0) === "/" && !/[\n\0]/.test(p)
-  var words = String(title || "Start in a folder")
-  var argv
-  if (t === "kdialog") {
-    argv = ["kdialog", "--getexistingdirectory"]
-    if (ok) argv.push(p.replace(/\/+$/, ""))
-  } else {
-    argv = [t, "--file-selection", "--directory", "--title", words]
-    if (ok) argv = argv.concat(["--filename", p.replace(/\/+$/, "") + "/"])
-  }
-  return argv
+  var clean = ok ? p.replace(/\/+$/, "") : ""
+  if (clean.length <= 1) clean = ""
+  var t = String(title || "Start a new pi session in a folder")
+  var a = String(accept || "Start here")
+  return [b, t, a, clean]
 }
 
 // "claude[tom]" for a profile's session, as reflex names it. Rail.spec is
@@ -916,7 +1119,7 @@ function folderMatches(list, text) {
   })
 }
 
-function folderRow(f, kind, bp) {
+function folderRow(f, kind, bp, dim) {
   return {
     id: "f:" + f.path,
     kind: "folder",
@@ -929,6 +1132,7 @@ function folderRow(f, kind, bp) {
     mark: "",
     bp: typeof bp === "number" ? bp : null,
     pick: false,
+    dim: !!dim,
     label: kind + " in " + f.name + (f.machine ? " on " + f.machine : ""),
     header: ""
   }
@@ -1255,7 +1459,7 @@ function sessionRow(s, words, bp) {
     id: "s:" + s.pane,
     kind: "session",
     pane: s.pane,
-    agent: s.kind,
+    agent: s.spec || s.kind,
     title: s.title !== "" ? s.title : s.spec + " \u00b7 " + s.folder,
     detail: s.spec + " \u00b7 " + s.folder + " \u00b7 " + (words[s.mark] || s.mark),
     chip: s.machine,
@@ -1375,7 +1579,8 @@ function rows(o, words) {
       // Under a machine token, its folders even before you type (board 6);
       // /resume is about earlier sessions only.
       var fm = o.resumeOnly ? [] : (o.request ? folderMatches(local, o.request) : o.machine ? local : [])
-      out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null) }))
+      out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null, machineAway(o.machines, f.machine)) }))
+      if (o.request && !o.resumeOnly && !o.machine) out.push(chooseRow(w))
     }
   } else if (o.newFolder) {
     // /new: the new folder alone (board 7).
@@ -1403,12 +1608,12 @@ function rows(o, words) {
       seen[a.cwd] = true
       var m = machineOfPath(a.cwd)
       var short = m ? a.cwd : tilde(a.cwd, o.home)
-      fs.push(folderRow({ path: a.cwd, name: Rail.clip(leaf(a.cwd), 64), short: Rail.clip(short, 200), desc: "", machine: m }, startSpecFor(a.cwd), ranked[i].bp))
+      fs.push(folderRow({ path: a.cwd, name: Rail.clip(leaf(a.cwd), 64), short: Rail.clip(short, 200), desc: "", machine: m }, startSpecFor(a.cwd), ranked[i].bp, machineAway(o.machines, m)))
     }
     for (var j = 0; j < local.length; j++) {
       if (seen[local[j].path]) continue
       seen[local[j].path] = true
-      fs.push(folderRow(local[j], startSpecFor(local[j].path), null))
+      fs.push(folderRow(local[j], startSpecFor(local[j].path), null, machineAway(o.machines, local[j].machine)))
     }
     out = out.concat(fs.slice(0, MAX_ASK_FOLDERS))
     // The earlier sessions TypeSafe weighed for this request, after the
@@ -1537,6 +1742,8 @@ function enterPlan(o) {
   // Any folder (CommandBar.submit, :884): the picker runs, the bar goes
   // behind it, and the chosen folder starts a session with your words.
   if (r.kind === "chooseFolder") return { act: "choose" }
+  // An away machine cannot start a new session: shake and keep the request.
+  if (o.away && (r.kind === "folder" || r.kind === "newFolder")) return { act: "away" }
   // With an image and no words, Enter sends the image: there is something to
   // do with it (board 9, state 1).
   if (o.mode === "search" || (!o.request && !o.images)) {
@@ -1570,7 +1777,7 @@ function enterPlan(o) {
 // one before it, as with alt+tab.
 function settle(o) {
   var ids = Array.isArray(o.ids) ? o.ids : []
-  if (o.userPicked && ids.indexOf(o.selection) >= 0) return { selection: o.selection, userPicked: true }
+  if ((o.userPicked || o.mode === "machines") && ids.indexOf(o.selection) >= 0) return { selection: o.selection, userPicked: !!o.userPicked }
   var next = o.pick && ids.indexOf(o.pick) >= 0 ? o.pick : ids.length ? ids[0] : ""
   if (o.mode === "search" && !o.text && ids.length > 1 && o.front && ids[0] === "s:" + o.front && ids[1].indexOf("s:") === 0) next = ids[1]
   return { selection: next, userPicked: false }
@@ -1665,10 +1872,14 @@ function footer(o, words) {
   // A warning takes the whole footer: Enter is not what it is about.
   // Offline, Enter only opens a session.
   var opens = o.mode === "search" && o.selected && o.selected.kind === "session"
+  var awayMachine = typeof o.away === "string"
+    ? o.away
+    : (o.away === true ? (o.machine || o.defaultMachine || (typeof o.lastToken === "string" && o.lastToken.charAt(0) === "@" ? o.lastToken.slice(1) : "")) : "")
+  var awayBlocked = !!awayMachine && !!o.selected && (o.selected.kind === "folder" || o.selected.kind === "newFolder")
   // Enter is on offer with a request, an image, or a row that needs no
   // words: a command, or the folder picker (CommandBar.swift:1643).
   var enterable = o.text || numberOf(o.images) > 0 || (o.selected && (o.selected.kind === "chooseFolder" || o.selected.kind === "command"))
-  if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && !awayBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
   var hasDry = typeof o.dry === "string" ? o.dry !== "" : !!(o.dry && (o.dry.status || o.dry.line))
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
   // An image the machine can't take: the send stops, and the footer says why
@@ -1694,12 +1905,16 @@ function footer(o, words) {
     out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
     out.hints.push({ key: "@", what: w["ask.machinesHint"] || "" })
   } else if (o.mode === "machines") {
-    // No machine and no host typed: what the other machine needs first.
-    if (o.count === 0 && typing) out.hints = machineSteps(w)
+    if (o.machinesReading && typing) {
+      out.icon = "spinner"
+      out.status = w["ask.machinesReading"] || ""
+    } else if (o.count === 0 && typing) out.hints = machineSteps(w)
     else {
       out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
       out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
     }
+  } else if (awayMachine) {
+    warn(Rail.fill(w["ask.defaultAway"], { machine: awayMachine }))
   } else if (hasDry && typing && o.text) {
     // A dry run (DRY_KEY): where Enter would send these words, how long
     // TypeSafe took, and that nothing went. Typing again takes it away.
@@ -1725,26 +1940,39 @@ function footer(o, words) {
     out.hints.push({ key: "ctrl+v", what: w["ask.imageHint"] || "" })
     out.hints.push({ key: "backspace", what: w["ask.removeImage"] || "" })
     out.hints.push({ key: "", what: w["ask.textPastes"] || "" })
-  } else if (!o.text && !o.lastToken && o.lost) {
-    // The last request you didn't send: ctrl+z brings it back.
-    out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
-  } else if (!o.text && o.lastToken) {
-    // A token and nothing typed (board 6): backspace takes it off.
-    if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
-    if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
-    out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
-  } else if (o.mode === "search") {
-    out.hints.push({ key: "enter", what: w["ask.open"] || "" })
-    if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
-    if (o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
-    out.hints.push({ key: "", what: w["ask.typeRequest"] || "" })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   } else {
-    out.hints.push({ key: o.multiline ? "tab" : "\u2191\u2193", what: w["ask.choose"] || "" })
-    out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    var defaultOnly = !!(o.defaultMachine && o.lastToken === "@" + o.defaultMachine)
+    if (!o.text && (!o.lastToken || defaultOnly) && o.lost) {
+      // The last request you didn't send: ctrl+z brings it back.
+      out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
+      out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    } else if (!o.text && o.lastToken) {
+      // A token and nothing typed (board 6 / board 18.1): backspace takes it off.
+      var isHarnessToken = typeof o.lastToken === "string" && o.lastToken.charAt(0) === "/" &&
+        o.lastToken !== "/new" && o.lastToken !== "/resume" && o.lastToken !== "/try" && o.lastToken !== "/folder" &&
+        validSpec(o.lastToken.slice(1))
+      if (isHarnessToken) {
+        out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
+        out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+        out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: "/" + tokenLabel(o.lastToken.slice(1)) }) })
+      } else {
+        if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+        if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
+        out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
+        if (defaultOnly) out.hints.push({ key: "", what: Rail.fill(w["ask.defaultHint"], { machine: o.defaultMachine }) })
+        else out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+      }
+    } else if (o.mode === "search") {
+      out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+      if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
+      if (o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
+      out.hints.push({ key: "", what: w["ask.typeRequest"] || "" })
+      out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    } else {
+      out.hints.push({ key: o.multiline ? "tab" : "\u2191\u2193", what: w["ask.choose"] || "" })
+      out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+      out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    }
   }
   return out
 }
@@ -1801,6 +2029,34 @@ function parseDraft(text) {
   var h = typeof v.harness === "string" && validSpec(v.harness) ? v.harness : ""
   var m = typeof v.machine === "string" && MACHINE_NAME.test(v.machine) ? v.machine : ""
   return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m, images: imagePaths(v.images) }
+}
+
+// The tokens of an unsent draft that still fit (Board 18.2 states 5-6):
+// keep d.machine only if hc still lists it by exact name (never prefix-match
+// a removed machine onto another), and d.harness only if it is in harnesses
+// or is a bare kind matching one in harnesses.
+function restoreTokens(d, machines, harnesses) {
+  var k = tokensOf(d)
+  var m = ""
+  if (k.machine === ".") {
+    m = "."
+  } else if (k.machine !== "") {
+    var found = machineNamed(machines, k.machine)
+    if (found !== "" && found.toLowerCase() === k.machine.toLowerCase()) m = found
+  }
+  var hs = Array.isArray(harnesses) ? harnesses : []
+  var h = ""
+  if (k.harness !== "" && validSpec(k.harness)) {
+    var sp = splitSpec(k.harness)
+    if (hs.indexOf(k.harness) >= 0) {
+      h = k.harness
+    } else if (sp.profile === "") {
+      for (var i = 0; i < hs.length; i++) {
+        if (splitSpec(hs[i]).kind === sp.kind) { h = k.harness; break }
+      }
+    }
+  }
+  return { machine: m, harness: h, newFolder: !!(k.newFolder && m === ""), resume: false }
 }
 
 // TypeSafe's pick is above the rows on screen (CommandBar.pickAbove): a
@@ -1996,6 +2252,8 @@ if (typeof module !== "undefined") {
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
     lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,
     startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, defaultMachineOf: defaultMachineOf, kindsOf: kindsOf, onPath: onPath,
+    ONBOARDING_ORDER: ONBOARDING_ORDER, HARNESS_ORDER: HARNESS_ORDER, profileLogins: profileLogins, startable: startable, tokenLabel: tokenLabel,
+    starterFallback: starterFallback, hasProfile: hasProfile, probeKinds: probeKinds,
     splitSpec: splitSpec, validSpec: validSpec, spawnSpec: spawnSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     moveCandidates: moveCandidates, moveRows: moveRows, movePrompt: movePrompt, MAX_MOVE_ROWS: MAX_MOVE_ROWS,
@@ -2003,10 +2261,10 @@ if (typeof module !== "undefined") {
     machineCause: machineCause, machineVerdict: machineVerdict, machineRows: machineRows, machineSteps: machineSteps,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
     numberOf: numberOf, isImageFile: isImageFile, imagePaths: imagePaths, uriPath: uriPath, clipPaths: clipPaths,
-    chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, IMAGE_EXT: IMAGE_EXT,
+    chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, machineAway: machineAway, IMAGE_EXT: IMAGE_EXT,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
-    parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT,
-    chooseRow: chooseRow, validFolder: validFolder, startLabel: startLabel, pickerOf: pickerOf,
-    folderArgv: folderArgv, PICKERS: PICKERS
+    parseDraft: parseDraft, restoreTokens: restoreTokens, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT,
+    chooseRow: chooseRow, validFolder: validFolder, startLabel: startLabel, startedLabel: startedLabel,
+    chooseWords: chooseWords, folderTitle: folderTitle, folderArgv: folderArgv
   }
 }

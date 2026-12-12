@@ -276,6 +276,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-image" \
   "$repo/linux/bin/reflex-paste-image" \
   "$repo/linux/bin/reflex-add-folder" \
+  "$repo/linux/bin/reflex-pick-folder" \
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \

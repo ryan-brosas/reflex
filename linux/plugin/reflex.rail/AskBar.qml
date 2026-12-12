@@ -67,11 +67,11 @@ Item {
       "ask.choose", "ask.openTerminal", "ask.noMatch", "ask.closeAgain", "ask.startFolder", "ask.pick", "ask.bestGuess",
       "ask.sendTo", "ask.startIn", "ask.reading", "ask.indexing", "ask.typesafe", "ask.notSure", "ask.notAnswering",
       "ask.noKey", "ask.noJev", "ask.tooLong",
-      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
-      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
-      "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
-      "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderTitle",
-      "ask.noPicker", "ask.noFolderHelper", "ask.badFolder",
+      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness", "ask.placeholderProfile",
+      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdProfile", "ask.cmdNew", "ask.cmdFolder",
+      "ask.cmdMachine", "ask.away", "ask.defaultHint", "ask.defaultAway", "ask.machinesReading", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderAccept", "ask.folderTitleWords", "ask.folderTitleNew", "ask.added", "ask.started",
+      "ask.noPicker", "ask.noFolderHelper", "ask.badFolder", "ask.addFailed",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
       "ask.machineTest", "ask.machineAdd", "ask.machineTesting", "ask.machineAdding", "ask.machineTestHint",
       "ask.machineAddHint", "ask.machineAddFirst", "ask.machineReady", "ask.machineStep1", "ask.machineStep2",
@@ -104,6 +104,17 @@ Item {
   // Settings → Machines' default target, the @ token a fresh bar starts with
   // (CommandBar.defaultMachine, CommandBar.swift:119, set on reset at :215).
   readonly property string defaultMachine: service ? service.defaultMachine : ""
+  readonly property bool machineAway: !!(service && Ask.machineAway(service.machineList, tokMachine))
+  // Machine row ids already known before "@" refreshed hc, so newly arriving
+  // machines fade in over 160 ms without flickering existing rows.
+  property var seenMachines: ({})
+
+  function markSeenMachines() {
+    var seen = {}
+    var list = service && Array.isArray(service.machineList) ? service.machineList : []
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].name) seen["c:@" + list[i].name] = true
+    seenMachines = seen
+  }
   // What new sessions start with: the /harness token, else your default.
   readonly property string kind: tokHarness !== "" ? tokHarness : (service ? service.harness : "pi")
   // Where a new folder goes (reflexd.env). Not "parent": Item's own.
@@ -200,10 +211,9 @@ Item {
 
   // Any folder, from the shell's dialog (the Mac's CommandBar.chooseFolder):
   // while the dialog runs the bar is away, so what was in it is taken first
-  // and used after. picker is which dialog this shell has (zenity, kdialog,
-  // yad), "" until the probe answers; it is asked at shell start, not per
-  // press.
-  property string picker: ""
+  // and used after. reflex-pick-folder runs the portal chooser first and falls
+  // back to zenity only when no portal answers.
+  readonly property string pickFolderBin: (service ? service.dataDir : (Quickshell.env("HOME") + "/.local/share/reflex")) + "/bin/reflex-pick-folder"
   property bool choosing: false
   property var choosePlan: null
   readonly property string imageBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-image"
@@ -238,6 +248,7 @@ Item {
   property string phase: "typing"
   property string phaseLabel: ""
   property string failure: ""
+  property bool addedNote: false
   property int ticket: 0
   property int pendingId: -1
   property string pendingPane: ""
@@ -249,7 +260,9 @@ Item {
     phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
-    lastToken: Ask.lastToken(tokens), offline: offline, images: images.length, imagesBlocked: imageProblem,
+    lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
+    machinesReading: !!(service && service.machinesReading),
+    offline: offline, images: images.length, imagesBlocked: imageProblem,
     dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
@@ -466,6 +479,7 @@ Item {
     phase = "typing"
     phaseLabel = ""
     failure = ""
+    addedNote = false
     answer = null
     answerText = ""
     localFolders = []
@@ -474,6 +488,7 @@ Item {
     if (service) service.refreshPasts()
     disarm()
     front = service ? service.frontPane : ""
+    markSeenMachines()
     opened = true
     freshOpen = fresh
     schedule()
@@ -509,16 +524,9 @@ Item {
     pinTo = ""
     stopAll()
     disarm()
+    addedNote = false
     if (!keep) clearRequest()
     if (keep) leftAt = Date.now()
-  }
-
-  // Which folder dialog this shell has (zenity, kdialog, yad), asked once at
-  // shell start rather than on each press: the answer does not change under
-  // a running shell.
-  Component.onCompleted: {
-    pickerProbe.command = Ask.pathCheck(Ask.PICKERS)
-    pickerProbe.running = true
   }
 
   // Flush an open bar's unsent request on clean shell shutdown (ReflexApp.swift:174).
@@ -555,7 +563,7 @@ Item {
   function restore() {
     if (!opened || busy || naming || field.text !== "" || !service || !service.unsent) return false
     var d = service.takeUnsent()
-    applyTokens({ machine: d.machine || tokMachine, harness: d.harness || tokHarness, newFolder: d.newFolder || tokNew }, d.text)
+    applyTokens(Ask.restoreTokens(d, service.machineList, service.harnesses), d.text)
     restoreImages(d.images)
     // After the text went in: that alone counts as typing.
     restoredNow = true
@@ -768,7 +776,7 @@ Item {
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent, offline: offline, images: images.length, fork: !!fork
+      parent: newParent, offline: offline, away: machineAway, images: images.length, fork: !!fork
     })
     // A new try at it: the last image trouble is over.
     imageProblem = ""
@@ -777,7 +785,15 @@ Item {
       nudge()
       return "offline"
     }
+    if (plan.act === "away") {
+      nudge()
+      return "away"
+    }
     if (plan.act === "apply") {
+      if (plan.apply.folder) {
+        chooseFolder()
+        return "choosing"
+      }
       var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
       if (plan.apply.machine) {
         k.machine = plan.apply.machine
@@ -1038,6 +1054,7 @@ Item {
     phase = "sending"
     phaseLabel = label
     failure = ""
+    addedNote = false
     service.touch(pane)
     service.sendPrompt(pane, text, label, function (id, error) {
       if (tk !== root.ticket) return
@@ -1059,6 +1076,8 @@ Item {
     sendWhenReady = false
     dryWhenReady = false
     dryData = null
+    listPause.stop()
+    var addedNew = !!o.addedNew
     forgetDraft()
     remember(isNew ? "new" : "f:" + path, words, o.pick, o.answerText, k)
     if (!opened) clearRequest()
@@ -1066,17 +1085,19 @@ Item {
     phase = "sending"
     phaseLabel = label
     failure = ""
+    addedNote = addedNew
     // kind is the token's spec when there is one; manual says so, and a
     // profile you chose goes with the start even on another machine.
     service.startIn(path, k, text, openAfter, manual, function (id, error) {
       if (tk !== root.ticket) return
       if (id < 0) {
+        root.addedNote = false
         if (!root.opened && reopenPlan) root.reopenBar(reopenPlan)
         return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
       }
       if (isNew) root.service.reindexSoon()
       if (!root.opened) root.clearRequest()
-      root.done(Rail.fill(root.t("ask.starting"), { label: label }))
+      root.done(addedNew ? Ask.startedLabel(k, path) : Rail.fill(root.t("ask.starting"), { label: label }))
     })
   }
 
@@ -1096,6 +1117,7 @@ Item {
     phase = "sending"
     phaseLabel = plan.label
     failure = ""
+    addedNote = false
     service.resume({
       cwd: plan.cwd, kind: plan.agent, session: plan.session, mode: plan.mode,
       text: text, label: plan.label, profile: plan.profile || "", background: plan.past === "background"
@@ -1114,14 +1136,18 @@ Item {
   // away; cancelling brings it back with what it held.
   function chooseFolder() {
     if (!opened || busy || naming || folderPick.running) return "busy"
-    if (picker === "") {
+    if (field.text.charAt(0) === "/") field.text = ""
+    var wordsNow = Ask.chooseWords(mode, request)
+    var restoreNow = request
+    var argv = Ask.folderArgv(pickFolderBin, Ask.folderTitle(wordsNow, kind, words), t("ask.folderAccept"), newParent)
+    if (argv.length === 0) {
       problem = t("ask.noPicker")
       nudge()
       return "no picker"
     }
     choosePlan = {
-      words: request, images: Ask.imagePaths(images), kind: kind,
-      pick: rawPick, answerText: answerText,
+      words: wordsNow, restore: restoreNow, images: Ask.imagePaths(images), kind: kind,
+      pick: wordsNow !== "" ? rawPick : "", answerText: wordsNow !== "" ? answerText : "",
       tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
     }
     choosing = true
@@ -1129,8 +1155,10 @@ Item {
     // Taken first, used after: the chooser takes focus and the bar goes
     // behind it (the Mac's close, then reopen on cancel).
     close(true)
-    folderPick.command = Ask.folderArgv(picker, newParent, t("ask.folderTitle"))
+    folderPick.gotExit = false
+    folderPick.command = argv
     folderPick.running = true
+    if (!folderPick.running && !folderPick.gotExit && choosing) return picked(3, "")
     return "choosing"
   }
 
@@ -1138,6 +1166,12 @@ Item {
     var plan = choosePlan
     choosePlan = null
     choosing = false
+    if (code === 3 || code === 127) {
+      reopenBar(plan)
+      problem = t("ask.noPicker")
+      nudge()
+      return "no picker"
+    }
     if (code !== 0 || !plan) {
       reopenBar(plan)
       return "cancelled"
@@ -1149,7 +1183,7 @@ Item {
       nudge()
       return "bad folder"
     }
-    if (!service || !service.addFolder(path, function (ok) { root.added(ok, path, plan) })) {
+    if (!service || !service.addFolder(path, function (ok, isNew) { root.added(ok, isNew, path, plan) })) {
       reopenBar(plan)
       problem = t("ask.noFolderHelper")
       nudge()
@@ -1160,36 +1194,69 @@ Item {
 
   // The folder is remembered (or a root already covers it, which is just as
   // good): the session starts there, with the words and images as they were.
-  function added(ok, path, plan) {
+  function added(ok, isNew, path, plan) {
     if (!ok) {
       reopenBar(plan)
-      problem = t("ask.badFolder")
+      problem = t("ask.addFailed")
       nudge()
       return
     }
-    var words = String(plan && plan.words || "")
+    var wordsNow = String(plan && plan.words || "")
     var paths = Ask.imagePaths(plan && plan.images)
-    var asking = words !== "" || paths.length > 0
+    var asking = wordsNow !== "" || paths.length > 0
     var k = String(plan && plan.kind || kind)
     var manual = !!(plan && plan.tokens && plan.tokens.harness)
+    reopenBar(plan, true)
     // The pick and harness as they were when the chooser opened: the bar is
     // closed here, so rawPick would read "", and the correction Memory keeps
     // (the Mac's chooseFolder, CommandBar.swift:1201) would be lost.
-    startIn(path, Ask.promptWith(words, paths), words, !asking, Ask.startLabel(k, path), false, {
+    startIn(path, Ask.promptWith(wordsNow, paths), wordsNow, !asking, Ask.startLabel(k, path), false, {
       kind: k, manual: manual,
       pick: plan ? plan.pick : undefined,
       answerText: plan ? plan.answerText : undefined,
-      plan: plan
+      plan: plan,
+      addedNew: !!isNew
     })
   }
 
   // The bar as it was when the picker took it away (the Mac's reopen): the
-  // tokens opened it may have reseeded and the words come back.
-  function reopenBar(plan) {
+  // tokens opened it may have reseeded and the words come back. forSend
+  // restores the visual surface alone so startIn can show sending/sent.
+  function reopenBar(plan, forSend) {
     if (opened) return
+    if (forSend) {
+      stopAll()
+      naming = false
+      frozen = null
+      nameInput = null
+      pinTo = ""
+      problem = ""
+      dryData = null
+      dryWhenReady = false
+      imageProblem = ""
+      restoredNow = false
+      hoverImage = -1
+      phase = "typing"
+      phaseLabel = ""
+      failure = ""
+      addedNote = false
+      if (plan) {
+        var tk = Ask.tokensOf(plan.tokens)
+        tokMachine = tk.machine
+        tokHarness = tk.harness
+        tokNew = tk.newFolder
+        tokResume = !!tk.resume
+        images = Ask.imagePaths(plan.images)
+        field.text = String(plan.restore || plan.words || "")
+      }
+      opened = true
+      listPause.stop()
+      askPause.stop()
+      return
+    }
     open()
     if (!plan) return
-    applyTokens(plan.tokens, plan.words)
+    applyTokens(plan.tokens, plan.restore !== undefined ? plan.restore : plan.words)
     images = Ask.imagePaths(plan.images)
     if (service && service.unsent) service.takeUnsent()
     schedule()
@@ -1256,6 +1323,7 @@ Item {
     }
     // reflexd back (or gone): folders and TypeSafe for the words as they are.
     function onConnectedChanged() { if (root.opened && !root.busy && !root.naming) root.schedule() }
+    function onMachineListChanged() { if (root.mode !== "machines") root.markSeenMachines() }
   }
 
   Timer {
@@ -1283,19 +1351,22 @@ Item {
     onTriggered: if (root.phase === "sent") root.close()
   }
 
-  // The folder dialog, the one the probe found: its stdout is the chosen
-  // path, and a cancel is any exit but 0. The path never reaches a shell.
-  Process {
-    id: pickerProbe
-    stdout: StdioCollector {
-      onStreamFinished: root.picker = Ask.pickerOf(Ask.onPath(Ask.PICKERS, this.text))
-    }
-  }
-
+  // The folder dialog (reflex-pick-folder): its stdout is the chosen path,
+  // exit 1 is cancel, exit 3 is no picker available. Paths never reach a shell.
   Process {
     id: folderPick
+    property bool gotExit: false
     stdout: StdioCollector { id: folderPickOut }
-    onExited: function (code) { root.picked(code, folderPickOut.text) }
+    onRunningChanged: {
+      if (running) gotExit = false
+      else if (!gotExit && root.choosing) Qt.callLater(function () {
+        if (!folderPick.running && !folderPick.gotExit && root.choosing) root.picked(3, "")
+      })
+    }
+    onExited: function (code) {
+      gotExit = true
+      root.picked(code, folderPickOut.text)
+    }
   }
 
   // reflex-image, one call at a time: the clipboard (an image becomes a chip,
@@ -1491,12 +1562,12 @@ Item {
       imageProblem: imageProblem,
       images: Ask.imagePaths(images),
       hoverImage: hoverImage,
-      picker: picker,
+      addedNote: addedNote,
       choosing: choosing,
       folderAdds: service ? service.folderAdds : 0,
       copying: phase === "copying" ? copyLine : "",
       front: front,
-      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, dim: !!r.dim, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
       held: held !== null,
@@ -1530,6 +1601,8 @@ Item {
       sent: sent,
       kind: kind,
       footer: foot,
+      machineAway: machineAway,
+      machinesReading: !!(service && service.machinesReading),
       offline: offline,
       lost: service && service.unsent ? Ask.summary(service.unsent) : "",
       scrolled: scrolled,
@@ -1822,8 +1895,12 @@ Item {
               Repeater {
                 model: {
                   var out = []
-                  if (root.tokMachine !== "") out.push({ text: root.tokMachine === "." ? "@here" : "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
-                  if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
+                  if (root.tokMachine !== "") {
+                    var mText = root.tokMachine === "." ? "@here" : "@" + root.tokMachine
+                    if (root.machineAway) mText += " \u00b7 " + root.t("ask.away")
+                    out.push({ text: mText, tone: Rail.colour("machine"), which: "machine", dim: root.machineAway })
+                  }
+                  if (root.tokHarness !== "") out.push({ text: "/" + Ask.tokenLabel(root.tokHarness), tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
                   if (root.tokResume) out.push({ text: "/resume", tone: Rail.colour("working"), which: "resume" })
                   return out
@@ -1837,6 +1914,7 @@ Item {
                   required property var modelData
                   width: tokenText.implicitWidth + removeText.implicitWidth + 20
                   height: 20
+                  opacity: modelData.dim ? 0.5 : 1
                   color: root.fade(modelData.tone, removeHit.containsMouse ? 0.34 : 0.24)
 
                   Text {
@@ -1906,6 +1984,11 @@ Item {
                 machines: root.service.machineList, hasHere: root.hasRemoteMove
               }) : null
               if (tk) {
+                if (tk.choose) {
+                  field.text = ""
+                  root.chooseFolder()
+                  return
+                }
                 root.applyTokens(tk.tokens, tk.rest)
                 return
               }
@@ -2129,6 +2212,9 @@ Item {
           interactive: contentHeight + topMargin + bottomMargin > height
           boundsBehavior: Flickable.StopAtBounds
           model: root.rows
+          add: Transition {
+            OpacityAnimator { from: 0; to: 1; duration: 160 }
+          }
 
           delegate: Item {
             id: entry
@@ -2140,6 +2226,22 @@ Item {
             x: 6
             width: ListView.view.width - 12
             height: head.height + body.height
+
+            OpacityAnimator {
+              id: rowFade
+              target: entry
+              from: 0
+              to: 1
+              duration: 160
+            }
+
+            Component.onCompleted: {
+              if (root.mode === "machines" && modelData.kind === "command" && modelData.icon === "machine" && !modelData.action && modelData.id !== "c:@here" && !root.seenMachines[modelData.id]) {
+                root.seenMachines[modelData.id] = true
+                opacity = 0
+                rowFade.start()
+              }
+            }
 
             // A group's header: 8 above (12 after rows), 4 below, small caps.
             Item {
@@ -2187,6 +2289,7 @@ Item {
                 width: 22
                 height: 22
                 anchors.verticalCenter: parent.verticalCenter
+                opacity: entry.modelData.dim ? 0.5 : 1
 
                 Bead {
                   anchors.centerIn: parent
@@ -2210,16 +2313,27 @@ Item {
                   font.pixelSize: 14
                 }
 
-                // Any folder: an ellipsis, as the Mac's ellipsis.circle.
-                Text {
+                // Any folder: ellipsis-circle in #B3B3B3 (Board 18.9: circle r 5, three 1.6 px dots, 14 in 22 box).
+                Shape {
                   anchors.centerIn: parent
                   visible: entry.modelData.kind === "chooseFolder"
-                  textFormat: Text.PlainText
-                  // nf-fa-ellipsis-h
-                  text: "\uf141"
-                  color: root.secondary
-                  font.family: root.fontFamily
-                  font.pixelSize: 14
+                  width: 14
+                  height: 14
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeColor: root.secondary
+                    strokeWidth: 1.6
+                    capStyle: ShapePath.RoundCap
+                    fillColor: "transparent"
+                    PathAngleArc { centerX: 7; centerY: 7; radiusX: 5; radiusY: 5; startAngle: 0; sweepAngle: 360 }
+                  }
+                  ShapePath {
+                    strokeWidth: -1
+                    fillColor: root.secondary
+                    PathAngleArc { centerX: 4.6; centerY: 7; radiusX: 0.8; radiusY: 0.8; startAngle: 0; sweepAngle: 360 }
+                    PathAngleArc { centerX: 7; centerY: 7; radiusX: 0.8; radiusY: 0.8; startAngle: 0; sweepAngle: 360 }
+                    PathAngleArc { centerX: 9.4; centerY: 7; radiusX: 0.8; radiusY: 0.8; startAngle: 0; sweepAngle: 360 }
+                  }
                 }
 
                 // An earlier session: a clock with an arrow back, as the Mac's
@@ -2329,6 +2443,7 @@ Item {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     text: entry.isNaming ? root.t("ask.newFolderShort") : entry.modelData.title
+                    opacity: entry.modelData.dim ? 0.5 : 1
                     color: entry.modelData.off ? root.muted : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: 13
@@ -2561,6 +2676,21 @@ Item {
           }
         }
 
+        // Scroll thumb when the list overflows (Board 18.1 state 1: 2 x 40
+        // #EFEFEF4D, 2 px in from the right edge inside the list padding).
+        Rectangle {
+          id: scrollThumb
+          readonly property real range: 1 - list.visibleArea.heightRatio
+          readonly property real progress: range > 0 ? Math.max(0, Math.min(1, list.visibleArea.yPosition / range)) : 0
+          visible: list.visible && list.interactive
+          x: list.x + list.width - width - 2
+          y: list.y + list.topMargin + progress * Math.max(0, list.height - list.topMargin - list.bottomMargin - height)
+          z: 2
+          width: 2
+          height: 40
+          color: root.fade(root.foreground, 0.3)
+        }
+
         // TypeSafe's pick is above the rows on screen (the Mac's pickAbove):
         // this button says so; a click selects it and scrolls there.
         Rectangle {
@@ -2623,74 +2753,127 @@ Item {
           }
         }
 
-        // Sending / Sent, and where it is going (board 6, states 8 and 9).
+        // Sending / Sent, and where it is going (board 6, states 8-9; board 18.3,
+        // states 4-5 when a new folder joins your projects).
         Item {
           id: phaseRow
+          readonly property bool showAdded: root.phase === "sent" && root.addedNote
           x: listSurface.contentLeftInset
           y: list.y + list.height
           width: list.width
-          height: root.busy ? 46 : 0
+          height: root.busy ? (showAdded ? 74 : 46) : 0
           visible: height > 0
 
+          Item {
+            width: parent.width
+            height: 46
+
+            Row {
+              x: 16
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: 10
+
+              Item {
+                width: 17
+                height: 18
+                anchors.verticalCenter: parent.verticalCenter
+
+                Shape {
+                  anchors.centerIn: parent
+                  width: 16
+                  height: 16
+                  visible: root.phase === "sending" || root.phase === "copying"
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeColor: Rail.colour("working")
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    PathSvg { path: "M3.5 3V7.5C3.5 8.6 4.4 9.5 5.5 9.5H12.5" }
+                  }
+                  ShapePath {
+                    strokeColor: Rail.colour("working")
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    PathSvg { path: "M10 6.8L12.7 9.5L10 12.2" }
+                  }
+                }
+
+                Check {
+                  anchors.centerIn: parent
+                  visible: root.phase === "sent"
+                  cut: root.background
+                }
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.phase === "sent" ? (root.addedNote ? root.t("ask.started") : root.t("ask.sent")) : root.phase === "copying" ? root.copyLine : root.t("ask.sending")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: 13
+                font.bold: true
+              }
+
+              Text {
+                width: Math.min(implicitWidth, phaseRow.width - 120)
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: root.phaseLabel
+                color: root.secondary
+                font.family: root.fontFamily
+                font.pixelSize: 13
+              }
+            }
+          }
+
           Row {
+            id: addedLine
             x: 16
-            anchors.verticalCenter: parent.verticalCenter
+            y: 44
+            height: 20
             spacing: 10
+            visible: phaseRow.showAdded
 
             Item {
               width: 17
-              height: 18
+              height: 14
               anchors.verticalCenter: parent.verticalCenter
 
               Shape {
                 anchors.centerIn: parent
-                width: 16
-                height: 16
-                visible: root.phase === "sending" || root.phase === "copying"
+                width: 12
+                height: 12
                 preferredRendererType: Shape.CurveRenderer
                 ShapePath {
-                  strokeColor: Rail.colour("working")
-                  strokeWidth: 1.6
-                  fillColor: "transparent"
-                  capStyle: ShapePath.RoundCap
-                  PathSvg { path: "M3.5 3V7.5C3.5 8.6 4.4 9.5 5.5 9.5H12.5" }
-                }
-                ShapePath {
-                  strokeColor: Rail.colour("working")
-                  strokeWidth: 1.6
+                  strokeColor: Rail.colour("done")
+                  strokeWidth: 1.2
                   fillColor: "transparent"
                   capStyle: ShapePath.RoundCap
                   joinStyle: ShapePath.RoundJoin
-                  PathSvg { path: "M10 6.8L12.7 9.5L10 12.2" }
+                  PathSvg { path: "M11 9.5A1 1 0 0 1 10 10.5H2A1 1 0 0 1 1 9.5V3A1 1 0 0 1 2 2H4.4L5.4 3.5H10A1 1 0 0 1 11 4.5Z" }
+                }
+                ShapePath {
+                  strokeColor: Rail.colour("done")
+                  strokeWidth: 1.2
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  PathSvg { path: "M6 5.5V8.5M4.5 7H7.5" }
                 }
               }
-
-              Check {
-                anchors.centerIn: parent
-                visible: root.phase === "sent"
-                cut: root.background
-              }
             }
 
             Text {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: root.phase === "sent" ? root.t("ask.sent") : root.phase === "copying" ? root.copyLine : root.t("ask.sending")
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: 13
-              font.bold: true
-            }
-
-            Text {
-              width: Math.min(implicitWidth, phaseRow.width - 120)
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              elide: Text.ElideRight
-              text: root.phaseLabel
+              text: root.t("ask.added")
               color: root.secondary
               font.family: root.fontFamily
-              font.pixelSize: 13
+              font.pixelSize: 12
             }
           }
         }
@@ -2728,7 +2911,7 @@ Item {
 
               Text {
                 id: statusIcon
-                visible: root.foot.icon !== ""
+                visible: root.foot.icon !== "" && root.foot.icon !== "spinner"
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
@@ -2737,11 +2920,43 @@ Item {
                 // Amber, as the board's warnings: this theme's urgent is grey.
                 color: root.foot.tone === "urgent" ? root.amber : root.muted
                 font.family: root.fontFamily
-                font.pixelSize: 12
+                font.pixelSize: root.foot.icon === "warn" ? 14 : 12
+              }
+
+              // 12 px spinner in a 14 px box (Board 18.2 state 3, Board 18.9).
+              Shape {
+                id: footerSpinner
+                visible: root.foot.icon === "spinner"
+                width: 14
+                height: 14
+                anchors.verticalCenter: parent.verticalCenter
+                preferredRendererType: Shape.CurveRenderer
+
+                ShapePath {
+                  strokeColor: root.fade(root.foreground, 0.16)
+                  strokeWidth: 1.5
+                  fillColor: "transparent"
+                  PathAngleArc { centerX: 7; centerY: 7; radiusX: 4.2; radiusY: 4.2; startAngle: 0; sweepAngle: 360 }
+                }
+                ShapePath {
+                  strokeColor: root.secondary
+                  strokeWidth: 1.5
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  PathAngleArc { centerX: 7; centerY: 7; radiusX: 4.2; radiusY: 4.2; startAngle: -90; sweepAngle: 105 }
+                }
+
+                RotationAnimator on rotation {
+                  from: 0
+                  to: 360
+                  duration: 900
+                  loops: Animation.Infinite
+                  running: footerSpinner.visible && root.opened
+                }
               }
 
               Text {
-                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : 0)))
+                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : footerSpinner.visible ? footerSpinner.width + 6 : 0)))
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText

@@ -687,8 +687,15 @@ Item {
   // fresh bar starts on (Settings → Machines' default target, validated
   // against that list); where a new folder goes (reflexd.env).
   property var harnesses: []
+  property var pathHarnesses: []
+  // The kinds on PATH, bare (no profile): what '/' falls back to when every
+  // profile is signed out (Profiles.swift:62).
+  property var pathKinds: []
+  property var profileLogins: []
   property var machineList: []
   property string defaultMachine: ""
+  property bool machinesReading: false
+  property int machinesReq: 0
   property string newParent: ""
   property string checkedKinds: ""
 
@@ -697,8 +704,27 @@ Item {
   // one added a moment ago is in it) and for a fresh bar open picking up a
   // live `reflex settings machine` change. Lighter than readConfig: machines
   // and the default target, nothing else.
+  Timer {
+    id: machinesTimeout
+    interval: 3000
+    onTriggered: {
+      root.machinesReq++
+      root.machinesReading = false
+    }
+  }
+
+  function finishMachines(req) {
+    if (req !== root.machinesReq) return
+    machinesTimeout.stop()
+    root.machinesReading = false
+  }
+
   function refreshMachines(done) {
+    var req = ++root.machinesReq
+    root.machinesReading = true
+    machinesTimeout.restart()
     getJson("/api/config", function (status, v) {
+      root.finishMachines(req)
       if (status !== 200 || !v) {
         if (done) done(false)
         return
@@ -757,21 +783,50 @@ Item {
       if (typeof v.harness === "string" && Ask.validSpec(v.harness)) root.harness = v.harness
       applyMachines(v)
       if (machinesOnly === true) return
+      profilesFile.reload()
       root.readGatePath()
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
+      var probe = Ask.probeKinds(kinds)
       root.checkedKinds = JSON.stringify(kinds)
       pathProbe.kinds = kinds
-      pathProbe.command = Ask.pathCheck(kinds)
+      pathProbe.probeKinds = probe
+      pathProbe.command = Ask.pathCheck(probe)
       pathProbe.running = true
     })
+  }
+
+  function applyHarnesses() {
+    var next = Ask.startable(root.pathHarnesses, root.profileLogins, root.pathKinds)
+    if (JSON.stringify(next) !== JSON.stringify(root.harnesses)) root.harnesses = next
+  }
+
+  FileView {
+    id: profilesFile
+    path: root.dataDir + "/web/profiles.json"
+    printErrors: false
+    watchChanges: true
+    onLoaded: {
+      root.profileLogins = Ask.profileLogins(text())
+      root.applyHarnesses()
+    }
+    onLoadFailed: {
+      root.profileLogins = []
+      root.applyHarnesses()
+    }
+    onFileChanged: reload()
   }
 
   Process {
     id: pathProbe
     property var kinds: []
+    property var probeKinds: []
     stdout: StdioCollector {
-      onStreamFinished: root.harnesses = Ask.onPath(pathProbe.kinds, this.text)
+      onStreamFinished: {
+        root.pathHarnesses = Ask.onPath(pathProbe.kinds, this.text)
+        root.pathKinds = Ask.onPath(pathProbe.probeKinds, this.text)
+        root.applyHarnesses()
+      }
     }
   }
 
@@ -1447,8 +1502,9 @@ Item {
       addFolderProc.done = null
       folderAdds++
       // Printed: it was new to folders.txt, so the scan has to look again.
-      if (code === 0 && String(addFolderOut.text || "").trim() !== "") root.reindexSoon()
-      if (d) d(code === 0)
+      var isNew = code === 0 && String(addFolderOut.text || "").trim() !== ""
+      if (isNew) root.reindexSoon()
+      if (d) d(code === 0, isNew)
     }
   }
 

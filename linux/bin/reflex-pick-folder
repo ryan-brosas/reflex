@@ -1,0 +1,147 @@
+#!/bin/sh
+# reflex-pick-folder: pick a folder for the Ask bar through xdg-desktop-portal
+# (Omarchy's Folio), falling back to zenity only when no portal answers.
+# Usage: reflex-pick-folder TITLE ACCEPT [START]
+# Exits: 0 chosen (path on stdout), 1 cancelled/timeout, 2 bad args, 3 no picker.
+set -eu
+
+if [ "$#" -lt 2 ]; then
+  echo "usage: reflex-pick-folder TITLE ACCEPT [START]" >&2
+  exit 2
+fi
+
+TITLE=$1
+ACCEPT=$2
+RAW_START=${3-}
+NL=$(printf '\n_')
+NL=${NL%_}
+CR=$(printf '\r')
+
+clean_start() {
+  s=$1
+  case "$s" in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  case "$s" in
+    *"$NL"*|*"$CR"*) return 0 ;;
+  esac
+  while [ "${s%/}" != "$s" ]; do s=${s%/}; done
+  [ "${#s}" -gt 1 ] || return 0
+  printf '%s' "$s"
+}
+
+START=$(clean_start "$RAW_START")
+
+portal_python() {
+  command -v python3 >/dev/null 2>&1 || return 4
+  python3 - "$TITLE" "$ACCEPT" "$START" <<'PY' 2>/dev/null
+import os, secrets, sys
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+except Exception:
+    sys.exit(4)
+
+title, accept, start = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+except Exception:
+    sys.exit(3)
+
+token = f"reflex_{os.getpid()}_{secrets.token_hex(4)}"
+sender = bus.get_unique_name().lstrip(":").replace(".", "_")
+expected = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+state = {"code": 10, "path": "", "sub": 0}
+loop = GLib.MainLoop()
+
+def on_resp(_conn, _sender, _path, _iface, _sig, params):
+    code, res = params.unpack()
+    state["code"] = 0 if code == 0 else 10
+    uris = res.get("uris") if isinstance(res, dict) else None
+    if code == 0 and uris:
+        for u in uris:
+            if isinstance(u, str) and u.startswith("file://"):
+                p = Gio.File.new_for_uri(u).get_path()
+                if p:
+                    state["path"] = p
+                    break
+    loop.quit()
+
+def sub_path(obj_path):
+    if state["sub"]:
+        bus.signal_unsubscribe(state["sub"])
+    state["sub"] = bus.signal_subscribe(
+        "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request",
+        "Response", obj_path, None, Gio.DBusSignalFlags.NONE, on_resp)
+
+sub_path(expected)
+opts = {
+    "directory": GLib.Variant("b", True),
+    "modal": GLib.Variant("b", True),
+    "accept_label": GLib.Variant("s", accept),
+    "handle_token": GLib.Variant("s", token),
+}
+if start:
+    opts["current_folder"] = GLib.Variant("ay", os.fsencode(start) + b"\0")
+try:
+    reply = bus.call_sync(
+        "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.FileChooser", "OpenFile",
+        GLib.Variant("(ssa{sv})", ("", title, opts)),
+        GLib.VariantType("(o)"), Gio.DBusCallFlags.NONE, 10000, None)
+except Exception:
+    sys.exit(3)
+
+req_path = reply.unpack()[0]
+if req_path != expected:
+    sub_path(req_path)
+
+def on_timeout():
+    try:
+        bus.call_sync("org.freedesktop.portal.Desktop", req_path,
+            "org.freedesktop.portal.Request", "Close", None, None,
+            Gio.DBusCallFlags.NONE, 2000, None)
+    except Exception:
+        pass
+    state["code"] = 10
+    loop.quit()
+    return False
+
+GLib.timeout_add_seconds(300, on_timeout)
+loop.run()
+if state["code"] == 0 and state["path"]:
+    print(state["path"])
+    sys.exit(0)
+sys.exit(10)
+PY
+}
+
+run_zenity() {
+  command -v zenity >/dev/null 2>&1 || return 3
+  set -- --file-selection --directory --title "$TITLE" --ok-label "$ACCEPT"
+  if [ -n "$START" ]; then
+    set -- "$@" --filename "$START/"
+  fi
+  rc=0
+  out=$(zenity "$@" 2>/dev/null) || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    out=$(printf '%s' "$out" | tr -d '\r')
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out"
+    return 0
+  fi
+  if [ "$rc" -eq 1 ] || [ "$rc" -eq 5 ]; then
+    return 1
+  fi
+  return 3
+}
+
+prc=0
+portal_python || prc=$?
+case "$prc" in
+  0) exit 0 ;;
+  10) exit 1 ;;
+esac
+run_zenity
