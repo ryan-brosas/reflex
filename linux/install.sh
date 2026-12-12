@@ -50,7 +50,8 @@ cp -R "$repo/web" "$share/web.new"
 mkdir -p "$share/scripts.new" "$share/bin.new"
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
-install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
+install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-machine-add" \
+  "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
 for d in web scripts bin; do
@@ -62,6 +63,12 @@ if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
 else
   echo "install: left your own $bin/reflex; Reflex's is $share/bin/reflex"
+fi
+# The machine helper under its own name too: `reflex machine add` is what the
+# Ask bar and install.sh print, and a reflex that isn't ours (below) may not
+# reach it, so the name it stands for works as well.
+if [ ! -e "$bin/reflex-machine-add" ] || [ -L "$bin/reflex-machine-add" ]; then
+  ln -sfn "$share/bin/reflex-machine-add" "$bin/reflex-machine-add"
 fi
 
 # One private settings file with the token, made once and then kept.
@@ -106,6 +113,7 @@ until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
 done
 systemctl --user start --no-block reflex-machines.service
 echo "reflexd is running on 127.0.0.1:$port"
+echo "Add another machine for agents: reflex machine add <host>"
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.

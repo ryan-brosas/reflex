@@ -174,6 +174,165 @@ function machinesOf(v) {
   return out
 }
 
+// A machine you add yourself (MachineSetup.swift): what is typed after "@"
+// that is not one of reflexd's machines yet, tested and then added with
+// linux/bin/reflex-machine-add. The host reaches ssh as one argument word,
+// never through a shell (the script's own `valid`), so anything else is a
+// typo and no row offers it.
+var HOST_NAME = /^[A-Za-z0-9._:@-]{1,255}$/
+function validHost(h) {
+  var v = String(h === undefined || h === null ? "" : h)
+  if (v === "" || v.charAt(0) === "-" || !HOST_NAME.test(v)) return false
+  // One @ at most, and never at either end: user@host, not a@b@c.
+  if (v.indexOf("@") !== v.lastIndexOf("@")) return false
+  return v.charAt(0) !== "@" && v.charAt(v.length - 1) !== "@"
+}
+
+// The words after "@", as typed (~/.ssh/config names keep their case), and
+// nothing with a space in it: that is the search, not a host.
+function typedHost(text) {
+  var t = String(text === undefined || text === null ? "" : text)
+  return t.charAt(0) === "@" && !/\s/.test(t) ? t.slice(1) : ""
+}
+
+// The host the machines list would add: what is typed after "@", when ssh
+// could take it as it stands.
+function machineHost(text) {
+  var h = typedHost(text)
+  return validHost(h) ? h : ""
+}
+
+// Test or Add, as the one command that does it. install.sh copies the helper
+// to ~/.local/share/reflex/bin (and links it into ~/.local/bin), so the bar
+// names the copy in full: no PATH is needed for the check to work.
+function machineArgv(home, action, host) {
+  var h = String(host === undefined || host === null ? "" : host)
+  var root = String(home === undefined || home === null ? "" : home).replace(/\/+$/, "")
+  if (root === "" || !validHost(h) || (action !== "test" && action !== "add")) return []
+  return [root + "/.local/share/reflex/bin/reflex-machine-add", action === "test" ? "--test" : "--add", h]
+}
+
+// The commands a verdict can end with, most specific first: the one command
+// that fixes it (MachineSetup-1.2), as linux/bin/reflex-machine-add prints
+// it. `host`: the command takes the machine as its next word.
+var FIXES = [
+  { text: "sudo systemctl enable --now sshd", host: false },
+  { text: "sudo systemctl start sshd", host: false },
+  { text: "ssh-copy-id", host: true },
+  { text: "hc machine add", host: true },
+  { text: "reflex machine add", host: true },
+  { text: "ssh", host: true }
+]
+
+// The command in what a test printed, or "": its last word on the line, and
+// a command starts a word (so "~/.ssh/config" is not `ssh`).
+function machineFix(text) {
+  var t = String(text === undefined || text === null ? "" : text)
+  for (var i = 0; i < FIXES.length; i++) {
+    var cmd = FIXES[i].text
+    for (var at = t.lastIndexOf(cmd); at >= 0; at = at > 0 ? t.lastIndexOf(cmd, at - 1) : -1) {
+      if (at > 0 && !/[\s:(`"\u201c\u2014]/.test(t.charAt(at - 1))) continue
+      // The command ends where it ends: "sshd is off" is not `ssh`.
+      var after = t.charAt(at + cmd.length)
+      if (after !== "" && !/[\s:.,;)\u2014\u201d]/.test(after)) continue
+      var arg = FIXES[i].host ? /^[ \t]+([A-Za-z0-9._:@-]+)/.exec(t.slice(at + cmd.length)) : null
+      return arg ? cmd + " " + arg[1] : cmd
+    }
+  }
+  return ""
+}
+
+// What stands in the way, without the command: the sentence the bar shows as
+// a row's detail (MachineSetup-1.1). The script leads into its command with a
+// colon, and that lead-in goes with the command.
+function machineCause(text) {
+  var t = String(text === undefined || text === null ? "" : text).replace(/\s+/g, " ").trim()
+  var fix = machineFix(t)
+  var at = fix === "" ? -1 : t.lastIndexOf(fix)
+  if (at >= 0) t = t.slice(0, at)
+  t = t.replace(/[,\s]*(?:(?:and|then)\s+)?(?:run (?:me again|this once|this|it)\b|on that machine\b|in your terminal\b)[^:]*:/gi, " ")
+  return Rail.clip(t.replace(/\s+/g, " ").replace(/[\s:;,]+$/, "").trim(), 240)
+}
+
+// What a Test or an Add said: ready (a test that got through), added, or what
+// stands in the way with the command that fixes it. o: { status, out, err,
+// host, action }.
+function machineVerdict(o) {
+  var status = Number(o && o.status)
+  var action = String(o && o.action || "")
+  var host = String(o && o.host || "")
+  var out = String(o && o.out || "")
+  var err = String(o && o.err || "")
+  if (status === 0 && action === "add") return { host: host, state: "added", cause: "", fix: "" }
+  if (status === 0) return { host: host, state: "ready", cause: "", fix: "" }
+  var text = err.trim() !== "" ? err : out
+  return { host: host, state: "blocked", cause: machineCause(text), fix: machineFix(text) }
+}
+
+// Test and Add for the host typed now (MachineSetup-1.0/1.6): Add is out of
+// reach until Test says ready for this host, and a verdict is only ever the
+// one for this host, so editing the words drops it.
+function machineActionRow(action, host, verdict, busy, w) {
+  var adding = action === "add"
+  var ready = !!verdict && verdict.state === "ready"
+  var working = busy === action
+  var title = working
+    ? (adding ? (w["ask.machineAdding"] || "") : (w["ask.machineTesting"] || ""))
+    : Rail.fill(adding ? (w["ask.machineAdd"] || "") : (w["ask.machineTest"] || ""), { host: host })
+  var detail = adding
+    ? (working ? "" : ready ? (w["ask.machineAddHint"] || "") : (w["ask.machineAddFirst"] || ""))
+    : working || !verdict ? Rail.fill(w["ask.machineTestHint"] || "", { host: host })
+      : verdict.state === "ready" ? (w["ask.machineReady"] || "") : (verdict.cause || "")
+  return {
+    id: (adding ? "m:add:" : "m:test:") + host, kind: "command", icon: "machine",
+    action: action, host: host, fix: !adding && !working && verdict ? verdict.fix || "" : "",
+    off: busy !== "" || (adding && !ready),
+    title: title, detail: detail, chip: "", mark: "", bp: null, pick: false, label: title, header: ""
+  }
+}
+
+// The machines list (`@`): reflexd's machines, then Test and Add for a host
+// that is not one of them. o: { request, machines, verdict, busy, words }.
+function machineRows(o, w) {
+  var list = Array.isArray(o.machines) ? o.machines : []
+  var q = machineQuery(o.request) || ""
+  var host = machineHost(o.request)
+  var out = []
+  var known = false
+  var partial = false
+  var which = host.toLowerCase()
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i]
+    if (!m || typeof m.name !== "string") continue
+    if (q !== "" && m.name.toLowerCase().indexOf(q) !== 0) continue
+    if (host !== "") {
+      var name = m.name.toLowerCase()
+      if (name === which) known = true
+      // Part of a machine's name: you are looking one up, not naming a new one.
+      if (name.indexOf(which) === 0) partial = true
+    }
+    out.push(commandRow({ token: "@" + m.name, apply: { machine: m.name }, state: m.state }, o, w))
+  }
+  // A machine reflexd already has, or a word that starts one, is not a host to
+  // add.
+  if (host === "" || known || partial) return out
+  var v = o.verdict && o.verdict.host === host ? o.verdict : null
+  var busy = String(o.busy || "")
+  out.push(machineActionRow("test", host, v, busy, w))
+  out.push(machineActionRow("add", host, v, busy, w))
+  return out
+}
+
+// What the other machine needs first (MachineSetup-1.5), as the machines
+// list's three steps: sshd on, this machine's key once, then Add.
+function machineSteps(w) {
+  return [
+    { key: "1", what: w["ask.machineStep1"] || "" },
+    { key: "2", what: w["ask.machineStep2"] || "" },
+    { key: "3", what: w["ask.machineStep3"] || "" }
+  ]
+}
+
 // A harness spec: a kind, plus the profile it starts in when the harness
 // has one ("claude[tom]"). /api/config's default and choices are specs
 // whenever ~/.reflex/profiles has a profile, and a session started under
@@ -646,9 +805,8 @@ function rows(o, words) {
     var q = commandQuery(o.request) || ""
     out = commands(o).filter(function (c) { return q === "" || c.token.slice(1).toLowerCase().indexOf(q) === 0 }).map(function (c) { return commandRow(c, o, w) })
   } else if (o.mode === "machines") {
-    var mq = machineQuery(o.request) || ""
-    out = (Array.isArray(o.machines) ? o.machines : []).filter(function (m) { return mq === "" || m.name.toLowerCase().indexOf(mq) === 0 })
-      .map(function (m) { return commandRow({ token: "@" + m.name, apply: { machine: m.name }, state: m.state }, o, w) })
+    // reflexd's machines, then Test and Add for a host that is not one.
+    out = machineRows(o, w)
   } else if (o.mode === "search") {
     out = matches(o.sessions || [], o.request).map(function (s) { return sessionRow(s, w, null) })
     // Under a machine token, its folders even before you type (board 6).
@@ -771,7 +929,11 @@ function enterPlan(o) {
   var r = o.selected
   if (o.phase === "sending" || o.phase === "sent" || !r) return { act: "none" }
   var kind = o.kind || "pi"
-  if (o.mode === "commands" || o.mode === "machines") return r.kind === "command" ? { act: "apply", apply: r.apply } : { act: "none" }
+  if (o.mode === "commands" || o.mode === "machines") {
+    // A machine's Test or Add runs the command, and says so until it is done.
+    if (r.action) return r.off ? { act: "none" } : { act: "machine", action: r.action, host: r.host }
+    return r.kind === "command" ? { act: "apply", apply: r.apply } : { act: "none" }
+  }
   // reflexd down: a terminal opens (hc, not reflexd); a send or a start
   // waits for it, and your words stay.
   if (o.offline) return (o.mode === "search" || !o.request) && r.kind === "session" ? { act: "open", pane: r.pane } : { act: "offline" }
@@ -840,6 +1002,7 @@ function arrowStep(o) {
 // (CommandBar.actionLabel).
 function enterLabel(mode, row, words, kind, naming) {
   if (!row) return ""
+  if (row.action) return row.off ? "" : row.title
   if (row.kind === "command") return Rail.fill(words["ask.use"], { token: row.title })
   if (row.kind === "newFolder") return naming ? (words["ask.createStart"] || "") : (words["ask.nameFolder"] || "")
   if (row.kind === "session") return mode === "search" ? (words["ask.openTerminal"] || "") : Rail.fill(words["ask.sendTo"], { kind: row.agent || "agent" })
@@ -882,8 +1045,12 @@ function footer(o, words) {
     out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
     out.hints.push({ key: "@", what: w["ask.machinesHint"] || "" })
   } else if (o.mode === "machines") {
-    out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    // No machine and no host typed: what the other machine needs first.
+    if (o.count === 0 && typing) out.hints = machineSteps(w)
+    else {
+      out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
+      out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    }
   } else if (o.thinking) out.status = w["ask.reading"] || ""
   else if (o.indexing && o.text) out.status = w["ask.indexing"] || ""
   else if (o.answer && o.text) {
@@ -1152,6 +1319,8 @@ if (typeof module !== "undefined") {
     startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
     splitSpec: splitSpec, validSpec: validSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
+    validHost: validHost, machineHost: machineHost, machineArgv: machineArgv, machineFix: machineFix,
+    machineCause: machineCause, machineVerdict: machineVerdict, machineRows: machineRows, machineSteps: machineSteps,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
     parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT

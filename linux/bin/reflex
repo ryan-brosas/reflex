@@ -22,4 +22,15 @@ case ${1:-} in
 esac
 
 self=$(readlink -f "$0")
+
+# `reflex machine add HOST`: a machine you reach yourself, added the way the
+# Mac's Settings -> Machines does it (reflex.sh's own machine verbs make and
+# remove sandboxes, so they pass through below). Said here so the name on your
+# PATH answers it too.
+if [ "${1:-}" = machine ] && [ "${2:-}" = add ] &&
+  [ -x "${self%/*}/reflex-machine-add" ]; then
+  shift 2
+  exec "${self%/*}/reflex-machine-add" "$@"
+fi
+
 exec "${self%/*}/../scripts/reflex.sh" "$@"

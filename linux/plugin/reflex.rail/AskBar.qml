@@ -66,6 +66,9 @@ Item {
       "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
       "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
+      "ask.machineTest", "ask.machineAdd", "ask.machineTesting", "ask.machineAdding", "ask.machineTestHint",
+      "ask.machineAddHint", "ask.machineAddFirst", "ask.machineReady", "ask.machineStep1", "ask.machineStep2",
+      "ask.machineStep3", "ask.copy", "ask.copied",
       "ask.bringBack"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
@@ -116,7 +119,8 @@ Item {
     mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi",
-    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent
+    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent,
+    verdict: service ? service.machineVerdict : null, busy: service ? service.machineBusy : ""
   }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })
   readonly property string pick: {
@@ -550,6 +554,11 @@ Item {
       applyTokens(k, "")
       return "applied"
     }
+    if (plan.act === "machine") {
+      // Test, then Add once it is ready: the helper says what it found.
+      if (!service || !service.machineRun(plan.action, plan.host)) return "busy"
+      return plan.action === "test" ? "testing" : "adding"
+    }
     if (plan.act === "name") {
       startNaming(plan.name)
       return "naming"
@@ -825,7 +834,7 @@ Item {
       parent: newParent,
       problem: problem,
       front: front,
-      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "" } }),
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
       held: held !== null,
@@ -1432,7 +1441,7 @@ Item {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     text: entry.isNaming ? root.t("ask.newFolderShort") : entry.modelData.title
-                    color: root.foreground
+                    color: entry.modelData.off ? root.muted : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: 13
                     font.bold: true
@@ -1602,6 +1611,44 @@ Item {
                   color: root.muted
                   font.family: root.fontFamily
                   font.pixelSize: 11
+                }
+
+                // A machine's fix: the one command, monospace, and a click
+                // puts it on the clipboard (MachineSetup-1.2's Copy).
+                Row {
+                  id: fixLine
+                  visible: !!entry.modelData.fix
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: 6
+
+                  Text {
+                    width: Math.min(implicitWidth, 220)
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    text: entry.modelData.fix || ""
+                    color: root.secondary
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.service && root.service.copied === entry.modelData.fix ? root.t("ask.copied") : root.t("ask.copy")
+                    color: fixHit.containsMouse ? root.foreground : root.muted
+                    font.family: root.fontFamily
+                    font.pointSize: 10.5 * 0.75
+
+                    MouseArea {
+                      id: fixHit
+                      anchors.fill: parent
+                      anchors.margins: -4
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                        if (root.service) root.service.copy(entry.modelData.fix)
+                      }
+                    }
+                  }
                 }
 
                 Text {

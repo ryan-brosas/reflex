@@ -567,6 +567,106 @@ test("commands and machines: the board's list, your default first", () => {
   expect(Ask.wantsAnswer(Ask.modeOf("@vps"), "@vps")).toBe(false)
 })
 
+// Slice 5: a machine you add yourself (the Mac's MachineSetup.swift).
+test("machine hosts: what ssh takes as one word, and nothing else", () => {
+  for (const ok of ["box", "box.lan", "me@box", "10.0.0.2", "box:22", "box-2"]) expect([ok, Ask.validHost(ok)]).toEqual([ok, true])
+  for (const bad of ["", "-oProxyCommand=sh", "box;id", "a b", "@box", "box@", "a@b@c", "$(id)", "box\n", "x".repeat(256), null]) {
+    expect([bad, Ask.validHost(bad)]).toEqual([bad, false])
+  }
+  expect(Ask.machineHost("@box")).toBe("box")
+  expect(Ask.machineHost("@me@box")).toBe("me@box")
+  // A space is a search, not a host; a leading - is someone else's flag.
+  expect(Ask.machineHost("@box extra")).toBe("")
+  expect(Ask.machineHost("@-x")).toBe("")
+  expect(Ask.machineHost("box")).toBe("")
+})
+
+test("the helper install.sh copies, with the host as one argument word", () => {
+  const helper = "/home/me/.local/share/reflex/bin/reflex-machine-add"
+  expect(Ask.machineArgv("/home/me", "test", "box")).toEqual([helper, "--test", "box"])
+  expect(Ask.machineArgv("/home/me/", "add", "me@box")).toEqual([helper, "--add", "me@box"])
+  expect(Ask.machineArgv("", "test", "box")).toEqual([])
+  expect(Ask.machineArgv("/home/me", "remove", "box")).toEqual([])
+  expect(Ask.machineArgv("/home/me", "add", "box;id")).toEqual([])
+})
+
+test("a verdict: the plain cause, and the one command that fixes it", () => {
+  const v = (status, err, action = "test") => plain(Ask.machineVerdict({ status, out: "", err, host: "box", action }))
+  expect(v(0, "")).toEqual({ host: "box", state: "ready", cause: "", fix: "" })
+  expect(v(0, "", "add")).toEqual({ host: "box", state: "added", cause: "", fix: "" })
+  // The sentences linux/bin/reflex-machine-add prints, word for word.
+  const table = [
+    ["Signed in, but hc isn't on it. Run this in your terminal and answer hc's question: hc machine add box",
+      "Signed in, but hc isn't on it.", "hc machine add box"],
+    ["That machine doesn't know this one's SSH key yet. Run this once with its password, then run me again: ssh-copy-id box",
+      "That machine doesn't know this one's SSH key yet.", "ssh-copy-id box"],
+    ["This machine hasn't met that one yet, or its key changed. Run this once and check the fingerprint it shows, then run me again: ssh box",
+      "This machine hasn't met that one yet, or its key changed.", "ssh box"],
+    ["Nothing answers SSH on it: sshd is off there, or SSH answers on a port ~/.ssh/config doesn't name. On that machine: sudo systemctl start sshd",
+      "Nothing answers SSH on it: sshd is off there, or SSH answers on a port ~/.ssh/config doesn't name.", "sudo systemctl start sshd"],
+    ["hc didn't add it: different core answers on that machine Run this in a terminal, where you can answer hc's questions: hc machine add box",
+      "hc didn't add it: different core answers", "hc machine add box"]
+  ]
+  for (const [err, cause, fix] of table) expect([err, v(1, err)]).toEqual([err, { host: "box", state: "blocked", cause: cause, fix: fix }])
+  // Nothing to fix: its own words are the cause, and there is no command.
+  const refused = "It let you in, then closed the connection: its sshd allows only some users (AllowUsers or AllowGroups in /etc/ssh/sshd_config). Ask its owner to add your user."
+  expect(v(1, refused)).toEqual({ host: "box", state: "blocked", cause: refused, fix: "" })
+  // Long, and one line.
+  expect(v(1, "x".repeat(400)).cause.length).toBe(240)
+  expect(v(1, "a\nb\n").cause).toBe("a b")
+})
+
+test("adding a machine: Test, then Add once it is ready for this host", () => {
+  const rowsFor = (list, request, verdict, busy) => plain(Ask.rows({ mode: "machines", request, machines: list, verdict, busy }, en))
+  const fresh = rowsFor([], "@box", null, "")
+  expect(fresh.map((r) => [r.id, r.title, r.action, r.off])).toEqual([
+    ["m:test:box", "Test box", "test", false],
+    ["m:add:box", "Add box", "add", true]
+  ])
+  expect(fresh.map((r) => r.detail)).toEqual(["Sign in over ssh and look for hc on it", "Test it first"])
+  expect(fresh.map((r) => r.header)).toEqual(["Machines", ""])
+  expect(fresh[0]).toMatchObject({ kind: "command", icon: "machine", host: "box", fix: "" })
+  // Testing… / Adding…, and nothing else acts meanwhile.
+  expect(rowsFor([], "@box", null, "test").map((r) => [r.title, r.off])).toEqual([["Testing\u2026", true], ["Add box", true]])
+  expect(rowsFor([], "@box", null, "add").map((r) => [r.title, r.off])).toEqual([["Test box", true], ["Adding\u2026", true]])
+  // Ready for this host: the cause gives way to what Add will do.
+  const ready = rowsFor([], "@box", { host: "box", state: "ready", cause: "", fix: "" }, "")
+  expect(ready.map((r) => [r.title, r.detail, r.fix, r.off])).toEqual([
+    ["Test box", "Signed in, and hc is there", "", false],
+    ["Add box", "hc keeps a tunnel to it from then on", "", false]
+  ])
+  // A verdict for another host is not this host's: Add stays out of reach.
+  expect(rowsFor([], "@box", { host: "me@box", state: "ready", cause: "", fix: "" }, "").map((r) => r.off)).toEqual([false, true])
+  // A blocked test: its cause is the row's detail, and its command copies.
+  const blocked = rowsFor([], "@box", plain(Ask.machineVerdict({ status: 1, out: "", err: "That machine doesn't know this one's SSH key yet. Run this once with its password, then run me again: ssh-copy-id box", host: "box", action: "test" })), "")
+  expect(blocked.map((r) => [r.detail, r.fix, r.off])).toEqual([
+    ["That machine doesn't know this one's SSH key yet.", "ssh-copy-id box", false],
+    ["Test it first", "", true]
+  ])
+  // Enter: Test runs the command, Add only when it is ready.
+  const plan = (selected) => plain(Ask.enterPlan({ phase: "typing", mode: "machines", request: "@box", selected }))
+  expect(plan(fresh[0])).toEqual({ act: "machine", action: "test", host: "box" })
+  expect(plan(fresh[1])).toEqual({ act: "none" })
+  expect(plan(ready[1])).toEqual({ act: "machine", action: "add", host: "box" })
+  // A machine reflexd already has is one to use, not one to add.
+  expect(rowsFor([{ name: "box", state: "connected" }], "@box", null, "").map((r) => r.id)).toEqual(["c:@box"])
+  // What is not a host gets no row at all (two @s is a typo, not user@host).
+  for (const bad of ["@-oProxyCommand=sh", "@box;id", "@a@b@c", "@box extra"]) expect(rowsFor([], bad, null, "")).toEqual([])
+  // user@host is one word ssh takes (the helper's own `valid`, and `--add
+  // me@box` in tests/test-machine-add.sh), so it gets the two rows, keyed by
+  // what you typed.
+  expect(rowsFor([], "@me@box", null, "").map((r) => [r.id, r.host])).toEqual([
+    ["m:test:me@box", "me@box"],
+    ["m:add:me@box", "me@box"]
+  ])
+  // What the footer says with no machine at all: the three things it needs.
+  expect(plain(Ask.footer({ mode: "machines", text: "@", count: 0, selected: null }, en)).hints).toEqual([
+    { key: "1", what: "On that machine, turn sshd on: sudo systemctl enable --now sshd" },
+    { key: "2", what: "Let this machine in once: ssh-copy-id HOST" },
+    { key: "3", what: "Then type @HOST and press enter" }
+  ])
+})
+
 test("a machine token: its sessions, its folders before you type, no new folder", () => {
   const s = Ask.sessions(state, ord, [], "/home/me")
   const vps = Ask.scoped(s, tok({ machine: "vps" }))
