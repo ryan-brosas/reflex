@@ -49,7 +49,7 @@ Run the full check suite before committing or pushing:
 ./linux/check.sh
 ```
 
-Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify`, JSON/manifest validation, `omarchy plugin validate` when installed, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, `scripts/test-session-folders.sh`, and rail `bun test`):
+Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify`, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse with Qt 6 `qmlformat` when installed, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, `scripts/test-session-folders.sh`, and rail `bun test`):
 ```sh
 ./linux/check.sh --linux-only
 ```
@@ -64,7 +64,7 @@ Live Omarchy stack E2E (requires running `reflexd`, `hc`, and Omarchy shell):
 ./linux/tests/e2e/rail.sh
 ```
 
-CI runs `.github/workflows/ci.yml` on `ubuntu-latest` (`linux` and `daemon` jobs).
+CI runs `.github/workflows/ci.yml` on every PR and on pushes to `main`: `linux` (`check.sh --linux-only` with a pinned `omarchy-plugin-validate`), `qml` (rail QML parse in an `archlinux` container, the Qt Omarchy runs), and `daemon`.
 
 ## Conventions & Guardrails
 

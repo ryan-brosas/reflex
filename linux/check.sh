@@ -63,9 +63,20 @@ for ep in $(jq -r '.entryPoints | values[]' linux/plugin/reflex.rail/manifest.js
     exit 1
   }
 done
-if command -v omarchy > /dev/null 2>&1; then
-  omarchy plugin validate linux/plugin/reflex.rail
+if command -v omarchy-plugin-validate > /dev/null 2>&1; then
+  omarchy-plugin-validate linux/plugin/reflex.rail
+else
+  echo "skip: omarchy-plugin-validate not installed"
 fi
+
+step "rail plugin QML parse"
+rc=0
+linux/tests/qml-parse.sh || rc=$?
+case $rc in
+  0) ;;
+  2) echo "skip: no Qt 6 qmlformat (CI parses with Arch's Qt)" ;;
+  *) exit "$rc" ;;
+esac
 
 step "web JS syntax checks"
 for f in \
