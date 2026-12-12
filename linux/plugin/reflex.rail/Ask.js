@@ -619,7 +619,10 @@ function commands(o) {
   var order = hs.indexOf(dflt) >= 0 ? [dflt].concat(hs.filter(function (h) { return h !== dflt })) : hs.slice()
   var out = [{ token: "/resume", apply: { resume: true } }]
   out = out.concat(order.map(function (h) { return { token: "/" + h, apply: { harness: h } } }))
-  if (!o.machine) out.push({ token: "/new", apply: { newFolder: true } })
+  if (!o.machine) {
+    out.push({ token: "/new", apply: { newFolder: true } })
+    out.push({ token: "/folder", apply: { folder: true } })
+  }
   return out
 }
 
@@ -636,6 +639,7 @@ function commandRow(c, o, w) {
       : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt })
     )
     : a.newFolder ? (w["ask.cmdNew"] || "")
+    : a.folder ? (w["ask.cmdFolder"] || "")
     : a.resume ? (w["ask.cmdResume"] || "")
     : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (away ? " \u00b7 " + (w["ask.away"] || "away") : "")
   return {
@@ -671,6 +675,7 @@ function tokenOf(text, o) {
   for (var i = 0; i < cs.length; i++) {
     // Lowercased kinds, but a profile keeps its own case ("claude[Tom]").
     if (cs[i].token.toLowerCase() !== "/" + sl[1].toLowerCase()) continue
+    if (cs[i].apply.folder) return { tokens: k, rest: "", choose: true }
     if (cs[i].apply.harness) k.harness = cs[i].apply.harness
     if (cs[i].apply.newFolder) k.newFolder = true
     if (cs[i].apply.resume) k.resume = true
@@ -922,35 +927,42 @@ function startLabel(kind, path) {
   return String(kind || "pi") + " in " + leaf(path)
 }
 
-// The folder dialog this shell has (zenity, or KDE's kdialog; yad speaks
-// zenity's arguments): the first of them on PATH, or "". `found` is what
-// Ask.onPath printed, or the names themselves.
-var PICKERS = ["zenity", "kdialog", "yad"]
-function pickerOf(found) {
-  var list = Array.isArray(found) ? found.map(function (x) { return String(x) }) : []
-  for (var i = 0; i < PICKERS.length; i++) if (list.indexOf(PICKERS[i]) >= 0) return PICKERS[i]
-  return ""
+// The secondary text on a newly added chosen folder's Sent row (Board 18.3
+// state 5): "pi · notes".
+function startedLabel(kind, path) {
+  return String(kind || "pi") + " \u00b7 " + leaf(path)
 }
 
-// The argv that opens it in `parent` (Settings.newFolderParent), so the
-// dialog starts where new folders go. The path is one argument word, never
-// shell source; a missing or odd parent just starts it at the dialog's own
-// place. Cancel exits 1 (zenity) or 1/2 (kdialog): no path, nothing done.
-function folderArgv(tool, parent, title) {
-  var t = String(tool === undefined || tool === null ? "" : tool)
-  if (PICKERS.indexOf(t) < 0) return []
+// Only ask-mode words are sent as a prompt when starting in a chosen folder;
+// lookup, command, and machine text opens the terminal empty (CommandBar.swift:888).
+function chooseWords(mode, request) {
+  if (mode !== "ask") return ""
+  return String(request === undefined || request === null ? "" : request).trim()
+}
+
+// The folder dialog's title (CommandBar.chooseFolder, CommandBar.swift:1207):
+// one line when words were typed, else naming the session kind it will start.
+function folderTitle(words, kind, w) {
+  var ws = w || {}
+  var text = String(words === undefined || words === null ? "" : words).trim()
+  if (text !== "") return ws["ask.folderTitleWords"] || "Start this request in a folder"
+  return Rail.fill(ws["ask.folderTitleNew"] || "Start a new {kind} session in a folder", { kind: String(kind || "pi") })
+}
+
+// The argv that opens `bin` (reflex-pick-folder) with TITLE, ACCEPT, and START
+// (Settings.newFolderParent), so the dialog starts where new folders go. The
+// path is one argument word, never shell source; a missing or odd parent passes
+// "" and lets the dialog open on its own place.
+function folderArgv(bin, title, accept, parent) {
+  var b = String(bin === undefined || bin === null ? "" : bin)
+  if (b === "") return []
   var p = String(parent === undefined || parent === null ? "" : parent)
   var ok = p.length > 1 && p.length <= 1024 && p.charAt(0) === "/" && !/[\n\0]/.test(p)
-  var words = String(title || "Start in a folder")
-  var argv
-  if (t === "kdialog") {
-    argv = ["kdialog", "--getexistingdirectory"]
-    if (ok) argv.push(p.replace(/\/+$/, ""))
-  } else {
-    argv = [t, "--file-selection", "--directory", "--title", words]
-    if (ok) argv = argv.concat(["--filename", p.replace(/\/+$/, "") + "/"])
-  }
-  return argv
+  var clean = ok ? p.replace(/\/+$/, "") : ""
+  if (clean.length <= 1) clean = ""
+  var t = String(title || "Start a new pi session in a folder")
+  var a = String(accept || "Start here")
+  return [b, t, a, clean]
 }
 
 // "claude[tom]" for a profile's session, as reflex names it. Rail.spec is
@@ -1568,6 +1580,7 @@ function rows(o, words) {
       // /resume is about earlier sessions only.
       var fm = o.resumeOnly ? [] : (o.request ? folderMatches(local, o.request) : o.machine ? local : [])
       out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null, machineAway(o.machines, f.machine)) }))
+      if (o.request && !o.resumeOnly && !o.machine) out.push(chooseRow(w))
     }
   } else if (o.newFolder) {
     // /new: the new folder alone (board 7).
@@ -2251,7 +2264,7 @@ if (typeof module !== "undefined") {
     chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, machineAway: machineAway, IMAGE_EXT: IMAGE_EXT,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
     parseDraft: parseDraft, restoreTokens: restoreTokens, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT,
-    chooseRow: chooseRow, validFolder: validFolder, startLabel: startLabel, pickerOf: pickerOf,
-    folderArgv: folderArgv, PICKERS: PICKERS
+    chooseRow: chooseRow, validFolder: validFolder, startLabel: startLabel, startedLabel: startedLabel,
+    chooseWords: chooseWords, folderTitle: folderTitle, folderArgv: folderArgv
   }
 }

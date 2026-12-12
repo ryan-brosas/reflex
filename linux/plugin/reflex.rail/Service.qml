@@ -1499,8 +1499,9 @@ Item {
       addFolderProc.done = null
       folderAdds++
       // Printed: it was new to folders.txt, so the scan has to look again.
-      if (code === 0 && String(addFolderOut.text || "").trim() !== "") root.reindexSoon()
-      if (d) d(code === 0)
+      var isNew = code === 0 && String(addFolderOut.text || "").trim() !== ""
+      if (isNew) root.reindexSoon()
+      if (d) d(code === 0, isNew)
     }
   }
 
