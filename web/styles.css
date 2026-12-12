@@ -4921,6 +4921,10 @@ html.feed-mode #feedTop {
   border-color: var(--line);
   box-shadow: var(--shadow);
 }
+.reel.adaptive .reel-reply-form:focus-within,
+.reel-reply-form.sheet-form:focus-within {
+  border-color: var(--blue);
+}
 .reel.adaptive .reel-reply-input {
   color: var(--ink);
 }
@@ -4960,6 +4964,9 @@ html.feed-mode #feedTop {
   background: var(--surface);
   border-color: var(--line);
   color: var(--ink);
+}
+.reel.adaptive .reel-vbar.held .reel-vbar-time {
+  color: var(--ink2);
 }
 
 /* TikTok / Instagram / Facebook Reels-style bottom-edge hairline scrubber */
@@ -5015,6 +5022,10 @@ html.feed-mode #feedTop {
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
   padding: 3px 9px;
   border-radius: 99px;
   background: rgba(10, 10, 16, 0.84);
@@ -5027,9 +5038,22 @@ html.feed-mode #feedTop {
   transition: opacity 0.14s var(--out);
 }
 
+.reel-vbar-time svg {
+  flex: none;
+}
+
 .reel-vbar:hover .reel-vbar-time,
 .reel-vbar.scrubbing .reel-vbar-time {
   opacity: 1;
+}
+
+.reel-vbar.held .reel-vbar-time {
+  opacity: 1;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.reel-vbar.held:not(.scrubbing) .reel-vbar-time {
+  bottom: clamp(200px, 48dvh, 430px);
 }
 
 .reel-seek {
@@ -6135,8 +6159,51 @@ html.feed-mode #feedTop {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.reel-attach-item.pending {
+  border-radius: 7px;
+  background: var(--surface2);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  display: grid;
+  place-items: center;
+}
+
+.reel.adaptive .reel-attach-item.pending,
+.reel-comments-sheet .reel-attach-item.pending {
+  background: var(--raise);
+  border-color: var(--line);
+}
+
+.reel-attach-spin {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+}
+
+.reel-attach-item.pending .reel-spin {
+  width: 14px;
+  height: 14px;
+}
+
+.reel.adaptive .reel-attach-item.pending .reel-spin,
+.reel-comments-sheet .reel-attach-item.pending .reel-spin {
+  border-color: color-mix(in srgb, var(--ink) 22%, transparent);
+  border-top-color: var(--ink);
+}
+
+.reel-attach-item.failed {
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 42%, transparent);
+  color: var(--amber);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
 }
 
 .reel.adaptive .reel-attach-item img {
@@ -6145,15 +6212,15 @@ html.feed-mode #feedTop {
 
 .reel-attach-rm {
   position: absolute;
-  top: -5px;
-  right: -5px;
-  width: 17px;
-  height: 17px;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
   border-radius: 99px;
   background: rgba(12, 12, 18, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.34);
   color: #ffffff;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
   display: grid;
   place-items: center;
@@ -6210,7 +6277,7 @@ html.feed-mode #feedTop {
 }
 
 .reel-reply-form:focus-within {
-  border-color: rgba(255, 255, 255, 0.44);
+  border-color: var(--blue);
   background: rgba(22, 22, 28, 0.9);
 }
 
@@ -6256,15 +6323,25 @@ textarea.reel-reply-input {
   font-weight: 700;
 }
 
-/* An image is still being copied to the agent's machine: the send button is
-   busy, so a reply cannot leave without it (Mac InboxView.swift:1701). */
+/* An empty box dims send to 35%; while adding an image or sending, send sits
+   on raise2 with a 13px spinner (Board 16.4, Mac InboxView.swift:1702). */
 .reel-reply-send:disabled {
-  opacity: 0.85;
+  opacity: 0.35;
   cursor: default;
 }
 
-.reel-reply-send.uploading {
-  background: color-mix(in srgb, var(--blue) 55%, transparent);
+.reel-reply-send.uploading,
+.reel-reply-send.sending {
+  opacity: 1;
+  background: var(--raise2);
+}
+
+.reel.adaptive .reel-reply-send.uploading .reel-spin,
+.reel.adaptive .reel-reply-send.sending .reel-spin,
+.reel-sheet-dock .reel-reply-send.uploading .reel-spin,
+.reel-sheet-dock .reel-reply-send.sending .reel-spin {
+  border-color: color-mix(in srgb, var(--ink) 24%, transparent);
+  border-top-color: var(--ink);
 }
 
 .reel-spin {
@@ -6347,6 +6424,27 @@ textarea.reel-reply-input {
   background: var(--raise);
   border-color: var(--line);
   color: var(--ink);
+}
+.reel-sent-pill.adding .reel-spin {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+}
+.reel.adaptive .reel-sent-pill.adding .reel-spin,
+.reel-sheet-dock .reel-sent-pill.adding .reel-spin {
+  border-color: color-mix(in srgb, var(--ink) 22%, transparent);
+  border-top-color: var(--ink);
+}
+.reel-sent-pill.bad,
+.reel.adaptive .reel-sent-pill.bad,
+.reel-sheet-dock .reel-sent-pill.bad {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  border-color: color-mix(in srgb, var(--amber) 42%, transparent);
+  color: var(--amber);
+}
+.reel-sent-pill.bad svg {
+  color: var(--amber);
 }
 
 /* The chip beside a media chip that opens the file in the desktop (G-feed-reel,

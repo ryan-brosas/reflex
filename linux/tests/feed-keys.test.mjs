@@ -1023,7 +1023,7 @@ async function runTests() {
     app.doc._dispatch('submit', {target: reelNow().querySelector('[data-feed-reply-form]'), preventDefault() {}})
     await app.flush()
     assert.equal(app.apiPosts.filter((p) => p.path === '/api/feed/reply').length, 0, 'no reply posted mid-upload')
-    assert.ok(String(app.els.get('toast').innerHTML).includes('Still uploading'), 'toast explains the wait')
+    assert.ok(String(app.els.get('toast').innerHTML).includes('Your image is still being added. Send again in a moment.'), 'toast explains the wait')
 
     // Land the image: the send button returns and the typed text survived.
     release({ok: true, path: '/tmp/attached.png'})
@@ -1130,9 +1130,19 @@ async function runTests() {
     reelNow().querySelector('[data-story-idx="1"]').click()
     assert.equal(reelNow().dataset.activeSlideIdx, '1')
     for (const btn of sendsNow()) {
-      assert.equal(btn.disabled, false, 'send enabled on slide 1 with no upload')
       assert.equal(btn.classList.contains('uploading'), false, '.uploading cleared on slide 1')
+      assert.equal(String(btn.innerHTML).includes('reel-spin'), false, 'spinner cleared on slide 1')
+      assert.equal(btn.disabled, true, 'empty slide 1 keeps send disabled')
     }
+    const slide1Draft = reelNow().querySelector('[data-feed-draft]')
+    slide1Draft.value = 'note on slide 1'
+    app.doc._dispatch('input', {target: slide1Draft})
+    for (const btn of sendsNow()) {
+      assert.equal(btn.disabled, false, 'send enabled on slide 1 with text and no upload')
+      assert.equal(btn.classList.contains('uploading'), false, '.uploading stays clear on slide 1')
+    }
+    slide1Draft.value = ''
+    app.doc._dispatch('input', {target: slide1Draft})
     reelNow().querySelector('[data-story-idx="0"]').click()
     assert.equal(reelNow().dataset.activeSlideIdx, '0')
     for (const btn of sendsNow()) {

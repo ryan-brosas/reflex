@@ -1157,6 +1157,7 @@
       if (idx >= 0) {
         const p = feedData[key][idx]
         p.status = status
+        if ((status === 'resolved' || status === 'dismissed') && !p.resolvedBy) p.resolvedBy = 'you'
         p.updatedAt = Date.now()
         moved = p
         if (key !== 'posts') feedData[key].splice(idx, 1)
@@ -1196,17 +1197,29 @@
     }
   }
 
+  function feedDraftReadyAttachments(dKey) {
+    return (Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []).filter((a) => a && !a.pending && !a.failed && a.path)
+  }
+
+  function feedDraftHasPending(dKey) {
+    return feedUploading.has(dKey) || (Array.isArray(feedAttachments[dKey]) && feedAttachments[dKey].some((a) => a && a.pending))
+  }
+
   function syncReelSendButtons(reel, postId) {
     if (!reel || !postId) return
-    const uploading = feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId)
+    const dKey = feedReelDraftKey(postId)
+    const uploading = feedDraftHasPending(dKey) || feedUploading.has(postId)
     const sending = feedSending.has(postId)
+    const draftVal = String(feedDrafts[dKey] ?? feedDrafts[postId] ?? '')
+    const empty = !draftVal.trim() && feedDraftReadyAttachments(dKey).length === 0
     for (const btn of reel.querySelectorAll?.('.reel-reply-send') || []) {
       const busy = uploading || sending
       const idleTitle = btn.getAttribute?.('data-send-title') || 'Send reply'
-      btn.disabled = busy
+      btn.disabled = busy || empty
       btn.classList?.toggle('uploading', uploading)
-      btn.innerHTML = uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : sending ? '…' : REEL_ICONS.send
-      btn.setAttribute?.('title', uploading ? 'Uploading image…' : idleTitle)
+      btn.classList?.toggle('sending', sending)
+      btn.innerHTML = busy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send
+      btn.setAttribute?.('title', uploading ? 'Adding your image…' : idleTitle)
     }
   }
 
@@ -1228,42 +1241,62 @@
     const imgs = Array.from(files || []).filter((f) => f && (!f.type || f.type.startsWith('image/')))
     if (!postId || !imgs.length) return
     const key = feedReelDraftKey(postId)
-    if (feedUploading.has(key)) {
-      toast('Still uploading the image you attached', {bad: true})
+    if (feedDraftHasPending(key)) {
+      toast('Your image is still being added. Send again in a moment.', {bad: true})
       return
     }
     const cur = Array.isArray(feedAttachments[key]) ? feedAttachments[key] : []
-    toast(imgs.length === 1 ? 'Uploading image…' : `Uploading ${imgs.length} images…`, {sticky: true})
+    const slots = Math.max(0, 8 - cur.length)
+    if (slots <= 0) return
+    const batch = imgs.slice(0, slots)
+    const entries = batch.map((file) => {
+      let localUrl = ''
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          localUrl = URL.createObjectURL(file)
+        }
+      } catch {}
+      return {
+        file,
+        entry: {pending: true, name: file.name || 'image.png', localUrl},
+      }
+    })
+    for (const item of entries) cur.push(item.entry)
+    feedAttachments[key] = cur
     // Mac InboxView.swift:1701 — send stays busy until the last image lands.
     feedUploading.add(key)
+    render(true)
     syncFeedUploadingUi(postId)
-    let added = 0
+    const replaceEntry = (entry, nextObj) => {
+      if (entry.localUrl) {
+        try {
+          if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(entry.localUrl)
+        } catch {}
+      }
+      const list = feedAttachments[key]
+      const idx = Array.isArray(list) ? list.indexOf(entry) : -1
+      if (idx >= 0) list[idx] = nextObj
+    }
     try {
-      for (const file of imgs) {
-        if (cur.length >= 8) break
+      for (let i = 0; i < entries.length; i++) {
+        const {file, entry} = entries[i]
         try {
           const path = await uploadImageFile(file)
           if (path) {
-            cur.push({path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
-            added++
+            replaceEntry(entry, {path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
+          } else {
+            replaceEntry(entry, {failed: true, name: entry.name})
           }
-        } catch (err) {
-          toast(err.message || 'Image upload failed', {bad: true})
+        } catch {
+          replaceEntry(entry, {failed: true, name: entry.name})
         }
-      }
-      if (added > 0) {
-        feedAttachments[key] = cur
-        toast(added === 1 ? `Attached ${cur[cur.length - 1].name}` : `Attached ${added} images`)
+        if (i + 1 < entries.length) render(true)
       }
     } finally {
       feedUploading.delete(key)
-      if (added > 0) {
-        render(true)
-        const track = $('shell')?.querySelector?.('#feedTrack')
-        if (track) updateFeedPlayback(track)
-      } else {
-        syncFeedUploadingUi(postId)
-      }
+      render(true)
+      const track = $('shell')?.querySelector?.('#feedTrack')
+      if (track) updateFeedPlayback(track)
     }
   }
 
@@ -1274,12 +1307,12 @@
     const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
     const dKey = feedDraftKey(postId, slideIdx)
     // Mac InboxView.swift:1701 — nothing goes out before its images are copied.
-    if (feedUploading.has(dKey)) {
-      toast('Still uploading the image you attached', {bad: true})
+    if (feedDraftHasPending(dKey)) {
+      toast('Your image is still being added. Send again in a moment.', {bad: true})
       return
     }
-    const attached = !choiceKey && Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
-    const imagePaths = Array.isArray(opts.images) ? opts.images : attached.map((a) => a.path)
+    const readyAttached = !choiceKey ? feedDraftReadyAttachments(dKey) : []
+    const imagePaths = Array.isArray(opts.images) ? opts.images : readyAttached.map((a) => a.path)
     if (!postId || (!body && imagePaths.length === 0) || feedSending.has(postId)) return
     const activeSlide = !choiceKey && visuals.length > 0 ? visuals[slideIdx] : null
     const mediaPath = opts.mediaPath !== undefined ? opts.mediaPath : activeSlide?.path
@@ -1291,6 +1324,19 @@
     const isPostOpen = !post || post.status === 'open'
     const shouldResolve = opts.resolve !== undefined ? Boolean(opts.resolve) : Boolean(choiceKey) || (isPostOpen && visuals.length === 0 && !inSheet)
 
+    const prevDraft = feedDrafts[dKey] ?? feedDrafts[postId] ?? (!choiceKey ? String(text || '') : '')
+    const prevAttachments = !choiceKey && Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey].slice() : null
+    const restoreFailedSend = () => {
+      if (prevDraft && !feedDrafts[dKey]) feedDrafts[dKey] = prevDraft
+      if (prevAttachments && prevAttachments.length) feedAttachments[dKey] = prevAttachments
+      clearTimeout(feedBannerTimers.get(postId))
+      feedBannerTimers.delete(postId)
+      feedBanners.set(postId, {text: "Couldn't send. Your words are back in the box.", bad: true})
+    }
+
+    clearTimeout(feedBannerTimers.get(postId))
+    feedBannerTimers.delete(postId)
+    feedBanners.delete(postId)
     feedSending.add(postId)
     delete feedDrafts[dKey]
     delete feedDrafts[postId]
@@ -1311,10 +1357,15 @@
       })
       feedSending.delete(postId)
       if (!res?.ok) {
-        toast(res?.error || 'Could not send reply', {bad: true})
-      } else if (shouldResolve) {
+        restoreFailedSend()
+        render(true)
+        return
+      }
+      if (shouldResolve) {
+        const lists = feedLists()
+        const holdIdx = (feedSubTab === 'all' ? lists.all : lists.forYou).findIndex((x) => x.id === postId)
         applyLocalPostStatus(postId, 'resolved')
-        toast(res.delivered ? 'Reply sent to agent' : 'Reply saved')
+        showFeedBanner(postId, 'Sent and marked done', {holdVisible: true, holdIdx: holdIdx >= 0 ? holdIdx : 0})
       } else {
         appendLocalPostReply(postId, {
           id: `r_local_${Date.now()}`,
@@ -1343,7 +1394,7 @@
       if (feedCommentsScrollTo.delete(postId) && feedRepliesOpen.has(postId)) scrollFeedCommentsToEnd(postId)
     } catch {
       feedSending.delete(postId)
-      toast('Could not send reply', {bad: true})
+      restoreFailedSend()
       render(true)
     }
   }
@@ -5219,8 +5270,11 @@
     open: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>`,
     reply: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`,
     check: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
-    // The same check and a minus at pill size (InboxView.swift:1210).
-    checkSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    // The same check-circle, warning triangle, pause stroke, and minus at pill/bar size.
+    checkSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>`,
+    warnSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    warn14: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    pauseSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>`,
     minus: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>`,
     clock: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     thumbsDown: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>`,
@@ -5293,13 +5347,16 @@
       resolvedBy: post.resolvedBy,
       expanded: feedExpanded.has(post.id),
       sending: feedSending.has(post.id),
-      uploading: feedUploading.has(feedReelDraftKey(post.id)),
-      banner: feedBanners.get(post.id)?.text || '',
+      uploading: feedDraftHasPending(feedReelDraftKey(post.id)) || feedUploading.has(post.id),
+      banner: (() => {
+        const b = feedBanners.get(post.id)
+        return b ? [b.text || '', Boolean(b.bad)] : ''
+      })(),
       visualCount: visuals.length,
       hasPlayable: visuals.some((m) => m.kind === 'video' || m.kind === 'audio'),
       files: files.map((f) => f.path),
       options: options.map((o) => [o.key, o.label, o.detail || '']),
-      attachments: (feedAttachments[feedReelDraftKey(post.id)] || []).map((a) => a.path),
+      attachments: (feedAttachments[feedReelDraftKey(post.id)] || []).map((a) => [a?.path || '', Boolean(a?.pending), Boolean(a?.failed), a?.name || '']),
       replies: replies.map((r) => [r.id || r.at, r.authorLabel || r.author, r.body || r.text, r.mediaIndex || 0, r.mediaDisplayPath || '', (r.images || []).join(',')]),
     })
   }
@@ -5462,9 +5519,14 @@
       ? `<div class="reel-mtools-cap" data-reel-mtools${activePlayable || activeExpandable ? '' : ' hidden'}>${mediaTools.join('')}</div>`
       : ''
 
+    const dKey = feedDraftKey(post.id, savedIdx)
+    const draftVal = feedDrafts[dKey] ?? feedDrafts[post.id] ?? ''
+    const attached = Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
+    const uploading = feedDraftHasPending(dKey) || feedUploading.has(post.id)
+    const initialHeld = expanded || repliesOpen || uploading
     const vbarHtml = visuals.some((m) => m.kind === 'video' || m.kind === 'audio')
-      ? `<div class="reel-vbar" data-reel-vbar="${esc(post.id)}"${activePlayable ? '' : ' hidden'}>
-          <span class="reel-vbar-time" data-reel-vtime>0:00 / --:--</span>
+      ? `<div class="reel-vbar${initialHeld ? ' held' : ''}" data-reel-vbar="${esc(post.id)}"${activePlayable ? '' : ' hidden'}>
+          <span class="reel-vbar-time" data-reel-vtime data-base-time="0:00 / --:--">${initialHeld ? `${REEL_ICONS.pauseSm}<span>0:00 / --:-- · paused while you write</span>` : '0:00 / --:--'}</span>
           <div class="reel-vbar-track"><div class="reel-vbar-fill" data-reel-vfill></div></div>
           <input type="range" class="reel-seek" min="0" max="1000" value="0" aria-label="Seek media">
         </div>`
@@ -5523,34 +5585,46 @@
             .join('')}</div>`
         : ''
 
-    const dKey = feedDraftKey(post.id, savedIdx)
-    const draftVal = feedDrafts[dKey] ?? feedDrafts[post.id] ?? ''
-    const attached = Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
-    const uploading = feedUploading.has(dKey) || feedUploading.has(post.id)
     const sendTitle = !isOpen || hasVisuals ? 'Send comment (keeps status unchanged)' : 'Send reply and resolve'
+    const isEmpty = !String(draftVal || '').trim() && feedDraftReadyAttachments(dKey).length === 0
+    const isBusy = isSending || uploading
     const attachTrayHtml = attached.length
       ? `<div class="reel-attach-tray" data-reel-attach-tray="${esc(post.id)}">${attached
-          .map(
-            (a, i) =>
-              `<div class="reel-attach-item"><img src="${esc(a.url)}" alt="${esc(a.name)}"><button type="button" class="reel-attach-rm" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" aria-label="Remove image">×</button></div>`,
-          )
+          .map((a, i) => {
+            if (a.pending) {
+              return `<div class="reel-attach-item pending" title="${esc(`Adding ${a.name}…`)}"><span class="reel-attach-spin" aria-hidden="true"><span class="reel-spin"></span></span></div>`
+            }
+            if (a.failed) {
+              return `<button type="button" class="reel-attach-item failed" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" title="${esc(`Couldn't add ${a.name}.`)}" aria-label="${esc(`Couldn't add ${a.name}. Click to remove`)}">${REEL_ICONS.warn14}</button>`
+            }
+            return `<div class="reel-attach-item"><img src="${esc(a.url)}" alt="${esc(a.name)}"><button type="button" class="reel-attach-rm" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" aria-label="Remove image">×</button></div>`
+          })
           .join('')}</div>`
       : ''
     const placeholder = storyPlaceholderForSlide(authorName, activeSlide, savedIdx, visuals.length)
     const sheetPlaceholder = activeSlide
       ? `Add a comment on ${visuals.length > 1 ? `${savedIdx + 1}/${visuals.length} · ` : ''}${leaf(activeSlide.displayPath || activeSlide.label || activeSlide.path)}…`
       : `Add a comment for ${authorName}…`
+    const resolvedBy = post.resolvedBy === 'user' ? 'you' : post.resolvedBy
     const closedPillHtml = !isOpen
-      ? `<div class="reel-closed-pill">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))}${post.resolvedBy ? ` by ${esc(post.resolvedBy)}` : ''}</span></div>`
+      ? `<div class="reel-closed-pill">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))}${resolvedBy ? ` by ${esc(resolvedBy)}` : ''}</span></div>`
       : ''
-    // Mac InboxView.swift:1188 — the post's own green-check pill, gone in 2.2 s.
+    // Mac InboxView.swift:1188 — the post's own pill (adding, sent, or amber error).
+    const pendingCount = attached.filter((a) => a && a.pending).length
     const banner = feedBanners.get(post.id)
-    const bannerHtml = banner && banner.text ? `<div class="reel-sent-pill">${REEL_ICONS.checkSm}<span>${esc(banner.text)}</span></div>` : ''
+    const bannerHtml =
+      uploading || pendingCount > 0
+        ? `<div class="reel-sent-pill adding"><span class="reel-spin" aria-hidden="true"></span><span>${esc(pendingCount > 1 ? `Adding ${pendingCount} images…` : 'Adding image…')}</span></div>`
+        : banner && banner.text
+          ? banner.bad
+            ? `<div class="reel-sent-pill bad">${REEL_ICONS.warnSm}<span>${esc(banner.text)}</span></div>`
+            : `<div class="reel-sent-pill">${REEL_ICONS.checkSm}<span>${esc(banner.text)}</span></div>`
+          : ''
     const composerHtml = `${bannerHtml}${closedPillHtml}${attachTrayHtml}<form class="reel-reply-form" data-feed-reply-form="${esc(post.id)}">
           <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
           <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
           <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(placeholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
-          <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="${esc(sendTitle)}" title="${uploading ? 'Uploading image…' : esc(sendTitle)}" aria-label="Send reply"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
+          <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}${isSending ? ' sending' : ''}" data-send-title="${esc(sendTitle)}" title="${uploading ? 'Adding your image…' : esc(sendTitle)}" aria-label="Send reply"${isBusy || isEmpty ? ' disabled' : ''}>${isBusy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send}</button>
         </form>`
 
     const commentsSheetHtml = `<div class="reel-comments-layer" aria-hidden="${!repliesOpen}">
@@ -5620,7 +5694,7 @@
                 <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
                 <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(sheetPlaceholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
                 <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
-                <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="Send comment" title="${uploading ? 'Uploading image…' : 'Send comment'}" aria-label="Send comment"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
+                <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}${isSending ? ' sending' : ''}" data-send-title="Send comment" title="${uploading ? 'Adding your image…' : 'Send comment'}" aria-label="Send comment"${isBusy || isEmpty ? ' disabled' : ''}>${isBusy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send}</button>
               </form>
             </div>
           </div>
@@ -5800,7 +5874,17 @@
     const s = state
     const qs = s && feedSubTab === 'forYou' ? s.inbox.filter(asks) : []
     const {forYou: forYouPosts, all: openPosts, resolved: resolvedPosts} = feedLists()
-    const visible = feedSubTab === 'forYou' ? forYouPosts : feedSubTab === 'all' ? openPosts : resolvedPosts
+    const visible = [...(feedSubTab === 'forYou' ? forYouPosts : feedSubTab === 'all' ? openPosts : resolvedPosts)]
+    if (feedSubTab === 'forYou' || feedSubTab === 'all') {
+      const seen = new Set(visible.map((p) => p.id))
+      for (const p of resolvedPosts) {
+        const b = feedBanners.get(p.id)
+        if (!b || !b.holdVisible || seen.has(p.id)) continue
+        const idx = Math.max(0, Math.min(visible.length, Number.isFinite(b.holdIdx) ? b.holdIdx : 0))
+        visible.splice(idx, 0, p)
+        seen.add(p.id)
+      }
+    }
     const items = []
     for (const qItem of qs) items.push({type: 'live', id: `live_${qItem.id}`, item: qItem})
     for (const post of visible) items.push({type: 'post', id: post.id, post})
@@ -5981,20 +6065,25 @@
 
   // The post's own "Sent on 1/3 · clip.mp4 (+1 image)" pill, inside the card and
   // gone after 2.2 s (InboxView.swift:1188 showBanner), not the page toast.
-  function showFeedBanner(postId, text) {
+  function showFeedBanner(postId, text, opts = {}) {
     if (!postId || !text) return
     clearTimeout(feedBannerTimers.get(postId))
-    feedBanners.set(postId, {text})
+    const holdVisible = Boolean(opts.holdVisible)
+    const holdIdx = Number.isFinite(opts.holdIdx) ? opts.holdIdx : 0
+    feedBanners.set(postId, {text, bad: false, holdVisible, holdIdx})
     const timer = setTimeout(() => {
+      const hadHold = Boolean(feedBanners.get(postId)?.holdVisible)
       feedBannerTimers.delete(postId)
       feedBanners.delete(postId)
       const track = $('shell')?.querySelector?.('#feedTrack')
       if (track) {
         const id = CSS.escape ? CSS.escape(postId) : postId
         const reel = track.querySelector?.(`[data-post-id="${id}"]`)
-        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill') || []) pill.remove?.()
+        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill') || []) {
+          if (!pill.classList?.contains('adding') && !pill.classList?.contains('bad')) pill.remove?.()
+        }
       }
-      render()
+      render(hadHold)
     }, 2200)
     feedBannerTimers.set(postId, timer)
   }
@@ -6494,8 +6583,11 @@
     const overlay = reel.querySelector?.('.reel-overlay')
     if (overlay) overlay.classList.toggle('has-vbar', isPlayable)
 
+    // Sync bottom hairline scrubber to active slide's current progress
+    const seek = reel.querySelector?.('.reel-seek')
+    const fill = reel.querySelector?.('[data-reel-vfill]')
+    const activeMedia = active?.querySelector?.('video, audio')
     if (postId) syncReelSendButtons(reel, postId)
-    // Pause non-active slide videos/audio; play active video if this reel is active without restarting on UI updates
     const isReelActive = !feedActiveReelId || feedActiveReelId === reel.dataset.reelId
     const held = isReelActive && feedPlaybackHeld(reel, postId)
     const fsVid = feedFullscreen?.vid || getNativeFullscreenVideo()
@@ -6520,21 +6612,18 @@
         }
       })
     }
-    // Sync bottom hairline scrubber to active slide's current progress
-    const seek = reel.querySelector?.('.reel-seek')
-    const fill = reel.querySelector?.('[data-reel-vfill]')
-    const vtime = reel.querySelector?.('[data-reel-vtime]')
-    const activeMedia = active?.querySelector?.('video, audio')
     if (seek && activeMedia && activeMedia.duration && Number.isFinite(activeMedia.duration)) {
       const pct = Math.max(0, Math.min(100, (activeMedia.currentTime / activeMedia.duration) * 100))
       seek.value = String(Math.round(pct * 10))
       if (fill) fill.style.width = `${pct}%`
-      if (vtime) vtime.textContent = `${fmtMediaTime(activeMedia.currentTime)} / ${fmtMediaTime(activeMedia.duration)}`
+      syncReelVbarTime(reel, `${fmtMediaTime(activeMedia.currentTime)} / ${fmtMediaTime(activeMedia.duration)}`, held)
       updateStoryBar(reel, clamped, pct / 100)
     } else if (seek) {
       seek.value = '0'
       if (fill) fill.style.width = '0%'
-      if (vtime) vtime.textContent = '0:00 / --:--'
+      syncReelVbarTime(reel, '0:00 / --:--', held)
+    } else {
+      syncReelVbarTime(reel, undefined, held)
     }
     if (isReelActive) {
       const track = $('shell')?.querySelector?.('#feedTrack')
@@ -6594,12 +6683,11 @@
       if (!med || !med.duration || !Number.isFinite(med.duration)) return
       const seek = reel.querySelector?.('.reel-seek')
       const fill = reel.querySelector?.('[data-reel-vfill]')
-      const vtime = reel.querySelector?.('[data-reel-vtime]')
       if (!seek || seek._scrubbing) return
       const pct = Math.max(0, Math.min(100, (med.currentTime / med.duration) * 100))
       seek.value = String(Math.round(pct * 10))
       if (fill) fill.style.width = `${pct}%`
-      if (vtime) vtime.textContent = `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`
+      syncReelVbarTime(reel, `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`)
       const slideIdx = Number(med.closest?.('.feed-slide')?.dataset?.slideIdx ?? 0)
       updateStoryBar(reel, slideIdx, pct / 100)
     }
@@ -6759,13 +6847,32 @@
         const med = getActiveMedia()
         const pct = Number(seek.value) / 10
         const fill = reel.querySelector?.('[data-reel-vfill]')
-        const vtime = reel.querySelector?.('[data-reel-vtime]')
         if (fill) fill.style.width = `${pct}%`
         if (med && med.duration && Number.isFinite(med.duration)) {
           med.currentTime = (pct / 100) * med.duration
-          if (vtime) vtime.textContent = `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`
+          syncReelVbarTime(reel, `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`)
         }
       })
+    }
+  }
+
+  function syncReelVbarTime(reel, timeLabel, held) {
+    const vbar = reel?.querySelector?.('[data-reel-vbar]')
+    if (!vbar) return
+    const isHeld = held === undefined ? Boolean(vbar.classList?.contains('held')) : Boolean(held)
+    if (held !== undefined) vbar.classList?.toggle('held', isHeld)
+    const vtime = vbar.querySelector?.('[data-reel-vtime]') || reel.querySelector?.('[data-reel-vtime]')
+    if (!vtime) return
+    const base =
+      timeLabel !== undefined && timeLabel !== null
+        ? String(timeLabel)
+        : vtime.dataset?.baseTime || String(vtime.textContent || '').replace(/\s*·\s*paused while you write$/, '').trim() || '0:00 / --:--'
+    if (vtime.dataset) vtime.dataset.baseTime = base
+    if (isHeld) {
+      vtime.innerHTML = `${REEL_ICONS.pauseSm}<span>${esc(base)} · paused while you write</span>`
+    } else {
+      vtime.innerHTML = ''
+      vtime.textContent = base
     }
   }
 
@@ -6775,7 +6882,7 @@
   function feedPlaybackHeld(reel, postId) {
     if (feedRepliesOpen.has(postId)) return true
     if (feedExpanded.has(postId)) return true
-    if (feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId)) return true
+    if (feedDraftHasPending(feedReelDraftKey(postId)) || feedUploading.has(postId)) return true
     for (const draft of reel?.querySelectorAll?.('[data-feed-draft]') || []) {
       if (draft && document.activeElement === draft) return true
     }
@@ -6812,19 +6919,27 @@
       const held = active && feedPlaybackHeld(r, postId)
       const slideIdx = feedCarouselIdx.get(postId) || 0
       const slides = r.querySelectorAll?.('.feed-slide') || []
+      let activeTimeLabel
       slides.forEach((s, i) => {
         const vid = s.querySelector?.('video')
         if (vid) {
           vid.muted = feedMuted
-          if (active && i === slideIdx && !held) vid.play?.()?.catch?.(() => {})
-          else vid.pause?.()
+          if (active && i === slideIdx) {
+            if (vid.duration && Number.isFinite(vid.duration)) activeTimeLabel = `${fmtMediaTime(vid.currentTime || 0)} / ${fmtMediaTime(vid.duration)}`
+            if (!held) vid.play?.()?.catch?.(() => {})
+            else vid.pause?.()
+          } else vid.pause?.()
         }
         const aud = s.querySelector?.('audio')
         if (aud) {
+          if (active && i === slideIdx && aud.duration && Number.isFinite(aud.duration)) {
+            activeTimeLabel = `${fmtMediaTime(aud.currentTime || 0)} / ${fmtMediaTime(aud.duration)}`
+          }
           if (!active || i !== slideIdx || held) aud.pause?.()
           else aud.muted = feedMuted
         }
       })
+      syncReelVbarTime(r, activeTimeLabel, held)
     }
     startStoryTimerForActiveReel(track)
   }
@@ -7116,6 +7231,10 @@
         } else {
           // Media is untouched! Only patch .reel-chrome if metadata changed and user isn't typing in this post.
           if (el.dataset.metaSig !== metaSig && (force || focusedPostId !== post.id)) {
+            const wasFocusedHere = focusedPostId === post.id
+            const wasSheet = Boolean(focusedForm?.classList?.contains?.('sheet-form'))
+            const selStart = wasFocusedHere ? document.activeElement?.selectionStart : null
+            const selEnd = wasFocusedHere ? document.activeElement?.selectionEnd : null
             el.dataset.metaSig = metaSig
             el.dataset.pane = post.authorPane || ''
             const chrome = el.querySelector('.reel-chrome')
@@ -7124,6 +7243,18 @@
               chrome.innerHTML = renderReelChromeHtml(post)
               bindReelInteractions(el)
               syncReelActiveSlideUi(el, feedCarouselIdx.get(post.id) || 0, {preservePlayback: true})
+              for (const d of el.querySelectorAll?.('[data-feed-draft]') || []) autosizeFeedDraft(d)
+              if (wasFocusedHere) {
+                const nextDraft = Array.from(el.querySelectorAll?.('[data-feed-draft]') || []).find(
+                  (d) => Boolean(d.closest?.('.sheet-form')) === wasSheet && !d.disabled,
+                )
+                if (nextDraft) {
+                  nextDraft.focus?.()
+                  if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                    nextDraft.setSelectionRange?.(selStart, selEnd)
+                  }
+                }
+              }
             }
             feedReplyCounts.set(post.id, curRep)
             if (feedRepliesOpen.has(post.id) && (repliesGrew || feedCommentsScrollTo.delete(post.id))) scrollPosts.push(post.id)
@@ -8857,6 +8988,22 @@
       const sidx = feedCarouselIdx.get(pid) || 0
       feedDrafts[feedDraftKey(pid, sidx)] = e.target.value
       autosizeFeedDraft(e.target)
+      const reel = e.target.closest?.('.reel[data-post-id]')
+      if (reel) {
+        for (const d of reel.querySelectorAll?.('[data-feed-draft]') || []) {
+          if (d !== e.target && d.value !== e.target.value) {
+            d.value = e.target.value
+            autosizeFeedDraft(d)
+          }
+        }
+      }
+      if (feedBanners.get(pid)?.bad) {
+        clearTimeout(feedBannerTimers.get(pid))
+        feedBannerTimers.delete(pid)
+        feedBanners.delete(pid)
+        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill.bad') || []) pill.remove?.()
+      }
+      if (reel) syncReelSendButtons(reel, pid)
     }
   })
 
@@ -8942,8 +9089,9 @@
     const postId = form.dataset.feedReplyForm
     const inp = form.querySelector?.('[data-feed-draft]')
     const sidx = feedCarouselIdx.get(postId) || 0
-    const text = inp ? inp.value : feedDrafts[feedDraftKey(postId, sidx)] || feedDrafts[postId] || ''
-    if (inp && !form.classList?.contains('sheet-form')) inp.blur?.()
+    const dKey = feedDraftKey(postId, sidx)
+    const text = inp ? inp.value : feedDrafts[dKey] || feedDrafts[postId] || ''
+    if (inp && !form.classList?.contains('sheet-form') && !feedDraftHasPending(dKey)) inp.blur?.()
     void replyToFeedPost(postId, text)
   })
 
@@ -8960,16 +9108,17 @@
       const text = String(draftEl.value || '')
       const sidx = feedCarouselIdx.get(pid) || 0
       const dKey = feedDraftKey(pid, sidx)
-      const hasAtt = Array.isArray(feedAttachments[dKey]) && feedAttachments[dKey].length > 0
-      if (!text.trim() && !hasAtt) return
+      const isUploading = feedDraftHasPending(dKey)
+      const hasReadyAtt = feedDraftReadyAttachments(dKey).length > 0
+      if (!text.trim() && !hasReadyAtt && !isUploading) return
       if (e.metaKey || e.ctrlKey) {
         const post = findFeedPostById(pid)
         const canResolve = !post || post.status === 'open'
-        if (!feedUploading.has(dKey)) draftEl.blur?.()
+        if (!isUploading) draftEl.blur?.()
         void replyToFeedPost(pid, text, '', {resolve: canResolve})
         return
       }
-      if (!draftEl.closest?.('.sheet-form') && !feedUploading.has(dKey)) draftEl.blur?.()
+      if (!draftEl.closest?.('.sheet-form') && !isUploading) draftEl.blur?.()
       void replyToFeedPost(pid, text)
       return
     }
@@ -9223,7 +9372,12 @@
       const idx = Number(fRmAttach.dataset.attachIdx)
       const key = feedDraftKey(pid, feedCarouselIdx.get(pid) || 0)
       if (Array.isArray(feedAttachments[key]) && Number.isFinite(idx)) {
-        feedAttachments[key].splice(idx, 1)
+        const [removed] = feedAttachments[key].splice(idx, 1)
+        if (removed?.localUrl) {
+          try {
+            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(removed.localUrl)
+          } catch {}
+        }
         if (feedAttachments[key].length === 0) delete feedAttachments[key]
         render(true)
       }
