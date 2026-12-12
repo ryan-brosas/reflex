@@ -422,6 +422,13 @@
   let remoteState = null
   let remoteTimer = null
 
+  // Tailscale: what linux/bin/reflex-tailscale last found, read from
+  // tailscale.json (like awake.json) and shown in Settings. Turning HTTPS on
+  // runs `tailscale serve`, which is your command, so the row shows the exact
+  // one; reflexd has no route that runs a program and ADR 0002 keeps the
+  // daemon unchanged.
+  let tailscaleState = null
+
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
   let serverConfig = {
@@ -2131,7 +2138,15 @@
     let h = renderTopBar()
 
     if (!isSecure) {
-      h += `<div class="callout">
+      h += linuxHubHere()
+        ? `<div class="callout">
+        <div>
+          <b>Enable Tailscale HTTPS for desktop streaming</b>
+          Browsers require HTTPS (or localhost) for WebCodecs hardware video decoding, clipboard sync, and Fullscreen Keyboard Lock. On this machine, serve reflexd over your tailnet with <code>reflex-tailscale --on</code> (Settings → Tailscale): it takes a free Serve port and leaves other services’ ports alone.
+          <div style="margin-top:8px"><button type="button" class="btn sm" data-tailscale="on">Copy command</button></div>
+        </div>
+      </div>`
+        : `<div class="callout">
         <div>
           <b>Enable Tailscale HTTPS for Mac desktop streaming</b>
           Browsers require HTTPS (or localhost) for WebCodecs hardware video decoding, clipboard sync, and Fullscreen Keyboard Lock. Turn on HTTPS in <b>Reflex → Settings → Phone → Enable HTTPS</b>.
@@ -3168,6 +3183,76 @@
     return h
   }
 
+  // tailscale.json, as linux/bin/reflex-tailscale writes it: a state, this
+  // machine's tailnet name, and the base URL a phone can open. Nothing from
+  // that file reaches a screen unchecked, and the base may only be a plain
+  // http(s) host and port.
+  // Every `kind=` linux/bin/reflex-tailscale can write belongs here, because a
+  // state this list does not name is dropped by parseTailscale and the row
+  // falls to "—" with the generic note, so the fix never reaches the screen
+  // (Tailnet-1.4, SettingsView-3.5). 'off' is the fresh box: installed, not
+  // running. linux/tests/test-web.sh compares the two lists.
+  const TAILSCALE_STATES = ['on', 'serve-off', 'serve-unreadable', 'no-cli', 'no-magicdns', 'no-https', 'ports-taken', 'off']
+
+  function parseTailscale(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const state = TAILSCALE_STATES.includes(v.state) ? v.state : ''
+    if (!state) return null
+    const plain = (x, max) => (typeof x === 'string' && x.length <= max && /^[A-Za-z0-9.-]+$/.test(x) ? x : '')
+    return {
+      at: typeof v.at === 'number' && v.at > 0 ? v.at : null,
+      state,
+      host: plain(v.host, 253),
+      ip: typeof v.ip === 'string' && /^[0-9A-Fa-f:.]{2,45}$/.test(v.ip) ? v.ip : '',
+      base: typeof v.base === 'string' && /^https?:\/\/[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(v.base) ? v.base : '',
+      port: typeof v.port === 'number' && v.port > 0 && v.port <= 65535 ? Math.floor(v.port) : 0,
+      userspace: v.mode === 'userspace',
+      message: typeof v.message === 'string' ? v.message.slice(0, 240) : '',
+    }
+  }
+
+  function tailscaleValue(s) {
+    if (!s) return '—'
+    if (s.state === 'on') return s.port ? `On · port ${s.port}` : 'On'
+    if (s.state === 'serve-off') return 'Off'
+    if (s.state === 'off') return 'Not running'
+    if (s.state === 'no-cli') return 'Not installed'
+    return 'Needs a fix'
+  }
+
+  function tailscaleSignature(s) {
+    return s ? `${s.state}|${s.base}|${s.message}|${s.port}` : ''
+  }
+
+  async function refreshTailscale() {
+    let next = null
+    try {
+      const r = await fetch('tailscale.json', {cache: 'no-store'})
+      if (r.ok) next = parseTailscale(await r.json())
+    } catch {}
+    const before = tailscaleSignature(tailscaleState)
+    tailscaleState = next
+    if (activeTab === 'settings' && tailscaleSignature(tailscaleState) !== before) render()
+  }
+
+  // linux-hub.json sits beside the page only in Reflex's Linux install, so
+  // Linux-only rows never appear in the Mac app's copy of web/ (ADR 0001).
+  // It is kept on <html data-hub-os>, not in a binding of this scope: another
+  // Linux wave probes the same marker in this same scope, and two `let` of one
+  // name there is a SyntaxError that blanks the whole shared page.
+  function linuxHubHere() {
+    return document.documentElement.dataset.hubOs === 'linux'
+  }
+
+  async function refreshHubMarker() {
+    let os = ''
+    try {
+      const r = await fetch('linux-hub.json', {cache: 'no-store'})
+      if (r.ok) os = (await r.json())?.os === 'linux' ? 'linux' : ''
+    } catch {}
+    document.documentElement.dataset.hubOs = os
+  }
+
   function renderSettingsTab() {
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
@@ -3297,6 +3382,28 @@
       <div id="routeCard" class="route-card" hidden></div>
       ${routeCmdRows}
     </div></div>`
+
+    // Tailscale, Linux only: how a phone or another browser reaches this
+    // machine over HTTPS (SettingsView-3.5; the Mac's row says Host/Enable).
+    if (linuxHubHere()) {
+      const ts = tailscaleState
+      const on = ts?.state === 'on'
+      const tsCmd = on ? 'reflex-tailscale --off' : 'reflex-tailscale --on'
+      const tsNote =
+        ts?.message ||
+        'HTTPS is what lets phones and other browsers stream a desktop, read the clipboard and lock the keyboard.'
+      const hostLine = ts && ts.host ? ts.host + (ts.ip ? ' · ' + ts.ip : '') : ''
+      // Only an address a phone could open: reflex-tailscale keeps loopback as
+      // its base when reflexd holds 127.0.0.1, and copying that to a phone is a
+      // link that cannot connect (Pairing-1.2, Pairing-1.3).
+      const remoteBase = !!ts?.base && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(ts.base)
+      h += `<div class="section"><div class="label">Tailscale</div><div class="group">
+        <div class="pref-row"><div><b>Tailscale HTTPS</b><span>${esc(tsNote)}</span></div><div style="font:600 13px var(--mono)">${esc(tailscaleValue(ts))}</div></div>
+        ${hostLine ? `<div class="pref-row"><div><b>This machine</b><span>${esc(hostLine)}${ts.userspace ? ' · tailscaled in userspace mode: no interface, tailnet traffic arrives on localhost' : ''}</span></div></div>` : ''}
+        ${remoteBase ? `<div class="pref-row"><div><b>Address</b><span>${esc(ts.base)}</span></div><button type="button" class="btn sm" data-tailscale="copy">Copy URL</button></div>` : ''}
+        <div class="pref-row"><div><b>${on ? 'Turn off' : 'Enable HTTPS'}</b><span>Serves reflexd over your tailnet on the first free port (443, 8443, 10000) and leaves other services’ ports alone. Run it in a terminal: <code>${esc(tsCmd)}</code></span></div><button type="button" class="btn sm" data-tailscale="${on ? 'off' : 'on'}">${on ? 'Copy Turn Off' : 'Copy Enable'}</button></div>
+      </div></div>`
+    }
 
     h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
@@ -5376,7 +5483,11 @@
       desktopListTimer = setInterval(() => void refreshDesktops(true), 4000)
     } else if (next === 'settings') {
       void refreshAwake()
-      awakeTimer = setInterval(() => void refreshAwake(), 5000)
+      void refreshTailscale()
+      awakeTimer = setInterval(() => {
+        void refreshAwake()
+        void refreshTailscale()
+      }, 5000)
       void refreshToolUpdates()
       // Settings › Routing retests the decision model each time it opens.
       void testRouting()
@@ -7612,6 +7723,27 @@
     }
 
     // Settings controls
+    // Tailscale row: enabling HTTPS is your command (a Serve port exposes
+    // reflexd on the tailnet), so the button copies it; reflexd has no route
+    // that runs a program and ADR 0002 keeps the daemon unchanged.
+    const tsBtn = target.closest('[data-tailscale]')
+    if (tsBtn) {
+      const what = tsBtn.dataset.tailscale
+      const cmd = what === 'copy' ? tailscaleState?.base || '' : what === 'on' ? 'reflex-tailscale --on' : 'reflex-tailscale --off'
+      if (!cmd) {
+        toast('No Tailscale address yet; enable HTTPS first')
+        return
+      }
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(cmd).then(
+          () => toast(what === 'copy' ? `Copied ${cmd}` : `Copied: run ${cmd} in a terminal`),
+          () => toast(`Run in a terminal: ${cmd}`, {bad: true}),
+        )
+      } else {
+        toast(`Run in a terminal: ${cmd}`, {bad: true})
+      }
+      return
+    }
     const setApp = target.closest('[data-set-appearance]')
     if (setApp) {
       appearance = setApp.dataset.setAppearance
@@ -7823,6 +7955,7 @@
     } else if (token) {
       await ensureSessionCookie()
     }
+    await refreshHubMarker()
     await refreshState()
     if (authed) {
       connectStateWs()
@@ -7831,6 +7964,7 @@
       void refreshFeed(true)
       void refreshDesktops(true)
       void refreshProfiles()
+      void refreshTailscale()
       handleHash()
     }
     // Gentle fallback poll when WS is down

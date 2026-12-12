@@ -79,8 +79,8 @@ for d in web scripts bin integrations; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
 cp -R "$repo/integrations" "$share/integrations.new"
 # The web UI is shared with the Mac app (scripts/build-app.sh ships it), so the
-# settings row that names reflex-pair only shows where this marker sits beside
-# the page; the Mac app's copy of web/ has none.
+# Linux-only rows show only where this marker sits beside the page: the row
+# that names reflex-pair, and Tailscale. The Mac app's copy of web/ has none.
 printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
 mkdir -p "$share/scripts.new" "$share/bin.new"
 # The reflex skill goes beside the scripts, where `reflex skill install`
@@ -108,7 +108,8 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-gate-set" \
   "$repo/linux/bin/reflex-image" \
   "$repo/linux/bin/reflex-integrations" \
-  "$repo/linux/bin/reflex-remote" "$share/bin.new/"
+  "$repo/linux/bin/reflex-remote" \
+  "$repo/linux/bin/reflex-tailscale" "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -125,6 +126,9 @@ ln -sfn ../awake.json "$share/web/awake.json"
 # there, and nothing Linux-only goes into the shared web/ directory.
 ln -sfn "$HOME/.local/share/reflex/updates.tsv" "$HOME/.local/share/reflex/web/updates.tsv"
 ln -sfn ../remote.json "$share/web/remote.json"
+# Same for the tailnet: reflex-tailscale writes $share/tailscale.json, which
+# web Settings reads as a plain file.
+ln -sfn ../tailscale.json "$share/web/tailscale.json"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -166,6 +170,13 @@ fi
 # "reflex-remote on|off|pair|sign-out" is what the web Settings prints, so the
 # bare command has to be on PATH, not only in $share/bin.
 ln -sfn "$share/bin/reflex-remote" "$bin/reflex-remote"
+
+# So the web Settings row and your own fingers can say reflex-tailscale.
+if [ ! -e "$bin/reflex-tailscale" ] || [ -L "$bin/reflex-tailscale" ]; then
+  ln -sfn "$share/bin/reflex-tailscale" "$bin/reflex-tailscale"
+else
+  echo "install: left your own $bin/reflex-tailscale; Reflex's is $share/bin/reflex-tailscale"
+fi
 
 # One private settings file with the token, made once and then kept.
 if [ ! -f "$envfile" ]; then
@@ -337,6 +348,17 @@ echo "Add another machine for agents: reflex machine add <host>"
 # here, so the section has its empty state from the first time it is opened.
 REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-profiles" > /dev/null 2>&1 ||
   echo "Profiles: not written yet; run: $share/bin/reflex-profiles" >&2
+
+# The tailnet, read and never configured here: a Serve port exposes reflexd on
+# your tailnet, so turning it on is your command (reflex-tailscale --on).
+echo "Phone and another browser:"
+# Say why instead of printing a link no phone can open (Pairing-1.3): --check
+# prints the sentence and exits 1 when the address reflex-tailscale would hand
+# out cannot reach reflexd, which on this unit's loopback bind means neither the
+# tailnet name, this Wi-Fi, nor a Serve port the person has not turned on.
+"$share/bin/reflex-tailscale" --check || true
+"$share/bin/reflex-tailscale" --status || true
+echo "  HTTPS over Tailscale: $share/bin/reflex-tailscale --on (--off removes only Reflex's port)"
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.
