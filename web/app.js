@@ -934,6 +934,8 @@
         if (Array.isArray(msg.agents)) {
           state = applyIncomingState(msg)
           offline = false
+          reconcileStarts()
+          void refreshStopped()
           const nextRev = msg.feed && typeof msg.feed.rev === 'number' ? msg.feed.rev : -1
           if (nextRev >= 0 && nextRev !== lastFeedRev) {
             lastFeedRev = nextRev
@@ -957,6 +959,8 @@
       authed = true
       state = applyIncomingState(next)
       offline = false
+      reconcileStarts()
+      void refreshStopped()
       const nextRev = next?.feed && typeof next.feed.rev === 'number' ? next.feed.rev : -1
       if (nextRev >= 0 && nextRev !== lastFeedRev) {
         lastFeedRev = nextRev
@@ -1853,18 +1857,193 @@
     }
   }
 
+  // ---------- Agent groups (Mac EdgeStrip AgentList.projects / rows) ----------
+
+  // Home and the folders reflex-scan reads — and anything above them — hold
+  // projects, so an agent working there is not the project of every folder
+  // below it (AgentList.holdsProjects). reflexd's scan roots are not on
+  // /api/state, so this reads the folders both platforms put them in: a home,
+  // and the mounts reflex-scan discovers. A path on another machine keeps its
+  // "machine:" prefix for grouping; only the path decides here.
+  function holdsProjects(p) {
+    const path = pathOnMachine(String(p || '')).replace(/\/+$/, '')
+    if (!path || path === '/') return true
+    if (/^\/(?:root|(?:Users|home)(?:\/[^/]+)?)$/.test(path)) return true
+    if (/^\/mnt(?:\/[^/]+)?$/.test(path)) return true
+    if (/^\/media(?:\/[^/]+){0,2}$/.test(path)) return true
+    if (/^\/run\/media(?:\/[^/]+){0,2}$/.test(path)) return true
+    return false
+  }
+
+  // Each agent's folder → the folder it is listed under: its own, or the
+  // outermost folder above it that another agent is working in, so a project's
+  // sub-folders stay with the project (AgentList.projects).
+  function agentProjects(list) {
+    const cwds = [...new Set((list || []).map((a) => String((a && a.cwd) || '')).filter(Boolean))]
+    const tops = cwds.filter((c) => !holdsProjects(c))
+    const out = {}
+    for (const c of cwds) {
+      let best = ''
+      for (const t of tops) {
+        if (c !== t && c.startsWith(t + '/') && (!best || t.length < best.length)) best = t
+      }
+      out[c] = best || c
+    }
+    return out
+  }
+
+  // Where in its project an agent is, when not at its top: "coralbricks-web",
+  // or "" at the top (EdgeStrip inside).
+  function insideProject(a, projects) {
+    const cwd = String((a && a.cwd) || '')
+    const p = projects[cwd]
+    if (!p || p === cwd) return ''
+    return cwd.slice(p.length + 1)
+  }
+
+  // The whole fleet in one line (AgentList.summary): "4 agents · 1 starting ·
+  // 2 working · 1 waiting · 3 stopped".
+  function fleetSummary(n) {
+    const parts = []
+    if (n.agents) parts.push(n.agents === 1 ? '1 agent' : `${n.agents} agents`)
+    else if (!n.starting) parts.push('No agents running')
+    if (n.starting) parts.push(`${n.starting} starting`)
+    if (n.working) parts.push(`${n.working} working`)
+    if (n.waiting) parts.push(`${n.waiting} waiting`)
+    if (n.stopped) parts.push(`${n.stopped} stopped`)
+    return parts.join(' · ')
+  }
+
+  // ---------- Starting sessions (Mac Client.beginStarting, StartingRow) ----------
+
+  // A session this browser just started, shown at the top of the Agents tab
+  // until a pane at its folder appears (or ten minutes pass): reflexd lists
+  // its agent a few seconds after /api/spawn answers.
+  let pendingStarts = []
+  let pendingStartSeq = 0
+  let startSettleTimer = null
+  const START_KEEP_MS = 600000
+  const START_SETTLE_MS = 6000
+
+  // One spelling per folder, machine prefix kept ("vps:/home/me/app").
+  function placeOf(cwd) {
+    const m = pathMachine(cwd)
+    const p = pathOnMachine(String(cwd || '')).replace(/\/+$/, '')
+    return (m ? m + ':' : '') + p
+  }
+
+  function beginStarting(cwd, kind, profile, dispatchId) {
+    const before = new Set(((state && state.agents) || []).map((a) => a.pane))
+    pendingStarts.push({
+      id: 'start:' + ++pendingStartSeq,
+      at: Date.now(),
+      cwd: String(cwd || ''),
+      kind: String(kind || ''),
+      profile: String(profile || ''),
+      machine: pathMachine(cwd),
+      stage: 'starting…',
+      dispatchId: typeof dispatchId === 'number' ? dispatchId : null,
+      before,
+    })
+  }
+
+  // Mac Client.reconcileStarting: a start leaves once a pane it did not have
+  // before shows at its folder, or after ten minutes. A pane's machine is the
+  // state's own when it has one, else the one its folder carries.
+  function placeOfAgent(a) {
+    const m = machineOf(a) || pathMachine(a && a.cwd)
+    const p = pathOnMachine(String((a && a.cwd) || '')).replace(/\/+$/, '')
+    return (m ? m + ':' : '') + p
+  }
+
+  function reconcileStarts() {
+    if (!pendingStarts.length) {
+      clearTimeout(startSettleTimer)
+      startSettleTimer = null
+      return
+    }
+    const now = Date.now()
+    const agents = (state && Array.isArray(state.agents) && state.agents) || []
+    const receipts = (state && Array.isArray(state.receipts) && state.receipts) || []
+    const keep = []
+    for (const s of pendingStarts) {
+      if (now - s.at > START_KEEP_MS) continue
+      // Its dispatch receipt: a failure ends it, a success naming a listed
+      // pane ends it too (that pane may be spelled another way), and an ok
+      // receipt whose pane never appears gets a 6 s grace window (Mac
+      // Client.reconcileStarting).
+      const r = s.dispatchId == null ? null : receipts.find((x) => x && String(x.id) === String(s.dispatchId))
+      if (r && !r.ok) continue
+      if (agents.some((a) => a && !s.before.has(a.pane) && placeOfAgent(a) === placeOf(s.cwd))) continue
+      if (r && r.ok) {
+        const d = String(r.detail || '')
+        const at = d.lastIndexOf(' in ')
+        const pane = at >= 0 ? d.slice(at + 4).trim() : ''
+        if (pane && agents.some((a) => a && a.pane === pane)) continue
+        if (s.settledAt) {
+          if (now - s.settledAt > START_SETTLE_MS) continue
+        } else {
+          s.settledAt = now
+        }
+      }
+      keep.push(s)
+    }
+    if (keep.length !== pendingStarts.length) pendingStarts = keep
+    clearTimeout(startSettleTimer)
+    startSettleTimer = null
+    const settled = pendingStarts.filter((s) => s.settledAt)
+    if (settled.length) {
+      const nextAt = Math.min(...settled.map((s) => s.settledAt + START_SETTLE_MS))
+      startSettleTimer = setTimeout(() => {
+        startSettleTimer = null
+        const before = pendingStarts.length
+        reconcileStarts()
+        if (pendingStarts.length !== before) render()
+      }, Math.max(50, nextAt - Date.now() + 25))
+    }
+  }
+
+  // The stopped agents count (the Mac's store.stopped): /api/stopped is a live
+  // ask to the core, so it is read on the poll, not on every state tick.
+  let lastStoppedAt = 0
+  let stoppedLoading = false
+  async function refreshStopped() {
+    if (!authed || stoppedLoading || Date.now() - lastStoppedAt < 15000) return
+    stoppedLoading = true
+    try {
+      const res = await api('/api/stopped')
+      const prev = stoppedSessions.length
+      stoppedSessions = (res && (res.stopped || res.terminals)) || []
+      lastStoppedAt = Date.now()
+      if (stoppedSessions.length !== prev) render()
+    } catch {
+      // Offline or refused: the last count stands until the next read.
+    } finally {
+      stoppedLoading = false
+    }
+  }
+
   function renderTopBar() {
     const qsCount = state ? state.inbox.filter(asks).length : 0
     const feedCount = feedOpenCount() + qsCount
     const working = state ? state.agents.filter((a) => a.status === 'working').length : 0
     const liveDesktops = desktops.filter((d) => d.phase === 'running').length
+    const summary = state
+      ? fleetSummary({
+          agents: state.agents.length,
+          starting: pendingStarts.length,
+          working,
+          waiting: qsCount,
+          stopped: stoppedSessions.length,
+        })
+      : ''
     const statusChip = !state
       ? `<span class="chip">${offline ? 'Offline' : 'Connecting…'}</span>`
       : offline
         ? `<span class="chip bad">Offline</span>`
         : !state.herdr
           ? `<span class="chip bad">Core offline</span>`
-          : `<span class="chip">${glyph(working ? 'working' : state.agents.length ? 'done' : 'idle')}${working ? `${working} working` : `${state.agents.length} agent${state.agents.length === 1 ? '' : 's'}`}</span>`
+          : `<span class="chip sum" title="${esc(summary)}">${glyph(working || pendingStarts.length ? 'working' : state.agents.length ? 'done' : 'idle')}<span class="chip-text">${esc(summary)}</span></span>`
 
     return `<header class="top">
       <span class="brand"><img src="/favicon.png" alt=""><h1>Reflex</h1></span>
@@ -2096,35 +2275,92 @@
     shown.filter((a) => !up(a)).forEach((a) => put(a, 0))
     shown.forEach((a) => put(a, 0))
 
-    let bodyHtml = `<div class="section"><div class="label">Agents ${agents.length ? `<span class="n">${agents.length}</span>` : ''}<button type="button" class="act" data-new-session>+ New / Resume</button></div>`
-    bodyHtml += agents.length
-      ? `<div class="group">` +
-        agents
-          .map((a) => {
-            const m = machineOf(a)
-            const prof = profileOf(a)
-            const hk = baseHarness(a.kind) || a.kind
-            const armed = armedClosePane === a.pane
-            const gone = held.has(a.pane)
-            const rowAttrs = gone ? ' aria-disabled="true"' : ` data-open="${esc(a.pane)}" role="button" tabindex="0"`
-            const rowClose = gone
-              ? ''
-              : `<button type="button" class="row-close${armed ? ' armed' : ''}" data-close-pane="${esc(a.pane)}" aria-label="${armed ? 'Confirm close session' : 'Close session'}" title="${armed ? 'Tap again to close session' : 'Close session'}">${armed ? 'Close' : xIcon}</button>
+    // Projects (Mac AgentList.projects → AgentList.rows): a folder holding two
+    // or more agents gets a header; one-agent projects stay a flat list that
+    // names each folder on its row, under "Other" when real groups are above.
+    const projects = agentProjects(s.agents)
+    const folderOf = (a) => leaf(projects[a.cwd] || a.cwd)
+    const placeOfRow = (a) => insideProject(a, projects) || folderOf(a)
+    // A row an agent above started stays in that agent's group, as on the Mac.
+    const byPane = new Map(agents.map((a) => [a.pane, a]))
+    const groupKey = new Map()
+    for (const a of agents) {
+      const par = a.parent && a.parent !== a.pane ? byPane.get(a.parent) : null
+      groupKey.set(a.pane, par && groupKey.has(par.pane) ? groupKey.get(par.pane) : folderOf(a) || '\u0000' + a.pane)
+    }
+    const byFolder = new Map()
+    for (const a of agents) {
+      const f = groupKey.get(a.pane)
+      if (!byFolder.has(f)) byFolder.set(f, [])
+      byFolder.get(f).push(a)
+    }
+    const multi = [...byFolder].filter(([f, list]) => !f.startsWith('\u0000') && list.length > 1)
+    const singles = [...byFolder].filter(([f, list]) => f.startsWith('\u0000') || list.length === 1).flatMap(([, list]) => list)
+
+    const rowHtml = (a) => {
+      const m = machineOf(a)
+      const prof = profileOf(a)
+      const hk = baseHarness(a.kind) || a.kind
+      const armed = armedClosePane === a.pane
+      const gone = held.has(a.pane)
+      const rowAttrs = gone ? ' aria-disabled="true"' : ` data-open="${esc(a.pane)}" role="button" tabindex="0"`
+      const rowClose = gone
+        ? ''
+        : `<button type="button" class="row-close${armed ? ' armed' : ''}" data-close-pane="${esc(a.pane)}" aria-label="${armed ? 'Confirm close session' : 'Close session'}" title="${armed ? 'Tap again to close session' : 'Close session'}">${armed ? 'Close' : xIcon}</button>
               ${chev}`
-            return `<div class="row agent-row${gone ? ' gone' : fresh('a' + a.pane)}${depth[a.pane] ? ' sub' : ''}"${rowAttrs}${depth[a.pane] ? ` style="--in:${14 + 22 * depth[a.pane]}px"` : ''}>
+      return `<div class="row agent-row${gone ? ' gone' : fresh('a' + a.pane)}${depth[a.pane] ? ' sub' : ''}"${rowAttrs}${depth[a.pane] ? ` style="--in:${14 + 22 * depth[a.pane]}px"` : ''}>
               ${glyph(norm(a.status))}
               ${harnessLogoTile(a.kind)}
               <div class="text">
                 <div class="t1"><span>${esc(a.title || `${hk} · ${leaf(a.cwd)}`)}</span>${prof ? `<span class="pchip">${esc(prof)}</span>` : ''}${m ? `<span class="mchip">${esc(m)}</span>` : ''}</div>
-                <div class="t2">${esc(hk)} · ${esc(leaf(a.cwd))} · ${word[norm(a.status)]}</div>
+                <div class="t2">${esc(hk)} · ${esc(placeOfRow(a))} · ${word[norm(a.status)]}</div>
               </div>
               ${rowClose}
             </div>`
+    }
+
+    // The starts with no agent yet, filtered the way their rows are (Mac
+    // startingShown: a state other than working hides them).
+    const starts =
+      filterStatus !== 'all' && filterStatus !== 'working'
+        ? []
+        : pendingStarts.filter((st) => {
+            if (filterHarness !== 'all' && baseHarness(st.kind) !== filterHarness) return false
+            if (filterMachine === 'local' && st.machine) return false
+            if (filterMachine !== 'all' && filterMachine !== 'local' && st.machine !== filterMachine) return false
+            if (qLower) {
+              const hay = `${st.kind} ${st.profile} ${leaf(st.cwd)} ${st.cwd} ${st.stage} starting ${st.machine}`.toLowerCase()
+              if (!hay.includes(qLower)) return false
+            }
+            return true
           })
-          .join('') +
-        `</div>`
-      : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Try clearing your search or filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
-    bodyHtml += `</div>`
+    const startRowHtml = (st) =>
+      `<div class="row starting">
+        ${glyph('working')}
+        ${harnessLogoTile(st.kind)}
+        <div class="text">
+          <div class="t1"><span>${esc(leaf(st.cwd))}</span>${st.profile ? `<span class="pchip">${esc(st.profile)}</span>` : ''}${st.machine ? `<span class="mchip">${esc(st.machine)}</span>` : ''}</div>
+          <div class="t2">${esc(st.kind)} · ${esc(st.stage)}</div>
+        </div>
+      </div>`
+
+    let bodyHtml = starts.length
+      ? `<div class="section"><div class="label">Starting <span class="n">${starts.length}</span></div><div class="group">${starts.map(startRowHtml).join('')}</div></div>`
+      : ''
+    // Live agents get their section unless every agent is a start still in
+    // the air (then "Starting" is the list).
+    if (agents.length || !starts.length) {
+      const listHtml =
+        multi.map(([f, list]) => `<div class="phead">${esc(f)}</div><div class="group">${list.map(rowHtml).join('')}</div>`).join('') +
+        (singles.length
+          ? `${multi.length ? '<div class="phead">Other</div>' : ''}<div class="group">${singles.map(rowHtml).join('')}</div>`
+          : '')
+      bodyHtml += `<div class="section"><div class="label">Agents ${agents.length ? `<span class="n">${agents.length}</span>` : ''}<button type="button" class="act" data-new-session>+ New / Resume</button></div>`
+      bodyHtml += agents.length
+        ? listHtml
+        : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Try clearing your search or filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
+      bodyHtml += `</div>`
+    }
 
     // Updates
     if (ups.length) {
@@ -6448,7 +6684,8 @@
           $('newSheet').hidden = true
           toast(`Starting ${displaySpec} in ${leaf(selectedFolder)}${fm ? ` on @${fm}` : ''}…`)
           try {
-            await api('/api/spawn', {cwd: selectedFolder, kind, ...(profile ? {profile} : {}), text})
+            const res = await api('/api/spawn', {cwd: selectedFolder, kind, ...(profile ? {profile} : {}), text})
+            beginStarting(selectedFolder, kind, profile, res && res.id)
             await refreshState()
           } catch {
             toast('Could not start session', {bad: true})
@@ -7068,12 +7305,13 @@
         const kind = sp.kind || dflt.kind
         const remote = Boolean(pathMachine(action.cwd))
         const profile = action.profile || sp.profile || (!sp.kind && !remote ? dflt.profile : '')
-        await api('/api/spawn', {
+        const res = await api('/api/spawn', {
           cwd: action.cwd,
           kind,
           ...(profile ? {profile} : {}),
           text: action.text || '',
         })
+        beginStarting(action.cwd, kind, profile, res && res.id)
         toast(clean ? `Starting ${clean}` : `Starting ${formatHarnessSpec(kind, profile)} in ${leaf(action.cwd)}`)
       } else if (action.type === 'resume' && action.cwd) {
         await api('/api/resume', {

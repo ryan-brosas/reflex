@@ -134,6 +134,7 @@ grep -qF "if (isLinuxHost) void loadGate()" web/app.js || fail "the Permission G
 # (reply focus -> comments -> HUD -> exit, plus fullscreen grace), modifier
 # guards, open overlays, and in-place data-pane reconciliation.
 node linux/tests/feed-keys.test.mjs || fail "feed keyboard shortcuts"
+node linux/tests/agents-tab.test.mjs || fail "agents tab grouping, starting, and fleet summary"
 
 echo "ok: reflex-web"
 

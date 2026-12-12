@@ -189,6 +189,7 @@ button:disabled {
 }
 
 .brand {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -203,6 +204,7 @@ button:disabled {
 
 .desktop-tabs {
   display: none;
+  flex: none;
   margin-left: 14px;
   padding: 3px;
   border-radius: 12px;
@@ -230,6 +232,7 @@ button:disabled {
 
 .top-right {
   margin-left: auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -256,6 +259,22 @@ button:disabled {
 
 .chip.live {
   color: var(--green);
+}
+
+/* The whole fleet in one line (Mac AgentList.summary): "4 agents · 1 starting ·
+   2 working · 1 waiting · 3 stopped". Capped so a phone's top bar keeps its
+   buttons, and cut with an ellipsis when it does not fit. */
+.chip.sum {
+  min-width: 0;
+  max-width: min(68vw, 460px);
+  overflow: hidden;
+}
+
+.chip.sum .chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .icon-btn {
@@ -634,6 +653,24 @@ button:disabled {
   font-size: 12.5px;
 }
 
+/* A project's header (Mac EdgeStrip header): the folder its agents work in,
+   above the group of rows that work there. */
+.phead {
+  padding: 14px 6px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.section > .label + .phead {
+  padding-top: 8px;
+}
+
 .group {
   background: var(--surface);
   border-radius: var(--r);
@@ -671,6 +708,20 @@ button:disabled {
 .row.agent-row.gone {
   opacity: 0.45;
   pointer-events: none;
+}
+
+/* A session still starting: no pane yet to open, so no press to answer. Its
+   stage reads in the working blue (Mac StartingRow). */
+.row.starting {
+  cursor: default;
+}
+
+.row.starting:active {
+  background: none;
+}
+
+.row.starting .t2 {
+  color: var(--blue);
 }
 
 .row.sub {
