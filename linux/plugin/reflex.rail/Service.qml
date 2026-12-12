@@ -41,6 +41,34 @@ Item {
   property string token: ""
   property int port: 47823
 
+  // The core herdr-core is watched through, as reflexd was given it:
+  // reflexd.env's HC_SESSION (install.sh writes it from reflex-core-socket,
+  // which resolves the session the way the core does), else the
+  // environment's, else the core's own default. The bar's own hc calls
+  // (Peek's keys) go to that core, so an answer pressed here lands in the
+  // agent reflexd is showing (HerdrCore.prime, HerdrCore.swift:29). It is
+  // read from the watched env file below, so editing reflexd.env and
+  // restarting reflexd moves the bar's presses with it, with no shell reload.
+  property string envSession: ""
+  // The socket that core is served on (REFLEX_CORE_SOCKET, resolved by
+  // reflex-core-socket on install), given to a press beside the session, so
+  // hc's own search (HC_SOCKET, herdr-core's config.toml, the runtime dir)
+  // cannot land on another core than the one reflexd watches and whose agent
+  // the card is about (HerdrCore.socketPath, HerdrCore.swift:50). Empty is no
+  // setting: hc works it out.
+  property string envSocket: ""
+
+  // a herdr-core session is its own file name (install.sh refuses the rest):
+  // anything else is the core's default, never a value handed to a shell.
+  function coreSession() {
+    var s = envSession || String(Quickshell.env("HC_SESSION") || "") || "default"
+    return /^[A-Za-z0-9._-]+$/.test(s) ? s : "default"
+  }
+
+  // The socket reflexd was given, as a value a press can carry (Rail.socketPath
+  // refuses anything that is not a path).
+  function coreSocket() { return Rail.socketPath(envSocket) }
+
   property var agentState: null
   // The last state reflexd sent, kept while it is down: the Ask bar still
   // lists those sessions, and their terminals open through hc.
@@ -722,7 +750,15 @@ Item {
   function pressKeys(pane, keys, then) {
     if (press.running) return false
     press.then = then || null
-    press.command = ["hc", "keys", pane].concat(keys)
+    // The core reflexd watches, and no HC_TERMINAL_ID: a press is Reflex
+    // talking to that core, never a terminal inside it. HerdrCore.environment
+    // sets the session and unsets the terminal id; `env -u` is how a plain
+    // argv does the same, with no shell in between. Its socket goes with the
+    // session when reflexd.env names one, so hc cannot resolve another core.
+    var sock = coreSocket()
+    press.command = ["env", "-u", "HC_TERMINAL_ID", "HC_SESSION=" + coreSession()]
+      .concat(sock ? ["HC_SOCKET=" + sock] : [])
+      .concat(["hc", "keys", pane]).concat(keys)
     press.running = true
     pressWait.restart()
     return true
@@ -1560,6 +1596,11 @@ Item {
       var paths = Ask.envPaths(text())
       root.newParent = Ask.newParent(paths.newRoot, paths.roots, Quickshell.env("HOME") || "")
       var e = Rail.parseEnv(text())
+      // The session and its socket before the token check: a rewritten
+      // reflexd.env moves the bar's hc calls even when the token and port did
+      // not change.
+      root.envSession = e.session
+      root.envSocket = e.socket
       if (e.token === root.token && e.port === root.port && (root.connected || retry.running)) return
       root.token = e.token
       root.port = e.port
@@ -1567,6 +1608,11 @@ Item {
       root.connect()
     }
     onLoadFailed: {
+      // No file is no setting: the presses fall back to the environment's
+      // HC_SESSION (or the core's default) and to hc's own socket search, as
+      // they do before it is written.
+      root.envSession = ""
+      root.envSocket = ""
       root.token = ""
       root.connect()
     }

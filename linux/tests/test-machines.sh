@@ -27,6 +27,7 @@ cat > "$d/bin/hc" <<EOF
 #!/bin/sh
 echo "hc \$*" >> "\$LOG"
 env | grep -q '^REFLEX_TOKEN=' && echo "hc saw token" >> "\$LOG"
+printf 'hc env session=%s term=%s sock=%s\n' "\${HC_SESSION:-<none>}" "\${HC_TERMINAL_ID-<unset>}" "\${HC_SOCKET-<unset>}" >> "\$LOG"
 case "\$1 \$2" in
   "machine ls") [ -n "\${STUB_HC_DOWN:-}" ] && exit 1; echo '{"machines":[{"name":"vps","state":"connected"},{"name":"box","state":"connected"},{"name":"old","state":"disconnected"}]}' ;;
   "exec --on")
@@ -126,5 +127,15 @@ printf 'REFLEX_TOKEN=tok123\nREFLEX_ROOTS=/mnt/work\n' > "$d/roots/reflexd.env"
 REFLEX_DATA="$d/roots" "$subject" || fail "outside-home run exited $?"
 grep -qF "REFLEX_ROOTS=\"\$HOME/VCS\"" "$LOG" || fail "outside-home roots not narrowed to \$HOME/VCS:
 $(grep -o 'REFLEX_ROOTS="[^"]*"' "$LOG")"
+
+# The core reflexd watches: its session and its socket reach every hc call, so
+# the scan lists the machines of the core reflexd shows and of no other one
+# (HerdrCore.prime, HerdrCore.socketPath: HC_SOCKET first), and no call thinks
+# it runs inside a core terminal.
+printf 'REFLEX_TOKEN=tok123\nHC_SESSION=work\nREFLEX_CORE_SOCKET=%s/core.sock\nREFLEX_ROOTS=%s\n' "$d" "$HOME/VCS" > "$d/roots/reflexd.env"
+: > "$LOG"
+REFLEX_DATA="$d/roots" "$subject" || fail "core run exited $?"
+grep -qx "hc env session=work term=<unset> sock=$d/core.sock" "$LOG" || fail "hc did not get reflexd's core:
+$(grep 'hc env' "$LOG")"
 
 echo "ok: reflex-machines"
