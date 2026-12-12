@@ -953,7 +953,7 @@ Item {
   // that reflexd or hc refused is never swallowed.
   property string inboxFailure: ""
   property int feedReads: 0
-  property string feedRev: ""
+  property string inboxFeedRev: ""
   property var feedPosts: []
 
   readonly property string webBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"
@@ -1179,7 +1179,7 @@ Item {
     getJson("/api/feed?limit=20", function (status, v) {
       if (status !== 200 || !v || v.ok !== true) return
       feedPosts = InboxModel.posts(v.forYou)
-      feedRev = typeof v.rev === "number" ? String(v.rev) : ""
+      inboxFeedRev = typeof v.rev === "number" ? String(v.rev) : ""
     })
   }
 
@@ -1402,7 +1402,7 @@ Item {
     receivedAt = Date.now()
     // The feed's rev moves when a post arrives, is read or resolved: the open
     // inbox reads the new snapshot, and nothing reads while it is closed.
-    if (inboxScreen !== "" && s.feed && typeof s.feed.rev === "number" && String(s.feed.rev) !== feedRev) readFeed()
+    if (inboxScreen !== "" && s.feed && typeof s.feed.rev === "number" && String(s.feed.rev) !== inboxFeedRev) readFeed()
     // A reflexd still starting lists no agents: keep the held beads and
     // their order until it lists some.
     if (held && s.agents.length === 0) {
@@ -1521,7 +1521,7 @@ Item {
         answered: inboxAnswered,
         cleared: inboxCleared,
         feed: feedPosts.length,
-        feedRev: feedRev,
+        feedRev: inboxFeedRev,
         feedReads: feedReads,
         counts: inboxCounts,
         rows: inboxRows.map(function (r) { return r.type + " " + (r.head !== "" ? r.head : r.title) })
