@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install Reflex on Omarchy (and other systemd Linux): reflexd as a user
 # service, its web UI and scripts, the `reflex` command, an hourly index of the folders on your
-# other hc machines, the sessions you can resume (every half minute), "Reflex"
-# in the app launcher for the web UI, and on
+# other hc machines, the sessions you can resume (every half minute), the reflex
+# skill and pi's extension, "Reflex" in the app launcher for the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 # It ends with reflex-doctor: one line per thing Reflex needs from this
@@ -82,8 +82,9 @@ cp -R "$repo/integrations" "$share/integrations.new"
 printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
 mkdir -p "$share/scripts.new" "$share/bin.new"
 # The reflex skill goes beside the scripts, where `reflex skill install`
-# looks for it ($share/integrations/skills/reflex/SKILL.md), and the pi
-# extension with it, so the copy the doctor points at outlives the checkout.
+# looks for it ($share/integrations/skills/reflex/SKILL.md), and pi's
+# extension with it, so that command and reflex-integrations use the copies
+# here and not a checkout you might switch.
 mkdir -p "$share/integrations.new"
 cp -R "$repo/integrations/skills" "$share/integrations.new/skills"
 install -m 644 "$repo/integrations/pi/reflex-shells.ts" "$share/integrations.new/"
@@ -104,6 +105,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-gate-hooks" "$repo/linux/bin/reflex-gate-idle" \
   "$repo/linux/bin/reflex-gate-set" \
   "$repo/linux/bin/reflex-image" \
+  "$repo/linux/bin/reflex-integrations" \
   "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
@@ -378,6 +380,14 @@ if command -v omarchy-shell > /dev/null 2>&1; then
   fi
 fi
 
+# pi's extension, the reflex skill, and — only where a legacy `herdr` is on
+# PATH — that herdr's per-agent hooks. herdr-core, which is what this installs,
+# needs no hook: claude and pi report working, waiting and done themselves, so
+# the rail draws a bead as the agent says it is. Never fails the install.
+if ! "$share/bin/reflex-integrations"; then
+  echo "install: $share/bin/reflex-integrations failed; run it again by hand" >&2
+fi
+
 # What Reflex needs from this machine, checked live and in plain words: hc and
 # herdr-core, your decision key (read from your keyring, never printed),
 # reflexd and your token, the agents on PATH, the folders it found, the guard
@@ -398,3 +408,9 @@ Keys:
   /pi            start a new agent: /pi, /claude, /codex
   SUPER+SPACE    the web app: inbox, feed, settings
 EOF
+
+if ! command -v secret-tool > /dev/null 2>&1 ||
+  ! secret-tool lookup service dev.reflex.jev > /dev/null 2>&1; then
+  echo "To let the Ask bar route tasks, store your decision-model key once, in your own terminal:"
+  echo "  $share/bin/reflex-decision-key"
+fi
