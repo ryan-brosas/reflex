@@ -182,6 +182,14 @@
   // Rail.js's own pane pattern, checked here as well so nothing but a pane id
   // ever reaches a Veto body.
   const GATE_PANE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$/
+  // A pane on another machine opens in this page's terminal, where keystrokes
+  // are predicted before the echo returns (OptimisticEcho-1.0): linux/bin/
+  // reflex-attach calls `reflex-web --pane`, which opens this page on its
+  // single-use grant with pane=<pane> beside it. Only a pane the rail would
+  // accept is opened, and the parameter leaves the URL once it is read, as ?g=
+  // and ?t= do, so a reload stays where the user went.
+  const paneQS = qs.get('pane') || ''
+  const paneLink = GATE_PANE.test(paneQS) ? paneQS : ''
   let gateStatus = null
   let gateLog = null
   let gateBusy = false
@@ -8809,6 +8817,10 @@
       void refreshProfiles()
       void refreshTailscale()
       handleHash()
+      if (paneLink) {
+        history.replaceState(null, '', location.pathname + location.hash)
+        openSession(paneLink)
+      }
     }
     // Gentle fallback poll when WS is down
     setInterval(() => {
