@@ -39,6 +39,8 @@ done
 # links it into ~/.local/bin, where reflex-keys.service runs it.
 grep -qF -e "--target=bun-linux-x64 src/cli.ts --outfile \"\$repo/build/reflex-keys-linux-x64\"" linux/install.sh ||
   fail "install.sh never builds reflex-keys for Linux"
+grep -qF -e "--target=bun-linux-x64 linux/link/reflex-link.ts --outfile \"\$repo/build/reflex-link-linux-x64\"" linux/install.sh ||
+  fail "install.sh never builds reflex-link for Linux"
 grep -qF "ln -sfn \"\$share/bin/reflex-keys\" \"\$bin/reflex-keys\"" linux/install.sh ||
   fail "install.sh never links reflex-keys into ~/.local/bin, where its service runs it"
 
@@ -98,6 +100,14 @@ if [ "$#" -eq 6 ] && [ "$1" = "build" ] && [ "$2" = "--compile" ] &&
     echo "bun: simulated keys build error" >&2
     exit 1
   fi
+  out=$6
+  mkdir -p "${out%/*}"
+  printf '#!/bin/sh\nexit 0\n' >"$out"
+  chmod 755 "$out"
+  exit 0
+fi
+if [ "$#" -eq 6 ] && [ "$1" = "build" ] && [ "$2" = "--compile" ] &&
+   [ "$3" = "--target=bun-linux-x64" ] && [ "$4" = "linux/link/reflex-link.ts" ] && [ "$5" = "--outfile" ]; then
   out=$6
   mkdir -p "${out%/*}"
   printf '#!/bin/sh\nexit 0\n' >"$out"
@@ -165,6 +175,13 @@ grep -qx 'systemctl --user enable --quiet reflex-keys.service' "$d/sysctl.log" |
   fail "install.sh did not enable reflex-keys.service"
 grep -qx 'systemctl --user restart reflex-keys.service' "$d/sysctl.log" ||
   fail "install.sh did not restart reflex-keys.service"
+
+linkbin="$d/home/.local/share/reflex/bin/reflex-link"
+[ -x "$linkbin" ] || fail "install.sh did not install reflex-link into share/bin"
+[ -f "$d/home/.config/systemd/user/reflex-link.service" ] ||
+  fail "install.sh did not install reflex-link.service"
+grep -q 'reflex-link\.service' "$d/sysctl.log" ||
+  fail "install.sh did not enable or restart reflex-link.service"
 
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"

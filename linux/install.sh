@@ -207,6 +207,20 @@ else
 fi
 rm -f "$keys_err"
 
+echo "Building reflex-link"
+link_err=$(mktemp)
+mkdir -p "$repo/build"
+rm -f "$repo/build/reflex-link-linux-x64"
+if (cd "$repo" && bun build --compile --target=bun-linux-x64 linux/link/reflex-link.ts --outfile "$repo/build/reflex-link-linux-x64" > /dev/null) 2> "$link_err" &&
+  [ -f "$repo/build/reflex-link-linux-x64" ]; then
+  rm -f "$link_err"
+else
+  status=$?
+  echo "install: reflex-link did not build: $(sh "$repo/linux/bin/reflex-updates" --failure "$status" "$link_err")" >&2
+  rm -f "$link_err"
+  exit 1
+fi
+
 # The Ask bar's unsent draft lives here (Service.qml's draftPath): state, not
 # the runtime dir, so it is still there after a logout or a reboot, as the
 # Mac's Draft file is. Private: it holds what you typed.
@@ -275,6 +289,7 @@ if [ "$keys_built" = 1 ]; then
 elif [ -x "$share/bin/reflex-keys" ]; then
   cp -p "$share/bin/reflex-keys" "$share/bin.new/reflex-keys"
 fi
+install -m 755 "$repo/build/reflex-link-linux-x64" "$share/bin.new/reflex-link"
 for d in web scripts bin integrations skills; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -498,7 +513,7 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-updates.service reflex-updates.timer \
   reflex-sessions.service reflex-sessions.timer \
   reflex-bg-watch.service reflex-bg-watch.timer \
-  reflex-bus.service reflex-keys.service reflex-mesh.service reflex-mesh.timer; do
+  reflex-bus.service reflex-link.service reflex-keys.service reflex-mesh.service reflex-mesh.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
@@ -506,11 +521,11 @@ systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-machines-ui.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-bus.service reflex-link.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-bus.service reflex-link.service reflex-mesh.timer
 # reflex-keys' service starts the binary this install just linked, so a build
 # that was skipped above (no binary) also skips its enable and start.
 if [ "$keys_built" = 1 ]; then
