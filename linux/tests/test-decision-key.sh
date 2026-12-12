@@ -22,6 +22,7 @@ echo "secret-tool $*" >> "$LOG"
 case $1 in
   lookup) [ -f "$STORE" ] && cat "$STORE" ;;
   store) cat > "$STORE" ;;
+  clear) rm -f "$STORE" ;;
 esac
 EOF
 cat > "$d/bin/curl" <<'EOF'
@@ -47,6 +48,12 @@ fail() {
 run() {
   : > "$LOG"
   printf '%s\n' "$1" | "$subject" ${2:+"$2"} > "$d/out" 2>&1 && code=0 || code=$?
+}
+runp() {
+  input=$1
+  shift
+  : > "$LOG"
+  printf '%s\n' "$input" | "$subject" "$@" > "$d/out" 2>&1 && code=0 || code=$?
 }
 
 # A key is stored from stdin only, then checked live.
@@ -106,5 +113,48 @@ done
 PATH="$d/bare" "$subject" --check > "$d/out" 2>&1 && code=0 || code=$?
 [ "$code" = 0 ] || fail "--check without secret-tool should pass on a good ping (exit $code)"
 ! grep -q "secret-tool is missing" "$d/out" || fail "--check asked for secret-tool"
+
+# A key for another model goes under that model's own keyring entry.
+rm -f "$STORE"
+runp "$key" --service dev.reflex.jev.gemini
+[ "$code" = 0 ] || fail "--service should pass on a good ping (exit $code)"
+grep -q "secret-tool store --label=Reflex decision key service dev.reflex.jev.gemini" "$LOG" ||
+  fail "--service used the wrong keyring entry: $(cat "$LOG")"
+[ "$(cat "$STORE")" = "$key" ] || fail "--service did not store the key"
+grep -q "systemctl --user restart reflexd" "$LOG" || fail "--service did not restart reflexd"
+
+# --stdin reads the key with no prompt at all.
+rm -f "$STORE"
+runp "$key" --stdin
+[ "$code" = 0 ] || fail "--stdin should pass on a good ping (exit $code)"
+! grep -q "Paste the key" "$d/out" || fail "--stdin still prompted"
+[ "$(cat "$STORE")" = "$key" ] || fail "--stdin did not store the key"
+grep -q "secret-tool store --label=Reflex decision key service dev.reflex.jev" "$LOG" ||
+  fail "--stdin used the wrong entry"
+! grep -q "$key" "$LOG" || fail "--stdin put the key in an argument"
+
+# --remove clears that entry and restarts reflexd, and asks reflexd nothing.
+runp '' --remove
+[ "$code" = 0 ] || fail "--remove should exit 0 (exit $code)"
+grep -q "secret-tool clear service dev.reflex.jev" "$LOG" || fail "--remove used the wrong entry"
+[ ! -f "$STORE" ] || fail "--remove left the key stored"
+grep -q "systemctl --user restart reflexd" "$LOG" || fail "--remove did not restart reflexd"
+! grep -q "api/decision/ping" "$LOG" || fail "--remove still asked reflexd for a test"
+grep -q "Removed the key for dev.reflex.jev from your keyring" "$d/out" || fail "no removed message"
+
+# --remove with nothing stored says so and touches nothing.
+runp '' --remove
+[ "$code" = 0 ] || fail "empty --remove should exit 0 (exit $code)"
+! grep -q "secret-tool clear" "$LOG" || fail "empty --remove cleared anyway"
+grep -q "No key is stored for dev.reflex.jev" "$d/out" || fail "no nothing-stored message"
+
+# An option that is not one of them is refused, not taken for a key.
+runp "$key" --nope
+[ "$code" = 2 ] || fail "unknown option should exit 2 (exit $code)"
+! grep -q "secret-tool store" "$LOG" || fail "unknown option stored a key"
+
+# --service with no name is refused.
+runp '' --service
+[ "$code" = 2 ] || fail "empty --service should exit 2 (exit $code)"
 
 echo "ok: reflex-decision-key"

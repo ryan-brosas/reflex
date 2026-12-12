@@ -1,0 +1,430 @@
+#!/bin/sh
+# reflex-route: the decision model the Ask bar routes with (Settings › Routing).
+#
+# On Linux the model is reflexd's own environment: DECISION_PROVIDER, the key
+# in your keyring (reflex-decision-key, one entry per model), a credential
+# command when you keep the key elsewhere, and REFLEX_JEV_LONG_CONTEXT for
+# TypeSafe's extended window. reflexd reads them once, at start, so every
+# change here writes the line in ~/.local/share/reflex/reflexd.env (mode 0600,
+# last line wins, as systemd's EnvironmentFile reads it) and restarts reflexd.
+#
+# Two of them are written under more names than their own: DECISION_PROVIDER
+# for the model, and JEV_PROVIDER as well for the four models reflexd sends
+# through jev-fabric's legacy `jev` op (typesafe, openrouter, vercel, subq); a
+# credential command goes under both DECISION_CREDENTIAL_COMMAND and
+# JEV_CREDENTIAL_COMMAND, which the `decide` and `jev` ops read one each. The
+# Mac's daemon does the same (app/Sources/Reflex/Daemon.swift:116-127).
+#
+# The Linux side of Settings › Routing (app/Sources/Reflex/RoutingPane.swift):
+# the six models, the key, the credential command, the live test and the dry
+# run. The dry run and the test go through reflexd's own endpoints, so nothing
+# is sent and no agent is started.
+#
+#   reflex-route                      what routing is set to, and a live test
+#   reflex-route providers            the six models, the one in use, and their keys
+#   reflex-route use <id>             route with that model (restarts reflexd)
+#   reflex-route long-context on|off  TypeSafe's 262k window
+#   reflex-route credential <json>    a JSON argv that prints the key; '-' goes back to the keyring
+#   reflex-route key [<id>]           save or replace that model's key in the keyring
+#   reflex-route key --remove [<id>]  delete that model's key, then restart reflexd
+#   reflex-route test                 one live call: ok and ms, or the error
+#   reflex-route dry <request...>     how the model would rank your agents and folders, sending nothing
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+share=$(cd "$(dirname "$0")" && pwd)
+
+# The last value of a setting, with one matching pair of surrounding quotes
+# taken off. reflex-route writes a JSON argv in single quotes so systemd keeps
+# its own double quotes, so reading it back has to strip that pair.
+setting() {
+  sed -n "s/^$1=//p" "$envfile" 2> /dev/null | tail -n 1 |
+    sed "s/^\(['\"]\)\(.*\)\1\$/\2/"
+}
+
+usage() {
+  cat << 'EOF'
+reflex-route                      what routing is set to, and a live test
+reflex-route providers            the six models, the one in use, and their keys
+reflex-route use <id>             route with that model, then restart reflexd
+reflex-route long-context on|off  TypeSafe's 262k window
+reflex-route credential '<json>'  a JSON argv that prints the key; '-' is back to the keyring
+reflex-route key [<id>]           save or replace the key for that model
+reflex-route key --remove [<id>]  delete it from the keyring, then restart reflexd
+reflex-route test                 one live call: ok and ms, or the error
+reflex-route dry <request...>     how the model would rank, sending nothing
+
+A model is one of: typesafe gemini openai subq openrouter vercel
+EOF
+}
+
+port=$(setting REFLEX_PORT)
+base=http://127.0.0.1:${port:-47823}
+
+provider=$(setting DECISION_PROVIDER)
+[ -n "$provider" ] || provider=$(setting JEV_PROVIDER)
+provider=${provider:-typesafe}
+
+# The six, as RoutingPane.swift:17 has them.
+providers='typesafe gemini openai subq openrouter vercel'
+
+name_of() {
+  case $1 in
+    typesafe) printf '%s' 'TypeSafe Jev' ;;
+    gemini) printf '%s' 'Gemini Decision' ;;
+    openai) printf '%s' 'OpenAI Decisions' ;;
+    subq) printf '%s' 'SubQ Snap' ;;
+    openrouter) printf '%s' 'OpenRouter' ;;
+    vercel) printf '%s' 'Vercel' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+subtitle_of() {
+  case $1 in
+    typesafe) printf '%s' 'Direct Jev API' ;;
+    gemini) printf '%s' 'gemini-decision-1 · 0.10+' ;;
+    openai) printf '%s' 'gpt-6-luna · 0.10+' ;;
+    subq) printf '%s' 'Snap · jev-fabric 0.7+' ;;
+    openrouter) printf '%s' 'OpenRouter gateway' ;;
+    vercel) printf '%s' 'AI Gateway' ;;
+  esac
+}
+
+# One keyring entry per model, as Settings.jevService has it: spare the key
+# of a model you are not using when you save another one.
+keyring_of() {
+  if [ "${1:-$provider}" = typesafe ]; then
+    printf '%s' 'dev.reflex.jev'
+  else
+    printf 'dev.reflex.jev.%s' "${1:-$provider}"
+  fi
+}
+
+# reflexd sends typesafe/openrouter/vercel/subq through jev-fabric's legacy
+# `jev` op (daemon/src/main.ts:2318: decisionOpts), and that op reads the model
+# from JEV_PROVIDER alone (jev-fabric src/jev/jev-core.ts) — DECISION_PROVIDER
+# does not reach it. gemini and openai, and TypeSafe with the 262k window, are
+# the `decide` op instead.
+legacy() {
+  case $1 in
+    typesafe|openrouter|vercel|subq) return 0 ;;
+  esac
+  return 1
+}
+
+# This model's key, as the JSON argv reflexd runs to read it.
+keyring_credential() {
+  printf '["secret-tool","lookup","service","%s"]' "$(keyring_of "$1")"
+}
+
+# Both names in one step: the legacy `jev` op reads JEV_CREDENTIAL_COMMAND and
+# the `decide` op reads DECISION_CREDENTIAL_COMMAND, so writing one alone sends
+# the other op at the wrong key, or at none at all.
+set_credential() {
+  set_env JEV_CREDENTIAL_COMMAND "$1" || return 1
+  set_env DECISION_CREDENTIAL_COMMAND "$1" || return 1
+}
+
+# Nothing user-reachable drops these lines any more: with both gone, reflexd
+# falls back to the unit's JEV_ command, which names TypeSafe's keyring entry,
+# so gemini and openai would send the TypeSafe secret. '-' names the model's
+# own entry instead (credential() below).
+drop_credential() {
+  drop_env JEV_CREDENTIAL_COMMAND || return 1
+  drop_env DECISION_CREDENTIAL_COMMAND || return 1
+}
+
+# The credential command reflexd.env holds, if any: the legacy op's name first
+# for a legacy model, then the decide op's.
+credential_setting() {
+  if legacy "$provider"; then
+    value=$(setting JEV_CREDENTIAL_COMMAND)
+    if [ -n "$value" ]; then
+      printf '%s' "$value"
+      return 0
+    fi
+  fi
+  value=$(setting DECISION_CREDENTIAL_COMMAND)
+  if [ -n "$value" ]; then
+    printf '%s' "$value"
+    return 0
+  fi
+  setting JEV_CREDENTIAL_COMMAND
+}
+
+# A key in the keyring for that model (RoutingPane-3.5). Nothing is printed:
+# the key itself never leaves secret-tool.
+have_key() {
+  command -v secret-tool > /dev/null 2>&1 || return 1
+  secret-tool lookup service "$(keyring_of "$1")" > /dev/null 2>&1
+}
+
+valid() {
+  case " $providers " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# Update one line, drop its older copies, keep the file private. A value with
+# anything outside [A-Za-z0-9._:/@%,+=-] goes in single quotes, so systemd
+# reads a JSON argv's own double quotes as part of the value.
+set_env() {
+  mkdir -p "$data" 2> /dev/null
+  if [ ! -f "$envfile" ]; then
+    (umask 077; : > "$envfile")
+  fi
+  case $2 in
+    *\'*)
+      echo "reflex-route: $1=$2: a single quote cannot go in reflexd.env" >&2
+      return 1 ;;
+  esac
+  tmp=$envfile.new.$$
+  grep -v "^$1=" "$envfile" > "$tmp" 2> /dev/null || :
+  case $2 in
+    *[!A-Za-z0-9._:/@%,+=-]*) printf "%s='%s'\n" "$1" "$2" >> "$tmp" ;;
+    *) printf '%s=%s\n' "$1" "$2" >> "$tmp" ;;
+  esac
+  chmod 600 "$tmp" && mv "$tmp" "$envfile"
+}
+
+drop_env() {
+  tmp=$envfile.new.$$
+  grep -v "^$1=" "$envfile" > "$tmp" 2> /dev/null || :
+  chmod 600 "$tmp" && mv "$tmp" "$envfile"
+}
+
+# reflexd reads its environment at start: write, then restart, then wait for
+# the socket to answer again. Nothing running means the start will read it.
+restart() {
+  if ! command -v systemctl > /dev/null 2>&1; then
+    echo "Saved. systemctl is missing here, so start reflexd yourself." >&2
+    return 0
+  fi
+  if ! systemctl --user is-active --quiet reflexd 2> /dev/null; then
+    echo "Saved. reflexd is not running; start it: systemctl --user start reflexd"
+    return 0
+  fi
+  echo "Restarting reflexd so it reads this..."
+  systemctl --user restart reflexd || {
+    echo "reflexd did not restart; see: journalctl --user -u reflexd" >&2
+    return 1
+  }
+  i=0
+  until curl -fs -m 2 -o /dev/null "$base/api/health" 2> /dev/null; do
+    i=$((i + 1))
+    [ "$i" -lt 30 ] || break
+    sleep 0.5
+  done
+}
+
+# One tiny typed call, to prove the credentials and measure latency
+# (RoutingPane.pingHeadline). The token goes to curl on stdin, never in argv.
+ping() {
+  out=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -sS -m 60 -H @- "$base/api/decision/ping" 2> /dev/null)
+  if [ -z "$out" ]; then
+    echo "reflexd is not running. Start it: systemctl --user start reflexd" >&2
+    return 2
+  fi
+  if [ "$(printf '%s' "$out" | jq -r '.ok' 2> /dev/null)" = true ]; then
+    echo "Answering via $(name_of "$provider") · $(printf '%s' "$out" | jq -r '.ms' 2> /dev/null) ms"
+    return 0
+  fi
+  echo "$(name_of "$provider") isn't answering: $(printf '%s' "$out" | jq -r '.error // "no answer"' 2> /dev/null)" >&2
+  return 1
+}
+
+state() {
+  echo "Decision model: $(name_of "$provider") ($provider)"
+  case "$(setting REFLEX_JEV_LONG_CONTEXT)" in
+    ''|0|false) echo 'Extended context: off' ;;
+    *) echo 'Extended context: on (262k)' ;;
+  esac
+  commandline=$(credential_setting)
+  if [ -n "$commandline" ]; then
+    echo "Credential command: $commandline"
+  else
+    echo "Credential command: none, so the keyring ($(keyring_of)) is read"
+  fi
+  if command -v secret-tool > /dev/null 2>&1; then
+    if secret-tool lookup service "$(keyring_of)" > /dev/null 2>&1; then
+      echo "Key: stored in your keyring (service $(keyring_of))"
+    else
+      echo "Key: not stored; save it: $share/reflex-route key"
+    fi
+  fi
+  ping || :
+}
+
+# RoutingPane-3.4/3.5: the six, the one the Ask bar routes with, and the ones
+# whose key is already in your keyring.
+list() {
+  echo 'Legend: * is the model the Ask bar routes with; the right column says whether a key is in your keyring'
+  for p in $providers; do
+    if [ "$p" = "$provider" ]; then mark='*'; else mark=' '; fi
+    saved=''
+    have_key "$p" && saved='  key saved'
+    printf '%s %-10s  %-17s %s%s\n' "$mark" "$p" "$(name_of "$p")" "$(subtitle_of "$p")" "$saved"
+  done
+}
+
+use() {
+  id=${1:-}
+  if ! valid "$id"; then
+    echo "reflex-route: a model is one of: $providers" >&2
+    return 2
+  fi
+  set_env DECISION_PROVIDER "$id" || return 1
+  # The legacy `jev` op reads the model from JEV_PROVIDER, so a legacy model has
+  # to name it there too, and one that is not legacy has to leave it unset.
+  if legacy "$id"; then
+    set_env JEV_PROVIDER "$id" || return 1
+  else
+    drop_env JEV_PROVIDER || return 1
+  fi
+  # A key saved for this model lives under its own keyring entry, so the
+  # credential command has to name it. A command you set yourself stays.
+  commandline=$(credential_setting)
+  case "$commandline" in
+    '' | '["secret-tool","lookup","service","dev.reflex.jev'*']')
+      set_credential "$(keyring_credential "$id")" || return 1 ;;
+    *)
+      set_credential "$commandline" || return 1 ;;
+  esac
+  echo "Decision model: $(name_of "$id") ($id)"
+  provider=$id
+  restart || return 1
+  ping || :
+}
+
+long_context() {
+  case ${1:-} in
+    on|off) ;;
+    *)
+      echo 'usage: reflex-route long-context on|off' >&2
+      return 2 ;;
+  esac
+  if [ "$1" = on ] && [ "$provider" != typesafe ]; then
+    echo "reflex-route: extended context is TypeSafe's; the model here is $(name_of "$provider")" >&2
+    return 2
+  fi
+  if [ "$1" = on ]; then
+    set_env REFLEX_JEV_LONG_CONTEXT 1 || return 1
+    # TypeSafe with the 262k window is the `decide` op (main.ts:2320-2324),
+    # and that op reads DECISION_CREDENTIAL_COMMAND. A fresh install has only
+    # the unit's JEV_ line, so the call would fail for want of a command even
+    # though the keyring holds a working key: name that key here.
+    if [ -z "$(setting DECISION_CREDENTIAL_COMMAND)" ]; then
+      commandline=$(setting JEV_CREDENTIAL_COMMAND)
+      if [ -n "$commandline" ]; then
+        set_env DECISION_CREDENTIAL_COMMAND "$commandline" || return 1
+      else
+        set_credential "$(keyring_credential typesafe)" || return 1
+      fi
+    fi
+    echo 'Extended context: on (262k), slower than the default window'
+  else
+    drop_env REFLEX_JEV_LONG_CONTEXT || return 1
+    echo 'Extended context: off'
+  fi
+  restart || return 1
+  ping || :
+}
+
+credential() {
+  value=${1:-}
+  if [ "$value" = - ] || [ -z "$value" ]; then
+    # Back to the keyring means naming this model's own keyring entry, not
+    # dropping the line: the unit sets JEV_CREDENTIAL_COMMAND to TypeSafe's
+    # entry, and reflexd copies it into DECISION_CREDENTIAL_COMMAND when that
+    # is unset (daemon/src/jev.ts:75-77), so an empty line would send the
+    # TypeSafe secret to Gemini or OpenAI on the `decide` op.
+    set_credential "$(keyring_credential "$provider")" || return 1
+    echo "Credential command: the keyring entry $(keyring_of) is read"
+  else
+    # CredentialCommandCheck: a JSON list of at least one string.
+    if ! printf '%s' "$value" | jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' > /dev/null 2>&1; then
+      echo 'reflex-route: a credential command is a JSON list of strings, like ["op","read","op://Vault/Jev/credential"]' >&2
+      return 2
+    fi
+    set_credential "$value" || return 1
+    echo "Credential command: $value (it outranks the keyring)"
+  fi
+  restart || return 1
+  ping || :
+}
+
+key_cmd() {
+  id=$provider
+  remove=''
+  for a in "$@"; do
+    case $a in
+      --remove) remove=1 ;;
+      *) id=$a ;;
+    esac
+  done
+  if ! valid "$id"; then
+    echo "reflex-route: a model is one of: $providers" >&2
+    return 2
+  fi
+  dk=$share/reflex-decision-key
+  if [ ! -x "$dk" ]; then
+    dk=$(command -v reflex-decision-key 2> /dev/null || :)
+  fi
+  if [ -z "$dk" ]; then
+    echo "reflex-route: reflex-decision-key is missing; reinstall: ./linux/install.sh" >&2
+    return 1
+  fi
+  if [ "$id" != "$provider" ]; then
+    echo "Key for $(name_of "$id"); the Ask bar routes with $(name_of "$provider") until: $share/reflex-route use $id"
+  fi
+  if [ -n "$remove" ]; then
+    exec "$dk" --service "$(keyring_of "$id")" --remove
+  fi
+  exec "$dk" --service "$(keyring_of "$id")"
+}
+
+dry() {
+  text=$*
+  if [ -z "$text" ]; then
+    echo 'usage: reflex-route dry <request...>' >&2
+    return 2
+  fi
+  # -c: one line. curl logs and errors quote the body, and reflexd reads a
+  # JSON body either way, but a compact body stays one argv word you can read.
+  body=$(jq -cn --arg t "$text" '{text: $t}') || return 1
+  out=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -sS -m 60 -H @- -H 'Content-Type: application/json' -d "$body" "$base/api/candidates" 2> /dev/null)
+  if [ -z "$out" ]; then
+    echo "reflexd is not running. Start it: systemctl --user start reflexd" >&2
+    return 2
+  fi
+  if [ "$(printf '%s' "$out" | jq -r '.ok' 2> /dev/null)" != true ]; then
+    reason=$(printf '%s' "$out" | jq -r '.error // "no answer"' 2> /dev/null)
+    printf '%s\n' "${reason:-no answer}" >&2
+    return 1
+  fi
+  echo 'Dry run · nothing sent'
+  printf '%s' "$out" | jq -r '
+    "\(if (.decision.decision // "") == "choose" then "Would ask you" else "Would route" end) · \(.ms // 0) ms",
+    ((.decision.label // "") | if length > 0 then "  pick: " + . else empty end),
+    ((.decision.why // "") | if length > 0 then "  why: " + . else empty end),
+    ((.ranked // [])[0:4] | .[] | "  \(((.bp / 100) | floor))%  \(.label // "")")
+  '
+}
+
+case "${1:-}" in
+  '') state ;;
+  state) state ;;
+  providers|list) list ;;
+  use) use "${2:-}" ;;
+  long-context|longctx) long_context "${2:-}" ;;
+  credential|command) credential "${2:-}" ;;
+  key) shift; key_cmd "$@" ;;
+  test|ping) ping ;;
+  dry|route) shift; dry "$@" ;;
+  help|-h|--help) usage ;;
+  *)
+    usage >&2
+    exit 2 ;;
+esac

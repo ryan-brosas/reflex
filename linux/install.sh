@@ -52,7 +52,8 @@ install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflex-route" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -80,6 +81,15 @@ if [ ! -f "$envfile" ]; then
       echo "# Where the Ask bar makes new project folders. Unset: the first folder"
       echo "# in REFLEX_ROOTS, or your home with auto."
       echo "# REFLEX_NEW_ROOT=/path/to/projects"
+      echo "# Routing (Settings › Routing, $share/bin/reflex-route): the decision model,"
+      echo "# one keyring entry per model, and TypeSafe's opt-in 262k window."
+      echo "# DECISION_PROVIDER=typesafe"
+      echo "# typesafe, openrouter, vercel and subq are also named in JEV_PROVIDER, and"
+      echo "# the 262k window reads DECISION_CREDENTIAL_COMMAND."
+      echo "# JEV_PROVIDER=typesafe"
+      echo "# REFLEX_JEV_LONG_CONTEXT=1"
+      echo "# A JSON argv that prints the key, instead of the keyring; it wins."
+      echo "# DECISION_CREDENTIAL_COMMAND='[\"op\",\"read\",\"op://Vault/Jev/credential\"]'"
     } > "$envfile"
   )
   echo "Wrote $envfile"

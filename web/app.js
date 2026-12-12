@@ -119,6 +119,19 @@
   let optimisticEcho = store.get('reflex.echo', '1') !== '0'
   let scaleObserver = store.get('reflex.scaleObs', '1') !== '0'
 
+  // Settings › Routing: the test and the dry run are reflexd's own endpoints.
+  // The model, the key and the credential command are lines in reflexd.env,
+  // which this page cannot write and reflexd only reads at start, so those
+  // rows hand you the one command instead — and only on Linux, because only
+  // the Linux install ships reflex-route, secret-tool and systemctl. This page
+  // also ships inside the Mac app, so its words have to be true there too.
+  const ROUTE_BIN = '~/.local/share/reflex/bin/reflex-route'
+  let routePing = null
+  let routeProbeText = ''
+  let routeProbeBusy = false
+  let routeProbeResult = null
+  let routeProbeError = ''
+
   const mq = matchMedia('(prefers-color-scheme: dark)')
   const isDark = () => appearance === 'dark' || (appearance === 'system' && mq.matches)
   const termTheme = () => THEMES[themeName === 'Auto' ? (isDark() ? 'Tokyo Night' : 'Tokyo Night Day') : themeName]
@@ -1472,6 +1485,9 @@
     renderAskControls()
     if (askPickerMode === 'machine' || (askAcTrigger && askAcTrigger.type === 'machine')) renderAskAutocomplete()
     if (activeTab === 'desktops') render()
+    // Settings › Routing shows the Linux-only command rows, and which host this
+    // page is served by arrives with this payload (os per device).
+    else if (activeTab === 'settings') render()
   }
 
   function openDesktopTab(tabWin, url) {
@@ -2317,6 +2333,99 @@
     return h
   }
 
+  // RoutingPane.pingHeadline: what the last live test said.
+  function routeTestLine() {
+    if (!routePing) return 'Not tested yet.'
+    if (routePing.state === 'testing') return 'Asking…'
+    if (routePing.state === 'ok') return `Answering · ${routePing.ms} ms`
+    if (routePing.state === 'failed') return `Isn't answering: ${routePing.error}`
+    return 'reflexd is not answering yet.'
+  }
+
+  function paintRouteTest() {
+    const el = $('routeTest')
+    if (el) el.textContent = routeTestLine()
+  }
+
+  // One tiny typed call through reflexd, to prove the credentials and read
+  // the latency. The Mac retests whenever Settings › Routing opens.
+  async function testRouting() {
+    routePing = {state: 'testing'}
+    paintRouteTest()
+    try {
+      const res = await api('/api/decision/ping')
+      routePing =
+        res && res.ok === true
+          ? {state: 'ok', ms: Number(res.ms) || 0}
+          : {state: 'failed', error: String((res && res.error) || 'no answer')}
+    } catch {
+      routePing = {state: 'failed', error: 'reflexd is not answering yet.'}
+    }
+    paintRouteTest()
+  }
+
+  // ProbeResultCard: "Would route" or "Would ask you", the pick and why, the
+  // top four with their weight, the latency, and a way to dismiss it. A dry
+  // run: /api/candidates weighs your live agents and folders and sends nothing.
+  function routeCardHtml() {
+    if (routeProbeError) return `<div class="route-err">${esc(routeProbeError)}</div>`
+    if (!routeProbeResult) return ''
+    const dec = routeProbeResult.decision || {}
+    const unsure = dec.decision === 'choose'
+    const threshold = Number(routeProbeResult.threshold) || 6000
+    const ms = Number(routeProbeResult.ms) || 0
+    const label = String(dec.label || '').replace(/^→\s*/, '')
+    const why = String(dec.why || '')
+    const rows = (routeProbeResult.ranked || [])
+      .slice(0, 4)
+      .map((c, idx) => {
+        const pct = Math.max(0, Math.min(100, Math.round((c.bp || 0) / 100)))
+        const ahead = idx === 0 && (c.bp || 0) >= threshold
+        const type = c.action && c.action.type
+        const what = type === 'spawn' ? 'new' : type === 'resume' ? 'resume' : 'send'
+        return `<div class="route-row${ahead ? ' lead' : ''}"><span class="route-what">${what}</span><span class="route-lbl">${esc(String(c.label || '').replace(/^→\s*/, ''))}</span><span class="route-bar"><i style="width:${pct}%"></i></span><span class="route-pct">${pct}%</span></div>`
+      })
+      .join('')
+    return `<div class="route-card-head"><span class="route-verdict${unsure ? ' ask' : ''}">${unsure ? 'Would ask you' : 'Would route'}</span><span class="route-ms">${ms} ms</span><button type="button" class="route-x" data-route-dismiss aria-label="Dismiss result">×</button></div>${
+      label || why
+        ? `<div class="route-dec">${label ? `<b>${esc(label)}</b>` : ''}${why ? `<span>${esc(why)}</span>` : ''}</div>`
+        : ''
+    }${rows ? `<div class="route-rows">${rows}</div>` : ''}`
+  }
+
+  function paintRouteCard(html) {
+    const el = $('routeCard')
+    if (!el) return
+    el.innerHTML = html
+    el.hidden = !html
+  }
+
+  async function runRouteProbe() {
+    const input = $('routeText')
+    const text = String(input ? input.value : routeProbeText).trim()
+    if (!text || routeProbeBusy) return
+    routeProbeText = text
+    routeProbeBusy = true
+    routeProbeResult = null
+    routeProbeError = ''
+    paintRouteCard('<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>')
+    try {
+      const res = await api('/api/candidates', {text})
+      if (res && res.ok === false) routeProbeError = String(res.error || 'Routing unavailable')
+      else routeProbeResult = res
+    } catch {
+      routeProbeError = 'reflexd is not answering yet.'
+    }
+    routeProbeBusy = false
+    paintRouteCard(routeCardHtml())
+  }
+
+  function clearRouteProbe() {
+    routeProbeResult = null
+    routeProbeError = ''
+    paintRouteCard('')
+  }
+
   function renderSettingsTab() {
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
@@ -2382,6 +2491,44 @@
         <div><b>Optimistic typing</b><span>Show keystrokes immediately on remote machines, sandboxes, and mobile links before the echo returns.</span></div>
         <button type="button" class="btn sm" data-toggle-echo>${optimisticEcho ? 'On' : 'Off'}</button>
       </div>
+    </div></div>`
+
+    // Settings › Routing: the decision model the Ask bar routes with
+    // (app/Sources/Reflex/RoutingPane.swift). The test and the dry run are
+    // reflexd's endpoints, so they answer on both platforms. The model, the
+    // key and the credential command are reflexd.env lines that reflexd reads
+    // at start, written by the Linux wrapper alone: a web page can reach
+    // neither secret-tool nor systemctl, and the Mac app has the pane itself.
+    const routeLocal = (desktops || []).find((d) => d && d.local)
+    const routeLinux = Boolean(routeLocal && routeLocal.os === 'linux')
+    const routeRow = (title, detail, cmd) =>
+      `<div class="pref-row"><div><b>${esc(title)}</b><span>${esc(detail)}</span><code class="route-cmd">${esc(cmd)}</code></div><button type="button" class="btn sm" data-route-copy="${esc(cmd)}">Copy</button></div>`
+    const routeCmdRows = routeLinux
+      ? routeRow(
+          'Pick a model',
+          'TypeSafe Jev, Gemini Decision, OpenAI Decisions, SubQ Snap, OpenRouter, Vercel — with the one the Ask bar routes with marked and every model that already has a key saved. This page cannot read that, so the command prints it; switching is a line in reflexd.env and a restart, and so happens in a terminal.',
+          `${ROUTE_BIN} providers`,
+        ) +
+        routeRow('Switch model', 'One of the six in place of gemini: written to reflexd.env, then reflexd restarts.', `${ROUTE_BIN} use gemini`) +
+        routeRow('Extended context', 'TypeSafe’s opt-in 262k window, for large routing or gate states; slower than the default. Off is the same command with off.', `${ROUTE_BIN} long-context on`) +
+        routeRow('Credential command', 'A JSON argv that prints the key; it outranks the keyring, and - goes back to the keyring.', `${ROUTE_BIN} credential '["op","read","op://Vault/Jev/credential"]'`) +
+        routeRow('Save a key', 'Stores this model’s key in your keyring, hidden as you paste it; reflexd restarts and the test above runs.', `${ROUTE_BIN} key`) +
+        routeRow('Remove the key', 'Deletes that key from your keyring and restarts reflexd.', `${ROUTE_BIN} key --remove`)
+      : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe’s extended-context switch; on Linux, ~/.local/share/reflex/bin/reflex-route in a terminal.</span></div></div>'
+
+    h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
+      <div class="pref-row">
+        <div><b>Test the model</b><span id="routeTest">${esc(routeTestLine())}</span></div>
+        <button type="button" class="btn sm" data-route-test>Test</button>
+      </div>
+      <div class="pref-row route-probe">
+        <div><b>Try routing</b><span>Dry run · nothing sent: the model ranks your live agents and folders, and nothing goes to one.</span>
+          <input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="fix the flaky test in reflex" value="${esc(routeProbeText)}" />
+        </div>
+        <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
+      </div>
+      <div id="routeCard" class="route-card" hidden></div>
+      ${routeCmdRows}
     </div></div>`
 
     h += `<div class="section"><div class="label">Connection</div><div class="group">
@@ -4346,6 +4493,9 @@
       shell.innerHTML = renderDesktopsTab()
     } else {
       teardownFeed()
+      // A routing test keeps its words and its result while state pushes
+      // re-render the page, as the desktops settings do.
+      if (!force && document.activeElement?.closest?.('[data-route]')) return
       shell.innerHTML = renderSettingsTab()
     }
   }
@@ -4369,6 +4519,9 @@
     } else if (next === 'desktops') {
       void refreshDesktops()
       desktopListTimer = setInterval(() => void refreshDesktops(true), 4000)
+    } else if (next === 'settings') {
+      // Settings › Routing retests the decision model each time it opens.
+      void testRouting()
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()
@@ -6510,6 +6663,50 @@
       return
     }
 
+    // Settings › Routing: the live test, the dry run, and the commands it
+    // hands you (this page cannot write reflexd.env or reach your keyring).
+    const routeGo = target.closest('[data-route-test]')
+    if (routeGo) {
+      void testRouting()
+      return
+    }
+    const routeRun = target.closest('[data-route-run]')
+    if (routeRun) {
+      void runRouteProbe()
+      return
+    }
+    if (target.closest('[data-route-dismiss]')) {
+      clearRouteProbe()
+      return
+    }
+    const routeCopy = target.closest('[data-route-copy]')
+    if (routeCopy) {
+      const cmd = routeCopy.dataset.routeCopy || ''
+      const label = routeCopy.textContent
+      if (!navigator.clipboard?.writeText) {
+        routeCopy.textContent = 'Copy failed'
+        setTimeout(() => {
+          routeCopy.textContent = label
+        }, 1400)
+        return
+      }
+      navigator.clipboard.writeText(cmd).then(
+        () => {
+          routeCopy.textContent = 'Copied'
+          setTimeout(() => {
+            routeCopy.textContent = label
+          }, 1400)
+        },
+        () => {
+          routeCopy.textContent = 'Copy failed'
+          setTimeout(() => {
+            routeCopy.textContent = label
+          }, 1400)
+        },
+      )
+      return
+    }
+
     // Settings controls
     const setApp = target.closest('[data-set-appearance]')
     if (setApp) {
@@ -6620,6 +6817,18 @@
     } else if (act.dataset.open) {
       openSession(act.dataset.open)
     }
+  })
+
+  // The words of a routing dry run survive a re-render, and Enter routes.
+  $('shell').addEventListener('input', (e) => {
+    const el = e.target
+    if (el && el.id === 'routeText') routeProbeText = el.value
+  })
+  $('shell').addEventListener('keydown', (e) => {
+    const el = e.target
+    if (e.key !== 'Enter' || !el || el.id !== 'routeText') return
+    e.preventDefault()
+    void runRouteProbe()
   })
 
   $('shell').addEventListener('change', (e) => {

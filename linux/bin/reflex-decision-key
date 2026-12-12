@@ -10,33 +10,116 @@
 # the old one, and reflexd restarts, because its warm Jev session keeps the
 # key it first read.
 #
-#   reflex-decision-key           enter or replace the key, then check it
-#   reflex-decision-key --check   only check the stored key
+# One keyring entry per model, as Settings.jevService has it: dev.reflex.jev
+# for TypeSafe, dev.reflex.jev.<model> for the others. reflex-route picks the
+# entry for the model you named, so you do not need --service by hand.
+#
+#   reflex-decision-key                     enter or replace the key, then check it
+#   reflex-decision-key --check             only check the stored key
+#   reflex-decision-key --stdin             read the key from stdin, no prompt
+#   reflex-decision-key --remove            delete the stored key, then restart reflexd
+#   reflex-decision-key --service <name>    store it under that keyring entry
 set -u
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 envfile=$data/reflexd.env
-attrs=(service dev.reflex.jev)
+service=dev.reflex.jev
+mode=save
+
+usage() {
+  cat << 'EOF'
+reflex-decision-key                     enter or replace the key, then check it
+reflex-decision-key --check             only check the stored key
+reflex-decision-key --stdin             read the key from stdin, no prompt
+reflex-decision-key --remove            delete the stored key, then restart reflexd
+reflex-decision-key --service <name>    store it under that keyring entry (dev.reflex.jev)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check) mode=check ;;
+    --stdin) mode=stdin ;;
+    --remove) mode=remove ;;
+    --service)
+      shift
+      service=${1:-}
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "reflex-decision-key: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+if [ -z "$service" ]; then
+  echo "reflex-decision-key: --service needs a name, like dev.reflex.jev.gemini" >&2
+  exit 2
+fi
+attrs=(service "$service")
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
 
 port=$(setting REFLEX_PORT)
 base=http://127.0.0.1:${port:-47823}
 
-if [ "${1:-}" != --check ]; then
+# reflexd keeps the key it read at start, so a changed keyring needs a restart.
+restart_reflexd() {
+  if systemctl --user is-active --quiet reflexd 2> /dev/null; then
+    echo "Restarting reflexd so it reads the new key..."
+    systemctl --user restart reflexd
+    i=0
+    until curl -fs -m 2 -o /dev/null "$base/api/health" 2> /dev/null; do
+      i=$((i + 1))
+      [ "$i" -lt 30 ] || break
+      sleep 0.5
+    done
+  fi
+}
+
+if [ "$mode" = remove ]; then
+  if ! command -v secret-tool > /dev/null 2>&1; then
+    echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
+    exit 1
+  fi
+  if ! secret-tool lookup "${attrs[@]}" > /dev/null 2>&1; then
+    echo "No key is stored for $service, so nothing was removed."
+    exit 0
+  fi
+  if ! secret-tool clear "${attrs[@]}"; then
+    echo "secret-tool could not remove the key. Is your keyring unlocked?"
+    exit 1
+  fi
+  echo "Removed the key for $service from your keyring."
+  restart_reflexd
+  exit 0
+fi
+
+if [ "$mode" != check ]; then
   # Storing needs the keyring; --check only asks reflexd.
   if ! command -v secret-tool > /dev/null 2>&1; then
     echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
     exit 1
   fi
-  echo "Reflex decision key: the TypeSafe API key the Ask bar uses to route tasks."
-  echo "Get one from your TypeSafe account (https://typesafe.ai; look for API keys)."
+  key=
   stored=
-  if secret-tool lookup "${attrs[@]}" > /dev/null 2>&1; then
-    stored=1
-    echo "A key is already stored. Paste a new one to replace it, or press Enter to keep it."
+  if [ "$mode" = stdin ]; then
+    echo "Reflex decision key: read from stdin, stored for $service."
+    key=$(cat)
+  else
+    echo "Reflex decision key: the TypeSafe API key the Ask bar uses to route tasks."
+    echo "Get one from your TypeSafe account (https://typesafe.ai; look for API keys)."
+    if secret-tool lookup "${attrs[@]}" > /dev/null 2>&1; then
+      stored=1
+      echo "A key is already stored. Paste a new one to replace it, or press Enter to keep it."
+    fi
+    IFS= read -rsp 'Paste the key (hidden), then press Enter: ' key
+    echo
   fi
-  IFS= read -rsp 'Paste the key (hidden), then press Enter: ' key
-  echo
   key=${key//[[:space:]]/}
   if [ -z "$key" ]; then
     if [ -z "$stored" ]; then
@@ -46,16 +129,7 @@ if [ "${1:-}" != --check ]; then
     echo "Kept the stored key."
   elif printf '%s' "$key" | secret-tool store --label='Reflex decision key' "${attrs[@]}"; then
     echo "Stored in your keyring."
-    if systemctl --user is-active --quiet reflexd 2> /dev/null; then
-      echo "Restarting reflexd so it reads the new key..."
-      systemctl --user restart reflexd
-      i=0
-      until curl -fs -m 2 -o /dev/null "$base/api/health" 2> /dev/null; do
-        i=$((i + 1))
-        [ "$i" -lt 30 ] || break
-        sleep 0.5
-      done
-    fi
+    restart_reflexd
   else
     echo "secret-tool could not store the key. Is your keyring unlocked?"
     exit 1

@@ -1411,6 +1411,182 @@ button:disabled {
   }
 }
 
+/* ---------- Settings › Routing (dry run card) ---------- */
+
+.route-probe input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--hair);
+  border-radius: 9px;
+  background: var(--surface2);
+  color: var(--ink);
+  font: 13px var(--mono);
+}
+
+.route-probe input:focus {
+  outline: none;
+  border-color: var(--blue);
+}
+
+.route-cmd {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--raise);
+  color: var(--ink2);
+  font: 11.5px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.route-card {
+  margin: 10px 14px 14px;
+  padding: 10px;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  background: var(--raise);
+}
+
+.route-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.route-verdict {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(29, 154, 90, 0.14);
+  color: var(--green);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.route-verdict.ask {
+  background: rgba(217, 130, 0, 0.14);
+  color: var(--amber);
+}
+
+.route-ms {
+  margin-left: auto;
+  color: var(--ink3);
+  font: 10.5px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.route-x {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink3);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.route-x:hover {
+  background: var(--raise2);
+  color: var(--ink);
+}
+
+.route-dec {
+  margin-top: 8px;
+}
+
+.route-dec b {
+  display: block;
+  font-size: 13px;
+}
+
+.route-dec span {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink2);
+  font-size: 12px;
+}
+
+.route-rows {
+  margin-top: 8px;
+}
+
+.route-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+
+.route-what {
+  flex: none;
+  width: 44px;
+  color: var(--ink3);
+  font: 10.5px var(--mono);
+}
+
+.route-row.lead .route-what {
+  color: var(--blue);
+}
+
+.route-lbl {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.route-bar {
+  flex: none;
+  width: 56px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--raise2);
+  overflow: hidden;
+}
+
+.route-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ink3);
+}
+
+.route-row.lead .route-bar i {
+  background: var(--blue);
+}
+
+.route-pct {
+  flex: none;
+  width: 34px;
+  text-align: right;
+  color: var(--ink3);
+  font: 10.5px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.route-row.lead .route-pct {
+  color: var(--ink);
+}
+
+.route-wait,
+.route-err {
+  padding: 2px 0;
+  color: var(--ink2);
+  font-size: 12.5px;
+}
+
+.route-err {
+  color: var(--red);
+}
+
 /* ---------- Desktops Tab (Voxl Parsec Replacement) ---------- */
 
 .callout {
