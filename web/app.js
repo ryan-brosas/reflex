@@ -5784,12 +5784,11 @@
   // Mac Replies: the finished reply read from the agent's own session file, not
   // its screen, and asked again every 1.5 s while the feed is open
   // (Replies.swift:95), because a reply can reach the file a moment after the
-  // agent reports done. linux/bin/reflex-session-reply is that reader; reflexd
-  // is the one to call it, so the card asks
-  // GET /api/session-reply?pane=&kind=&session=&cwd=&since=
-  // and takes {path, modified, reply} (the upstream half of Replies-1.2). Until
-  // reflexd has it the read is off for this visit and the card keeps the words
-  // the screen left behind (gist(item.body)).
+  // agent reports done. reflexd reads it itself (replies.ts, Replies-1.0 to
+  // 1.9), so the card asks GET /api/session-reply?pane=&since= and takes
+  // {path, modified, reply} (the upstream half of Replies-1.2). A reflexd
+  // without the route answers 404 and the read is off for this visit, so the
+  // card keeps the words the screen left behind (gist(item.body)).
   function liveReplyWants() {
     const s = state
     if (!s || !Array.isArray(s.inbox)) return []
@@ -5820,9 +5819,8 @@
     feedLiveReplyBusy = true
     let changed = false
     try {
-      for (const {item, agent} of wants) {
-        const q = new URLSearchParams({pane: item.pane || '', kind: agent.kind || '', session: agent.session || '', cwd: agent.cwd || ''})
-        if (agent.profile) q.set('profile', agent.profile)
+      for (const {item} of wants) {
+        const q = new URLSearchParams({pane: item.pane || ''})
         const seen = feedLiveReplyAt.get(item.id)
         if (seen) q.set('since', seen)
         const headers = {}
