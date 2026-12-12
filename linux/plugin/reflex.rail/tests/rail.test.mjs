@@ -341,6 +341,53 @@ test("arrivals: the first listing after the link comes up is quiet", () => {
   expect(plain(Rail.arrivals(odd, { hasOwnProperty: 3 }, false))).toEqual({ known: { t4: 0, hasOwnProperty: 3 }, fresh: ["t4"] })
 })
 
+test("arrivals: a wait on the pane whose terminal has the keys is known, never fresh", () => {
+  const s = (...agents) => ({ now: 1, agents, inbox: [] })
+  const live = s(agent("t1", "blocked"), agent("t2", "blocked"))
+  let r = Rail.arrivals(live, {}, false, "t1")
+  expect(plain(r)).toEqual({ known: { t1: 0, t2: 0 }, fresh: ["t2"] })
+  // Known, not fresh: leaving that terminal must not announce it late.
+  expect(plain(Rail.arrivals(live, r.known, false, ""))).toEqual({ known: { t1: 0, t2: 0 }, fresh: [] })
+  // A new question there is quiet too; the same question on another pane is not.
+  const q = (pane, id) => ({ now: 1, agents: [agent("t1", "blocked")], inbox: [ask({ id, pane })] })
+  r = Rail.arrivals(q("t1", 5), {}, false, "t1")
+  expect(plain(r)).toEqual({ known: { t1: 5 }, fresh: [] })
+  expect(plain(Rail.arrivals(q("t1", 8), r.known, false, "t1").fresh)).toEqual([])
+  expect(plain(Rail.arrivals(q("t1", 8), r.known, false, "t2").fresh)).toEqual(["t1"])
+  // No focused pane: unchanged.
+  expect(plain(Rail.arrivals(live, {}, false, "").fresh)).toEqual(["t1", "t2"])
+  expect(plain(Rail.arrivals(live, {}, false).fresh)).toEqual(["t1", "t2"])
+})
+
+// Seen (Client.seen, Client.swift:939)
+
+test("readsOf: a pane's own items, never route picks, once each", () => {
+  const inbox = [
+    { id: 41, kind: "ask", pane: "t7" },
+    { id: 42, kind: "reply", pane: "t7" },
+    { id: 43, kind: "route", pane: "t7" },
+    { id: 44, kind: "note", pane: "t1" },
+    { id: 45, kind: "note", pane: "vps/t7" },
+    { id: "46", kind: "note", pane: "t7" },
+    null,
+  ]
+  expect(Rail.readsOf(inbox, "t7", null)).toEqual([41, 42])
+  expect(Rail.readsOf(inbox, "vps/t7", null)).toEqual([45])
+  // A dismissal already in flight is not posted again.
+  expect(Rail.readsOf(inbox, "t7", { 41: true })).toEqual([42])
+  for (const bad of ["", "../t7", "$(id)", null]) expect(Rail.readsOf(inbox, bad, null)).toEqual([])
+  expect(Rail.readsOf(null, "t7", null)).toEqual([])
+  expect(Rail.clears({ id: 43, kind: "route", pane: "t7" }, "t7")).toBe(false)
+  expect(Rail.clears({ id: 42, kind: "reply", pane: "vps/t7" }, "t7")).toBe(false)
+})
+
+test("pendingOf: what a state still lists is in flight, what it dropped is done", () => {
+  const inbox = [{ id: 42, kind: "reply", pane: "t7" }, { id: 44, kind: "note", pane: "t1" }]
+  expect(plain(Rail.pendingOf(inbox, { 41: true, 42: true }))).toEqual({ 42: true })
+  expect(plain(Rail.pendingOf(null, { 41: true }))).toEqual({})
+  expect(plain(Rail.pendingOf(inbox, null))).toEqual({})
+})
+
 test("notice: who waits, where, and the question", () => {
   const words = { waiting: "{kind} is waiting", noQuestion: "Waiting for your answer" }
   expect(plain(Rail.notice(stateWith([ask()]), "t7", words)))

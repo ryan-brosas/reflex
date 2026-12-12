@@ -70,6 +70,19 @@ until_rail() {
   return 1
 }
 
+# until_state <seconds> <jq test on reflexd's state, $pane bound>
+until_state() {
+  t=$1
+  shift
+  i=0
+  while [ "$i" -lt $((t * 4)) ]; do
+    state && jq -e --arg pane "$agent" "$@" "$w/state" > /dev/null 2>&1 && return 0
+    sleep 0.25
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # The rail agrees with reflexd: every bead's mark is its agent's status in
 # reflexd's words, beads plus +N count every agent, and every monitor drew
 # every bead. reflexd's status mapping is written out here on its own, not
@@ -202,6 +215,32 @@ if [ -n "$opened" ]; then
   i=0
   until [ "$(active)" = "$opened" ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
   if [ "$(active)" = "$opened" ] && [ "$(wins)" = 1 ]; then ok "second click focused that window, no second one"; else bad "second click: active $(active), $(wins) windows"; fi
+
+  # 3b2. Opening it is reading it, and staying in it keeps reading: the
+  #      ready item it reported as done went on the open, and a note that
+  #      lands while its terminal has the keys is dismissed on the next
+  #      state, as the Mac's `if let pane = watching() { seen(pane) }` has
+  #      it (Client.swift:511). reflexd's inbox then lists none for it, so
+  #      the rail stops counting them.
+  if until_rail 10 '.frontPane == $pane'; then ok "the rail sees $agent's terminal as the focused pane"; else bad "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"))"; fi
+  if until_rail 10 '.dismissed > 0' &&
+    until_state 10 '(.inbox // []) | map(select(.pane == $pane and .kind != "route")) | length == 0'; then
+    ok "opening $agent's terminal dismissed its inbox items ($(jq .dismissed "$w/dump") out, none left in reflexd's)"
+  else
+    bad "opening $agent's terminal left inbox items for it"
+  fi
+  before=$(jq '.dismissed' "$w/dump")
+  printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -fsS -m 5 -H @- -H "Content-Type: application/json" \
+      --data "$(jq -nc --arg p "$agent" '{pane: $p, agent: "reflex e2e", title: "e2e note", body: "a note while you look"}')" \
+      "http://127.0.0.1:$port/api/note" > /dev/null
+  if until_rail 10 --argjson n "$before" '.dismissed > $n' &&
+    until_state 10 '(.inbox // []) | map(select(.pane == $pane)) | length == 0'; then
+    ok "a note that landed while its terminal had the keys was read at once (dismissed $before -> $(jq .dismissed "$w/dump"))"
+  else
+    bad "a note for the pane whose terminal has the keys stayed in the inbox"
+  fi
+
   hyprctl dispatch "hl.dsp.window.close({ window = \"address:$opened\" })" > /dev/null 2>&1
   i=0
   until [ "$(wins)" = 0 ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
