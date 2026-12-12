@@ -54,7 +54,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web"
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
-  "$share/bin.new/"
+  "$repo/linux/bin/reflex-core-up" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -83,6 +83,9 @@ if [ ! -f "$envfile" ]; then
       echo "REFLEX_ROOTS=${REFLEX_ROOTS:-auto}"
       echo "# The agent new tasks start with: pi, claude, codex, opencode, ..."
       echo "# REFLEX_HARNESS=pi"
+      echo "# Start herdr-core when it is not running: 1 (default), or 0 to run it"
+      echo "# yourself. 0 stops reflex-core.timer and reflexd's start alike."
+      echo "# REFLEX_START_CORE=1"
       echo "# Where the Ask bar makes new project folders. Unset: the first folder"
       echo "# in REFLEX_ROOTS, or your home with auto."
       echo "# REFLEX_NEW_ROOT=/path/to/projects"
@@ -99,12 +102,13 @@ if [ ! -f "$envfile" ]; then
 fi
 chmod 600 "$envfile"
 
-for u in reflexd.service reflex-machines.service reflex-machines.timer; do
+for u in reflexd.service reflex-machines.service reflex-machines.timer \
+  reflex-core.service reflex-core.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer
-systemctl --user restart reflexd.service reflex-machines.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-core.timer
+systemctl --user restart reflexd.service reflex-machines.timer reflex-core.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
@@ -119,6 +123,9 @@ until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
 done
 systemctl --user start --no-block reflex-machines.service
 echo "reflexd is running on 127.0.0.1:$port"
+# herdr-core, where your agents' terminals live: started at login, and checked
+# every 20 s after that, so a core that dies comes back on its own.
+echo "herdr-core: kept running (REFLEX_START_CORE=0 in reflexd.env turns that off)"
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.

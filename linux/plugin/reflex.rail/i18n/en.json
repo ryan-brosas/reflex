@@ -54,6 +54,7 @@
   "ask.offlineFix": "systemctl --user start reflexd",
   "ask.bringBack": "bring back {summary}",
   "down": "Reflex is not running",
+  "coreDown": "hc isn\u2019t answering \u2014 new sessions won\u2019t start",
   "working": "working",
   "waiting": "waiting",
   "done": "done",

@@ -29,6 +29,11 @@ BarWidget {
   readonly property int askCount: railView && typeof railView.asks === "number" ? railView.asks : 0
   readonly property int postCount: railView && typeof railView.posts === "number" ? railView.posts : 0
   readonly property string countLabel: down ? "" : Rail.badgeLabel(inboxCount)
+  // hc (herdr-core) not answering while reflexd is up (Mac Models.swift,
+  // the web UI's "Core offline"): the beads still draw, but new sessions and
+  // resume will fail, so the rail carries a warning mark. While reflexd is
+  // down the rail already says so; it never shows both.
+  readonly property bool coreDown: !down && !!railView && railView.herdr === false
   readonly property color ground: bar ? bar.background : Commons.Color.bar.background
   readonly property string screenName: QsWindow.window && QsWindow.window.screen ? QsWindow.window.screen.name : ""
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
@@ -255,6 +260,37 @@ BarWidget {
           onEntered: if (root.bar) root.bar.showTooltip(moreLabel, strings.t("more").replace("{n}", root.more))
           onExited: if (root.bar) root.bar.hideTooltip(moreLabel)
         }
+      }
+    }
+
+    // hc not answering: a warning mark beside Ask, so you know new sessions
+    // and resume will fail before you try. Hidden, so it takes no room.
+    Item {
+      id: coreMark
+      readonly property bool tooltipHovered: coreHover.containsMouse
+      anchors.verticalCenter: parent.verticalCenter
+      visible: root.coreDown
+      implicitWidth: coreText.implicitWidth + 8
+      implicitHeight: coreText.implicitHeight
+
+      Text {
+        id: coreText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        // nf-fa-warning
+        text: "\uf071"
+        // Amber, as the bar's other warnings (this theme's urgent is grey).
+        color: Rail.colour("waiting")
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.body
+      }
+
+      MouseArea {
+        id: coreHover
+        anchors.fill: parent
+        hoverEnabled: true
+        onEntered: if (root.bar) root.bar.showTooltip(coreMark, strings.t("coreDown"))
+        onExited: if (root.bar) root.bar.hideTooltip(coreMark)
       }
     }
 

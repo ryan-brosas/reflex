@@ -1473,6 +1473,8 @@ Item {
       more: view.more,
       down: view.down,
       stale: view.stale,
+      // hc answering (Models-1.3): the e2e reads the rail's own warning from it.
+      herdr: view.herdr,
       holding: hold.running,
       opened: opened,
       answered: answered,

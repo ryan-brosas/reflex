@@ -1,0 +1,14 @@
+# Check herdr-core every 20 s, as the Mac's CoreServer does while Reflex runs
+# (HerdrServer.swift:17). reflex-core-up only starts a core that has stopped
+# answering; the 20 s floor is also its shortest retry, so a core that will
+# not come up is never hammered.
+[Unit]
+Description=Reflex: check herdr-core every 20 s
+
+[Timer]
+OnStartupSec=45s
+OnUnitActiveSec=20s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
