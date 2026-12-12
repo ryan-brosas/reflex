@@ -141,7 +141,109 @@ Item {
   // the pane, or after 10 s.
   property var leaving: ({})
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold)
+  // Typing at the bar filters the rail (EdgeStrip-2.0/1.8, Panels-1.6): the
+  // Mac keeps one filter string while the pointer is on the rail, and the same
+  // for arrow keys between rows (ReflexApp-2.5). Here it is one string per
+  // shell, so every bar copy and every monitor narrows the same beads;
+  // Rail.matches decides what it keeps and Rail.filterAdd/Trim what it takes.
+  property string agentQuery: ""
+  // The keyboard list's selection: the index into view.beads that the arrows
+  // move, drawn on the bar once an arrow has moved it, and the bead Enter
+  // opens. It starts on the first bead and is clamped to what is drawn.
+  property int beadSel: 0
+  property bool beadSelShown: false
+  // The monitor whose bar holds the keys ("" when none does) and whether they
+  // are held: one bar copy at a time, so two monitors never both take them.
+  property string beadKeysScreen: ""
+  property bool beadKeysHeld: false
+  // Nothing else may be waiting for the keys: Peek, the stopped card, the
+  // inbox and the Ask bar each own them while they are up (one card at a
+  // time, as everywhere else on the rail).
+  readonly property bool beadKeysFree: peekPhase === "" && !stoppedOpen && inboxScreen === "" && !askOpen
+  // Where the selection is now: clamped to the beads the query kept, and -1
+  // when the rail draws none.
+  readonly property int beadSelAt: view && Array.isArray(view.beads) && view.beads.length > 0 ? Rail.clampIndex(beadSel, view.beads.length) : -1
+
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, agentQuery)
+
+  // The pointer came onto the rail (on true) or left it. The keys are held
+  // while it is there, as the Mac holds them while the pointer is on the rail;
+  // leaving lets go and clears what was typed, so the rail is never left
+  // filtered with no keyboard to clear it.
+  function holdBeadKeys(screen, on) {
+    var s = String(screen === undefined || screen === null ? "" : screen)
+    if (on === true) {
+      if (s === "" || !beadKeysFree) return false
+      if (beadKeysScreen !== s) {
+        if (beadKeysHeld) closeBeadKeys()
+        beadKeysScreen = s
+        beadSel = 0
+        beadSelShown = false
+      }
+      beadKeysHeld = true
+      return true
+    }
+    if (!beadKeysHeld || beadKeysScreen !== s) return false
+    closeBeadKeys()
+    return true
+  }
+
+  // The keys go, and the filter with them: what is typed at the bar is a way
+  // of looking now, not a setting (Esc clears it on the Mac).
+  function closeBeadKeys() {
+    beadKeysHeld = false
+    beadKeysScreen = ""
+    beadSel = 0
+    beadSelShown = false
+    agentQuery = ""
+  }
+
+  // A key while the keys are held: "esc", "back", "up"/"left", "down"/"right",
+  // "enter", or the character typed. Pure state transitions live in
+  // Rail.beadKeyStep: Esc clears a filter first and a second one lets go,
+  // Enter opens only when a filter or arrow selection is active, and a ";" or
+  // "/" is ignored.
+  function beadKey(key) {
+    if (!beadKeysHeld || !beadKeysFree) return "closed"
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    var step = Rail.beadKeyStep({ query: agentQuery, sel: beadSel, shown: beadSelShown }, key, list.length)
+    if (step.close) {
+      closeBeadKeys()
+      return step.result
+    }
+    if (step.open) return openBeadSel()
+    agentQuery = step.query
+    beadSel = Rail.clampIndex(step.sel, view && Array.isArray(view.beads) ? view.beads.length : 0)
+    beadSelShown = step.shown
+    return step.result
+  }
+
+  // Enter on the selection: the four things a click on that bead does
+  // (BarWidget.clicked), read from the same model: a state row opens All
+  // agents, the ring opens the lost list, a waiting bead opens Peek, and any
+  // other opens the place picked last. Ignored when neither a filter nor an
+  // arrow selection is active, so an idle Enter never opens bead 0.
+  function openBeadSel() {
+    if (agentQuery === "" && !beadSelShown) return "idle"
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    var b = list[Rail.clampIndex(beadSel, list.length)]
+    if (!b) return "empty"
+    var screen = beadKeysScreen
+    if (b.state === true) {
+      if (!openInbox(screen)) return "refused"
+      inboxSetTab("agents")
+    } else if (b.stopped === true) {
+      if (!openStopped(screen)) return "none"
+    } else if (b.starting === true) {
+      return "starting"
+    } else if (b.mark === "waiting" && b.askId !== null && view.stale !== true && openPeek(b.pane, screen, "keys")) {
+      // Peek owns the keys now.
+    } else if (!openPreferred(b.pane)) {
+      return "refused"
+    }
+    closeBeadKeys()
+    return "ok"
+  }
 
   // A bead's terminal and every other place: reflex-attach focuses the window
   // showing a pane, or opens one, and reflex-open-in runs it for the terminal
@@ -1683,6 +1785,7 @@ Item {
   // The list, on the monitor that clicked the ring ("" for the focused one).
   function openStopped(screen) {
     if (!stopped.length) return false
+    closeBeadKeys()
     closePeek()
     stoppedArm = ""
     stoppedSel = 0
@@ -1933,7 +2036,7 @@ Item {
   property int answered: 0
   // Peeks opened, by what opened them: a bead click, a notification's
   // Answer, or `omarchy-shell reflex.rail peek`.
-  property var peeked: ({ click: 0, notice: 0, ipc: 0 })
+  property var peeked: ({ click: 0, notice: 0, ipc: 0, keys: 0 })
   readonly property var peekBase: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
   // Claude's own transcript for the waiting pane, read once per question:
   // the calls it is still waiting on, with the whole question, each choice's
@@ -2049,10 +2152,11 @@ Item {
   function openPeek(pane, screen, from) {
     var v = Rail.peek(agentState, pane)
     if (!v || !connected) return false
+    closeBeadKeys()
     if (inboxScreen !== "") closeInbox()
     if (stoppedOpen) closeStopped()
     if (peeked.hasOwnProperty(from)) {
-      var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
+      var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc, keys: peeked.keys }
       n[from]++
       peeked = n
     }
@@ -2405,6 +2509,7 @@ Item {
     if (name === "") return false
     // One card at a time: Peek and the inbox never stack, and the Ask bar
     // steps aside (keeping what was typed) rather than fight for the keys.
+    closeBeadKeys()
     if (peekPhase !== "") closePeek()
     if (askBar.opened) askBar.close(true)
     inboxScreen = name
@@ -2649,6 +2754,15 @@ Item {
   // nothing mapped or running while closed. SUPER+R and the e2e reach it
   // over IPC (ask, askType, askKey).
   AskBar { id: askBar; strings: strings; service: root }
+  // Whether the Ask bar has the keys (it does while it is open): the rail's
+  // filter keys step aside for it, as they do for Peek and the inbox.
+  readonly property bool askOpen: askBar.opened
+  // Opening it takes the keys away from the rail for good, so closing the Ask
+  // bar does not hand them back under a pointer that rested on a bead.
+  Connections {
+    target: askBar
+    function onOpenedChanged() { if (root.askOpen && root.beadKeysHeld) root.closeBeadKeys() }
+  }
 
   function toggleAsk() {
     var out = askBar.toggle()
@@ -2913,6 +3027,7 @@ Item {
       if (r.id !== id) continue
       var v = Rail.busView(r, busWords())
       if (!v) return false
+      closeBeadKeys()
       afterSent.stop()
       receiptWait.stop()
       peekPhase = ""
@@ -3037,10 +3152,13 @@ Item {
 
   function lost(reason) {
     if (retry.running) return
+    if (beadKeysHeld || agentQuery !== "") closeBeadKeys()
     // Hold from the first failure only: every retry fails again while
-    // reflexd is down, and must not push the 15 s out.
-    if (!held && !view.stale && view.beads.length + view.more > 0) {
-      held = { beads: view.beads, more: view.more }
+    // reflexd is down, and must not push the 15 s out. Snapshot without any
+    // bar filter so the rail holds the full bead list while reconnecting.
+    var snap = Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, "")
+    if (!held && !snap.stale && snap.beads.length + snap.more > 0) {
+      held = { beads: snap.beads, more: snap.more }
       hold.restart()
     }
     if (connected) reconnects++
@@ -3165,6 +3283,16 @@ Item {
       feedOpen: view.posts,
       feedUrgent: view.urgent,
       screens: screens,
+      // What was typed at the bar and what it kept (G-rail-filter-keys): the
+      // e2e reads it, and no other field of the dump changes for it.
+      railKeys: {
+        query: agentQuery,
+        held: beadKeysHeld,
+        screen: beadKeysScreen,
+        sel: beadSelAt,
+        shown: beadSelShown,
+        drawn: view.beads.length
+      },
       recents: recents.slice(0, 8),
       memory: { sends: memory.sends.length, corrections: memory.corrections.length },
       frontPane: frontPane,
@@ -3363,6 +3491,24 @@ Item {
     }
     function stoppedKey(key: string): string { return root.stoppedKey(key) }
     function stoppedResume(pane: string): string { return root.resumeStopped(pane) ? "ok" : "refused" }
+    // The rail's filter keys (EdgeStrip-2.0/1.8, Panels-1.6): the e2e holds
+    // the keys as hovering the rail does, types at them, and lets go.
+    function beadsHold(screen: string): string {
+      return root.holdBeadKeys(screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), true) ? "held" : "refused"
+    }
+    function beadsRelease(): string {
+      root.closeBeadKeys()
+      return "released"
+    }
+    function beadsKey(key: string): string { return root.beadKey(key) }
+    // Typing, one character at a time, as the bar does: anything the filter
+    // does not take is ignored, not swallowed.
+    function beadsType(text: string): string {
+      var t = String(text === undefined || text === null ? "" : text)
+      var out = ""
+      for (var i = 0; i < t.length && i < 200; i++) out = root.beadKey(t.charAt(i))
+      return out
+    }
     function stoppedDismiss(pane: string): string { return root.dismissStopped(pane) ? "ok" : "refused" }
     // A post's Open (board 10): the web app, where the For You feed
     // and the inbox are read and answered (reflex-web, ADR 0001).

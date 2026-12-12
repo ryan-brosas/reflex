@@ -187,6 +187,109 @@ function titleOf(ag) {
   return parts.join(" \u00b7 ") + (m !== "" ? " on " + m : "")
 }
 
+// Typing at the bar filters the rail
+// ----------------------------------
+// The Mac keeps one `filter` string while the pointer is on the rail
+// (RailModel.filter, EdgeStrip-2.0/1.8, Panels-1.6): a letter, a digit, a
+// space, ".", "_" or "-" appends, Backspace removes the last, Esc clears it,
+// and a second Esc puts the rail away (ReflexApp-2.5). Here the string lives in
+// Service.qml, one per shell, so every bar copy and every monitor narrows the
+// same beads; what it keeps is decided here, in one place the tests cover.
+var MAX_QUERY = 40
+// The characters the Mac's key handler appends, and nothing else: a query can
+// never carry a quote, a slash or a newline into anything that reads it.
+var QUERY_CHAR = /^[A-Za-z0-9 ._-]$/
+
+function queryOf(q) {
+  return String(q === undefined || q === null ? "" : q).slice(0, MAX_QUERY)
+}
+
+// The query with one typed character on the end, or the query as it was when
+// that character is not one the filter takes (a ";" or a "/" is ignored, as
+// the Mac ignores it rather than swallowing the key), or when it is full.
+function filterAdd(query, text) {
+  var q = queryOf(query)
+  var t = String(text === undefined || text === null ? "" : text)
+  if (q.length >= MAX_QUERY || t.length !== 1 || !QUERY_CHAR.test(t)) return q
+  return q + t
+}
+
+// Backspace: the last character off, and anything else left alone.
+function filterTrim(query) {
+  return queryOf(query).slice(0, -1)
+}
+
+// Whether a bead is what the query keeps. The Mac's EdgeStrip filters its
+// list on title, folder, kind, status and machine, each a case-insensitive
+// substring (passes(_:), EdgeStrip.swift:1240), and a query of spaces or
+// nothing keeps everything. A stopped row has the same fields, so the ring
+// narrows with them.
+function matches(item, query) {
+  var q = queryOf(query).trim().toLowerCase()
+  if (q === "") return true
+  if (!item) return false
+  var parts = [
+    item.title, item.folder, item.kind, item.spec, item.machine, item.pane, item.mark,
+    item.starting ? "starting" : "",
+    item.stopped || item.why !== undefined ? "stopped" : ""
+  ]
+  return parts.join("\n").toLowerCase().indexOf(q) >= 0
+}
+
+// The beads the query keeps, in the order they came in. A state row and the
+// stopped ring carry no title; a query drops them unless it names their state.
+function filtered(beads, query) {
+  var list = Array.isArray(beads) ? beads : []
+  var q = queryOf(query)
+  if (q.trim() === "") return list.slice()
+  return list.filter(function (b) { return matches(b, q) })
+}
+
+// An index into a list of n: 0 for an empty one and never past its end, so a
+// bead a filter took away never leaves the selection on one that is not drawn.
+function clampIndex(i, n) {
+  var c = Math.floor(Number(n) || 0)
+  if (c <= 0) return 0
+  var v = Math.floor(Number(i))
+  if (!isFinite(v) || v < 0) return 0
+  return Math.min(c - 1, v)
+}
+
+// One key press while the rail holds the keyboard (EdgeStrip-2.0/1.8,
+// Panels-1.6, ReflexApp-2.5): first Esc clears an active filter and a second
+// Esc closes keys; Backspace trims; arrows move selection and reveal its ring;
+// Enter opens only when a filter or arrow selection is active; one allowed
+// character appends to the filter.
+function beadKeyStep(state, key, count) {
+  var st = state || {}
+  var query = queryOf(st.query)
+  var n = Math.max(0, Math.floor(Number(count) || 0))
+  var sel = clampIndex(st.sel, n)
+  var shown = st.shown === true
+  var k = String(key === undefined || key === null ? "" : key)
+  if (k === "esc") {
+    if (query !== "") return { result: "cleared", query: "", sel: 0, shown: false, close: false, open: false }
+    return { result: "closed", query: "", sel: 0, shown: false, close: true, open: false }
+  }
+  if (k === "back") {
+    if (query === "") return { result: "empty", query: "", sel: sel, shown: shown, close: false, open: false }
+    return { result: "ok", query: filterTrim(query), sel: sel, shown: shown, close: false, open: false }
+  }
+  if (k === "up" || k === "left" || k === "down" || k === "right") {
+    if (n === 0) return { result: "empty", query: query, sel: 0, shown: shown, close: false, open: false }
+    var next = stepIndex(sel, (k === "up" || k === "left") ? -1 : 1, n)
+    return { result: next === sel ? "no such bead" : "moved", query: query, sel: next, shown: true, close: false, open: false }
+  }
+  if (k === "enter") {
+    if (query === "" && !shown) return { result: "idle", query: "", sel: sel, shown: false, close: false, open: false }
+    if (n === 0) return { result: "empty", query: query, sel: 0, shown: shown, close: false, open: false }
+    return { result: "open", query: query, sel: sel, shown: shown, close: false, open: true }
+  }
+  var q = filterAdd(query, k)
+  if (q === query) return { result: "no such key", query: query, sel: sel, shown: shown, close: false, open: false }
+  return { result: "ok", query: q, sel: 0, shown: false, close: false, open: false }
+}
+
 // Missing hold
 // ------------
 // herdr-core leaves a machine out of its list for a poll or a few (a busy
@@ -508,13 +611,17 @@ function paneGone(v) {
 // emptyHold, holdApply, holdForget). A machine it holds draws its agents as
 // last seen, so a connected machine that listed them and now lists none does
 // not empty its beads for a poll (Client-2.4).
-function view(state, ord, connected, held, starting, stopped, recents, machines, missing) {
+// query: what was typed at the bar (the Filter section above). It narrows what
+// is drawn, and a query that keeps nothing really draws nothing: the held
+// beads are the answer for a machine that went quiet, not for your typing.
+function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query) {
   var st = withHeld(state, missing, machines)
   // The held agents a state merged in bring their own places: a caller that
   // passes an order built from the raw state still draws them.
   var places = st === state ? ord : order(ord, st.agents)
-  var out = live(st, places, connected, starting, stopped, recents, machines)
+  var out = live(st, places, connected, starting, stopped, recents, machines, query)
   if (out.beads.length > 0 || out.more > 0) return out
+  if (queryOf(query).trim() !== "") return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return {
     beads: held.beads, more: held.more || 0, down: out.down, stale: true,
@@ -522,7 +629,7 @@ function view(state, ord, connected, held, starting, stopped, recents, machines,
   }
 }
 
-function live(state, ord, connected, starting, stopped, recents, machines) {
+function live(state, ord, connected, starting, stopped, recents, machines, query) {
   var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true }
   if (!connected || !state || !Array.isArray(state.agents)) return out
   // Only a state reflexd sent that says the core is down is a warning.
@@ -562,13 +669,16 @@ function live(state, ord, connected, starting, stopped, recents, machines) {
   for (var sa = 0; sa < starts.length; sa++) {
     if (starts[sa].machine !== "" && away[starts[sa].machine] === true) starts[sa].away = true
   }
+  // A start narrows with the panes: what was typed at the bar keeps only what
+  // it names, and a start has a kind, a folder and a machine to be named by.
+  starts = filtered(starts, query)
   var o = Array.isArray(ord) ? ord : []
   var liveBeads = []
   for (var j = 0; j < o.length; j++) {
     var ag = byPane[o[j]]
     if (!ag) continue
     var ask = asks[ag.pane]
-    liveBeads.push({
+    var bead = {
       pane: ag.pane,
       machine: machineOf(ag.pane),
       kind: clip(ag.kind || "agent", 24),
@@ -582,13 +692,22 @@ function live(state, ord, connected, starting, stopped, recents, machines) {
       // How long it has waited on you, by reflexd's clock (now and the ask's
       // at are both its milliseconds); the widget adds the time since.
       waitedMs: ask && typeof ask.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - ask.at) : null
-    })
+    }
+    // Its own name, when it has one: the Mac narrows its list on the agent's
+    // title too (passes(_:)), so the bar does. A bead with no title of its own
+    // keeps no field, as it is named by its spec and folder (titleOf).
+    var t = String(ag.title || "").replace(/\s+/g, " ").trim()
+    if (t !== "") bead.title = clip(t, 48)
+    liveBeads.push(bead)
   }
   // A bead of a machine whose tunnel is down says so: only "away" is set,
   // so a bead on a machine that is up keeps no extra field.
   for (var b = 0; b < liveBeads.length; b++) {
     if (liveBeads[b].machine !== "" && away[liveBeads[b].machine] === true) liveBeads[b].away = true
   }
+  // What the query keeps, ranked and nested after it: a folded row counts the
+  // beads the query kept, not the ones it took away.
+  liveBeads = filtered(liveBeads, query)
   // A start has no pane yet, so it draws before the panes, as the Mac draws
   // its starts; then waiting, working, done, idle (the Mac's Rail.ordered),
   // a pane an agent started right under its starter (EdgeStrip nest). Past
@@ -607,8 +726,9 @@ function live(state, ord, connected, starting, stopped, recents, machines) {
     out.beads = starts.concat(nestBeads(ordered, byPane))
   }
   // The lost agents are one folded ring after the live beads, and the live
-  // beads never move for it: it is not a bead per agent (board 7).
-  var ring = stoppedBead(stopped)
+  // beads never move for it: it is not a bead per agent (board 7). The ring
+  // narrows with the query, so a search never counts rows it took away.
+  var ring = stoppedBead(filtered(stopped, query))
   if (ring) out.beads = out.beads.concat([ring])
   return out
 }
@@ -1331,6 +1451,7 @@ function stoppedRows(rows) {
       kind: clip(r.kind || "agent", 24),
       folder: clip(folderOf(r.cwd), 48),
       title: clip(stoppedTitle(r), 48),
+      mark: "stopped",
       // Why the core lost it ("stopped_by_restart", "signaled"…), or "restart"
       // for a kept terminal it gave a new shell.
       why: String(r.why || ""),
@@ -2307,6 +2428,8 @@ if (typeof module !== "undefined") {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
+    MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
+    matches: matches, filtered: filtered, clampIndex: clampIndex, beadKeyStep: beadKeyStep,
     ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
