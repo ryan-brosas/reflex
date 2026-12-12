@@ -26,16 +26,65 @@ say() {
   fi
 }
 
+# Read the tailnet again before deciding a window class: the helper only
+# notices (--status never runs tailscale serve), and a tailscaled that does not
+# answer must not hold the window.
+refresh_tailscale() {
+  command -v reflex-tailscale > /dev/null 2>&1 || return 0
+  if command -v timeout > /dev/null 2>&1; then
+    timeout 3 reflex-tailscale --status > /dev/null 2>&1 || true
+  else
+    reflex-tailscale --status > /dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+# Only a plain http(s) host and optional port come back: never userinfo, a
+# path, a query or a space, so a base can only be a base.
+clean_base() {
+  case $1 in
+    http://* | https://*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in
+    *' '* | *[!A-Za-z0-9:/._-]*) return 1 ;;
+  esac
+  hostpart=${1#*://}
+  case $hostpart in
+    '' | */*) return 1 ;;
+  esac
+  printf '%s' "$1"
+}
+
+# The address reflex-tailscale last found (Tailnet-1.0): its Tailscale Serve
+# HTTPS name, so an open window is focused by the class of the URL it was
+# opened with instead of loopback's, and a new one opens there even while the
+# daemon's own serve check still answers loopback (its CLI list is the Mac's).
+net_base() {
+  [ -f "$data/tailscale.json" ] || return 0
+  b=$(clean_base "$(jq -r 'select(.state == "on") | .base // empty' "$data/tailscale.json" 2> /dev/null)" || true)
+  case $b in
+    */) b=${b%/} ;;
+  esac
+  printf '%s' "$b"
+}
+
+window_base=$(net_base)
+if [ "${1:-}" != --open ]; then
+  refresh_tailscale
+  window_base=$(net_base)
+fi
+
 # Focus first, so an open window costs no grant. Chromium names a web app's
 # window after its URL without the query, the class the launcher entry has.
 if [ "${1:-}" != --open ] && command -v omarchy-launch-or-focus > /dev/null 2>&1; then
-  exec omarchy-launch-or-focus "$(omarchy-webapp-window-class "$base/")" -- "$0" --open
+  exec omarchy-launch-or-focus "$(omarchy-webapp-window-class "${window_base:-$base}/")" -- "$0" --open
 fi
 
 # The token goes to curl on stdin, never in its arguments.
-grant=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
-  curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "$base/api/auth/grant" 2>/dev/null |
-  jq -r '.grant // empty' 2>/dev/null)
+reply=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+  curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "$base/api/auth/grant" 2> /dev/null)
+grant=$(printf '%s' "$reply" | jq -r '.grant // empty' 2> /dev/null)
 if ! printf '%s' "$grant" | grep -Eqx '[0-9a-f]{32}'; then
   # Up but no grant: it refused the token, and restarting would not help.
   if curl -fs -m 2 -o /dev/null "$base/api/health" > /dev/null 2>&1; then
@@ -46,7 +95,13 @@ if ! printf '%s' "$grant" | grep -Eqx '[0-9a-f]{32}'; then
   exit 1
 fi
 
-url="$base/?g=$grant"
+# reflexd computes the base itself (daemon/src/main.ts:1843 through
+# localTailscaleServeUrl). Keep its answer when it names a real host; a
+# loopback answer is no answer when reflex-tailscale knows the tailnet name, and
+# this machine's own name is the one a phone can open.
+served=$(clean_base "$(printf '%s' "$reply" | jq -r '.baseUrl // empty' 2> /dev/null)" || true)
+if [ "$served" = "$base" ]; then served=''; fi
+url="${served:-${window_base:-$base}}/?g=$grant"
 if command -v omarchy-launch-webapp > /dev/null 2>&1; then
   exec omarchy-launch-webapp "$url"
 fi

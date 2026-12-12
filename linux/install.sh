@@ -47,6 +47,9 @@ mv "$bin/reflexd.new" "$bin/reflexd"
 # change the running app.
 for d in web scripts bin; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
+# The web UI is shared with the Mac app, so Linux-only rows (Tailscale) show
+# only where this marker sits beside the page; the Mac app ships none.
+printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
 mkdir -p "$share/scripts.new" "$share/bin.new"
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
@@ -54,7 +57,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web"
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
-  "$share/bin.new/"
+  "$repo/linux/bin/reflex-tailscale" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -63,11 +66,20 @@ done
 # only $share/web (no daemon change, ADR 0002): the link is how the web
 # Settings can say "Awake - 1 agent is working".
 ln -sfn ../awake.json "$share/web/awake.json"
+# Same for the tailnet: reflex-tailscale writes $share/tailscale.json, which
+# web Settings reads as a plain file.
+ln -sfn ../tailscale.json "$share/web/tailscale.json"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
 else
   echo "install: left your own $bin/reflex; Reflex's is $share/bin/reflex"
+fi
+# So the web Settings row and your own fingers can say reflex-tailscale.
+if [ ! -e "$bin/reflex-tailscale" ] || [ -L "$bin/reflex-tailscale" ]; then
+  ln -sfn "$share/bin/reflex-tailscale" "$bin/reflex-tailscale"
+else
+  echo "install: left your own $bin/reflex-tailscale; Reflex's is $share/bin/reflex-tailscale"
 fi
 
 # One private settings file with the token, made once and then kept.
@@ -119,6 +131,17 @@ until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
 done
 systemctl --user start --no-block reflex-machines.service
 echo "reflexd is running on 127.0.0.1:$port"
+
+# The tailnet, read and never configured here: a Serve port exposes reflexd on
+# your tailnet, so turning it on is your command (reflex-tailscale --on).
+echo "Phone and another browser:"
+# Say why instead of printing a link no phone can open (Pairing-1.3): --check
+# prints the sentence and exits 1 when the address reflex-tailscale would hand
+# out cannot reach reflexd, which on this unit's loopback bind means neither the
+# tailnet name, this Wi-Fi, nor a Serve port the person has not turned on.
+"$share/bin/reflex-tailscale" --check || true
+"$share/bin/reflex-tailscale" --status || true
+echo "  HTTPS over Tailscale: $share/bin/reflex-tailscale --on (--off removes only Reflex's port)"
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.
