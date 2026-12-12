@@ -67,7 +67,7 @@
 #   reflex feed [SUBCOMMAND...]     read your personalized For You feed (for agents and you), reply, or resolve
 #   reflex gate log|deferred|state  inspect persisted permission decisions & deferred actions
 #   reflex permissions [ARGS...]    shortcut for `reflex gate log` (works on remote boxes too)
-#   reflex keys install             this Mac: reflex-keys (the login holder) and its service
+#   reflex keys install             this machine: reflex-keys (the login holder) and its service
 #   reflex keys send MACHINE        reflex-keys there, to receive logins
 #   reflex keys ARGS...             reflex-keys itself (seed SPEC, hold SPEC --on M, status)
 #   reflex profile new|login|run|exec|ls|default|shell|adopt|rm ...
@@ -2177,16 +2177,47 @@ SH
 }
 
 # reflex-keys (keys/): the credential holder. On a Mac, the app's binary,
-# linked into ~/.local/bin and run as a LaunchAgent (`reflex-keys watch`); on a
+# linked into ~/.local/bin and run as a LaunchAgent (`reflex-keys watch`); on
+# Linux, the binary linux/install.sh builds, run as reflex-keys.service; on a
 # box, one script its Bun runs (boxes only receive, so no service there).
 KEYS_LABEL=dev.reflex.keys
-keys_bin() { # this Mac's reflex-keys: the app's, else a checkout's build
+keys_bin() { # this machine's reflex-keys: the app's/installed copy, else a checkout's build
+  if [ "$(uname)" = Linux ]; then
+    for _k in "$HERE/../bin/reflex-keys" "$HERE/../build/reflex-keys-linux-x64"; do
+      [ -x "$_k" ] && { (cd "$(dirname "$_k")" && printf '%s/%s' "$(pwd -P)" "$(basename "$_k")"); return 0; }
+    done
+    return 1
+  fi
   for _k in "$HERE/../reflex-keys" "$HERE/../build/reflex-keys"; do [ -x "$_k" ] && { (cd "$(dirname "$_k")" && printf '%s/%s' "$(pwd -P)" "$(basename "$_k")"); return 0; }; done
   return 1
 }
 keys_js() { for _k in "$HERE/reflex-keys.js" "$HERE/../build/reflex-keys.js"; do [ -f "$_k" ] && { printf '%s' "$_k"; return 0; }; done; return 1; }
 
-keys_install() { # this Mac: the command, and the service that keeps it running
+keys_install() { # this machine: the command, and the service that keeps it running
+  # Linux: linux/install.sh built reflex-keys into share/bin, and its `watch`
+  # runs as reflex-keys.service, the service the Mac's LaunchAgent is
+  # (Boat.installKeys, app/Sources/Reflex/Boat.swift:240).
+  if [ "$(uname)" = Linux ]; then
+    _dst="$HOME/.local/bin/reflex-keys"
+    _kb=$(keys_bin) || _kb=
+    if [ -n "$_kb" ]; then
+      mkdir -p "$HOME/.local/bin"
+      _dst_real=$(cd "$HOME/.local/bin" && pwd -P)/reflex-keys
+      if [ "$_kb" != "$_dst_real" ]; then
+        if [ ! -e "$_dst" ] || [ -L "$_dst" ]; then
+          ln -sfn "$_kb" "$_dst"
+        else
+          say "left your own ~/.local/bin/reflex-keys; Reflex's is $_kb"
+        fi
+      fi
+    elif [ ! -x "$_dst" ]; then
+      die "keys install: no reflex-keys here (linux/install.sh builds it)"
+    fi
+    systemctl --user enable --now reflex-keys.service ||
+      die "keys install: systemctl couldn't enable reflex-keys.service (run linux/install.sh first)"
+    echo "reflex-keys: ~/.local/bin/reflex-keys, running as reflex-keys.service"
+    return 0
+  fi
   [ "$(uname)" = Darwin ] || die "keys install: a Mac's (a box gets it with skill install --on)"
   _kb=$(keys_bin) || die "keys install: no reflex-keys here (scripts/build-app.sh builds it)"
   mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents" "$HOME/.reflex/keys"

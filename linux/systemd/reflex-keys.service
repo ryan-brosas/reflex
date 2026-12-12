@@ -1,0 +1,25 @@
+# reflex-keys, the login holder (keys/): `reflex-keys watch` keeps this
+# machine's rotating agent logins fresh and pushes them to your other
+# machines. On a Mac the app runs the same command as a LaunchAgent
+# (Boat.installKeys, app/Sources/Reflex/Boat.swift:240); this is that service
+# on Linux. linux/install.sh builds the binary and links it where ExecStart
+# looks; a box that only receives logins needs no service.
+[Unit]
+Description=Reflex: keep this machine's agent logins fresh and shared
+# After the session, so the Secret Service that holds Linux logins
+# (secret-tool, keys/src/secret.ts) is on the bus when watch starts. One that
+# is not there yet is retried by watch itself, not by this line.
+After=graphical-session.target
+
+[Service]
+Type=simple
+# The PATH the Mac's LaunchAgent gets: watch runs the agent CLIs (claude's own
+# daemon, for the Claude logins this machine holds).
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/reflex-keys watch --quiet
+# The Mac's KeepAlive: a watch that stops is started again.
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

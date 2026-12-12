@@ -34,6 +34,14 @@ for cmd in reflex-remote reflex-roots; do
     fail "$cmd is not linked into ~/.local/bin, so the bare command the web Settings prints is not found"
 done
 
+# reflex-keys, the login holder (Boat-1.9, the Mac's `keys install`): install.sh
+# builds it for Linux into share/bin, where reflex-profiles' keys_bin looks, and
+# links it into ~/.local/bin, where reflex-keys.service runs it.
+grep -qF -e "--target=bun-linux-x64 src/cli.ts --outfile \"\$repo/build/reflex-keys-linux-x64\"" linux/install.sh ||
+  fail "install.sh never builds reflex-keys for Linux"
+grep -qF "ln -sfn \"\$share/bin/reflex-keys\" \"\$bin/reflex-keys\"" linux/install.sh ||
+  fail "install.sh never links reflex-keys into ~/.local/bin, where its service runs it"
+
 # The web Settings reads these out of the folder reflexd serves. These files sit
 # beside reflexd.env, so install.sh links them into web/ after it recopies it:
 # without the links an update hides their rows.
@@ -64,6 +72,9 @@ mkdir -p "$d/repo/build" "$d/repo/daemon" "$d/home" "$d/bin" "$d/sys" "$d/src" "
 cp -R linux scripts web integrations "$d/repo/"
 printf '#!/bin/sh\nexit 0\n' >"$d/repo/build/reflexd-linux-x64"
 chmod 755 "$d/repo/build/reflexd-linux-x64"
+# keys/ needs to exist for bun build to cd into it; the stub bun writes the
+# Linux binary itself when invoked with the exact Linux compile arguments.
+mkdir -p "$d/repo/keys"
 
 for t in sh bash sed grep awk tail head cut tr jq mktemp install cp mv rm mkdir ln chmod stat cat date id getent sleep dirname readlink uname od python3; do
   p=$(command -v "$t" 2>/dev/null || true)
@@ -72,10 +83,43 @@ for t in sh bash sed grep awk tail head cut tr jq mktemp install cp mv rm mkdir 
   esac
 done
 
-printf '#!/bin/sh\nexit 0\n' >"$d/bin/bun"
+cat >"$d/bin/bun" <<'EOF'
+#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = "run" ] && [ "$2" = "--silent" ] && [ "$3" = "build:linux" ]; then
+  case $PWD in
+    */daemon) exit 0 ;;
+  esac
+  echo "bun stub: build:linux expected cwd */daemon, got $PWD" >&2
+  exit 2
+fi
+if [ "$#" -eq 6 ] && [ "$1" = "build" ] && [ "$2" = "--compile" ] &&
+   [ "$3" = "--target=bun-linux-x64" ] && [ "$4" = "src/cli.ts" ] && [ "$5" = "--outfile" ]; then
+  if [ "${BUN_FAIL_KEYS:-0}" = 1 ]; then
+    echo "bun: simulated keys build error" >&2
+    exit 1
+  fi
+  out=$6
+  mkdir -p "${out%/*}"
+  printf '#!/bin/sh\nexit 0\n' >"$out"
+  chmod 755 "$out"
+  exit 0
+fi
+echo "bun stub: unexpected args: $*" >&2
+exit 2
+EOF
 printf '#!/bin/sh\nexit 0\n' >"$d/bin/hc"
 printf '#!/bin/sh\nprintf "jev-fabric 0.11.2\\n"\n' >"$d/bin/jev-fabric"
-printf '#!/bin/sh\nexit 0\n' >"$d/bin/systemctl"
+cat >"$d/bin/systemctl" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = "--user" ] || {
+  echo "systemctl stub: expected --user, got: $*" >&2
+  exit 2
+}
+if [ -n "${SYSCTL_LOG:-}" ]; then
+  printf 'systemctl %s\n' "$*" >>"$SYSCTL_LOG"
+fi
+exit 0
+EOF
 cat >"$d/bin/curl" <<'EOF'
 #!/bin/sh
 case " $* " in
@@ -96,7 +140,8 @@ setupjson="$d/home/.local/share/reflex/setup.json"
 websetup="$d/home/.local/share/reflex/web/setup.json"
 
 # Run 1: initial install defaults to REFLEX_ROOTS=auto.
-run_install
+: >"$d/sysctl.log"
+run_install SYSCTL_LOG="$d/sysctl.log"
 [ -f "$envfile" ] || fail "install.sh did not create reflexd.env"
 [ "$(stat -c %a "$envfile")" = 600 ] || fail "reflexd.env mode is not 600"
 grep -qFx 'REFLEX_ROOTS=auto' "$envfile" || fail "initial install did not write REFLEX_ROOTS=auto"
@@ -105,6 +150,21 @@ token1=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)
 [ -L "$websetup" ] || fail "web/setup.json symlink missing"
 [ "$(readlink "$websetup")" = "../setup.json" ] || fail "web/setup.json symlink target mismatch"
 [ "$(jq -r '.rootsMode' "$setupjson")" = "auto" ] || fail "setup.json rootsMode not auto on Run 1"
+
+# reflex-keys: the binary in share/bin (reflex-profiles looks there), the
+# ~/.local/bin link its service runs it from, the systemd user unit, and the
+# enable/restart calls (as the Mac's `keys install` links and starts LaunchAgent).
+keysbin="$d/home/.local/share/reflex/bin/reflex-keys"
+[ -x "$keysbin" ] || fail "install.sh did not install reflex-keys into share/bin"
+[ -L "$d/home/.local/bin/reflex-keys" ] || fail "install.sh did not link reflex-keys into ~/.local/bin"
+[ "$(readlink "$d/home/.local/bin/reflex-keys")" = "$keysbin" ] ||
+  fail "the reflex-keys link does not point at share/bin"
+[ -f "$d/home/.config/systemd/user/reflex-keys.service" ] ||
+  fail "install.sh did not install reflex-keys.service"
+grep -qx 'systemctl --user enable --quiet reflex-keys.service' "$d/sysctl.log" ||
+  fail "install.sh did not enable reflex-keys.service"
+grep -qx 'systemctl --user restart reflex-keys.service' "$d/sysctl.log" ||
+  fail "install.sh did not restart reflex-keys.service"
 
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"
@@ -115,10 +175,46 @@ token2=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)
 [ "$(jq -r '.rootsMode' "$setupjson")" = "explicit" ] || fail "setup.json rootsMode not explicit on Run 2"
 [ "$(jq -c '.roots' "$setupjson")" = "[\"$d/src\",\"$d/work\"]" ] || fail "setup.json roots mismatch on Run 2"
 
-# Run 3: rerun without REFLEX_ROOTS preserves explicit roots and token.
+# Run 3: rerun without REFLEX_ROOTS preserves explicit roots and token, and
+# leaves a reflex-keys you linked or wrote yourself alone (the same rule as
+# reflex itself: only the link install.sh made is replaced).
+rm -f "$d/home/.local/bin/reflex-keys"
+printf '#!/bin/sh\n# custom\nexit 0\n' >"$d/home/.local/bin/reflex-keys"
+chmod 755 "$d/home/.local/bin/reflex-keys"
 run_install
+[ ! -L "$d/home/.local/bin/reflex-keys" ] || fail "install.sh replaced your own ~/.local/bin/reflex-keys"
+grep -q '# custom' "$d/home/.local/bin/reflex-keys" || fail "install.sh overwrote your own ~/.local/bin/reflex-keys"
 grep -qFx "REFLEX_ROOTS=$d/src:$d/work" "$envfile" || fail "rerun without REFLEX_ROOTS clobbered explicit roots"
 [ "$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)" = "$token1" ] || fail "Run 3 changed REFLEX_TOKEN"
+
+# Run 4: failed reflex-keys build on fresh install warns and skips reflex-keys
+# without failing the whole install or starting reflex-keys.service.
+mkdir -p "$d/home-nokeys"
+: >"$d/sysctl-nokeys.log"
+env -i HOME="$d/home-nokeys" USER=tester PATH="$d/bin:$d/sys" \
+  BUN_FAIL_KEYS=1 SYSCTL_LOG="$d/sysctl-nokeys.log" \
+  sh "$d/repo/linux/install.sh" </dev/null >"$d/out" 2>&1 ||
+  fail "install.sh failed when reflex-keys build failed: $(cat "$d/out")"
+grep -qF 'install: reflex-keys did not build: bun: simulated keys build error' "$d/out" ||
+  fail "install.sh did not warn with reflex-keys build error: $(cat "$d/out")"
+[ ! -e "$d/home-nokeys/.local/share/reflex/bin/reflex-keys" ] ||
+  fail "failed build still installed share/bin/reflex-keys"
+[ ! -e "$d/home-nokeys/.local/bin/reflex-keys" ] ||
+  fail "failed build still linked ~/.local/bin/reflex-keys"
+[ -f "$d/home-nokeys/.config/systemd/user/reflex-keys.service" ] ||
+  fail "failed build did not copy reflex-keys.service"
+! grep -q 'reflex-keys\.service' "$d/sysctl-nokeys.log" ||
+  fail "failed build enabled or restarted reflex-keys.service"
+
+# Run 5: failed reflex-keys build on rerun preserves existing share/bin/reflex-keys
+# and skips enabling/restarting reflex-keys.service.
+: >"$d/sysctl-rerun-fail.log"
+run_install BUN_FAIL_KEYS=1 SYSCTL_LOG="$d/sysctl-rerun-fail.log"
+grep -qF 'install: reflex-keys did not build: bun: simulated keys build error' "$d/out" ||
+  fail "rerun did not warn on reflex-keys build failure: $(cat "$d/out")"
+[ -x "$keysbin" ] || fail "rerun with failed build wiped existing share/bin/reflex-keys"
+! grep -q 'reflex-keys\.service' "$d/sysctl-rerun-fail.log" ||
+  fail "rerun with failed build enabled or restarted reflex-keys.service"
 
 # Fresh first install with unnormalized REFLEX_ROOTS normalizes in reflexd.env and setup.json.
 mkdir -p "$d/home-first/work"

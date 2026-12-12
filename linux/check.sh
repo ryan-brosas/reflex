@@ -54,7 +54,8 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-roots"
-  chmod +x "$tmp/.local/bin/reflexd" \
+  printf '#!/bin/sh\n' > "$tmp/.local/bin/reflex-keys"
+  chmod +x "$tmp/.local/bin/reflexd" "$tmp/.local/bin/reflex-keys" \
     "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
     "$tmp/.local/share/reflex/bin/reflex-machines-ui" \
     "$tmp/.local/share/reflex/bin/reflex-index" \
@@ -74,6 +75,7 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     linux/systemd/reflex-sessions.service \
     linux/systemd/reflex-sessions.timer \
     linux/systemd/reflex-bus.service \
+    linux/systemd/reflex-keys.service \
     linux/systemd/reflex-mesh.service \
     linux/systemd/reflex-mesh.timer
   rm -rf "$tmp"

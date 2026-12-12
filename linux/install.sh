@@ -187,6 +187,26 @@ mkdir -p "$bin" "$share" "$units"
 install -m 755 "$repo/build/reflexd-linux-x64" "$bin/reflexd.new"
 mv "$bin/reflexd.new" "$bin/reflexd"
 
+# reflex-keys, the login holder (keys/, the Mac's Boat.installKeys): its watch
+# service keeps this machine's agent logins fresh and shares them with your
+# other machines. Built here for Linux only (a Mac's is the app's own) and put
+# in $share/bin below, after the copy of share/bin. A build that fails warns
+# and skips it, the way the Mac leaves a build without the binary alone,
+# instead of failing the rest of the install.
+keys_built=0
+keys_err=$(mktemp)
+mkdir -p "$repo/build"
+rm -f "$repo/build/reflex-keys-linux-x64"
+if (cd "$repo/keys" && bun build --compile --target=bun-linux-x64 src/cli.ts --outfile "$repo/build/reflex-keys-linux-x64" > /dev/null) 2> "$keys_err" &&
+  [ -f "$repo/build/reflex-keys-linux-x64" ]; then
+  keys_built=1
+else
+  keys_why=$(tail -n 1 "$keys_err" 2> /dev/null || true)
+  echo "install: reflex-keys did not build${keys_why:+: $keys_why}" >&2
+  echo "  skipped it: logins still arrive from the machines that hold them" >&2
+fi
+rm -f "$keys_err"
+
 # The Ask bar's unsent draft lives here (Service.qml's draftPath): state, not
 # the runtime dir, so it is still there after a logout or a reboot, as the
 # Mac's Draft file is. Private: it holds what you typed.
@@ -247,10 +267,28 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
 # to scripts/reflex.sh): without it a session Reflex moves here arrives with no
 # `reflex home`, and the install only fails in a line nobody sees.
 install -m 644 "$repo/integrations/skills/reflex/SKILL.md" "$share/skills.new/reflex/SKILL.md"
+# Stage reflex-keys into bin.new before swapping so a failed rebuild on a rerun
+# keeps an already-installed $share/bin/reflex-keys intact.
+if [ "$keys_built" = 1 ]; then
+  install -m 755 "$repo/build/reflex-keys-linux-x64" "$share/bin.new/reflex-keys"
+elif [ -x "$share/bin/reflex-keys" ]; then
+  cp -p "$share/bin/reflex-keys" "$share/bin.new/reflex-keys"
+fi
 for d in web scripts bin integrations skills; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
+# reflex-keys, where reflex-profiles' keys_bin looks ($share/bin) and where its
+# service runs it from (~/.local/bin, the path keys/src/net.ts hands a box).
+# The link is only made on a machine that has none, or has ours: one you put
+# there yourself stays.
+if [ "$keys_built" = 1 ]; then
+  if [ ! -e "$bin/reflex-keys" ] || [ -L "$bin/reflex-keys" ]; then
+    ln -sfn "$share/bin/reflex-keys" "$bin/reflex-keys"
+  else
+    echo "install: left your own $bin/reflex-keys; Reflex's is $share/bin/reflex-keys"
+  fi
+fi
 # The rail's keep-awake helper writes $share/awake.json and reflex-remote
 # writes $share/remote.json, but reflexd serves only $share/web (no daemon
 # change, ADR 0002): the links are how the web Settings can say "Awake - 1
@@ -459,7 +497,7 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-updates.service reflex-updates.timer \
   reflex-sessions.service reflex-sessions.timer \
   reflex-bg-watch.service reflex-bg-watch.timer \
-  reflex-bus.service reflex-mesh.service reflex-mesh.timer; do
+  reflex-bus.service reflex-keys.service reflex-mesh.service reflex-mesh.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
@@ -472,6 +510,12 @@ systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-bus.service reflex-mesh.timer
+# reflex-keys' service starts the binary this install just linked, so a build
+# that was skipped above (no binary) also skips its enable and start.
+if [ "$keys_built" = 1 ]; then
+  systemctl --user enable --quiet reflex-keys.service
+  systemctl --user restart reflex-keys.service
+fi
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
