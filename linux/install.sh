@@ -463,6 +463,7 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-sessions.service reflex-sessions.timer \
   reflex-bg-watch.service reflex-bg-watch.timer \
   reflex-actions.path reflex-actions.service \
+  reflex-settings-apply.path reflex-settings-apply.service \
   reflex-bus.service reflex-mesh.service reflex-mesh.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
@@ -471,11 +472,11 @@ systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-machines-ui.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-actions.path reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-actions.path reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-mesh.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}

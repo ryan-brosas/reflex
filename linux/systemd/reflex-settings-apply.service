@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply Reflex settings changes
+After=reflexd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+KillMode=process
+TimeoutStartSec=300
+Environment=REFLEX_DATA=%h/.local/share/reflex
+Environment=PATH=%h/.local/share/reflex/bin:%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:%h/.npm-global/bin:%h/.ascii/bin:%h/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+ExecStart=%h/.local/share/reflex/bin/reflex-settings apply
