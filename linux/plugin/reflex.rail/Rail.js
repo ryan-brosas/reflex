@@ -521,6 +521,155 @@ function notice(state, pane, words) {
   return { pane: pane, title: argText(clip(parts.join(" \u00b7 "), 120)), body: argText(clip(question, 300)) }
 }
 
+// Finished, posted, and reflex's notes (board 10)
+// -----------------------------------------------
+// The Mac says one thing when a session stops working, when an agent posts to
+// your For You feed, and when reflex itself leaves a note (BackgroundWatch
+// .swift:86, Replies.swift, Client.swift:907-939). A wait is already announced
+// by Rail.arrivals; a route pick is the Ask bar's, never a session's, and is
+// never announced.
+
+// An inbox item's kind as a notification: "finished" for a session that
+// stopped working (reflexd's "ready", daemon/src/core.ts:339; "reply" is the
+// same news from a newer reflexd), "note" for a note. "" for anything else: an
+// ask is a wait, and a route pick is the Ask bar's own.
+var NOTICE_KINDS = { ready: "finished", reply: "finished", note: "note" }
+
+function noticeKind(item) {
+  if (!item || typeof item.id !== "number" || typeof item.kind !== "string") return ""
+  return Object.prototype.hasOwnProperty.call(NOTICE_KINDS, item.kind) ? NOTICE_KINDS[item.kind] : ""
+}
+
+// A finished session's last words, from the screen tail reflexd sends as the
+// item's body: its lines without their indent or box borders, on one line,
+// clipped. A post's own text is read the same way, so a body is always one
+// plain argument (argText).
+function said(body, max) {
+  var ls = bodyLines(body)
+    .filter(function (l) { return !isRule(l) })
+    .map(bare)
+    .filter(function (l) { return l !== "" })
+  return clip(ls.join(" "), max || 300)
+}
+
+// The items that arrived since the last state, and the ones now known.
+// known: {id: true} for the items already announced or already there. quiet:
+// the one state after the link came up (shell start, reconnect, reflexd
+// restart): its items are taken as known and none is fresh, so coming back
+// never announces what was already listed. It is one-shot, on the caller's own
+// flag: never the wait path's `settled`, which holds until a listing has
+// agents, since a note needs no agent (reflexd's "failed: " note means none
+// does). front: the pane whose terminal has the keys (A2, Client.swift:907);
+// its items are being read as they land, so they are known like any other and
+// never fresh.
+function itemArrivals(state, known, quiet, front) {
+  var was = known || {}
+  var next = {}
+  var fresh = []
+  var list = state && Array.isArray(state.inbox) ? state.inbox : []
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (!noticeKind(it)) continue
+    var key = String(it.id)
+    next[key] = true
+    if (quiet) continue
+    if (Object.prototype.hasOwnProperty.call(was, key)) continue
+    if (front && it.pane === front) continue
+    fresh.push(it)
+  }
+  return { known: next, fresh: fresh }
+}
+
+// The open For You posts that are news, and the ids now known
+// (/api/feed?scope=user, feed-runtime.ts userFeedSnapshot). A post by the pane
+// whose terminal has the keys is a session you are reading: known, never
+// fresh. An id known before stays known while the listing still has it, so a
+// post that scrolls out of the feed and back is not news twice.
+var MAX_POSTS = 200
+
+function postArrivals(posts, known, quiet, front) {
+  var was = known || {}
+  var next = {}
+  var fresh = []
+  var before = Object.keys(was)
+  for (var k = 0; k < before.length && k < MAX_POSTS; k++) next[before[k]] = true
+  var list = Array.isArray(posts) ? posts : []
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i]
+    if (!p || typeof p.id !== "string" || p.id === "" || p.id.length > 64) continue
+    if (p.status === "resolved") continue
+    next[p.id] = true
+    if (quiet) continue
+    if (Object.prototype.hasOwnProperty.call(was, p.id)) continue
+    if (front && p.authorPane === front) continue
+    fresh.push(p)
+  }
+  return { known: next, fresh: fresh }
+}
+
+// The kind and the folder of the session a notice is about: its agent in this
+// state, or the label reflexd gave the item ("pi · herdr": the kind and the
+// folder's own name, core.ts agentLabel).
+function whoOf(state, pane, label) {
+  var agents = state && Array.isArray(state.agents) ? state.agents : []
+  var agent = null
+  for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
+  var parts = String(label === undefined || label === null ? "" : label).split(" \u00b7 ")
+  return {
+    kind: clip(agent && agent.kind ? agent.kind : parts[0] || "agent", 24),
+    folder: clip(agent && agent.cwd ? folderOf(agent.cwd) : parts[1] || "", 48)
+  }
+}
+
+// The notification for one inbox item (board 10): "pi finished · reflex" over
+// the last lines it said, or "reflex · could not route" over the note. words:
+// {finished, note, openTerminal}. Plain text, clipped; the pane only when it
+// is one, and only after --with, so nothing here is ever a command.
+function itemNotice(state, item, words) {
+  var kind = noticeKind(item)
+  if (!kind) return null
+  var w = words || {}
+  var who = whoOf(state, item.pane, item.agent)
+  var pane = validPane(item.pane) ? item.pane : ""
+  if (kind === "finished") {
+    var parts = [fill(w.finished || "{kind} finished", { kind: who.kind })]
+    if (who.folder) parts.push(who.folder)
+    return {
+      kind: kind,
+      pane: pane,
+      title: argText(clip(parts.join(" \u00b7 "), 120)),
+      body: argText(said(item.body)),
+      actions: pane === "" ? [] : [{ label: String(w.openTerminal || "Open terminal"), ipc: "open" }]
+    }
+  }
+  var note = fill(w.note || "{agent} \u00b7 {title}", {
+    agent: clip(item.agent || "reflex", 24),
+    title: clip(item.title || "", 60)
+  })
+  return { kind: kind, pane: "", title: argText(clip(note, 120)), body: argText(said(item.body)), actions: [] }
+}
+
+// The notification for a post to your For You feed (board 10): "hermes posted
+// · For You" over what it said, with the web app's feed and inbox as its two
+// buttons, as board 10 draws them. words: {posted, open, inbox}. The post's own
+// text, never its id or a path: nothing here is a command.
+function postNotice(post, words) {
+  if (!post || typeof post.id !== "string" || post.id === "") return null
+  var w = words || {}
+  var who = clip(post.authorKind || post.authorName || "agent", 24)
+  var title = fill(w.posted || "{agent} posted \u00b7 For You", { agent: who })
+  return {
+    kind: "post",
+    pane: "",
+    title: argText(clip(title, 120)),
+    body: argText(said(post.body) || clip(post.title || "", 300)),
+    actions: [
+      { label: String(w.open || "Open"), ipc: "web" },
+      { label: String(w.inbox || "Inbox"), ipc: "web" }
+    ]
+  }
+}
+
 // "12s", "3m", "2h": how long, the way the bar says it.
 function age(ms) {
   var s = Math.max(0, Math.floor(Number(ms) / 1000) || 0)
@@ -651,6 +800,8 @@ if (typeof module !== "undefined") {
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
     fill: fill, arrivals: arrivals, notice: notice,
+    noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
+    postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf
   }

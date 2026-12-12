@@ -513,3 +513,140 @@ test("notice: agent text stays one plain argument", () => {
   expect(long.body.length).toBe(300)
   expect(long.title.startsWith("k".repeat(23) + "\u2026 is waiting")).toBe(true)
 })
+
+// Finished, posted, and notes (board 10)
+
+// A ready item as reflexd posts one (core.ts:339): the screen's last lines, a
+// rule and the agent's status line among them.
+const readyItem = (extra) => ({
+  id: 12, kind: "ready", pane: "t7", agent: "pi · herdr", title: "finished",
+  body: rule + "\n Fixed the ring clip. Want me to re-export board 3?\n $0.000 (sub) 0.0%/1.0M", at: 5, ...extra,
+})
+const noteItem = { id: 13, kind: "note", pane: "", agent: "reflex", title: "could not route", body: "TypeSafe did not answer in 15 s; your request waits in the Ask bar (ctrl+z).", at: 6 }
+const feedPost = (id, extra) => ({ id, kind: "review", title: "Restore plan", body: "3 plugins, a doctor run", authorPane: "vps/t3", authorKind: "hermes", status: "open", ...extra })
+
+test("itemArrivals: finished sessions and notes are news once, never asks or route picks", () => {
+  const s = (items) => ({ now: 1, agents: [agent("t7", "done")], inbox: items })
+  const reply = { id: 14, kind: "reply", pane: "t9", agent: "hermes · jev", title: "reply", body: "restore plan is ready", at: 7 }
+  let r = Rail.itemArrivals(s([]), {}, false)
+  expect(plain(r)).toEqual({ known: {}, fresh: [] })
+  r = Rail.itemArrivals(s([readyItem(), noteItem, reply, { id: 15, kind: "ask", pane: "t7", options: [] }, { id: 16, kind: "route", pane: "", options: [] }]), r.known, false)
+  expect(r.fresh.map((i) => i.id)).toEqual([12, 13, 14])
+  expect(plain(r.known)).toEqual({ 12: true, 13: true, 14: true })
+  // The same items in the next state say nothing again; a new id is news.
+  expect(plain(Rail.itemArrivals(s([readyItem(), noteItem, reply]), r.known, false)))
+    .toEqual({ known: { 12: true, 13: true, 14: true }, fresh: [] })
+  const next = Rail.itemArrivals(s([readyItem({ id: 17 }), readyItem(), noteItem]), r.known, false)
+  expect(next.fresh.map((i) => i.id)).toEqual([17])
+  expect(plain(next.known)).toEqual({ 12: true, 13: true, 17: true })
+  // An item with no numeric id, or junk, never reaches a notification.
+  expect(plain(Rail.itemArrivals({ inbox: [{ id: "12", kind: "ready" }, null, { kind: "ready" }] }, {}, false)))
+    .toEqual({ known: {}, fresh: [] })
+  expect(plain(Rail.itemArrivals(null, null, false))).toEqual({ known: {}, fresh: [] })
+})
+
+test("itemArrivals: the first listing after the link comes up is quiet, and so is the front pane", () => {
+  const s = (items) => ({ now: 1, agents: [agent("t7", "done")], inbox: items })
+  let r = Rail.itemArrivals(s([readyItem(), noteItem]), {}, true)
+  expect(plain(r)).toEqual({ known: { 12: true, 13: true }, fresh: [] })
+  // Known, not fresh: nothing is announced late when the link is up again.
+  expect(plain(Rail.itemArrivals(s([readyItem(), noteItem]), r.known, false).fresh)).toEqual([])
+  // The pane whose terminal has the keys is reading it as it lands.
+  r = Rail.itemArrivals(s([readyItem(), noteItem]), {}, false, "t7")
+  expect(r.fresh.map((i) => i.id)).toEqual([13])
+  // Another pane's item there is news; no focused pane leaves it as it was.
+  expect(Rail.itemArrivals(s([readyItem({ pane: "t9" }), noteItem]), {}, false, "t7").fresh.map((i) => i.id)).toEqual([12, 13])
+  expect(Rail.itemArrivals(s([readyItem()]), {}, false, "").fresh.map((i) => i.id)).toEqual([12])
+  // Quiet is one-shot and its own gate, not the wait path's "no agent yet":
+  // a state that lists no agent at all still has news in it (reflexd's
+  // "failed: " note is a failed start, which means exactly that), so the
+  // state after the quiet one is heard.
+  const alone = (items) => ({ now: 1, agents: [], inbox: items })
+  const q = Rail.itemArrivals(alone([noteItem]), {}, true)
+  expect(plain(q)).toEqual({ known: { 13: true }, fresh: [] })
+  const failed = { id: 21, kind: "note", pane: "", agent: "reflex", title: "failed: Start pi in api", body: "no such profile", at: 9 }
+  expect(Rail.itemArrivals(alone([noteItem, failed]), q.known, false).fresh.map((i) => i.id)).toEqual([21])
+  expect(Rail.itemNotice(alone([failed]), failed, { note: "{agent} · {title}" }).title).toBe("reflex · failed: Start pi in api")
+})
+
+test("postArrivals: an open For You post is news once, its author's terminal is not", () => {
+  let r = Rail.postArrivals([feedPost("f_a_0001")], {}, false)
+  expect(r.fresh.map((p) => p.id)).toEqual(["f_a_0001"])
+  expect(plain(r.known)).toEqual({ f_a_0001: true })
+  expect(plain(Rail.postArrivals([feedPost("f_a_0001")], r.known, false)))
+    .toEqual({ known: { f_a_0001: true }, fresh: [] })
+  // A post by the pane with the keys is a session you are reading.
+  r = Rail.postArrivals([feedPost("f_a_0001"), feedPost("f_a_0002", { authorPane: "t7" })], {}, false, "t7")
+  expect(r.fresh.map((p) => p.id)).toEqual(["f_a_0001"])
+  expect(plain(r.known)).toEqual({ f_a_0001: true, f_a_0002: true })
+  // The first fetch after the link came up lists what was already there.
+  expect(plain(Rail.postArrivals([feedPost("f_a_0003")], {}, true)))
+    .toEqual({ known: { f_a_0003: true }, fresh: [] })
+  // An id known before stays known once the post scrolls out of the window, so
+  // it is never news twice; a resolved post is not news at all.
+  const scrolled = Rail.postArrivals([feedPost("f_a_0005")], { f_a_0004: true }, false)
+  expect(scrolled.fresh.map((p) => p.id)).toEqual(["f_a_0005"])
+  expect(plain(scrolled.known)).toEqual({ f_a_0004: true, f_a_0005: true })
+  expect(plain(Rail.postArrivals([feedPost("f_a_0006", { status: "resolved" })], {}, false)))
+    .toEqual({ known: {}, fresh: [] })
+  // Junk ids never reach a notification.
+  expect(plain(Rail.postArrivals([{ id: 7 }, { id: "" }, null, { id: "x".repeat(65) }], {}, false)))
+    .toEqual({ known: {}, fresh: [] })
+  expect(plain(Rail.postArrivals(null, null, false))).toEqual({ known: {}, fresh: [] })
+})
+
+test("itemNotice: finished, with its folder and Open terminal; a note without buttons", () => {
+  const words = { finished: "{kind} finished", note: "{agent} · {title}", openTerminal: "Open terminal" }
+  const s = { now: 1, agents: [agent("t7", "done", { cwd: "/mnt/hdd2/projects/reflex" })], inbox: [] }
+  expect(plain(Rail.itemNotice(s, readyItem(), words))).toEqual({
+    kind: "finished", pane: "t7",
+    title: "pi finished · reflex",
+    body: "Fixed the ring clip. Want me to re-export board 3? $0.000 (sub) 0.0%/1.0M",
+    actions: [{ label: "Open terminal", ipc: "open" }],
+  })
+  // Gone from this state: reflexd's own label still names the kind and folder.
+  expect(Rail.itemNotice(s, readyItem({ pane: "vps/t9" }), words).title).toBe("pi finished · herdr")
+  // A pane that is not one: no button, and no --with for the argv.
+  expect(plain(Rail.itemNotice(s, readyItem({ pane: "-x" }), words))).toMatchObject({ pane: "", actions: [] })
+  // A note: reflex's own words over its body, no buttons (board 10).
+  expect(plain(Rail.itemNotice(s, noteItem, words))).toEqual({
+    kind: "note", pane: "", title: "reflex · could not route",
+    body: "TypeSafe did not answer in 15 s; your request waits in the Ask bar (ctrl+z).",
+    actions: [],
+  })
+  // A note another agent left keeps its own name.
+  expect(Rail.itemNotice(s, { ...noteItem, pane: "vps/t7", agent: "claude · reflex", title: "failed: Start pi in api" }, words).title)
+    .toBe("claude · reflex · failed: Start pi in api")
+  // An ask is a wait and a route pick the Ask bar's: neither is news here.
+  expect(Rail.itemNotice(s, { id: 15, kind: "ask", pane: "t7" }, words)).toBe(null)
+  expect(Rail.itemNotice(s, { kind: "ready", pane: "t7" }, words)).toBe(null)
+  // A catalog that ships no words still reads.
+  expect(Rail.itemNotice(s, readyItem({ id: 16 }), {}).title).toBe("pi finished · reflex")
+})
+
+test("itemNotice: agent text stays one plain argument", () => {
+  const words = { finished: "{kind} finished" }
+  const s = { now: 1, agents: [agent("t7", "done", { kind: "--exec\nrm", cwd: "/x/$&<b>dir" })], inbox: [] }
+  const n = Rail.itemNotice(s, readyItem({ body: "--image=/etc/passwd\n\tsecond line\n" + rule + "\nDone." }), words)
+  expect(n.title).toBe("\u2060--exec rm finished · $&<b>dir")
+  expect(n.body).toBe("\u2060--image=/etc/passwd second line Done.")
+  const long = Rail.itemNotice(s, readyItem({ body: "x".repeat(900) }), words)
+  expect(long.body.length).toBe(300)
+})
+
+test("postNotice: posted · For You, its own words, Open and Inbox", () => {
+  const words = { posted: "{agent} posted · For You", open: "Open", inbox: "Inbox" }
+  expect(plain(Rail.postNotice(feedPost("f_a_0002"), words))).toEqual({
+    kind: "post", pane: "",
+    title: "hermes posted · For You",
+    body: "3 plugins, a doctor run",
+    actions: [{ label: "Open", ipc: "web" }, { label: "Inbox", ipc: "web" }],
+  })
+  // No body: its title. No kind: the agent word. Markup stays text.
+  expect(plain(Rail.postNotice({ id: "f_a_0003", title: "Review", body: "" }, words)))
+    .toMatchObject({ title: "agent posted · For You", body: "Review" })
+  expect(Rail.postNotice({ id: "f_a_0004", authorKind: "<b>hermes</b>", body: "hi" }, words).title)
+    .toBe("<b>hermes</b> posted · For You")
+  expect(Rail.postNotice({ id: "f_a_0005", body: "y".repeat(900) }, words).body.length).toBe(300)
+  for (const bad of [null, undefined, { id: "" }, { id: 7 }, "post"]) expect(Rail.postNotice(bad, words)).toBe(null)
+})
