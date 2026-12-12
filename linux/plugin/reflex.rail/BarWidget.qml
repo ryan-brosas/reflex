@@ -111,14 +111,19 @@ BarWidget {
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     // A waiting bead with a question opens Peek on a click (clicked, below),
-    // so its tooltip must not promise an open that will not happen.
+    // A waiting bead with a question (or a bead with an active move note)
+    // opens Peek on a click (clicked, below), so its tooltip reflects that.
+    var moveNote = rail && bead && bead.pane ? rail.moveNoteFor(bead.pane) : ""
     var hint = ""
     if (rail) {
       hint = bead && bead.mark === "waiting" && bead.askId !== null && !stale
         ? strings.t("tip.peek")
-        : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() })
+        : (moveNote !== "" && !stale
+            ? strings.t("tip.move")
+            : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() }))
     }
     var text = Rail.tooltip(bead, words, since, hint, rail ? rail.harnesses : [])
+    if (moveNote !== "") text = text + " \u00b7 " + moveNote
     return stale ? text + " \u00b7 " + strings.t("reconnecting") : text
   }
 
@@ -146,10 +151,10 @@ BarWidget {
   }
 
   // A bead's click: a state row opens the whole list; a waiting one with a
-  // question opens Peek on this monitor; the ring opens the agents hc lost;
-  // any other opens or focuses its terminal.
-  // monitor; any other runs the place picked last — its terminal until you
-  // pick another in its menu (the Mac's split button, OpenIn.swift:58).
+  // question (or one with a move note / queued move) opens Peek on this
+  // monitor; the ring opens the agents hc lost; any other runs the place
+  // picked last — its terminal until you pick another in its menu (the Mac's
+  // split button, OpenIn.swift:58).
   function clicked(bead) {
     if (!rail || preview || !bead || bead.starting) return
     // A click is an action: the rail lets go of the keys and of the filter, so
@@ -166,6 +171,7 @@ BarWidget {
       return
     }
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
+    if (!stale && rail.hasMoveNote(bead.pane) && rail.openPeek(bead.pane, screenName, "click")) return
     rail.openPreferred(bead.pane)
   }
 
@@ -278,6 +284,31 @@ BarWidget {
   function closeAgent() {
     if (!rail || menuPane === "") return
     if (rail.armClose(menuPane, null) !== "armed") closeMenu()
+  }
+
+  // A move to another machine (D7-move, MoveButton-1.0): where this agent can
+  // go, what a move would do with it now, and the Mac's two refusals when it
+  // never can (MoveButton-1.6: a kind Reflex cannot resume, or no session id
+  // yet). Nothing here copies or closes anything: the helper does.
+  readonly property var moveReady: {
+    // (The agents reflexd reports are read here, so a row that turns idle
+    // while the menu is up re-evaluates this.)
+    if (!rail || menuPane === "" || !rail.agentState) return null
+    return rail.moveReadiness(menuPane)
+  }
+  readonly property var movePlaces: rail && menuPane !== "" && rail.machineList && moveReady && moveReady.state !== "kind" && moveReady.state !== "noSession"
+    ? rail.movePlacesFor(menuPane)
+    : []
+  readonly property var menuMoveMap: rail ? rail.moveNotes : ({})
+  readonly property string menuMoveNote: menuPane !== "" ? Rail.moveNote(menuMoveMap, menuPane) : ""
+  readonly property string menuMovePhase: menuPane !== "" && menuMoveMap[menuPane] ? String(menuMoveMap[menuPane].phase) : ""
+  readonly property bool menuMoveBusy: menuMovePhase === "copying" || menuMovePhase === "closing" || menuMovePhase === "starting"
+
+  function moveTo(machine) {
+    if (!rail || menuPane === "") return
+    var pane = menuPane
+    rail.moveAgent(pane, machine)
+    closeMenu()
   }
 
   function glyphFor(kind) {
@@ -846,6 +877,180 @@ BarWidget {
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         text: Rail.fill(strings.t("menu.sshNote"), { machine: root.menuMachine })
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      // Move this agent (D7-move, Paper board 14): the machines herdr-core
+      // reaches that @ lists, this machine first for one that runs elsewhere.
+      // A busy agent is queued here and goes when its turn ends
+      // (MoveButton-1.4), and a kind Reflex cannot resume says so instead of
+      // offering a dead button (MoveButton-1.6).
+      Rectangle {
+        visible: root.menuBead !== null
+        width: parent.width
+        height: visible ? 24 : 0
+        color: "transparent"
+
+        Text {
+          x: 10
+          width: parent.width - 20
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          font.capitalization: Font.AllUppercase
+          font.letterSpacing: 0.9
+          text: strings.t("menu.move")
+          color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+        }
+      }
+
+      // Active move note (copying/queued/failed/moved) with spinner and × cancel/dismiss.
+      Item {
+        visible: root.menuMoveNote !== ""
+        width: parent.width - 20
+        x: 10
+        height: visible ? Math.max(26, menuMoveText.implicitHeight + 10) : 0
+
+        Rectangle {
+          anchors.fill: parent
+          radius: Style.cornerRadius > 0 ? 4 : 0
+          color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.08)
+        }
+
+        Text {
+          id: menuMoveSpin
+          visible: root.menuMoveBusy
+          anchors.left: parent.left
+          anchors.leftMargin: 8
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "\uf110"
+          color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.75)
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.bodySmall
+
+          RotationAnimator on rotation {
+            from: 0
+            to: 360
+            duration: 900
+            loops: Animation.Infinite
+            running: menuMoveSpin.visible && !Style.reduceMotion
+          }
+        }
+
+        Text {
+          id: menuMoveText
+          anchors.left: parent.left
+          anchors.leftMargin: root.menuMoveBusy ? 24 : 8
+          anchors.right: menuMoveX.left
+          anchors.rightMargin: 6
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          maximumLineCount: 3
+          elide: Text.ElideRight
+          text: root.menuMoveNote
+          color: root.popupText
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Text {
+          id: menuMoveX
+          anchors.right: parent.right
+          anchors.rightMargin: 8
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "\u00d7"
+          color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.75)
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.body
+
+          MouseArea {
+            anchors.fill: parent
+            anchors.margins: -6
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              if (root.rail && root.menuPane !== "") root.rail.dismissMove(root.menuPane)
+            }
+          }
+        }
+      }
+
+      Repeater {
+        model: root.movePlaces
+
+        delegate: MenuRow {
+          required property var modelData
+          glyph: "\uf187"
+          label: modelData.name === "."
+            ? strings.t("menu.moveHere")
+            : Rail.fill(strings.t("menu.moveTo"), { machine: modelData.label })
+          onPicked: root.moveTo(modelData.name)
+        }
+      }
+
+      // Mid-turn: the row above queues it, and this is what it says.
+      Text {
+        visible: !!root.moveReady && root.moveReady.state === "busy" && root.movePlaces.length > 0
+        x: 36
+        width: parent.width - 46
+        topPadding: 2
+        bottomPadding: 6
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        text: root.moveReady ? root.moveReady.why : ""
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      // The two refusals, in the Mac's words (MoveButton-1.6).
+      Text {
+        visible: !!root.moveReady && (root.moveReady.state === "kind" || root.moveReady.state === "noSession")
+        x: 36
+        width: parent.width - 46
+        topPadding: 2
+        bottomPadding: 6
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        text: root.moveReady ? root.moveReady.why : ""
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      // No machine to go to at all: say what would give it one.
+      Text {
+        visible: !!root.moveReady && root.moveReady.state !== "kind" && root.moveReady.state !== "noSession" && root.movePlaces.length === 0
+        x: 36
+        width: parent.width - 46
+        topPadding: 2
+        bottomPadding: 6
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        text: strings.t("menu.moveNone")
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      // What a move does, when one can: it copies what the work needs, then
+      // moves (the Mac's menu's last line).
+      Text {
+        visible: root.movePlaces.length > 0
+        x: 36
+        width: parent.width - 46
+        bottomPadding: 8
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        text: strings.t("menu.moveHint")
         color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.bodySmall

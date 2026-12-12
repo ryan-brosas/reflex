@@ -544,9 +544,23 @@ test("question: the line above the choices, numbered, marked or pi's arrow", () 
   expect(Rail.questionOf(claudeBody)).toBe("Do you want to proceed?")
   expect(Rail.questionOf(piBody)).toBe("Allow edit to daemon/src/main.ts?")
   expect(Rail.questionOf("\u2502 Trust this folder? \u2502\n\u2502 1. Yes \u2502\n\u2502 2. No \u2502")).toBe("Trust this folder?")
+  // A choice at the very top has no line above it (the Mac returns nil there),
+  // and a rule above one is a divider, not the question.
   expect(Rail.questionOf(rule + "\n \u276f 1. Yes\n   2. No")).toBe("")
-  expect(Rail.questionOf("just output\nno prompt here")).toBe("")
+  expect(Rail.questionOf(" \u276f 1. Yes\n   2. No")).toBe("")
+  // With no marked or numbered choice on screen the last line still captions
+  // it (EdgeStrip.swift:1776, `return lines.last`), skipping a divider or a
+  // hotkey bar: the card is never blank about an agent that asked.
+  expect(Rail.questionOf("just output\nno prompt here")).toBe("no prompt here")
+  expect(Rail.questionOf("Question: what now?\n" + rule)).toBe("Question: what now?")
+  expect(Rail.questionOf("Which way?\n \u2191\u2193 navigate \u00b7 enter select \u00b7 esc cancel")).toBe("Which way?")
+  // Capitalized harness hotkey bars (Claude/Codex) are skipped too, while a
+  // line with only one non-empty side of a separator is kept as the caption.
+  expect(Rail.questionOf("Allow this command?\n Enter to confirm \u00b7 Esc to cancel")).toBe("Allow this command?")
+  expect(Rail.questionOf("Pick one\n Enter to select \u00b7 \u2191/\u2193 to navigate \u00b7 Esc to cancel")).toBe("Pick one")
+  expect(Rail.questionOf("Auth\nEnter your password | ")).toBe("Enter your password |")
   expect(Rail.questionOf("")).toBe("")
+  expect(Rail.questionOf(rule)).toBe("")
 })
 
 test("pi's arrow list: arrows from the selected line, then enter", () => {
@@ -592,8 +606,10 @@ test("peek: pi with no options from reflexd gets its arrow list, answered with k
 })
 
 test("peek: nothing to press, the latest question, other machines, and none", () => {
+  // Nothing to press: no keys to send, and the last line still captions the
+  // card (the Mac's fallback), never a blank question.
   const none = Rail.peek(stateWith([ask({ body: "working on it", options: [] })]), "t7")
-  expect([none.via, none.options.length, none.question]).toEqual(["", 0, ""])
+  expect([none.via, none.options.length, none.question]).toEqual(["", 0, "working on it"])
   // reflexd puts the newest item first.
   const two = Rail.peek(stateWith([ask({ id: 9, body: piBody, options: [] }), ask({ id: 5 })]), "t7")
   expect(two.itemId).toBe(9)
@@ -603,6 +619,45 @@ test("peek: nothing to press, the latest question, other machines, and none", ()
   expect(Rail.peek(stateWith([{ ...ask(), kind: "ready" }]), "t7")).toBe(null)
   expect(Rail.peek(stateWith([ask({ pane: "-x" })]), "-x")).toBe(null)
   expect(Rail.peek(null, "t7")).toBe(null)
+})
+
+test("queue: the waiting questions, where the card sits, and one step either way", () => {
+  // Three agents asking at once, reflexd listing the newest first.
+  const st = stateWith([ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 5 })],
+    [agent("t1", "blocked"), agent("t2", "blocked"), agent("t7", "blocked")])
+  expect(plain(Rail.questions(st.inbox)).map((q) => q.pane)).toEqual(["t2", "t1", "t7"])
+  expect(["t2", "t1", "t7"].map((p) => Rail.questionIndex(st.inbox, p))).toEqual([0, 1, 2])
+  expect(Rail.questionIndex(st.inbox, "t8")).toBe(-1)
+  // ⇥ walks them and wraps, the way the Mac's cardIndex does.
+  let p = "t2"
+  const walked = []
+  for (let i = 0; i < 4; i++) { p = Rail.stepQuestion(st.inbox, p, 1); walked.push(p) }
+  expect(walked).toEqual(["t1", "t7", "t2", "t1"])
+  expect(Rail.stepQuestion(st.inbox, "t2", -1)).toBe("t7")
+  // A card with no pane (a route pick) steps to the first question, or the
+  // last one going back.
+  expect([Rail.stepQuestion(st.inbox, "", 1), Rail.stepQuestion(st.inbox, "", -1)]).toEqual(["t2", "t7"])
+  // One question waiting: no other card to move to, so ⇥ keeps its own answer.
+  expect(Rail.stepQuestion([ask()], "t7", 1)).toBe("")
+  expect(Rail.stepQuestion([ask()], "t7", -1)).toBe("")
+  expect(Rail.stepQuestion(null, "", 1)).toBe("")
+  // A pane whose second ask replaced its first, an item that is not an ask,
+  // and a pane id that is not one: no extra cards.
+  expect(plain(Rail.questions([ask({ id: 9 }), ask({ id: 8 }), { ...ask({ id: 7 }), kind: "ready" }, ask({ id: 6, pane: "-x" })])).map((q) => q.id)).toEqual([9])
+  // A pi arrow list has no reflexd options and is still a card to page to.
+  expect(Rail.questions([ask({ body: piBody, options: [] })]).length).toBe(1)
+})
+
+test("dots: one per waiting question, at most five, the one on screen wide", () => {
+  expect(Rail.dots(1, 0)).toEqual([])
+  expect(Rail.dots(0, 0)).toEqual([])
+  expect(Rail.dots(3, 1)).toEqual([false, true, false])
+  expect(Rail.dots(9, 2)).toEqual([false, false, true, false, false])
+  // Past the five marks drawn the Mac's capsules fill none of them; a card
+  // with no place in the list (a route pick) highlights the first.
+  expect(Rail.dots(9, 7)).toEqual([false, false, false, false, false])
+  expect(Rail.dots(3, -1)).toEqual([true, false, false])
+  expect(Rail.dots(4, Rail.questionIndex([], "t7"))).toEqual([true, false, false, false])
 })
 
 test("peek: keys and labels are checked and clipped, at most nine", () => {
@@ -622,6 +677,46 @@ test("peek: keys and labels are checked and clipped, at most nine", () => {
   expect(v.options[1].full).toBe("<b>bold</b>".repeat(30))
   expect(v.options[0].full).toBeUndefined()
   expect(Rail.peek(stateWith([ask({ body: "Q\n1. " + "x".repeat(900) + "\n2. y", agent: "p".repeat(200) })]), "t7").head.length).toBe(64)
+})
+
+// A route item: reflexd asking where a request should go (daemon/src/main.ts
+// posts it with kind "route" and pane ""). It draws no bead; Peek shows it
+// keyed by item id and answers it through reflexd with pane "".
+const route = (extra) => ({
+  id: 44, kind: "route", pane: "", agent: "reflex", title: "Where should this go?",
+  body: "send the failing test fix to an agent", options: [opt("1", "pi in herdr"), opt("2", "claude in herdr")], at: 80000, ...extra,
+})
+
+test("route: no bead, and Peek keyed by item id answers through reflexd", () => {
+  const state = stateWith([ask(), route()])
+  // asksOf keeps its pane filter, so the route item never becomes a bead's ask.
+  expect(Object.keys(Rail.asksOf(state.inbox))).toEqual(["t7"])
+  const beads = Rail.view(state, Rail.order([], state.agents), true).beads
+  expect(beads.map((b) => b.pane)).toEqual(["t7"])
+  const v = plain(Rail.peekRoute(state, 44))
+  expect(v).toEqual({
+    pane: "", route: true, itemId: 44, machine: "", kind: "reflex", head: "reflex",
+    mark: "working", waitedMs: 120000, question: "send the failing test fix to an agent", via: "reflexd",
+    options: [{ key: "1", label: "pi in herdr", keys: null }, { key: "2", label: "claude in herdr", keys: null }],
+  })
+  // The card's keys are the places: choice reads them as any ask's.
+  expect(plain(Rail.choice(v, "2")).label).toBe("claude in herdr")
+  expect(Rail.choice(v, "9")).toBe(null)
+})
+
+test("route: only a listed route item by id, nothing else", () => {
+  const state = stateWith([ask(), route()])
+  expect(Rail.peekRoute(state, 5)).toBe(null)
+  expect(Rail.peekRoute(state, "44")).toBe(null)
+  expect(Rail.peekRoute(state, 0)).toBe(null)
+  expect(Rail.peekRoute(state, -1)).toBe(null)
+  expect(Rail.peekRoute(state, 4.5)).toBe(null)
+  expect(Rail.peekRoute(null, 44)).toBe(null)
+  expect(Rail.peekRoute({ agents: [], inbox: [] }, 44)).toBe(null)
+  // A route item whose body is empty still opens: the card says nothing over it.
+  expect(Rail.peekRoute(stateWith([route({ body: "" })]), 44).question).toBe("")
+  // No choices offered: nothing to press, so it says so rather than a menu.
+  expect(Rail.peekRoute(stateWith([route({ options: [] })]), 44).via).toBe("")
 })
 
 test("a bead's askId is its pane's newest question", () => {
@@ -805,6 +900,38 @@ test("arrivals: a wait on the pane whose terminal has the keys is known, never f
   // No focused pane: unchanged.
   expect(plain(Rail.arrivals(live, {}, false, "").fresh)).toEqual(["t1", "t2"])
   expect(plain(Rail.arrivals(live, {}, false).fresh)).toEqual(["t1", "t2"])
+})
+
+// Route items are announced like a wait, one per item id (Rail.notice), since
+// they have no pane for Rail.arrivals to find.
+test("routeArrivals: one notice per route item, quiet on the first listing", () => {
+  const r1 = (id) => ({ id, kind: "route", pane: "", agent: "reflex", title: "Where should this go?", body: "x", options: [] })
+  let r = Rail.routeArrivals([r1(7)], {}, true)
+  expect(plain(r)).toEqual({ known: { 7: true }, fresh: [] })
+  r = Rail.routeArrivals([r1(7)], r.known, false)
+  expect(plain(r)).toEqual({ known: { 7: true }, fresh: [] })
+  // A new one is fresh, once; the newest first as reflexd lists them.
+  r = Rail.routeArrivals([r1(9), r1(7)], r.known, false)
+  expect(plain(r)).toEqual({ known: { 9: true, 7: true }, fresh: [9] })
+  expect(plain(Rail.routeArrivals([r1(9), r1(7)], r.known, false).fresh)).toEqual([])
+  // Answered or dismissed: gone from the listing, and gone from known.
+  expect(plain(Rail.routeArrivals([r1(7)], r.known, false))).toEqual({ known: { 7: true }, fresh: [] })
+  // Anything that is not a route item with a positive id is ignored.
+  const junk = [{ id: 1, kind: "ask", pane: "t7", options: [] }, { id: 2, kind: "route", pane: "" }, { id: "3", kind: "route", pane: "" }, { id: 0, kind: "route", pane: "" }, null, { kind: "route" }]
+  expect(plain(Rail.routeArrivals(junk, {}, false))).toEqual({ known: { 2: true }, fresh: [2] })
+  expect(plain(Rail.routeArrivals(null, {}, false))).toEqual({ known: {}, fresh: [] })
+})
+
+test("routeNotice: the question over the request, its id for the action", () => {
+  const n = plain(Rail.routeNotice({ id: 44, kind: "route", body: "fix the test\nplease", agent: "reflex" }, { route: "Where should this go?" }))
+  expect(n).toEqual({ pane: "", item: 44, title: "Where should this go?", body: "fix the test please" })
+  // Never an option of omarchy-notification-send: a body starting with - is
+  // guarded the way agent text is.
+  expect(Rail.routeNotice({ id: 44, kind: "route", body: "--image=/etc/passwd" }).body).toBe("\u2060--image=/etc/passwd")
+  expect(Rail.routeNotice({ id: 44, kind: "route", body: "x".repeat(500) }).body.length).toBe(300)
+  expect(Rail.routeNotice({ id: 44, kind: "ask", body: "x" })).toBe(null)
+  expect(Rail.routeNotice({ id: "44", kind: "route", body: "x" })).toBe(null)
+  expect(Rail.routeNotice(null)).toBe(null)
 })
 
 // Seen (Client.seen, Client.swift:939)
@@ -1898,3 +2025,213 @@ test("unknown status stays on the bead while drawing as idle, and tooltip explai
     "aider \u00b7 herdr \u00b7 idle\nClaude Code, pi and pi-fabric report working, done and questions themselves; aider doesn\u2019t yet, so it shows without a status."
   )
 })
+
+// A move (D7-move): the agent has to be one Reflex resumes by id, reflexd has
+// to know its session, and it has to be between turns (HerdrMove.readiness).
+test("move: what a move would do with this agent", () => {
+  const a = (o) => agent("t1", "idle", { kind: "claude", session: "s-1", ...o })
+  expect(Rail.moveReadiness(a(), {}).state).toBe("ready")
+  expect(Rail.moveReadiness(a({ status: "done" }), {}).state).toBe("ready")
+  expect(Rail.moveReadiness(a({ status: "finished" }), {}).state).toBe("ready")
+  const busy = Rail.moveReadiness(a({ status: "working" }), {})
+  expect(busy.state).toBe("busy")
+  expect(busy.why).toBe("It moves once this turn ends")
+  expect(Rail.moveReadiness(a({ status: "blocked" }), {}).state).toBe("busy")
+  // The Mac's two refusals, in its words (MoveButton-1.6).
+  const kind = Rail.moveReadiness(a({ kind: "hermes" }), {})
+  expect(kind.state).toBe("kind")
+  expect(kind.why).toBe("Reflex resumes claude, pi, pi-fabric and codex, not hermes")
+  const noId = Rail.moveReadiness(a({ session: "" }), {})
+  expect(noId.state).toBe("noSession")
+  expect(noId.why).toBe("Reflex doesn't know this session's id yet")
+  expect(Rail.moveReadiness(null, {}).state).toBe("gone")
+  // A locale's words are used when it has them.
+  expect(Rail.moveReadiness(a({ status: "working" }), { "move.busy": "Erst nach der Runde" }).why).toBe("Erst nach der Runde")
+})
+
+test("move: where an agent can go", () => {
+  const machines = [
+    { name: "vps", state: "connected" },
+    { name: "far", state: "disconnected" },
+    { name: "lane-x", state: "connected" },
+  ]
+  // Here: every connected machine but this one, never the one it is on.
+  expect(Rail.movePlaces(machines, "", {}).map((p) => p.name)).toEqual(["vps", "lane-x"])
+  // On another machine: this machine first, then the rest.
+  const from = Rail.movePlaces(machines, "vps", {})
+  expect(from.map((p) => p.name)).toEqual([".", "lane-x"])
+  expect(from[0].label).toBe("this machine")
+  expect(Rail.movePlaces(machines, "vps", { "move.here": "hier" })[0].label).toBe("hier")
+  expect(plain(Rail.movePlaces(null, "", {}))).toEqual([])
+  expect(plain(Rail.movePlaces([null, { name: "" }, { name: 7 }], "", {}))).toEqual([])
+})
+
+test("move: the helper's notes, one per pane", () => {
+  const text = JSON.stringify({
+    t1: { pane: "t1", to: "vps", phase: "copying", note: "Copying ~/proj to vps\u2026", at: 1700000000 },
+    "vps/t2": { pane: "vps/t2", to: ".", phase: "failed", note: "didn't move", at: 1700000010 },
+    "$(id)": { pane: "$(id)", note: "never" },
+    "../etc": { pane: "../etc", note: "never" },
+    t3: null,
+    t4: { note: 7 },
+    t5: { note: "x".repeat(400) },
+  })
+  const notes = Rail.moveNotes(text)
+  expect(Object.keys(notes).sort()).toEqual(["t1", "t4", "t5", "vps/t2"])
+  expect(notes.t1.to).toBe("vps")
+  expect(notes.t1.phase).toBe("copying")
+  expect(Rail.moveNote(notes, "t1")).toBe("Copying ~/proj to vps\u2026")
+  expect(Rail.moveNote(notes, "vps/t2")).toBe("didn't move")
+  expect(Rail.moveNote(notes, "t4")).toBe("")
+  expect(Rail.moveNote(notes, "t5").length).toBe(Rail.MAX_MOVE_NOTE)
+  expect(Rail.moveNote(notes, "$(id)")).toBe("")
+  expect(Rail.moveNote(notes, "t9")).toBe("")
+  // Nothing yet, not JSON, or a list: nothing to draw.
+  for (const bad of ["", null, undefined, "not json", "[]", "null", "\"t1\""]) expect(plain(Rail.moveNotes(bad))).toEqual({})
+  expect(Rail.moveNote(null, "t1")).toBe("")
+})
+
+test("move: queue stepping, file adoption, exit handling, active check, and move Peek", () => {
+  const a = (pane, status, o = {}) => agent(pane, status, { kind: "claude", session: "s-" + pane, cwd: "/w/proj", ...o })
+  // Multiple ready panes: starts one when !running and keeps the rest queued.
+  const s1 = plain(Rail.moveStep({ t1: "vps", t2: "far", t3: "vps" }, [a("t1", "idle"), a("t2", "done"), a("t3", "working")], false, {}))
+  expect(s1).toEqual({ queue: { t2: "far", t3: "vps" }, start: { pane: "t1", machine: "vps" }, dropped: [] })
+  // While a move is already running, ready panes stay queued instead of being dropped.
+  const s2 = plain(Rail.moveStep({ t2: "far", t3: "vps" }, [a("t2", "done"), a("t3", "working")], true, {}))
+  expect(s2).toEqual({ queue: { t2: "far", t3: "vps" }, start: null, dropped: [] })
+  // Once moveRun finishes, the next ready pane runs and gone/unmovable panes return in dropped.
+  const s3 = plain(Rail.moveStep({ t2: "far", t9: "vps", t8: "vps" }, [a("t2", "idle"), a("t8", "idle", { kind: "hermes" })], false, {}))
+  expect(s3).toEqual({ queue: {}, start: { pane: "t2", machine: "far" }, dropped: ["t9", "t8"] })
+
+  // Adopting queued entries written by CLI `reflex-move --machine` into moveQueue.
+  const cliNotes = Rail.moveNotes(JSON.stringify({
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "Moves to vps once this turn ends", at: 1 },
+    t2: { pane: "t2", to: "vps", phase: "copying", note: "Copying /w to vps\u2026", at: 2 },
+    t3: { pane: "t3", to: "far", phase: "queued", note: "Moves to far once this turn ends", at: 3 },
+  }))
+  expect(plain(Rail.adoptMoveQueue({}, cliNotes, { t3: true }))).toEqual({ t1: "vps" })
+  // Skip active moveRun.pane even if disk still shows stale queued, and drop
+  // entries whose disk phase transitioned to failed/moved unless a new queue
+  // write is in flight.
+  expect(plain(Rail.adoptMoveQueue({ t1: "vps", t2: "vps", t4: "vps" }, {
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "q", at: 1 },
+    t2: { pane: "t2", to: "vps", phase: "failed", note: "didn't move", at: 2 },
+    t4: { pane: "t4", to: "vps", phase: "failed", note: "old", at: 2 },
+  }, {}, "t1", { t4: true }))).toEqual({ t4: "vps" })
+  expect(Rail.hasActiveMove(cliNotes)).toBe(true)
+  expect(Rail.hasActiveMove({ t1: cliNotes.t1 })).toBe(false)
+
+  // Merging in-memory queued moves so the note shows before move.json reloads.
+  const merged = plain(Rail.mergeMoveNotes({}, { t1: "vps", t2: "." }, {}, {}))
+  expect(merged.t1.note).toBe("Moves to vps once this turn ends")
+  expect(merged.t2.note).toBe("Moves to this machine once this turn ends")
+  expect(plain(Rail.mergeMoveNotes(cliNotes, { t1: "vps" }, { t1: true }, {})).t1).toBeUndefined()
+  // Pending queue write overrides a stale failed note on disk until flushed.
+  const requeued = plain(Rail.mergeMoveNotes({
+    t1: { pane: "t1", to: "vps", phase: "failed", note: "old failure", at: 1 }
+  }, { t1: "vps" }, {}, {}, { t1: true }))
+  expect(requeued.t1.phase).toBe("queued")
+
+  // Serialized state-writer queue: queue -> dismiss cancels pending queue and
+  // tracks multiple concurrent dismisses without stranding either pane.
+  let ops = []
+  ops = Rail.moveStateEnqueue(ops, { op: "queue", pane: "t1", machine: "vps" })
+  ops = Rail.moveStateEnqueue(ops, { op: "queue", pane: "t2", machine: "far" })
+  ops = Rail.moveStateEnqueue(ops, { op: "dismiss", pane: "t1" })
+  expect(plain(ops)).toEqual([{ op: "queue", pane: "t2", machine: "far" }, { op: "dismiss", pane: "t1" }])
+  expect(plain(Rail.moveStatePending(ops, { op: "dismiss", pane: "t0" }, "dismiss"))).toEqual({ t0: true, t1: true })
+  expect(plain(Rail.moveStatePending(ops, null, "queue"))).toEqual({ t2: true })
+  ops = Rail.moveStateEnqueue(ops, { op: "queue", pane: "t1", machine: "vps" })
+  expect(plain(Rail.moveStatePending(ops, null, "dismiss"))).toEqual({})
+  expect(plain(Rail.moveStateDropPane(ops, "t2"))).toEqual([{ op: "queue", pane: "t1", machine: "vps" }])
+
+  // Exit plan: queued re-queues without firing moved notification; only "moved" fires moved;
+  // recovered-pane marker on stderr redirects /api/note to the recovered live pane.
+  expect(plain(Rail.moveExitPlan(0, "queued\n", "", "t1", "vps", {}))).toEqual({ outcome: "queued", pane: "t1", machine: "vps", why: "" })
+  expect(plain(Rail.moveExitPlan(0, "moved\n", "", "t1", "vps", {}))).toEqual({ outcome: "moved", pane: "t1", machine: "vps", why: "" })
+  expect(plain(Rail.moveExitPlan(0, "it is already here: nothing to move\n", "", "t1", "vps", {}))).toEqual({ outcome: "noop", pane: "t1", machine: "vps", why: "it is already here: nothing to move" })
+  expect(plain(Rail.moveExitPlan(1, "didn't close\n", "", "t1", "vps", {}))).toEqual({ outcome: "failed", pane: "t1", machine: "vps", why: "didn't close" })
+  expect(plain(Rail.moveExitPlan(1, "didn't come up\n", "reflex-move: recovered-pane=newS-1\nreflex-move: claude is back\n", "t1", "vps", {})))
+    .toEqual({ outcome: "failed", pane: "newS-1", machine: "vps", why: "didn't come up" })
+  expect(plain(Rail.moveExitPlan(1, "", "reflex-move: recovered-pane=none\nreflex-move: t1 did not come back\n", "t1", "vps", {})))
+    .toEqual({ outcome: "failed", pane: "", machine: "vps", why: "reflex-move: t1 did not come back" })
+  expect(plain(Rail.moveExitPlan(143, "cancelled\n", "", "t1", "vps", {})))
+    .toEqual({ outcome: "noop", pane: "t1", machine: "vps", why: "" })
+
+  // Cancellable phase gate, local place label, and human agent label for move notices.
+  expect(Rail.moveCancellablePhase("")).toBe(true)
+  expect(Rail.moveCancellablePhase("queued")).toBe(true)
+  expect(Rail.moveCancellablePhase("copying")).toBe(true)
+  expect(Rail.moveCancellablePhase("closing")).toBe(false)
+  expect(Rail.moveCancellablePhase("starting")).toBe(false)
+  expect(Rail.moveCancellablePhase("failed")).toBe(false)
+  expect(Rail.movePlaceLabel("", {})).toBe("this machine")
+  expect(Rail.movePlaceLabel(".", { "move.here": "hier" })).toBe("hier")
+  expect(Rail.moveAgentLabel(a("t1", "idle", { kind: "claude", cwd: "/w/proj" }), "t1")).toBe("claude in proj")
+  expect(Rail.moveAgentLabel(null, "t1")).toBe("t1")
+
+  // Move Peek card: reachable for idle/working panes with a move note or queued move.
+  const st = { agents: [a("t1", "working"), a("vps/t2", "idle")] }
+  expect(Rail.hasMoveStatus(cliNotes, {}, "t1")).toBe(true)
+  expect(Rail.hasMoveStatus({}, { "vps/t2": "." }, "vps/t2")).toBe(true)
+  expect(Rail.hasMoveStatus({}, {}, "t1")).toBe(false)
+  const pm = plain(Rail.peekMove(st, "t1", cliNotes, {}))
+  expect(pm).toMatchObject({ pane: "t1", via: "move", kind: "claude", head: "claude \u00b7 proj", mark: "working", options: [] })
+  expect(Rail.peekMove(st, "t9", {}, {})).toBe(null)
+
+  // Guarded moveStepForState: preserves queued moves on startup, disconnect, and
+  // held empty-agent pushes after reflexd restart, and runs once live.
+  expect(plain(Rail.moveStepForState({ t1: "vps" }, false, null, null, false, {}))).toEqual({ queue: { t1: "vps" }, start: null, dropped: [] })
+  expect(plain(Rail.moveStepForState({ t1: "vps" }, false, null, { beads: [], more: 0 }, false, {}))).toEqual({ queue: { t1: "vps" }, start: null, dropped: [] })
+  expect(plain(Rail.moveStepForState({ t1: "vps" }, true, { agents: [] }, { beads: [{ pane: "t1" }], more: 0 }, false, {}))).toEqual({ queue: { t1: "vps" }, start: null, dropped: [] })
+  expect(plain(Rail.moveStepForState({ t1: "vps", t2: "far", t9: "vps" }, true, { agents: [a("t1", "idle"), a("t2", "working")] }, null, false, {})))
+    .toEqual({ queue: { t2: "far" }, start: { pane: "t1", machine: "vps" }, dropped: ["t9"] })
+
+  // mergeMoveNotes derives queued wording from live agent status when available,
+  // and preserves disk --waiting wording when live agents are absent.
+  const waitingLive = plain(Rail.mergeMoveNotes({
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "Moves to vps once this turn ends", at: 5 }
+  }, { t1: "vps", t2: "far" }, {}, {}, {}, [a("t1", "idle"), a("t2", "working")]))
+  expect(waitingLive.t1.note).toBe("Waiting to move to vps\u2026")
+  expect(waitingLive.t2.note).toBe("Moves to far once this turn ends")
+  const waitingDisk = plain(Rail.mergeMoveNotes({
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "Waiting to move to vps\u2026", at: 5 }
+  }, { t1: "vps" }, {}, {}, {}, null))
+  expect(waitingDisk.t1.note).toBe("Waiting to move to vps\u2026")
+
+  // QML & i18n wiring checks: move Peek sync, dropped persistence, cancellable dismiss,
+  // distinct moved title/body, stop waiting only during copying, machineList reactive dep.
+  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
+  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const serviceQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const i18nEn = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
+  expect(peekQml).toContain('panel.phase !== "ask" && panel.phase !== "failed" && panel.phase !== "move"')
+  expect(peekQml).toContain('panel.movePhase === "copying" ? panel.t("move.stopWaiting")')
+  expect(peekQml).toContain('id: moveNoteRule')
+  expect(peekQml).toContain('Rail.colour("machine")')
+  const headIdx = peekQml.indexOf('id: headBox')
+  const noteIdx = peekQml.indexOf('id: moveNoteRow')
+  const qIdx = peekQml.indexOf('id: question')
+  expect(headIdx).toBeGreaterThan(-1)
+  expect(noteIdx).toBeGreaterThan(headIdx)
+  expect(qIdx).toBeGreaterThan(noteIdx)
+  expect(barQml).toContain('glyph: "\\uf187"')
+  expect(barQml).toContain('rail.machineList && moveReady')
+  expect(serviceQml).toContain('if (moveRun.running && moveRun.pane === pane) return "moving"')
+  expect(serviceQml).toContain('pane: plan.pane, agent: "reflex"')
+  expect(serviceQml).toContain('syncMovePeek()')
+  expect(serviceQml).toContain('step.dropped')
+  expect(serviceQml).toContain('Rail.moveCancellablePhase')
+  expect(serviceQml).toContain('moveRun.signal(15)')
+  expect(serviceQml).not.toContain('moveRun.terminate(')
+  expect(serviceQml).toContain('if (!connected || !agentState || held) return')
+  expect(serviceQml).toContain('connected && agentState && !held && Object.keys(moveQueue).length > 0')
+  expect(serviceQml).toContain('Rail.moveStepForState(')
+  expect(serviceQml).toContain('"--waiting"')
+  expect(serviceQml).toContain('r.state === "gone"')
+  expect(serviceQml).toContain('strings.t("notice.movedBody")')
+  expect(i18nEn["menu.moveNone"]).not.toMatch(/boat|instabox/i)
+  expect(i18nEn["notice.moved"]).toContain("{agent}")
+  expect(i18nEn["notice.movedBody"]).toContain("{from}")
+})
+

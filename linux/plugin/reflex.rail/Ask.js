@@ -50,6 +50,7 @@ var SENT_MS = 700
 var RECEIPT_MS = 3000
 var MAX_ASK_FOLDERS = 8
 var MAX_SEARCH_FOLDERS = 5
+var MAX_MOVE_ROWS = 6
 
 function setOf(list) {
   var s = Object.create(null)
@@ -121,7 +122,7 @@ function tokensOf(o) {
 // The token set last, as it shows, or "".
 function lastToken(t) {
   var k = tokensOf(t)
-  return k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? "@" + k.machine : ""
+  return k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? (k.machine === "." ? "@here" : "@" + k.machine) : ""
 }
 
 // Backspace on an empty field: the last token off (/new, then the
@@ -308,6 +309,13 @@ function machineRows(o, w) {
   var known = false
   var partial = false
   var which = host.toLowerCase()
+  if (o.hasHere === true) {
+    if (q === "" || "here".indexOf(q) === 0 || q === ".") {
+      out.push(commandRow({ token: "@here", apply: { machine: "." }, state: "connected" }, o, w))
+    }
+    if (which === "here" || which === ".") known = true
+    if (which !== "" && "here".indexOf(which) === 0) partial = true
+  }
   for (var i = 0; i < list.length; i++) {
     var m = list[i]
     if (!m || typeof m.name !== "string") continue
@@ -427,9 +435,10 @@ function commands(o) {
 function commandRow(c, o, w) {
   var a = c.apply
   var dflt = o.harness || "pi"
+  var mLabel = a.machine === "." ? (w["move.here"] || "this machine") : a.machine
   var detail = a.harness ? (a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness }) : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt }))
     : a.newFolder ? (w["ask.cmdNew"] || "")
-    : Rail.fill(w["ask.cmdMachine"], { machine: a.machine }) + (c.state && c.state !== "connected" ? " \u00b7 " + c.state : "")
+    : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (c.state && c.state !== "connected" ? " \u00b7 " + c.state : "")
   return {
     id: "c:" + c.token, kind: "command", icon: a.machine ? "machine" : "command", apply: a, title: c.token, detail: detail,
     chip: "", mark: "", bp: null, pick: false, label: c.token, header: ""
@@ -437,14 +446,19 @@ function commandRow(c, o, w) {
 }
 
 // A finished token in the field (CommandModel.textChanged): the whole field
-// "/claude " or "/new ", or a leading "@vps " (typed or pasted) with any
-// words after it. { tokens, rest } or null. o: { tokens, harnesses,
-// harness, machines }.
+// "/claude " or "/new ", or a leading "@vps " / "@here " (typed or pasted) with
+// any words after it. { tokens, rest } or null. o: { tokens, harnesses,
+// harness, machines, hasHere }.
 function tokenOf(text, o) {
   var t = String(text === undefined || text === null ? "" : text)
   var k = tokensOf(o.tokens)
   var at = /^@(\S+)\s/.exec(t)
   if (at) {
+    if (o.hasHere === true && (at[1].toLowerCase() === "here" || at[1] === ".")) {
+      k.machine = "."
+      k.newFolder = false
+      return { tokens: k, rest: t.slice(at[0].length).trim() }
+    }
     var m = machineNamed(o.machines, at[1])
     if (!m) return null
     k.machine = m
@@ -472,7 +486,7 @@ function scoped(list, tokens) {
   var k = tokensOf(tokens)
   var want = splitSpec(k.harness)
   return (Array.isArray(list) ? list : []).filter(function (s) {
-    if (k.machine && s.machine !== k.machine) return false
+    if (k.machine && (k.machine === "." ? s.machine !== "" : s.machine !== k.machine)) return false
     if (!k.harness) return true
     if (s.kind !== want.kind) return false
     return want.profile === "" || s.profile === want.profile
@@ -487,7 +501,7 @@ function placeholder(tokens, w, images) {
   if (numberOf(images) === 1) return w["ask.placeholderImage"] || ""
   if (k.newFolder) return w["ask.placeholderNew"] || ""
   if (k.harness) return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
-  if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine })
+  if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine === "." ? (w["move.here"] || "this machine") : k.machine })
   return w["ask.placeholder"] || ""
 }
 
@@ -682,6 +696,7 @@ function sessions(state, ord, recents, home) {
       pane: a.pane,
       machine: machine,
       kind: kind,
+      session: typeof a.session === "string" ? a.session : "",
       // Scoped by this, not by the spec below: that one is clipped for the
       // row and a long profile would lose its "]" to the clip.
       profile: Rail.clip(a.profile ? String(a.profile) : "", 64),
@@ -920,6 +935,68 @@ function sessionRow(s, words, bp) {
   }
 }
 
+// What the window's Move button says to an agent (Boat.movePrompt): only the
+// agent knows what its work needs besides the project, so it says, and the
+// move copies them from wherever it is. Reflex's skill makes `reflex move
+// self` something it can run.
+function movePrompt(machine, words) {
+  var w = words || {}
+  var to = machine === "" || machine === "." ? "here" : machine
+  var what = to === "here"
+    ? (w["ask.moveHereWhat"] || "this machine, where Reflex runs")
+    : Rail.fill(w["ask.moveMachineWhat"] || "my machine {machine}", { machine: machine })
+  return Rail.fill(w["ask.moveSelf"] ||
+    "Move this session to {machine} ({what}) with the reflex skill: work out everything this work needs besides this project, then reflex move self --to {machine} PATH...",
+    { machine: to, what: what })
+}
+
+// The move row for one session (a session as Ask.sessions makes it): it asks
+// the agent to move itself to MACHINE.
+function moveRow(s, machine, words) {
+  var w = words || {}
+  var to = machine === "" ? "." : machine
+  var place = to === "." ? (w["move.here"] || "this machine") : to
+  var title = Rail.fill(w["ask.moveRow"] || "Move {kind} in {folder} to {place}",
+    { kind: s.kind, folder: s.folder, place: place })
+  return {
+    id: "mv:" + s.pane + ":" + to, kind: "move", pane: s.pane, agent: s.kind, machine: to,
+    title: title, detail: w["ask.moveRowDetail"] || "it works out what its work needs, then moves itself",
+    chip: s.machine, mark: s.mark, bp: null, pick: false, label: title, header: "",
+    prompt: movePrompt(to, w)
+  }
+}
+
+// Sessions eligible to move to tokens.machine: movable harness with a known
+// session id, harness-scoped (not machine-scoped), and not already on tokens.machine.
+function moveCandidates(list, tokens) {
+  var k = tokensOf(tokens)
+  if (!k.machine) return []
+  var byHarness = scoped(list, { harness: k.harness })
+  return byHarness.filter(function (s) {
+    if (!s || Rail.MOVE_KINDS[s.kind] !== true || typeof s.session !== "string" || s.session === "") return false
+    var on = s.machine === undefined || s.machine === null ? "" : String(s.machine)
+    return on !== k.machine && !(on === "" && k.machine === ".")
+  })
+}
+
+// The move rows that belong to a list of sessions: every eligible one listed
+// (capped at MAX_MOVE_ROWS), when a machine token names where it should go and
+// that is not where it already is.
+function moveRows(list, machine, words) {
+  var to = String(machine === undefined || machine === null ? "" : machine)
+  if (to === "") return []
+  var ss = Array.isArray(list) ? list : []
+  var out = []
+  for (var i = 0; i < ss.length && out.length < MAX_MOVE_ROWS; i++) {
+    var s = ss[i]
+    if (!s || !s.pane || Rail.MOVE_KINDS[s.kind] !== true || typeof s.session !== "string" || s.session === "") continue
+    var on = s.machine === undefined || s.machine === null ? "" : String(s.machine)
+    if (on === to || (on === "" && to === ".")) continue
+    out.push(moveRow(s, to, words))
+  }
+  return out
+}
+
 // The rows (CommandModel.buildRows). o: { mode, request, sessions, folders
 // (the index's, for this scope), answer, answerText, kind (the default
 // harness), pick, unsure, held (ids in the order you last chose from, or
@@ -940,7 +1017,12 @@ function rows(o, words) {
     // reflexd's machines, then Test and Add for a host that is not one.
     out = machineRows(o, w)
   } else if (o.mode === "search") {
-    out = matches(o.sessions || [], o.request).map(function (s) { return sessionRow(s, w, null) })
+    var found = matches(o.sessions || [], o.request)
+    out = found.map(function (s) { return sessionRow(s, w, null) })
+    // A machine token says where to go: the first eligible session is offered
+    // as a move to it (the Mac's Move button in the Ask bar's words, Boat-1.1).
+    var moveFrom = Array.isArray(o.moveSessions) ? matches(o.moveSessions, o.request) : found
+    out = out.concat(moveRows(moveFrom, o.machine, w))
     // Under a machine token, its folders even before you type (board 6).
     var fm = o.request ? folderMatches(local, o.request) : o.machine ? local : []
     out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, kind, null) }))
@@ -949,12 +1031,18 @@ function rows(o, words) {
     out = o.request && o.parent ? [newRow(o, w)] : []
   } else {
     var r = fresh(o)
-    var ss = (o.sessions || []).map(function (s, i) { return { row: sessionRow(s, w, bpOf(r, "s:" + s.pane)), i: i } })
+    var ss = (o.sessions || []).map(function (s, i) { return { row: sessionRow(s, w, bpOf(r, "s:" + s.pane)), i: i, s: s } })
     ss.sort(function (a, b) {
       var x = a.row.bp === null ? -1 : a.row.bp, y = b.row.bp === null ? -1 : b.row.bp
       return x !== y ? y - x : a.i - b.i
     })
     out = ss.map(function (e) { return e.row })
+    var askMoveFrom = Array.isArray(o.moveSessions) ? o.moveSessions : ss.map(function (e) { return e.s })
+    if (o.request) {
+      var matchedMove = matches(askMoveFrom, o.request)
+      if (matchedMove.length > 0) askMoveFrom = matchedMove
+    }
+    out = out.concat(moveRows(askMoveFrom, o.machine, w))
     var seen = Object.create(null)
     var fs = []
     var ranked = r && r.ok && Array.isArray(r.ranked) ? r.ranked : []
@@ -1003,6 +1091,7 @@ function rows(o, words) {
 function headers(list, mode, pickOnTop, unsure, w) {
   function group(k) {
     if (k === "session") return mode === "search" ? (w["ask.openSession"] || "") : (w["ask.sessions"] || "")
+    if (k === "move") return w["ask.move"] || ""
     if (k === "folder") return w["ask.startFolder"] || ""
     if (k === "newFolder") return w["ask.other"] || ""
     if (k === "command") return mode === "machines" ? (w["ask.machines"] || "") : (w["ask.commands"] || "")
@@ -1075,11 +1164,13 @@ function enterPlan(o) {
   // With an image and no words, Enter sends the image: there is something to
   // do with it (board 9, state 1).
   if (o.mode === "search" || (!o.request && !o.images)) {
+    if (r.kind === "move") return { act: "move", pane: r.pane, machine: r.machine, prompt: r.prompt, label: r.label }
     if (r.kind === "session") return { act: "open", pane: r.pane }
     if (r.kind === "folder") return { act: "start", path: r.path, text: "", open: true, label: r.label }
     return { act: "none" }
   }
   if (!o.userPicked && (o.thinking || (o.wants && o.answerText !== o.request))) return { act: "wait" }
+  if (r.kind === "move") return { act: "move", pane: r.pane, machine: r.machine, prompt: r.prompt, label: r.label }
   if (r.kind === "session") return { act: "send", pane: r.pane, text: o.request, label: r.label }
   if (r.kind === "folder") return { act: "start", path: r.path, text: o.request, open: false, label: r.label }
   // A new folder: Enter names it in place; Enter again creates it (reflexd
@@ -1143,6 +1234,7 @@ function enterLabel(mode, row, words, kind, naming) {
   if (row.kind === "command") return Rail.fill(words["ask.use"], { token: row.title })
   if (row.kind === "newFolder") return naming ? (words["ask.createStart"] || "") : (words["ask.nameFolder"] || "")
   if (row.kind === "session") return mode === "search" ? (words["ask.openTerminal"] || "") : Rail.fill(words["ask.sendTo"], { kind: row.agent || "agent" })
+  if (row.kind === "move") return row.title || (words["ask.move"] || "")
   if (row.kind === "folder") return Rail.fill(words["ask.startIn"], { kind: kind || "pi", folder: row.title })
   return ""
 }
@@ -1494,6 +1586,7 @@ if (typeof module !== "undefined") {
     startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
     splitSpec: splitSpec, validSpec: validSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
+    moveCandidates: moveCandidates, moveRows: moveRows, movePrompt: movePrompt, MAX_MOVE_ROWS: MAX_MOVE_ROWS,
     validHost: validHost, machineHost: machineHost, machineArgv: machineArgv, machineFix: machineFix,
     machineCause: machineCause, machineVerdict: machineVerdict, machineRows: machineRows, machineSteps: machineSteps,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,

@@ -841,6 +841,77 @@ function asksOf(inbox) {
   return asks
 }
 
+// A route item: reflexd asking where a request should go. It has no pane
+// (reflexd posts it with kind "route" and pane ""), so asksOf never gives it
+// a bead; Peek shows it keyed by its item id. The newest when no id
+// is given (reflexd puts new items first), null when there is none.
+function routeOf(inbox, itemId) {
+  var list = Array.isArray(inbox) ? inbox : []
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (!it || it.kind !== "route" || typeof it.id !== "number" || !(it.id > 0)) continue
+    if (itemId === undefined || it.id === itemId) return it
+  }
+  return null
+}
+
+// The waiting queue (EdgeStrip-4.5, 2.1, MenuBar-1.3)
+// ---------------------------------------------------
+// The Mac counts the inbox's questions and indexes the card among them
+// (EdgeStrip.swift:474), so with three agents asking the card can say which
+// one you are on and Tab walks them. Here one question per pane, newest
+// first, the way asksOf reads them. A route pick is keyed by item id and is
+// not a pane's question, so it is not one of these dots.
+
+// Every question waiting on you, one per pane, in the inbox's own order.
+function questions(inbox) {
+  var asks = asksOf(inbox)
+  var list = Array.isArray(inbox) ? inbox : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (it && it.kind === "ask" && validPane(it.pane) && typeof it.id === "number" && asks[it.pane] === it) out.push(it)
+  }
+  return out
+}
+
+// Where `pane` sits among them, 0-based; -1 when it is not one of them (a
+// route card has no pane, and a question just answered is gone).
+function questionIndex(inbox, pane) {
+  var qs = questions(inbox)
+  for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) return i
+  return -1
+}
+
+// The pane one step from `pane`, wrapping, as the Mac's cardIndex arithmetic
+// does (EdgeStrip.swift:534, (index + 1) % count). "" when there is no other
+// question, so a lone wait keeps ⇥ for its own answer. A card with no pane (a
+// route pick) steps to the first question, or to the last going back.
+function stepQuestion(inbox, pane, dir) {
+  var qs = questions(inbox)
+  if (qs.length < 2) return ""
+  var d = dir < 0 ? -1 : 1
+  var at = -1
+  for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) at = i
+  if (at < 0) return qs[d < 0 ? qs.length - 1 : 0].pane
+  return qs[(at + d + qs.length) % qs.length].pane
+}
+
+// One mark per waiting question beside the card's title, at most five, the one
+// on screen wide (the Mac's capsules, EdgeStrip.swift:1831). [] for a single
+// question: there is nothing to page through.
+var MAX_DOTS = 5
+function dots(count, index) {
+  var n = Math.floor(Number(count))
+  if (!(n > 1)) return []
+  var shown = Math.min(n, MAX_DOTS)
+  var at = Math.floor(Number(index))
+  if (!(at >= 0) || at >= n) at = 0
+  var out = []
+  for (var i = 0; i < shown; i++) out.push(i === at)
+  return out
+}
+
 // Peek (slice 4)
 // --------------
 // An ask item's body is the screen's last 24 non-empty lines
@@ -868,9 +939,30 @@ function isRule(line) {
   return /^[\s\u2500-\u257f]+$/.test(line)
 }
 
+// A hotkey bar ("↑↓ navigate · enter select · esc cancel"): key hints only,
+// never a question. Every part the bars separate must be a short run naming a
+// key, and a line with a question mark is always a question.
+var KEY_WORD = /\b(?:esc|escape|enter|return|tab|space|up|down|left|right|ctrl\+\S*|alt\+\S*|shift\+\S+|y|n)\b|[\u2190-\u2193]/i
+function isHotkeys(line) {
+  var s = String(line)
+  if (/\?/.test(s)) return false
+  var parts = s.split(/[\u00b7\u2022|]/)
+  var count = 0
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i].trim()
+    if (p === "") continue
+    if (!KEY_WORD.test(p)) return false
+    if (p.split(/\s+/).length > 4) return false
+    count++
+  }
+  return count >= 2
+}
+
 // What it asks: the line just above the active choices, as the Mac reads it
-// (EdgeStrip.swift questionLine), also after pi's "→" marker. "" when there
-// is no prompt on screen (Peek then says to answer in the terminal).
+// (EdgeStrip.swift questionLine), also after pi's "→" marker. With no marked
+// or numbered choice on screen the screen's last line still captions it (the
+// Mac's `return lines.last`, EdgeStrip.swift:1776), so the card is never blank
+// about an agent that asked; "" only for an empty screen.
 function questionOf(body) {
   var ls = bodyLines(body).map(bare).filter(function (l) { return l !== "" })
   function last(re) {
@@ -880,7 +972,13 @@ function questionOf(body) {
   var at = last(/^[\u276f>\u203a\u25b6\u25cf]\s*1[.)]\s/)
   if (at < 0) at = last(/^1[.)]\s/)
   if (at < 0) at = last(/^[\u276f>\u203a\u25b6\u2192]\s+\S/)
-  if (at <= 0) return ""
+  if (at < 0) {
+    for (var i = ls.length - 1; i >= 0; i--) if (!isRule(ls[i]) && !isHotkeys(ls[i])) return ls[i]
+    return ""
+  }
+  // A choice at the very top has no line above it (the Mac returns nil there),
+  // and a rule just above one is a divider, not the question.
+  if (at === 0) return ""
   return isRule(ls[at - 1]) ? "" : ls[at - 1]
 }
 
@@ -940,6 +1038,22 @@ function withFull(option, text) {
   return option
 }
 
+// The choices reflexd offers on an item: a checked key, up to nine numbered
+// plus ⇥ (its "Next" after a checkbox list's choices), even after nine.
+function optionsOf(item) {
+  var options = []
+  var given = Array.isArray(item && item.options) ? item.options : []
+  var numbered = 0
+  for (var i = 0; i < given.length; i++) {
+    var o = given[i]
+    if (!o || typeof o.key !== "string" || !/^([1-9]|\u21e5)$/.test(o.key)) continue
+    if (o.key !== "\u21e5" && ++numbered > 9) continue
+    if (o.key === "\u21e5" && options.some(function (x) { return x.key === "\u21e5" })) continue
+    options.push(withFull({ key: o.key, label: clip(o.label, MAX_LABEL), keys: null }, o.label))
+  }
+  return options
+}
+
 // The Peek card for a pane (PeekView), or null when it has no question.
 // via "reflexd": answered with POST /api/answer {item, key, pane}; via
 // "keys": a pi → list, answered with `hc keys <pane> <keys>`; "" when there
@@ -951,18 +1065,7 @@ function peek(state, pane) {
   var agents = Array.isArray(state.agents) ? state.agents : []
   var agent = null
   for (var a = 0; a < agents.length; a++) if (agents[a] && agents[a].pane === pane) agent = agents[a]
-  var options = []
-  // Up to nine numbered choices, and ⇥ (reflexd's "Next" after a
-  // checkbox list's choices) even after nine of them.
-  var given = Array.isArray(item.options) ? item.options : []
-  var numbered = 0
-  for (var i = 0; i < given.length; i++) {
-    var o = given[i]
-    if (!o || typeof o.key !== "string" || !/^([1-9]|\u21e5)$/.test(o.key)) continue
-    if (o.key !== "\u21e5" && ++numbered > 9) continue
-    if (o.key === "\u21e5" && options.some(function (x) { return x.key === "\u21e5" })) continue
-    options.push(withFull({ key: o.key, label: clip(o.label, MAX_LABEL), keys: null }, o.label))
-  }
+  var options = optionsOf(item)
   var via = options.length ? "reflexd" : ""
   if (!options.length) {
     options = menuOf(item.body)
@@ -984,6 +1087,35 @@ function peek(state, pane) {
     waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
     question: clip(questionOf(item.body), MAX_QUESTION),
     via: via,
+    options: options
+  }
+}
+
+// The Peek card for a route item (reflexd asking where a request should go),
+// or null when it is not in the inbox. No pane and no bead: keyed by item id,
+// the title is the Mac's route card ("Where should this go?", the request as
+// its body) and the choices are the places it may go, answered through
+// reflexd like any ask. route: true is what says so on the card.
+function peekRoute(state, itemId) {
+  if (!state || typeof itemId !== "number" || !(itemId > 0)) return null
+  var item = routeOf(state.inbox, itemId)
+  if (!item) return null
+  var options = optionsOf(item)
+  return {
+    pane: "",
+    route: true,
+    itemId: item.id,
+    machine: "",
+    // What reflexd posts the item with (agent "reflex"): the card says
+    // "reflex moved on…" and never a harness the request does not have yet.
+    kind: "reflex",
+    head: clip(item.agent || "reflex", MAX_HEAD),
+    // The Mac draws a route item in the working tone, not the waiting one:
+    // nothing is blocked on it (EdgeStrip.swift:1846).
+    mark: "working",
+    waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
+    question: clip(String(item.body || ""), MAX_QUESTION),
+    via: options.length ? "reflexd" : "",
     options: options
   }
 }
@@ -1109,6 +1241,28 @@ function arrivals(state, known, quiet, front) {
   return { known: next, fresh: fresh }
 }
 
+// The route items that began since the last listing: reflexd asking where a
+// request should go. They have no pane and no bead, so Rail.arrivals never
+// sees them; a new one is announced like a wait (Service.qml arrive). known:
+// {item id: true} from the last listing; quiet: the first listing since the
+// link came up (reflexd restarts renumber its items), whose are taken as
+// known and never announced.
+function routeArrivals(inbox, known, quiet) {
+  var next = {}
+  var fresh = []
+  var was = known || {}
+  var list = Array.isArray(inbox) ? inbox : []
+  var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k) }
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (!it || it.kind !== "route" || typeof it.id !== "number" || !(it.id > 0)) continue
+    next[it.id] = true
+    if (quiet || has(was, String(it.id))) continue
+    fresh.push(it.id)
+  }
+  return { known: next, fresh: fresh }
+}
+
 // Seen
 // ----
 // Opening a pane's terminal reads it: its replies, notes and questions stop
@@ -1178,13 +1332,28 @@ function notice(state, pane, words) {
   return { pane: pane, title: argText(clip(parts.join(" \u00b7 "), 120)), body: argText(clip(question, 300)) }
 }
 
+// The notification for a route item: the Ask bar's question over the request
+// it could not place. words: { route }. No pane (there is none): it carries
+// the item id instead, which the Answer action passes after --with.
+function routeNotice(item, words) {
+  if (!item || item.kind !== "route" || typeof item.id !== "number" || !(item.id > 0)) return null
+  var w = words || {}
+  var body = String(item.body === undefined || item.body === null ? "" : item.body)
+  return {
+    pane: "",
+    item: item.id,
+    title: argText(clip(w.route || "Where should this go?", 120)),
+    body: argText(clip(body, 300))
+  }
+}
+
 // Finished, posted, and reflex's notes (board 10)
 // -----------------------------------------------
 // The Mac says one thing when a session stops working, when an agent posts to
 // your For You feed, and when reflex itself leaves a note (BackgroundWatch
 // .swift:86, Replies.swift, Client.swift:907-939). A wait is already announced
-// by Rail.arrivals; a route pick is the Ask bar's, never a session's, and is
-// never announced.
+// by Rail.arrivals, and a route pick (reflexd asking where a request should
+// go) by Rail.routeArrivals: both open Peek from their Answer.
 
 // An inbox item's kind as a notification: "finished" for a session that
 // stopped working (reflexd's "ready", daemon/src/core.ts:339; "reply" is the
@@ -2462,6 +2631,347 @@ function busNote(r, words) {
   }
 }
 
+// A move (D7-move, HerdrMove.swift): Reflex closes the agent here and
+// resumes the same session there. Only these harnesses resume by id
+// (daemon/src/route.ts resumeArgs), and only with a session reflexd knows.
+var MOVE_KINDS = { claude: true, pi: true, "pi-fabric": true, codex: true }
+var MOVE_KINDS_LIST = ["claude", "pi", "pi-fabric", "codex"]
+var MOVE_READY = { idle: true, done: true, finished: true }
+var MAX_MOVE_NOTE = 200
+
+// What a move would do with this agent (HerdrMove.readiness): { state, why }.
+// state: "ready" moves now; "busy" once its turn ends; "kind" and
+// "noSession" explain why it never will (the Mac's menu says the same
+// instead of offering a dead button, MoveButton-1.6).
+function moveReadiness(a, words) {
+  var w = words || {}
+  if (!a || typeof a !== "object") return { state: "gone", why: "" }
+  var kind = String(a.kind === undefined || a.kind === null ? "" : a.kind)
+  if (MOVE_KINDS[kind] !== true) {
+    return { state: "kind", why: fill(w["move.kind"] || "Reflex resumes claude, pi, pi-fabric and codex, not {kind}", { kind: kind }) }
+  }
+  if (typeof a.session !== "string" || a.session === "") {
+    return { state: "noSession", why: w["move.noSession"] || "Reflex doesn't know this session's id yet" }
+  }
+  if (MOVE_READY[String(a.status === undefined || a.status === null ? "" : a.status)] !== true) {
+    return { state: "busy", why: w["move.busy"] || "It moves once this turn ends" }
+  }
+  return { state: "ready", why: "" }
+}
+
+// Where this agent can go: this machine (when it is on another one), then
+// every machine reflexd lists as connected and it is not already on.
+// machines: Ask.machinesOf's rows ({ name, state }); on: "" for here.
+function movePlaces(machines, on, words) {
+  var w = words || {}
+  var here = String(on === undefined || on === null ? "" : on)
+  var out = []
+  if (here !== "") out.push({ name: ".", label: w["move.here"] || "this machine" })
+  var list = Array.isArray(machines) ? machines : []
+  for (var i = 0; i < list.length && out.length < 17; i++) {
+    var m = list[i]
+    if (!m || typeof m.name !== "string" || m.name === "" || m.name === here) continue
+    if (m.state !== "" && m.state !== "connected") continue
+    out.push({ name: m.name, label: m.name })
+  }
+  return out
+}
+
+// linux/bin/reflex-move's state file, as what to draw beside a bead: pane ->
+// { pane, to, phase, note, at }. A line over MAX_MOVE_NOTE is cut, and an
+// entry whose pane is not a pane is dropped (it could only reach a command
+// as one).
+function moveNotes(text) {
+  var out = {}
+  var s = text === undefined || text === null ? "" : String(text)
+  if (s.trim() === "") return out
+  var raw = null
+  try { raw = JSON.parse(s) } catch (e) { return out }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out
+  for (var pane in raw) {
+    if (!Object.prototype.hasOwnProperty.call(raw, pane) || !validPane(pane)) continue
+    var e = raw[pane]
+    if (!e || typeof e !== "object") continue
+    out[pane] = {
+      pane: pane,
+      to: typeof e.to === "string" ? clip(e.to, 64) : "",
+      phase: typeof e.phase === "string" ? clip(e.phase, 24) : "",
+      note: typeof e.note === "string" ? clip(e.note, MAX_MOVE_NOTE) : "",
+      at: typeof e.at === "number" ? e.at : 0
+    }
+  }
+  return out
+}
+
+// The line to draw for one pane (""), from that map.
+function moveNote(notes, pane) {
+  if (!notes || typeof notes !== "object" || !validPane(pane)) return ""
+  var e = notes[pane]
+  return e && typeof e.note === "string" ? e.note : ""
+}
+
+function movePlaceLabel(machine, words) {
+  var w = words || {}
+  var m = String(machine === undefined || machine === null ? "" : machine)
+  return (m === "" || m === ".") ? (w["move.here"] || "this machine") : m
+}
+
+// A queued entry for moveNotes, in the Mac's words ("Moves to X once this turn
+// ends"), or waiting behind another move already running.
+function moveQueuedEntry(pane, machine, waiting, words) {
+  var w = words || {}
+  var place = movePlaceLabel(machine, w)
+  var tmpl = waiting === true
+    ? (w["move.waitingNote"] || "Waiting to move to {place}\u2026")
+    : (w["move.queuedNote"] || "Moves to {place} once this turn ends")
+  return {
+    pane: pane,
+    to: String(machine === undefined || machine === null ? "" : machine),
+    phase: "queued",
+    note: clip(fill(tmpl, { place: place }), MAX_MOVE_NOTE),
+    at: 0
+  }
+}
+
+// Whether any move in moveNotes is actively running (copying/closing/starting).
+function hasActiveMove(notes) {
+  if (!notes || typeof notes !== "object") return false
+  for (var p in notes) {
+    if (!Object.prototype.hasOwnProperty.call(notes, p)) continue
+    var ph = notes[p] && typeof notes[p].phase === "string" ? notes[p].phase : ""
+    if (ph === "copying" || ph === "closing" || ph === "starting") return true
+  }
+  return false
+}
+
+// Adopt `phase === "queued"` entries from move.json (e.g. from CLI
+// `reflex-move --machine`) into the rail's moveQueue, skipping panes being
+// dismissed or currently running, and dropping entries whose disk phase moved on.
+function adoptMoveQueue(queue, fileNotes, dismissing, activePane, pendingQueues) {
+  var next = {}
+  var q = queue && typeof queue === "object" ? queue : {}
+  var fn = fileNotes && typeof fileNotes === "object" ? fileNotes : {}
+  var dis = dismissing && typeof dismissing === "object" ? dismissing : {}
+  var active = typeof activePane === "string" ? activePane : ""
+  var pend = pendingQueues && typeof pendingQueues === "object" ? pendingQueues : {}
+  for (var k in q) {
+    if (!Object.prototype.hasOwnProperty.call(q, k) || !validPane(k) || dis[k]) continue
+    if (active !== "" && k === active) continue
+    var fe = fn[k]
+    if (!pend[k] && fe && (fe.phase === "failed" || fe.phase === "moved" || fe.phase === "copying" || fe.phase === "closing" || fe.phase === "starting")) {
+      continue
+    }
+    next[k] = q[k]
+  }
+  for (var p in fn) {
+    if (!Object.prototype.hasOwnProperty.call(fn, p) || !validPane(p) || dis[p]) continue
+    if (active !== "" && p === active) continue
+    var e = fn[p]
+    if (e && e.phase === "queued" && typeof e.to === "string" && e.to !== "") {
+      next[p] = e.to
+    }
+  }
+  return next
+}
+
+// Merge move.json entries with in-memory moveQueue entries (so a freshly queued
+// move is visible immediately before move.json reloads) and omit panes being
+// dismissed. When live agents are passed, queued wording tracks whether the
+// agent is idle ("Waiting to move to ...") or busy ("Moves to ... once this
+// turn ends").
+function mergeMoveNotes(fileNotes, queue, dismissing, words, pendingQueues, agents) {
+  var out = {}
+  var fn = fileNotes && typeof fileNotes === "object" ? fileNotes : {}
+  var dis = dismissing && typeof dismissing === "object" ? dismissing : {}
+  var pend = pendingQueues && typeof pendingQueues === "object" ? pendingQueues : {}
+  var byPane = null
+  if (Array.isArray(agents)) {
+    byPane = Object.create(null)
+    for (var i = 0; i < agents.length; i++) {
+      if (agents[i] && typeof agents[i].pane === "string") byPane[agents[i].pane] = agents[i]
+    }
+  }
+  for (var p in fn) {
+    if (!Object.prototype.hasOwnProperty.call(fn, p) || !validPane(p) || dis[p]) continue
+    out[p] = fn[p]
+  }
+  var q = queue && typeof queue === "object" ? queue : {}
+  for (var k in q) {
+    if (!Object.prototype.hasOwnProperty.call(q, k) || !validPane(k) || dis[k]) continue
+    var liveAgent = byPane ? (byPane[k] || null) : null
+    var isWaiting = liveAgent ? (moveReadiness(liveAgent, words).state === "ready") : false
+    if (!out[k] || out[k].note === "" || (pend[k] && out[k].phase !== "queued")) {
+      out[k] = moveQueuedEntry(k, q[k], isWaiting, words)
+    } else if (out[k].phase === "queued" && liveAgent) {
+      var entry = moveQueuedEntry(k, out[k].to || q[k], isWaiting, words)
+      entry.at = out[k].at
+      out[k] = entry
+    }
+  }
+  return out
+}
+
+// Serialize state-writer ops (`queue` / `dismiss`) per pane: adding an op for
+// a pane supersedes any older queued op for that same pane.
+function moveStateEnqueue(ops, op) {
+  var list = Array.isArray(ops) ? ops : []
+  if (!op || !validPane(op.pane)) return list.slice()
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].pane !== op.pane) out.push(list[i])
+  }
+  out.push(op)
+  return out
+}
+
+function moveStateDropPane(ops, pane) {
+  var list = Array.isArray(ops) ? ops : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].pane !== pane) out.push(list[i])
+  }
+  return out
+}
+
+function moveStatePending(ops, runningOp, kind) {
+  var latest = Object.create(null)
+  if (runningOp && validPane(runningOp.pane)) latest[runningOp.pane] = runningOp.op
+  var list = Array.isArray(ops) ? ops : []
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i]
+    if (item && validPane(item.pane)) latest[item.pane] = item.op
+  }
+  var out = {}
+  for (var p in latest) {
+    if (latest[p] === kind) out[p] = true
+  }
+  return out
+}
+
+// One queue step on a state push or moveRun exit: starts at most one ready
+// pane when !running, keeping any other ready panes and all busy panes queued
+// instead of dropping them, and returning dropped panes so move.json drops too.
+function moveStep(queue, agents, running, words) {
+  var q = queue && typeof queue === "object" ? queue : {}
+  var list = Array.isArray(agents) ? agents : []
+  var byPane = Object.create(null)
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && typeof list[i].pane === "string") byPane[list[i].pane] = list[i]
+  }
+  var next = {}
+  var start = null
+  var dropped = []
+  var keys = Object.keys(q)
+  for (var j = 0; j < keys.length; j++) {
+    var p = keys[j]
+    if (!validPane(p) || !q[p]) continue
+    var r = moveReadiness(byPane[p] || null, words)
+    if (r.state === "ready") {
+      if (!running && !start) start = { pane: p, machine: q[p] }
+      else next[p] = q[p]
+    } else if (r.state === "busy") {
+      next[p] = q[p]
+    } else {
+      dropped.push(p)
+    }
+  }
+  return { queue: next, start: start, dropped: dropped }
+}
+
+// Guarded queue step for Service.qml: never drops or starts queued moves
+// before connect, after disconnect (agentState === null), or while `held`
+// masks an empty post-restart state push.
+function moveStepForState(queue, connected, agentState, held, running, words) {
+  var q = queue && typeof queue === "object" ? queue : {}
+  if (connected !== true || !agentState || !Array.isArray(agentState.agents) || !!held) {
+    var kept = {}
+    for (var k in q) if (Object.prototype.hasOwnProperty.call(q, k) && validPane(k) && q[k]) kept[k] = q[k]
+    return { queue: kept, start: null, dropped: [] }
+  }
+  return moveStep(q, agentState.agents, running, words)
+}
+
+// Whether dismissing a move note in PHASE may cancel an active pre-close run
+// (empty/queued/copying). Post-close phases (closing/starting) continue recovery.
+function moveCancellablePhase(phase) {
+  return phase === "" || phase === "queued" || phase === "copying"
+}
+
+// Short human label for an agent ("claude in proj"), matching Mac notifications.
+function moveAgentLabel(agent, fallbackPane) {
+  var a = agent && typeof agent === "object" ? agent : null
+  var kind = a && typeof a.kind === "string" ? a.kind.trim() : ""
+  var folder = a && typeof a.cwd === "string" ? folderOf(a.cwd) : ""
+  if (kind !== "" && folder !== "") return kind + " in " + folder
+  if (kind !== "") return kind
+  if (folder !== "") return folder
+  return typeof fallbackPane === "string" ? fallbackPane : ""
+}
+
+// Interpret reflex-move's exit code and output: "moved", "queued" (mid-turn
+// requeue, no moved notification), "noop" (already there or cancelled), or "failed".
+function moveExitPlan(code, stdout, stderr, pane, machine, words) {
+  var w = words || {}
+  var outLines = String(stdout === undefined || stdout === null ? "" : stdout)
+    .split("\n").map(function (l) { return l.trim() }).filter(function (l) { return l !== "" })
+  var rawErrLines = String(stderr === undefined || stderr === null ? "" : stderr)
+    .split("\n").map(function (l) { return l.trim() }).filter(function (l) { return l !== "" })
+  var targetPane = pane
+  var errLines = []
+  for (var i = 0; i < rawErrLines.length; i++) {
+    var m = /^reflex-move:\s*recovered-pane=(\S+)$/.exec(rawErrLines[i])
+    if (m) {
+      if (m[1] === "none") targetPane = ""
+      else if (validPane(m[1])) targetPane = m[1]
+    } else {
+      errLines.push(rawErrLines[i])
+    }
+  }
+  var out = outLines.length > 0 ? outLines[outLines.length - 1] : ""
+  var err = errLines.length > 0 ? errLines[0] : ""
+  if (out === "cancelled") return { outcome: "noop", pane: targetPane, machine: machine, why: "" }
+  if (code !== 0) {
+    return { outcome: "failed", pane: targetPane, machine: machine, why: out !== "" ? out : (err !== "" ? err : (w["notice.moveFailed"] || "didn't move")) }
+  }
+  if (out === "queued") return { outcome: "queued", pane: targetPane, machine: machine, why: "" }
+  if (out === "moved") return { outcome: "moved", pane: targetPane, machine: machine, why: "" }
+  return { outcome: "noop", pane: targetPane, machine: machine, why: out }
+}
+
+// Whether PANE has a move note or queued move worth showing in Peek/tooltip.
+function hasMoveStatus(notes, queue, pane) {
+  if (!validPane(pane)) return false
+  if (moveNote(notes, pane) !== "") return true
+  return !!(queue && typeof queue === "object" && queue[pane])
+}
+
+// Peek card view for a pane with an active move note or queued move (even when
+// it is idle or working with no inbox question).
+function peekMove(state, pane, notes, queue) {
+  if (!hasMoveStatus(notes, queue, pane)) return null
+  var agents = state && Array.isArray(state.agents) ? state.agents : []
+  var agent = null
+  for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
+  var kind = agent && agent.kind ? clip(agent.kind, 24) : ""
+  var folder = agent && agent.cwd ? folderOf(agent.cwd) : ""
+  var head = kind !== "" ? (folder !== "" ? kind + " \u00b7 " + folder : kind) : pane
+  return {
+    pane: pane,
+    itemId: 0,
+    machine: machineOf(pane),
+    kind: kind,
+    head: clip(head, MAX_HEAD),
+    mark: agent ? markOf(agent.status) : "idle",
+    waitedMs: null,
+    question: "",
+    via: "move",
+    header: "",
+    code: "",
+    note: "",
+    options: []
+  }
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
@@ -2473,9 +2983,10 @@ if (typeof module !== "undefined") {
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
-    asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
+    asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, peekRoute: peekRoute, routeOf: routeOf, choice: choice,
+    questions: questions, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
     LINE_KEYS: LINE_KEYS,
-    fill: fill, arrivals: arrivals, notice: notice,
+    fill: fill, arrivals: arrivals, notice: notice, routeArrivals: routeArrivals, routeNotice: routeNotice,
     stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, keyList: keyList,
     stepIndex: stepIndex,
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
@@ -2503,6 +3014,13 @@ if (typeof module !== "undefined") {
     SHELLS: SHELLS, paneJson: paneJson, paneGone: paneGone,
     busRequests: busRequests, busView: busView, busNote: busNote, busWhat: busWhat, busFrom: busFrom,
     busPane: busPane, busRunNote: busRunNote,
-    REPORTING_HARNESSES: REPORTING_HARNESSES, statusDetail: statusDetail
+    REPORTING_HARNESSES: REPORTING_HARNESSES, statusDetail: statusDetail,
+    MOVE_KINDS: MOVE_KINDS, MOVE_KINDS_LIST: MOVE_KINDS_LIST, MAX_MOVE_NOTE: MAX_MOVE_NOTE,
+    moveReadiness: moveReadiness, movePlaces: movePlaces, moveNotes: moveNotes, moveNote: moveNote,
+    movePlaceLabel: movePlaceLabel, moveQueuedEntry: moveQueuedEntry, hasActiveMove: hasActiveMove,
+    adoptMoveQueue: adoptMoveQueue, mergeMoveNotes: mergeMoveNotes, moveStep: moveStep, moveStepForState: moveStepForState,
+    moveCancellablePhase: moveCancellablePhase, moveAgentLabel: moveAgentLabel,
+    moveStateEnqueue: moveStateEnqueue, moveStateDropPane: moveStateDropPane, moveStatePending: moveStatePending,
+    moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove
   }
 }

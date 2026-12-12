@@ -831,7 +831,7 @@ Item {
 
   // Peek's line: the newest decision the guard logged for the pane the card
   // is about, never another agent's, or null.
-  readonly property var gateLast: Rail.gateLatest(gateLog, peekPane)
+  readonly property var gateLast: peekPane !== "" ? Rail.gateLatest(gateLog, peekPane) : null
   // The mode reflexd reports, else the one reflexd.env asked for.
   readonly property string gateMode: gateStatus && typeof gateStatus.mode === "string" ? gateStatus.mode : gate.mode
 
@@ -1346,6 +1346,20 @@ Item {
       if (status === 200 && v && typeof v.id === "number") done(v.id, "")
       else done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
     })
+  }
+
+  // The Mac's window Move button on Linux (Boat-1.1, Boat.movePrompt): the
+  // agent is told, in the Mac's words, to work out what its work needs itself
+  // and run `reflex move self --to M`, because only it knows them. Its move is
+  // then the bus's: Reflex accepts it and it waits for your Move in Peek.
+  function moveTell(pane, machine, prompt) {
+    if (!Rail.validPane(pane) || !machine) return false
+    if (typeof prompt !== "string" || prompt === "") return false
+    var label = Rail.fill(strings.t("ask.moving"), { machine: machine === "." ? strings.t("bus.here") : machine })
+    sendPrompt(pane, prompt, label, function (id, error) {
+      if (id < 0) root.notify(strings.t("notice.moveFailed"), Rail.redact(error, token))
+    })
+    return true
   }
 
   // A new session in a folder, with the request or none. Starting takes a
@@ -2025,6 +2039,11 @@ Item {
   // "send" (the answer did not go; peekDetail says why). peekShown is the
   // PeekView on the card: live while asking, frozen once a key is pressed.
   property string peekPane: ""
+  // A route item's id: reflexd asking where a request should go. It has no
+  // pane, so the card is keyed by item id instead (Rail.peekRoute), and
+  // peekPane stays "": there is no terminal to open on it and its answer
+  // posts pane "", as the Mac and the web Inbox do.
+  property int peekRouteItem: -1
   property string peekScreen: ""
   property string peekPhase: ""
   property string peekFailure: ""
@@ -2037,7 +2056,15 @@ Item {
   // Peeks opened, by what opened them: a bead click, a notification's
   // Answer, or `omarchy-shell reflex.rail peek`.
   property var peeked: ({ click: 0, notice: 0, ipc: 0, keys: 0 })
-  readonly property var peekBase: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
+
+  // The waiting queue the card pages through (the Mac's dots row,
+  // EdgeStrip.swift:1831): every question waiting on you, newest first, and
+  // where the card's own sits among them. Rail.questions keeps one per pane,
+  // so a route pick (keyed by item id, no pane) never counts here.
+  readonly property var peekQuestions: Rail.questions(agentState ? agentState.inbox : null)
+  readonly property int peekCount: peekQuestions.length
+  readonly property int peekIndex: Rail.questionIndex(agentState ? agentState.inbox : null, peekPane)
+  readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane) : null)
   // Claude's own transcript for the waiting pane, read once per question:
   // the calls it is still waiting on, with the whole question, each choice's
   // description and "Question 2 of 3", which the Mac reads from the same
@@ -2078,7 +2105,7 @@ Item {
   // file here and the card reads the screen alone.
   function readPeekFile() {
     var v = peekBase
-    if (!v || callRead.running) return
+    if (!v || v.pane === "" || callRead.running) return
     if (peekCalls.pane === v.pane && peekCalls.item === v.itemId) return
     if (peekCalling === v.pane + "#" + v.itemId) return
     var a = null
@@ -2126,7 +2153,7 @@ Item {
 
   function readPeekScreen() {
     var v = peekBase
-    if (!v || (peekText.pane === v.pane && peekText.item === v.itemId)) return
+    if (!v || v.pane === "" || (peekText.pane === v.pane && peekText.item === v.itemId)) return
     var pane = v.pane
     var item = v.itemId
     if (peekReading === pane + "#" + item) return
@@ -2151,7 +2178,8 @@ Item {
 
   function openPeek(pane, screen, from) {
     var v = Rail.peek(agentState, pane)
-    if (!v || !connected) return false
+    var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
+    if ((!v && !mv) || !connected) return false
     closeBeadKeys()
     if (inboxScreen !== "") closeInbox()
     if (stoppedOpen) closeStopped()
@@ -2164,16 +2192,58 @@ Item {
     receiptWait.stop()
     peekPhase = ""
     peekPane = pane
+    peekRouteItem = -1
     peekScreen = String(screen || "")
     peekFailure = ""
     peekDetail = ""
     peekSent = null
     peekDispatch = -1
-    peekShown = peekLive || Question.view(v, "")
+    busShown = ""
+    if (v) {
+      peekShown = peekLive || Question.view(v, "")
+      peekPhase = "ask"
+      // The card's guard line and its hook chips, read as it opens: a mode
+      // changed in reflexd.env or a hook installed in a terminal since the link
+      // came up is what you see.
+      root.readGate()
+      root.refreshHooks()
+    } else {
+      peekShown = mv
+      peekPhase = "move"
+    }
+    return true
+  }
+
+  // Peek on a route item (reflexd asking where a request should go), keyed
+  // by its item id: the same card, one title over the request and the places
+  // it may go. Nothing to read from a pane's screen here.
+  function openRoute(itemId, screen, from) {
+    var raw = typeof itemId === "string" ? itemId.trim() : itemId
+    if (raw === "" || typeof raw === "boolean") return false
+    var id = Number(raw)
+    if (!Number.isInteger(id) || !(id > 0)) return false
+    var v = Rail.peekRoute(agentState, id)
+    if (!v || !connected) return false
+    if (inboxScreen !== "") closeInbox()
+    if (stoppedOpen) closeStopped()
+    if (peeked.hasOwnProperty(from)) {
+      var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
+      n[from]++
+      peeked = n
+    }
+    afterSent.stop()
+    receiptWait.stop()
+    peekPhase = ""
+    peekPane = ""
+    peekRouteItem = id
+    peekScreen = String(screen || "")
+    peekFailure = ""
+    peekDetail = ""
+    peekSent = null
+    peekDispatch = -1
+    busShown = ""
+    peekShown = Question.view(v, "")
     peekPhase = "ask"
-    // The card's guard line and its hook chips, read as it opens: a mode
-    // changed in reflexd.env or a hook installed in a terminal since the link
-    // came up is what you see.
     root.readGate()
     root.refreshHooks()
     return true
@@ -2194,6 +2264,7 @@ Item {
     receiptWait.stop()
     peekPhase = ""
     peekPane = ""
+    peekRouteItem = -1
     peekShown = null
     peekSent = null
     peekDispatch = -1
@@ -2297,6 +2368,9 @@ Item {
     if (agentState) dismissing = Rail.pendingOf(agentState.inbox, dismissing || {})
     checkReceipt()
     checkStarts()
+    moveFile.reload()
+    checkMoves()
+    syncMovePeek()
     // Whatever arrives for the session whose terminal has the keys, you have
     // seen (Client.swift:511): a reply, a note or a new ask that lands while
     // you sit there is dismissed on this refresh, not when you look away.
@@ -2436,22 +2510,76 @@ Item {
   }
 
   // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
-  // esc closes. The card and `omarchy-shell reflex.rail peekKey` both come here.
+  // del clears the question (the card's ×, POST /api/dismiss), esc closes, and
+  // ⇥ on a card with no ⇥ of its own walks to the next waiting question
+  // (backtab, shift+tab, to the one before).
+  // The card and `omarchy-shell reflex.rail peekKey` both come here.
   function peekKey(key) {
     if (peekPhase === "") return "closed"
     if (key === "esc") {
       closePeek()
       return "ok"
     }
+    if (key === "del") return dismissPeek()
     if (key === "enter") {
-      // A machine request has no terminal here to open.
+      // A machine request has no terminal here to open, and a route item is
+      // not a session at all (no pane): neither goes anywhere.
       if (peekShown && peekShown.via === "bus") return "refused"
+      if (peekPane === "") return "refused"
       var pane = peekPane
       closePeek()
       return open(pane) ? "ok" : "refused"
     }
-    if (key === "tab") return answer("\u21e5")
+    if (key === "tab") {
+      // reflexd's ⇥ ("Next", after a checkbox list's choices) is the agent's
+      // own answer, so it keeps the key while the card offers one; a card
+      // with none steps to the next waiting question instead (the Mac's Tab
+      // when several ask, EdgeStrip.swift:534).
+      if (Rail.choice(peekShown, "\u21e5")) return answer("\u21e5")
+      return nextPeek(1)
+    }
+    if (key === "backtab") return nextPeek(-1)
     return /^[1-9]$/.test(key) ? answer(key) : "no such key"
+  }
+
+  // ⇥ on a card that offers no ⇥ of its own: the same card, now on the next
+  // agent asking, without closing the one you are on (EdgeStrip.swift:535,
+  // shift+tab goes back). The dots beside the title say where you are, and
+  // answers pressed on the card land in the agent now shown.
+  function nextPeek(dir) {
+    if (peekPhase !== "ask") return "closed"
+    if (peekShown && peekShown.via === "bus") return "refused"
+    var p = Rail.stepQuestion(agentState ? agentState.inbox : null, peekPane, dir)
+    if (p === "") return "no other question"
+    // Opened like any other card, on the monitor this one is already on, so
+    // the reader (peekText, peekCalls) goes to the question now shown.
+    return openPeek(p, peekScreen, "") ? "ok" : "no other question"
+  }
+
+  // The card's × : clear the question from the inbox without answering it
+  // (POST /api/dismiss {item}, as the Mac's QuestionCard × does and the web
+  // Inbox's does). It never presses a key on the agent: the question stops
+  // being asked here, nothing is approved. A machine request is not
+  // reflexd's to clear, so it is refused.
+  function dismissPeek() {
+    if (peekPhase === "move" && peekShown && peekShown.pane) {
+      dismissMove(peekShown.pane)
+      closePeek()
+      return "ok"
+    }
+    if (peekPhase !== "ask" || !peekShown) return "closed"
+    if (peekShown.via === "bus") return "refused"
+    var id = peekShown.itemId
+    if (typeof id !== "number" || !(id > 0)) return "refused"
+    peekPhase = "sending"
+    post("/api/dismiss", { item: id }, function (status, v) {
+      if (peekPhase !== "sending") return
+      // Cleared once reflexd took it (an item already gone is cleared too), so
+      // the card has nothing left to show; anything else keeps it, saying why.
+      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) closePeek()
+      else failPeek("dismiss", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))
+    })
+    return "ok"
   }
 
   // Inbox (board 11)
@@ -2786,6 +2914,7 @@ Item {
     if (s.agents.length > 0) settled = true
     arriveItems(s)
     arriveFeed(s)
+    arriveRoute(s)
     if (!r.fresh.length) return
     var now = Date.now()
     var next = {}
@@ -2833,7 +2962,7 @@ Item {
   // would make the first post of the session read as known and never heard.
   property bool postsSettled: false
   // What went out of each kind, for the dump.
-  property var noticeCounts: ({ finished: 0, posted: 0, note: 0 })
+  property var noticeCounts: ({ finished: 0, posted: 0, note: 0, route: 0 })
 
   function noticeWords() {
     return {
@@ -2865,6 +2994,40 @@ Item {
       if (!made) continue
       notices = notices.concat([noticeArgv(made)])
       counted(made.kind)
+      sent++
+    }
+    if (sent > 0) sendNotice()
+    return sent
+  }
+
+  // Route items (reflexd asking where a request should go): no pane and no
+  // bead, so they are announced like a wait, one per item id, never for the
+  // items the first listing since the link came up already held. Answer opens
+  // Peek on it (peekRouteHere), where its choices are. The title is the Mac's
+  // question over the request it could not place.
+  property var routeSeen: ({})
+  property bool routeSettled: false
+
+  function arriveRoute(s) {
+    var r = Rail.routeArrivals(s ? s.inbox : null, routeSeen, !routeSettled)
+    routeSeen = r.known
+    routeSettled = true
+    if (!r.fresh.length) return 0
+    var words = { route: strings.t("notice.route") }
+    var list = s && Array.isArray(s.inbox) ? s.inbox : []
+    var sent = 0
+    for (var i = 0; i < r.fresh.length; i++) {
+      var item = null
+      for (var j = 0; j < list.length; j++) if (list[j] && list[j].id === r.fresh[i]) item = list[j]
+      var n = Rail.routeNotice(item, words)
+      if (!n) continue
+      // The item id goes after --with, as a wait's pane does: the action reads
+      // it back (peekRouteHere) and never as a shell word.
+      notices = notices.concat([noticeArgv({
+        title: n.title, body: n.body, item: n.item,
+        actions: [{ label: strings.t("notice.answer"), ipc: "peekRouteHere" }]
+      })])
+      counted("route")
       sent++
     }
     if (sent > 0) sendNotice()
@@ -2916,7 +3079,8 @@ Item {
   // agent text and go as plain arguments (Rail.argText), and every button is a
   // fixed `omarchy-shell reflex.rail <call>`, with the pane only after --with,
   // where the script keeps untrusted words (omarchy-notification-send). A pane
-  // here is one the notice was built with, already Rail.validPane.
+  // here is one the notice was built with, already Rail.validPane; a route item
+  // has none and passes its id instead, a number Rail.routeNotice checked.
   function noticeArgv(n) {
     var argv = ["omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient", n.title, n.body]
     var actions = Array.isArray(n.actions) ? n.actions : []
@@ -2926,6 +3090,7 @@ Item {
       argv.push("--action", String(a.label || ""), "omarchy-shell", "reflex.rail", a.ipc)
     }
     if (typeof n.pane === "string" && n.pane !== "") argv.push("--with", n.pane)
+    else if (typeof n.item === "number" && n.item > 0) argv.push("--with", String(n.item))
     return argv
   }
 
@@ -3032,6 +3197,7 @@ Item {
       receiptWait.stop()
       peekPhase = ""
       peekPane = v.pane
+      peekRouteItem = -1
       peekScreen = String(screen || "")
       peekFailure = ""
       peekDetail = ""
@@ -3093,6 +3259,331 @@ Item {
     onExited: function (code) {
       if (code === 0) root.sentPeek()
       else root.failPeek("send", busAnswerErr.text.trim().split("\n")[0] || ("reflex-bus exited " + code))
+    }
+  }
+
+  // Moving an agent to another machine (D7-move, HerdrMove.swift): the helper
+  // linux/bin/reflex-move copies its project, what its work needs, your logins
+  // (to a machine Reflex made) and its conversation, then closes it here and
+  // starts it there; a turn it is mid-way through is queued instead
+  // (moveQueue) and run when that turn ends (MoveButton-1.4). The helper's own
+  // notes are what Peek draws beside the bead and what its × drops
+  // (MoveButton-1.5), and a move that stops is a notification and an inbox
+  // note in the Mac's words ("didn't move", HerdrMove-1.3). Nothing here
+  // closes, copies or resumes anything: the helper does, once.
+  readonly property string moveBin: root.dataDir + "/bin/reflex-move"
+  readonly property string moveStatePath: root.dataDir + "/move.json"
+  // pane -> { pane, to, phase, note, at }, as Rail.moveNotes reads the file.
+  property var moveNotes: ({})
+  // pane -> machine, for agents that were mid-turn when their move was asked
+  // for: run when reflexd next reports them idle or done.
+  property var moveQueue: ({})
+  // Panes currently being dismissed so an in-flight move.json reload does not
+  // re-adopt them before `reflex-move dismiss` finishes.
+  property var moveDismissing: ({})
+  // Panes dismissed while a pre-close move was active so intermediate reloads
+  // never resurrect them while the cancelled process winds down.
+  property var moveSuppressed: ({})
+  // Serialized state-writer ops (`queue` and `dismiss`) for move.json so
+  // concurrent queue/dismiss requests never race or resurrect cancelled moves.
+  property var moveStateOps: []
+  property int moveStarted: 0
+  property int moveQueued: 0
+  property int moveFailures: 0
+  property string moveError: ""
+
+  function moveWords() {
+    return {
+      "move.kind": strings.t("move.kind"), "move.noSession": strings.t("move.noSession"),
+      "move.busy": strings.t("menu.moveQueued"), "move.here": strings.t("move.here"),
+      "move.queuedNote": strings.t("move.queuedNote"), "move.waitingNote": strings.t("move.waitingNote"),
+      "notice.moveFailed": strings.t("notice.moveFailed")
+    }
+  }
+
+  // The agent reflexd reports for PANE, or null.
+  function agentFor(pane) {
+    var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+    for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) return agents[i]
+    return null
+  }
+
+  // What a move would do with it: ready, busy, or why never (Rail.moveReadiness).
+  function moveReadiness(pane) {
+    return Rail.moveReadiness(agentFor(pane), moveWords())
+  }
+
+  // Where this agent can go: this machine for one that runs elsewhere, then
+  // every connected machine it is not on.
+  function movePlacesFor(pane) {
+    var a = agentFor(pane)
+    return Rail.movePlaces(machineList, a ? Rail.machineOf(a.pane) : "", moveWords())
+  }
+
+  // The line Peek draws for PANE (""), from the helper's notes.
+  function moveNoteFor(pane) {
+    return Rail.moveNote(moveNotes, pane)
+  }
+
+  // Whether PANE has a move note or queued move to show in Peek or its tooltip.
+  function hasMoveNote(pane) {
+    return Rail.hasMoveStatus(moveNotes, moveQueue, pane)
+  }
+
+  function activeMovePane() {
+    return (moveRun && moveRun.running && moveRun.pane) ? moveRun.pane : ""
+  }
+
+  function currentMoveStateOp() {
+    return (moveStateProc && moveStateProc.running) ? moveStateProc.currentOp : null
+  }
+
+  function syncMovePending() {
+    moveDismissing = Rail.moveStatePending(moveStateOps, currentMoveStateOp(), "dismiss")
+  }
+
+  function effectiveMoveDismissing(dismissing) {
+    var out = {}
+    if (dismissing) for (var k in dismissing) if (dismissing[k]) out[k] = true
+    if (moveSuppressed) for (var s in moveSuppressed) if (moveSuppressed[s]) out[s] = true
+    return out
+  }
+
+  function syncMovePeek() {
+    if (peekPhase === "move" && peekPane !== "" && !Rail.hasMoveStatus(moveNotes, moveQueue, peekPane)) {
+      closePeek()
+    }
+  }
+
+  function loadMoveNotes(text) {
+    var fileNotes = Rail.moveNotes(text)
+    var runningOp = currentMoveStateOp()
+    var dismissing = Rail.moveStatePending(moveStateOps, runningOp, "dismiss")
+    var pendingQueues = Rail.moveStatePending(moveStateOps, runningOp, "queue")
+    moveDismissing = dismissing
+    var hidden = effectiveMoveDismissing(dismissing)
+    var adopted = Rail.adoptMoveQueue(moveQueue, fileNotes, hidden, activeMovePane(), pendingQueues)
+    moveQueue = adopted
+    moveNotes = Rail.mergeMoveNotes(fileNotes, moveQueue, hidden, moveWords(), pendingQueues, agentState ? agentState.agents : null)
+    syncMovePeek()
+    // (The file may load while this component is still being built, before
+    // moveRun exists: the deferred step then runs once it is up.)
+    if (connected && agentState && !held && Object.keys(moveQueue).length > 0 && !(moveRun && moveRun.running)) Qt.callLater(checkMoves)
+  }
+
+  function flushMoveStateOps() {
+    if (!moveStateProc || moveStateProc.running || moveStateOps.length === 0) return
+    var next = moveStateOps[0]
+    moveStateOps = moveStateOps.slice(1)
+    moveStateProc.currentOp = next
+    if (next.op === "dismiss") {
+      moveStateProc.command = [moveBin, "dismiss", next.pane]
+    } else if (next.waiting === true) {
+      moveStateProc.command = [moveBin, "queue", next.pane, "--to", next.machine, "--waiting"]
+    } else {
+      moveStateProc.command = [moveBin, "queue", next.pane, "--to", next.machine]
+    }
+    syncMovePending()
+    moveStateProc.running = true
+  }
+
+  function queueMove(pane, machine, waiting) {
+    moveStateOps = Rail.moveStateEnqueue(moveStateOps, { op: "queue", pane: pane, machine: machine, waiting: waiting === true })
+    syncMovePending()
+    var next = {}
+    for (var k in moveQueue) next[k] = moveQueue[k]
+    next[pane] = machine
+    moveQueue = next
+    var notes = {}
+    for (var n in moveNotes) notes[n] = moveNotes[n]
+    notes[pane] = Rail.moveQueuedEntry(pane, machine, waiting, moveWords())
+    moveNotes = notes
+    flushMoveStateOps()
+  }
+
+  // The bead menu's Move row: queue it for the end of its turn (or while
+  // another move is already running), or start it now.
+  function moveAgent(pane, machine) {
+    if (!Rail.validPane(pane) || !machine) return "refused"
+    if (moveRun.running && moveRun.pane === pane) return "moving"
+    var r = Rail.moveReadiness(agentFor(pane), moveWords())
+    if (r.state === "gone" || r.state === "kind" || r.state === "noSession") return "refused"
+    if (r.state === "busy") {
+      queueMove(pane, machine, false)
+      moveQueued++
+      return "queued"
+    }
+    if (moveRun.running) {
+      queueMove(pane, machine, true)
+      moveQueued++
+      return "queued"
+    }
+    return runMove(pane, machine)
+  }
+
+  // One move at a time (the Mac keeps one running across calls too).
+  function runMove(pane, machine) {
+    if (!Rail.validPane(pane)) return "refused"
+    if (moveRun.running) return "busy"
+    moveStateOps = Rail.moveStateDropPane(moveStateOps, pane)
+    syncMovePending()
+    if (moveSuppressed[pane]) {
+      var sup = {}
+      for (var s in moveSuppressed) if (s !== pane) sup[s] = moveSuppressed[s]
+      moveSuppressed = sup
+    }
+    var next = {}
+    for (var k in moveQueue) if (k !== pane) next[k] = moveQueue[k]
+    moveQueue = next
+    moveRun.pane = pane
+    moveRun.machine = machine
+    moveRun.dismissed = false
+    moveRun.agentLabel = Rail.moveAgentLabel(agentFor(pane), pane)
+    moveRun.fromMachine = Rail.machineOf(pane)
+    moveRun.command = [moveBin, pane, "--to", machine]
+    moveRun.running = true
+    moveStarted++
+    return "moving"
+  }
+
+  // Each state push (and moveRun exit): run at most one ready queued move
+  // while keeping remaining ready panes and busy panes queued, and drop
+  // unreachable/unmovable queued panes from both memory and move.json.
+  function checkMoves() {
+    if (!connected || !agentState || held) return
+    if (Object.keys(moveQueue).length === 0) return
+    var step = Rail.moveStepForState(moveQueue, connected, agentState, held, moveRun.running, moveWords())
+    moveQueue = step.queue
+    var dropped = Array.isArray(step.dropped) ? step.dropped : []
+    if (dropped.length > 0) {
+      var notes = {}
+      for (var k in moveNotes) notes[k] = moveNotes[k]
+      for (var i = 0; i < dropped.length; i++) {
+        var dp = dropped[i]
+        delete notes[dp]
+        moveStateOps = Rail.moveStateEnqueue(moveStateOps, { op: "dismiss", pane: dp })
+      }
+      moveNotes = notes
+      syncMovePending()
+      flushMoveStateOps()
+      syncMovePeek()
+    }
+    if (step.start) runMove(step.start.pane, step.start.machine)
+  }
+
+  // × on its note, or a queued move cancelled: the note and the queue entry
+  // go, any pre-close active copy is cancelled, and move.json drops the note.
+  function dismissMove(pane) {
+    if (!Rail.validPane(pane)) return
+    var ph = moveNotes[pane] ? String(moveNotes[pane].phase) : ""
+    if (moveRun.running && moveRun.pane === pane && Rail.moveCancellablePhase(ph)) {
+      moveRun.dismissed = true
+      var sup = {}
+      for (var s in moveSuppressed) sup[s] = moveSuppressed[s]
+      sup[pane] = true
+      moveSuppressed = sup
+      moveRun.signal(15)
+    }
+    moveStateOps = Rail.moveStateEnqueue(moveStateOps, { op: "dismiss", pane: pane })
+    syncMovePending()
+    var notes = {}
+    for (var k in moveNotes) if (k !== pane) notes[k] = moveNotes[k]
+    moveNotes = notes
+    var queue = {}
+    for (var j in moveQueue) if (j !== pane) queue[j] = moveQueue[j]
+    moveQueue = queue
+    if (peekPhase === "move" && peekPane === pane) closePeek()
+    flushMoveStateOps()
+  }
+
+  // The helper rewrites the file by rename, which a path watcher can lose
+  // track of: watch it, reload on state pushes and move exit, and poll only
+  // while a move is actively running.
+  FileView {
+    id: moveFile
+    path: root.moveStatePath
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.loadMoveNotes(text())
+    onLoadFailed: root.loadMoveNotes("")
+    onFileChanged: reload()
+  }
+
+  Timer {
+    id: moveTick
+    interval: 2000
+    repeat: true
+    running: root.connected && (moveRun.running || Rail.hasActiveMove(root.moveNotes))
+    onTriggered: moveFile.reload()
+  }
+
+  Process {
+    id: moveRun
+    property string pane: ""
+    property string machine: ""
+    property bool dismissed: false
+    property string agentLabel: ""
+    property string fromMachine: ""
+    stdout: StdioCollector { id: moveRunOut }
+    stderr: StdioCollector { id: moveRunErr }
+    onExited: function (code) {
+      var pane = moveRun.pane
+      var machine = moveRun.machine
+      var wasDismissed = moveRun.dismissed
+      var agentLabel = moveRun.agentLabel
+      var fromMachine = moveRun.fromMachine
+      moveRun.pane = ""
+      moveRun.machine = ""
+      moveRun.dismissed = false
+      moveRun.agentLabel = ""
+      moveRun.fromMachine = ""
+      if (pane !== "" && root.moveSuppressed[pane]) {
+        var sup = {}
+        for (var s in root.moveSuppressed) if (s !== pane) sup[s] = root.moveSuppressed[s]
+        root.moveSuppressed = sup
+      }
+      if (wasDismissed) {
+        moveFile.reload()
+        root.syncMovePeek()
+        Qt.callLater(root.checkMoves)
+        return
+      }
+      var plan = Rail.moveExitPlan(code, moveRunOut.text, moveRunErr.text, pane, machine, root.moveWords())
+      var place = Rail.movePlaceLabel(machine, root.moveWords())
+      if (plan.outcome === "failed") {
+        root.moveFailures++
+        root.moveError = plan.why
+        // The Mac's words: "didn't move", then why — a notification, and the
+        // same in the web inbox (on the live recovered pane when one came back).
+        root.notify(strings.t("notice.moveFailed"), Rail.redact(plan.why, token))
+        root.post("/api/note", { pane: plan.pane, agent: "reflex", title: strings.t("notice.moveFailed"), body: Rail.redact(plan.why, token) }, function () {})
+      } else if (plan.outcome === "queued") {
+        root.queueMove(pane, machine, false)
+      } else if (plan.outcome === "moved") {
+        var fromPlace = Rail.movePlaceLabel(fromMachine, root.moveWords())
+        var title = Rail.fill(strings.t("notice.moved"), { agent: agentLabel !== "" ? agentLabel : pane, machine: place })
+        var body = Rail.fill(strings.t("notice.movedBody"), { from: fromPlace })
+        root.notify(title, body)
+        if (root.moveNotes[pane]) {
+          var nextNotes = {}
+          for (var k in root.moveNotes) if (k !== pane) nextNotes[k] = root.moveNotes[k]
+          root.moveNotes = nextNotes
+        }
+      }
+      moveFile.reload()
+      root.syncMovePeek()
+      Qt.callLater(root.checkMoves)
+    }
+  }
+
+  Process {
+    id: moveStateProc
+    property var currentOp: null
+    onExited: function () {
+      moveStateProc.currentOp = null
+      root.syncMovePending()
+      moveFile.reload()
+      Qt.callLater(root.flushMoveStateOps)
     }
   }
 
@@ -3176,9 +3667,11 @@ Item {
     dismissing = {}
     itemSeen = ({})
     postSeen = ({})
+    routeSeen = ({})
     feedRev = -1
     itemsSettled = false
     postsSettled = false
+    routeSettled = false
     noteAwake()
     // The lost list is reflexd's: with the link down it is not known, and
     // the next listing is quiet rather than news.
@@ -3244,9 +3737,12 @@ Item {
         failure: peekFailure,
         detail: peekDetail,
         focused: peekFocused,
+        count: peekCount,
+        index: peekIndex,
         sent: peekSent,
         view: peekShown ? {
           itemId: peekShown.itemId,
+          route: peekShown.route === true,
           head: peekShown.head,
           question: peekShown.question,
           via: peekShown.via,
@@ -3484,6 +3980,17 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
+    // Tab and shift+tab on the card: the next or previous waiting question,
+    // the way the card's own ⇥ steps through them.
+    function nextPeek(dir: int): string { return root.nextPeek(dir) }
+    // A route item (reflexd asking where a request should go): Peek on it by
+    // item id, and the Answer of its notice. No pane, so no terminal behind it.
+    function peekRoute(item: string): string {
+      return root.openRoute(item, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "ipc") ? "ok" : "no question"
+    }
+    function peekRouteHere(item: string): string {
+      return root.openRoute(item, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "notice") ? "ok" : "no question"
+    }
     // The stopped list (board 7): open it on a monitor, take a key on it, or
     // resume / dismiss one by pane (a notification's actions, and the e2e).
     function stoppedHere(screen: string): string {

@@ -76,7 +76,9 @@ Item {
       "ask.machineStep3", "ask.copy", "ask.copied",
       "ask.bringBack", "ask.placeholderImage", "ask.placeholderImages", "ask.imageHint", "ask.removeImage",
       "ask.textPastes", "ask.copyingImage", "ask.copyingImages", "ask.imageNotConnected", "ask.imageNotCopied",
-      "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack"]
+      "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack",
+      "ask.move", "ask.moveRow", "ask.moveRowDetail", "ask.moveSelf", "ask.moveHereWhat", "ask.moveMachineWhat",
+      "move.here"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -110,7 +112,10 @@ Item {
   // reflexd down: the sessions it last listed (board 6, state 11).
   readonly property bool offline: !!service && !service.connected
   readonly property var agentsNow: service ? (service.connected ? service.agentState : service.knownState) : null
-  readonly property var listed: opened && service ? Ask.without(Ask.scoped(Ask.sessions(agentsNow, service.order, service.recents, home), tokens), dropped) : []
+  readonly property var allSessions: opened && service ? Ask.without(Ask.sessions(agentsNow, service.order, service.recents, home), dropped) : []
+  readonly property var listed: Ask.scoped(allSessions, tokens)
+  readonly property var moveListed: Ask.moveCandidates(allSessions, tokens)
+  readonly property bool hasRemoteMove: Ask.moveCandidates(allSessions, { machine: "." }).length > 0
   // The index's folders for these words (this machine's for a request,
   // every machine's for a lookup), and TypeSafe's answer for answerText.
   property var localFolders: []
@@ -123,10 +128,10 @@ Item {
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
-    mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
+    mode: mode, request: request, sessions: listed, moveSessions: moveListed, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi",
-    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent,
+    machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
     verdict: service ? service.machineVerdict : null, busy: service ? service.machineBusy : ""
   }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })
@@ -650,6 +655,13 @@ Item {
       if (!service || !service.open(plan.pane)) return "refused"
       close()
       return "opened"
+    }
+    if (plan.act === "move") {
+      // The agent moves itself, in the Mac's words (Boat-1.1): it works out
+      // what its work needs and asks Reflex to move it.
+      if (!service || !service.moveTell(plan.pane, plan.machine, plan.prompt)) return "refused"
+      close()
+      return "moving"
     }
     if (plan.act === "wait") {
       sendWhenReady = true
@@ -1486,7 +1498,7 @@ Item {
               Repeater {
                 model: {
                   var out = []
-                  if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
+                  if (root.tokMachine !== "") out.push({ text: root.tokMachine === "." ? "@here" : "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
                   if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
                   return out
@@ -1565,7 +1577,8 @@ Item {
             onTextChanged: {
               // "/claude ", "/new ", or a leading "@vps ": a token.
               var tk = root.service ? Ask.tokenOf(text, {
-                tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness, machines: root.service.machineList
+                tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness,
+                machines: root.service.machineList, hasHere: root.hasRemoteMove
               }) : null
               if (tk) {
                 root.applyTokens(tk.tokens, tk.rest)
@@ -1923,6 +1936,17 @@ Item {
                   visible: entry.modelData.kind === "command" && entry.modelData.icon === "machine"
                   textFormat: Text.PlainText
                   text: "\uf108"
+                  color: Rail.colour("machine")
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+
+                // A move row (D7-move, Boat-1.1): teal, matching the machine accent.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "move"
+                  textFormat: Text.PlainText
+                  text: "\uf187"
                   color: Rail.colour("machine")
                   font.family: root.fontFamily
                   font.pixelSize: 14

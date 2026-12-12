@@ -64,11 +64,11 @@ test("a request or a lookup: the Mac's rule, as a table", () => {
 
 const state = {
   agents: [
-    agent("t2", "idle", { cwd: "/home/me", title: "Cross-check recent Antigravity fixes" }),
-    agent("t5", "done", { cwd: "/mnt/hdd2/projects/pi-fabric-captain", title: "Q49 B / Q50 A: spawn 4.5e builder" }),
-    agent("t7", "working", { title: "Ask bar designs on Paper" }),
-    agent("t9", "blocked", { kind: "claude", profile: "tom", cwd: "/home/me/.hermes" }),
-    agent("vps/t3", "working", { cwd: "/root/vps-hermes-migration", title: "Move hermes onto the vps" }),
+    agent("t2", "idle", { cwd: "/home/me", title: "Cross-check recent Antigravity fixes", session: "s-t2" }),
+    agent("t5", "done", { cwd: "/mnt/hdd2/projects/pi-fabric-captain", title: "Q49 B / Q50 A: spawn 4.5e builder", session: "s-t5" }),
+    agent("t7", "working", { title: "Ask bar designs on Paper", session: "s-t7" }),
+    agent("t9", "blocked", { kind: "claude", profile: "tom", cwd: "/home/me/.hermes", session: "s-t9" }),
+    agent("vps/t3", "working", { cwd: "/root/vps-hermes-migration", title: "Move hermes onto the vps", session: "s-vps-t3" }),
     agent("-x", "idle"),
     agent("t1/../x", "idle")
   ]
@@ -1196,4 +1196,138 @@ test("Panels-1.2: the bar's mask is the window's own, not an attached write", ()
   const qml = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
   expect(qml).not.toMatch(/WlrLayershell\.mask/)
   expect(qml).toMatch(/^\s*mask: Region \{ item: bar \}/m)
+})
+
+// A move in the Ask bar (D7-move, Boat-1.1): a machine token says where to
+// go, and the row hands the agent the Mac's own prompt, so it names what its
+// work needs and Reflex copies them.
+test("move: a machine token offers the first session as a move to it", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const search = plain(Ask.rows({ mode: "search", request: "hermes", sessions: s, folders: [], machine: "vps", kind: "pi" }, en))
+  expect(search.map((r) => r.id)).toEqual(["s:t9", "s:vps/t3", "mv:t9:vps"])
+  const mv = search[2]
+  expect(mv).toMatchObject({
+    kind: "move", pane: "t9", machine: "vps",
+    title: "Move claude in .hermes to vps",
+    detail: "it works out what its work needs, then moves itself",
+    label: "Move claude in .hermes to vps", header: "Move", chip: ""
+  })
+  // The Mac's words, whole (Boat.movePrompt).
+  expect(mv.prompt).toBe(
+    "Move this session to vps (my machine vps) with the reflex skill: work out everything this work needs besides this project, then reflex move self --to vps PATH...")
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "search", request: "", selected: mv, userPicked: true })))
+    .toEqual({ act: "move", pane: "t9", machine: "vps", prompt: mv.prompt, label: mv.label })
+  // Ask turns it into the same act, once you chose it.
+  const askRows = plain(Ask.rows({ mode: "ask", request: words, sessions: s, folders: [], machine: "vps", kind: "pi" }, en))
+  const askMove = askRows.filter((r) => r.kind === "move")[0]
+  expect(askMove.pane).toBe("t9")
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "ask", request: words, selected: askMove, userPicked: true, answerText: words })).act).toBe("move")
+  // Back to this machine: "here", in the Mac's words. Only a session on
+  // another machine has somewhere to come back from.
+  const back = plain(Ask.rows({ mode: "search", request: "migration", sessions: s, folders: [], machine: ".", kind: "pi" }, en)).filter((r) => r.kind === "move")[0]
+  expect(back.pane).toBe("vps/t3")
+  expect(back.machine).toBe(".")
+  expect(back.title).toBe("Move pi in vps-hermes-migration to this machine")
+  expect(back.prompt).toContain("Move this session to here (this machine, where Reflex runs)")
+  // No token, or already there: nothing to move.
+  expect(plain(Ask.rows({ mode: "search", request: "hermes", sessions: s, folders: [] }, en)).filter((r) => r.kind === "move")).toEqual([])
+  const onVps = s.filter((x) => x.machine === "vps")
+  expect(plain(Ask.rows({ mode: "search", request: "", sessions: onVps, folders: [], machine: "vps", kind: "pi" }, en)).filter((r) => r.kind === "move")).toEqual([])
+  // Sessions already here have nowhere to go when the token is this machine,
+  // and one that is elsewhere comes back.
+  const localOnly = s.filter((x) => x.machine === "")
+  expect(plain(Ask.rows({ mode: "search", request: "", sessions: localOnly, folders: [], machine: ".", kind: "pi" }, en)).filter((r) => r.kind === "move")).toEqual([])
+  expect(plain(Ask.rows({ mode: "search", request: "", sessions: s, folders: [], machine: ".", kind: "pi" }, en)).filter((r) => r.kind === "move").map((r) => r.id)).toEqual(["mv:vps/t3:."])
+  expect(plain(Ask.rows({ mode: "search", request: "", sessions: onVps, folders: [], machine: ".", kind: "pi" }, en)).filter((r) => r.kind === "move").length).toBe(1)
+  // reflexd down: nothing is told to anything.
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "search", request: "", selected: mv, offline: true })).act).toBe("offline")
+
+  // Real AskBar.qml pipeline: sessions are scoped by tokens (showing only the
+  // target machine's own sessions under Open a session), while moveCandidates
+  // emits every eligible session from other machines (capped at MAX_MOVE_ROWS)
+  // so the user isn't stuck on only the first session.
+  const tVps = tok({ machine: "vps" })
+  const scopedVps = Ask.scoped(s, tVps)
+  const candVps = Ask.moveCandidates(s, tVps)
+  const barRows = plain(Ask.rows({ mode: "search", request: "", sessions: scopedVps, moveSessions: candVps, folders: [], machine: "vps", kind: "pi" }, en))
+  expect(barRows.map((r) => [r.id, r.header])).toEqual([
+    ["s:vps/t3", "Open a session"],
+    ["mv:t9:vps", "Move"],
+    ["mv:t7:vps", ""],
+    ["mv:t5:vps", ""],
+    ["mv:t2:vps", ""]
+  ])
+  // In ask mode, request words filter moveSessions when matches exist.
+  const askFiltered = plain(Ask.rows({
+    mode: "ask", request: "pi-fabric-captain",
+    sessions: scopedVps, moveSessions: candVps, folders: [], machine: "vps", kind: "pi"
+  }, en)).filter((r) => r.kind === "move")
+  expect(askFiltered.map((r) => r.pane)).toEqual(["t5"])
+  // Move rows are capped at MAX_MOVE_ROWS (6).
+  const many = Array.from({ length: 10 }, (_, idx) => ({
+    pane: "p" + idx, kind: "claude", session: "s-" + idx, machine: "", folder: "f" + idx, mark: "idle"
+  }))
+  expect(Ask.moveRows(many, "vps", en).length).toBe(Ask.MAX_MOVE_ROWS)
+  // With a /harness token too, only matching harness sessions are offered to move.
+  const tVpsPi = tok({ machine: "vps", harness: "pi" })
+  const barPiRows = plain(Ask.rows({
+    mode: "ask", request: words,
+    sessions: Ask.scoped(s, tVpsPi),
+    moveSessions: Ask.moveCandidates(s, tVpsPi),
+    folders: [], machine: "vps", kind: "pi"
+  }, en))
+  const barPiMove = barPiRows.filter((r) => r.kind === "move")
+  expect(barPiMove.map((r) => r.pane)).toEqual(["t7", "t5", "t2"])
+  expect(barPiMove.every((r) => r.agent === "pi" && r.pane !== "vps/t3")).toBe(true)
+  // All sessions already on the target machine: no move row.
+  expect(Ask.moveCandidates(onVps, tVps)).toEqual([])
+
+  // @here / . token is offered in machineRows only when hasHere is true, parses
+  // via @here / @., formats pill/placeholder as @here/"this machine", and scopes
+  // local sessions cleanly.
+  const mList = [{ name: "vps", state: "connected" }]
+  expect(Ask.machineRows({ request: "@", machines: mList, hasHere: true }, en).map((r) => r.id)).toEqual(["c:@here", "c:@vps"])
+  expect(Ask.machineRows({ request: "@h", machines: mList, hasHere: true }, en).map((r) => r.id)).toEqual(["c:@here"])
+  expect(Ask.machineRows({ request: "@", machines: mList, hasHere: false }, en).map((r) => r.id)).toEqual(["c:@vps"])
+  expect(plain(Ask.tokenOf("@here fix", { tokens: {}, machines: mList, hasHere: true })))
+    .toEqual({ tokens: { machine: ".", harness: "", newFolder: false }, rest: "fix" })
+  expect(plain(Ask.tokenOf("@. fix", { tokens: {}, machines: mList, hasHere: true })))
+    .toEqual({ tokens: { machine: ".", harness: "", newFolder: false }, rest: "fix" })
+  expect(Ask.lastToken({ machine: "." })).toBe("@here")
+  expect(Ask.scoped(s, tok({ machine: "." })).every((x) => x.machine === "")).toBe(true)
+  expect(Ask.placeholder({ machine: "." }, en, 0)).toContain("this machine")
+  // Unmovable harnesses (agy, opencode, amp, hermes) and sessions without a known
+  // session id are excluded even if they sort first (MoveButton-1.6).
+  const mixedState = {
+    agents: [
+      agent("m1", "blocked", { kind: "agy", session: "s-agy", cwd: "/home/me/a" }),
+      agent("m2", "working", { kind: "hermes", session: "s-hermes", cwd: "/home/me/b" }),
+      agent("m3", "working", { kind: "opencode", session: "s-oc", cwd: "/home/me/c" }),
+      agent("m4", "working", { kind: "amp", session: "s-amp", cwd: "/home/me/d" }),
+      agent("m5", "done", { kind: "claude", session: "", cwd: "/home/me/e" }),
+      agent("m6", "idle", { kind: "codex", session: "s-codex", cwd: "/home/me/f" }),
+    ]
+  }
+  const mixed = Ask.sessions(mixedState, ["m1", "m2", "m3", "m4", "m5", "m6"], [], "/home/me")
+  expect(mixed.find((x) => x.pane === "m6").session).toBe("s-codex")
+  const mixedCand = Ask.moveCandidates(mixed, tVps)
+  expect(mixedCand.map((x) => x.pane)).toEqual(["m6"])
+  const mixedRows = plain(Ask.rows({ mode: "search", request: "", sessions: Ask.scoped(mixed, tVps), moveSessions: mixedCand, folders: [], machine: "vps", kind: "pi" }, en))
+  expect(mixedRows.filter((r) => r.kind === "move").map((r) => r.pane)).toEqual(["m6"])
+  const unmovableOnly = Ask.sessions({
+    agents: [
+      agent("u1", "idle", { kind: "hermes", session: "s-h", cwd: "/home/me/h" }),
+      agent("u2", "idle", { kind: "pi", session: "", cwd: "/home/me/p" }),
+    ]
+  }, ["u1", "u2"], [], "/home/me")
+  expect(Ask.moveCandidates(unmovableOnly, tVps)).toEqual([])
+  expect(plain(Ask.rows({ mode: "search", request: "", sessions: unmovableOnly, folders: [], machine: "vps", kind: "pi" }, en)).filter((r) => r.kind === "move")).toEqual([])
+  // AskBar.qml carries all move i18n keys and draws an icon for kind === "move".
+  const askQml = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  for (const k of ["ask.move", "ask.moveRow", "ask.moveRowDetail", "ask.moveSelf", "ask.moveHereWhat", "ask.moveMachineWhat", "move.here"]) {
+    expect(askQml).toContain(`"${k}"`)
+  }
+  expect(askQml).toMatch(/entry\.modelData\.kind === "move"/)
+  expect(askQml).toContain("hasHere: hasRemoteMove")
+  expect(askQml).toContain('root.tokMachine === "." ? "@here"')
 })
