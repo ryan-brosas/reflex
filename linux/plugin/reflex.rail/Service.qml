@@ -8,6 +8,7 @@ import qs.Commons
 import qs.Commons as Commons
 import "Rail.js" as Rail
 import "Ask.js" as Ask
+import "Memory.js" as Memory
 import "Question.js" as Question
 
 // One per shell: the link to reflexd and the rail's model, shared by the bar
@@ -126,6 +127,72 @@ Item {
     onLoaded: root.recents = Ask.parseRecents(text())
   }
 
+  // Routing memory (the Mac's Memory.swift): where your last requests went
+  // and where you overrode TypeSafe's pick, in <data>/memory.json — yours, a
+  // few KB, reloaded when the shell starts, read by Jev with each request
+  // (candidates()).
+  property var memory: Memory.empty()
+  readonly property string memoryPath: dataDir + "/memory.json"
+
+  function saveMemory(next) {
+    memory = next
+    memoryFile.setText(JSON.stringify(next) + "\n")
+  }
+
+  FileView {
+    id: memoryFile
+    path: root.memoryPath
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.memory = Memory.parse(text())
+  }
+
+  // The target a row id ("s:<pane>", "f:<path>", "new") went to, in the
+  // words Jev reads (CommandBar.describe); "" when that session has gone.
+  function targetOf(id, kind) {
+    var s = String(id || "")
+    var home = Quickshell.env("HOME") || ""
+    if (s === "new") return Memory.newFolderTarget()
+    if (s.indexOf("s:") === 0) {
+      var pane = s.slice(2)
+      var list = agentState && Array.isArray(agentState.agents) ? agentState.agents
+        : knownState && Array.isArray(knownState.agents) ? knownState.agents : []
+      for (var i = 0; i < list.length; i++) {
+        var a = list[i]
+        if (a && a.pane === pane) return Memory.sessionTarget(a.kind, a.cwd, a.title, home)
+      }
+      return ""
+    }
+    if (s.indexOf("f:") === 0) {
+      var path = s.slice(2)
+      var m = Ask.machineOfPath(path)
+      if (m === null) return ""
+      return Memory.folderTarget(kind, path, m, home)
+    }
+    return ""
+  }
+
+  // A request that went somewhere, remembered with where it went; when that
+  // was not where TypeSafe's pick said, also as a correction for similar
+  // requests (Memory.sent/corrected). id is the row it went to, jevPick
+  // TypeSafe's pick for these words (Ask.pickOf), jevText the words that
+  // pick was for.
+  function remember(words, id, kind, jevPick, jevText) {
+    var text = String(words || "").trim()
+    if (text === "") return
+    var target = targetOf(id, kind)
+    if (target === "") return
+    var now = Date.now()
+    var next = Memory.sent(memory, text, target, now)
+    var pick = String(jevPick || "")
+    // A pick for other words is no correction, and nor is the row you took.
+    if (pick !== "" && pick !== String(id) && String(jevText || "") === text) {
+      var jev = targetOf(pick, kind)
+      if (jev !== "") next = Memory.corrected(next, text, jev, target, now)
+    }
+    saveMemory(next)
+  }
+
   // The Ask bar's calls to reflexd. The default harness (what a new session
   // starts with) comes from /api/config each time the link comes up. It may
   // be a profile's spec ("claude[tom]"), and then a new session starts in
@@ -185,6 +252,9 @@ Item {
     var body = { text: String(text) }
     if (harness) body.harness = String(harness)
     if (machine) body.machine = String(machine)
+    // What Jev reads with the words: your recent sends and any correction
+    // for similar words, as the Mac sends it (Client.swift's `memory`).
+    body.memory = Memory.context(memory, String(text), Date.now())
     post("/api/candidates", body, function (status, v) {
       if (status === 200 && v && typeof v.ok === "boolean") done(v)
       else done({ ok: false, error: Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160) })
@@ -811,6 +881,7 @@ Item {
       inboxCount: view.inboxCount,
       screens: screens,
       recents: recents.slice(0, 8),
+      memory: { sends: memory.sends.length, corrections: memory.corrections.length },
       frontPane: frontPane,
       closed: closed,
       harness: harness,
@@ -917,6 +988,13 @@ Item {
     // A click on the "↑ TypeSafe's pick" button.
     function askPill(): string { return askBar.showPick() }
     function askRemoveToken(which: string): string { return askBar.removeToken(which) ? "removed" : "none" }
+    // Forget all routing memory (the Mac's Forget all): the sends and
+    // corrections Jev reads, gone. Says how many it dropped.
+    function forgetMemory(): string {
+      var n = root.memory.sends.length + " sends, " + root.memory.corrections.length + " corrections"
+      root.saveMemory(Memory.forget())
+      return n
+    }
     function reconnect(): void {
       root.failures = 0
       root.connect()

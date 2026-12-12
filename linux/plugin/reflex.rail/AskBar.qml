@@ -592,6 +592,7 @@ Item {
     askPause.stop()
     sendWhenReady = false
     forgetDraft()
+    remember("s:" + pane, text)
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
@@ -612,6 +613,7 @@ Item {
     askPause.stop()
     sendWhenReady = false
     forgetDraft()
+    remember(isNew ? "new" : "f:" + path, text)
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
@@ -624,6 +626,13 @@ Item {
       if (isNew) root.service.reindexSoon()
       root.done(Rail.fill(root.t("ask.starting"), { label: label }))
     })
+  }
+
+  // Routing memory (Memory.js): where this request went and, when that was
+  // not TypeSafe's pick, the correction, so Jev reads them with the next
+  // request. id is the row it goes to; the service knows the words for it.
+  function remember(id, text) {
+    if (service) service.remember(text, id, kind, rawPick, answerText)
   }
 
   // A prompt runs at once: its receipt says it was typed, or why not.
