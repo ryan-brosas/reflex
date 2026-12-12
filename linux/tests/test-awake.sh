@@ -179,9 +179,10 @@ case $has2 in *'"what":"sleep:idle"'*) ;; *) fail "the reloaded settings were no
 
 # The last agent stops: the hold stays for the grace period, then goes.
 working 0
-sleep 1.5
-grep -q '"holding":true' "$d/data/awake.json" || fail "let go inside the grace period"
-grep -q 'letting go in a minute' "$d/data/awake.json" || fail "the grace period has no plain-words reason"
+# The next tick says so; under load it can come late, so wait for it (10 s at
+# most) instead of a fixed sleep. Holding and the reason come from one read.
+wait_for '"holding":true.*letting go in a minute' 40 "$d/data/awake.json" ||
+  fail "inside the grace period it should hold and say 'letting go in a minute'"
 wait_for '"holding":false' 80 "$d/data/awake.json" || fail "kept holding past the grace period"
 
 kill "$pid" 2> /dev/null || true
