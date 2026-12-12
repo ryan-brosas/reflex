@@ -52,11 +52,16 @@ install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflex-awake" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
+# The rail's keep-awake helper writes $share/awake.json, and reflexd serves
+# only $share/web (no daemon change, ADR 0002): the link is how the web
+# Settings can say "Awake - 1 agent is working".
+ln -sfn ../awake.json "$share/web/awake.json"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -80,6 +85,13 @@ if [ ! -f "$envfile" ]; then
       echo "# Where the Ask bar makes new project folders. Unset: the first folder"
       echo "# in REFLEX_ROOTS, or your home with auto."
       echo "# REFLEX_NEW_ROOT=/path/to/projects"
+      echo "# Keep this machine awake while agents work (reflex-awake): off, agents,"
+      echo "# or always - agents holds while one works and for a minute after."
+      echo "# The battery floor lets go at or below that charge (0 = never), and"
+      echo "# REFLEX_AWAKE_DISPLAY=1 blocks logind's idle too, not only sleep."
+      echo "# REFLEX_AWAKE_MODE=agents"
+      echo "# REFLEX_AWAKE_BATTERY=20"
+      echo "# REFLEX_AWAKE_DISPLAY=0"
     } > "$envfile"
   )
   echo "Wrote $envfile"

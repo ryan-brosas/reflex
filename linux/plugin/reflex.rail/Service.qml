@@ -162,6 +162,55 @@ Item {
     }
   }
 
+  // Keep awake (A3): one helper (linux/bin/reflex-awake, keeping
+  // KeepAwake.swift) holds a systemd inhibitor lock while agents work, for
+  // 60 s after the last one, or always, and lets go on a low battery. It is
+  // the lock's owner, so a reload of this plugin cannot leave a second one
+  // behind; and the count reaches it through a file, not an argv, because a
+  // restart would drop the lock and the grace with it.
+  readonly property string awakeBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-awake"
+  // -1 is "nothing written yet": the first count always reaches the helper,
+  // so an awake.working left behind by a shell that went away while agents
+  // worked (logout, reboot) is replaced instead of believed (Rail.countChanged).
+  property int workingAgents: -1
+  // What the helper last decided (Rail.awake): {holding, why, mode, floor,
+  // display, working, battery, percent}, or null when no helper is reporting.
+  property var awakeState: null
+
+  function noteAwake() {
+    var n = Rail.working(agentState)
+    var changed = Rail.countChanged(workingAgents, n)
+    workingAgents = n
+    if (changed) workingFile.setText(String(n) + "\n")
+    // The helper rewrites awake.json by rename, which a path watcher can lose
+    // track of: read it again as the state arrives instead.
+    awakeFile.reload()
+    if (n > 0) startAwake()
+  }
+
+  function startAwake() {
+    if (!awakeProc.running) awakeProc.running = true
+  }
+
+  FileView {
+    id: workingFile
+    path: root.dataDir + "/awake.working"
+    atomicWrites: true
+    printErrors: false
+  }
+
+  FileView {
+    id: awakeFile
+    path: root.dataDir + "/awake.json"
+    printErrors: false
+    onLoaded: root.awakeState = Rail.awake(text())
+  }
+
+  Process {
+    id: awakeProc
+    command: [root.awakeBin]
+  }
+
   // A new folder is in a root: the index finds it on its next run (the
   // Mac asks 4 s after the start).
   Timer {
@@ -726,6 +775,7 @@ Item {
     // their order until it lists some.
     if (held && s.agents.length === 0) {
       agentState = s
+      noteAwake()
       return
     }
     held = null
@@ -733,6 +783,7 @@ Item {
     order = Rail.order(order, s.agents)
     agentState = s
     knownState = s
+    noteAwake()
     arrive(s)
   }
 
@@ -759,6 +810,7 @@ Item {
     connected = false
     settled = false
     agentState = null
+    noteAwake()
     lastError = Rail.redact(reason, token)
     failures++
     retry.interval = Rail.backoff(failures)
@@ -817,6 +869,8 @@ Item {
       harnesses: harnesses,
       machines: machineList,
       newParent: newParent,
+      awake: awakeState,
+      workingAgents: workingAgents,
       bumped: Object.keys(bumps),
       starting: Object.keys(starts).length,
       startOpens: startOpens,
@@ -862,6 +916,12 @@ Item {
         // Give a restarted reflexd its own 15 s to list agents again.
         if (root.held) hold.restart()
         root.readConfig()
+        // "always" holds with no agent working, so the helper runs from the
+        // link coming up, not from the first working agent. The count is
+        // written here too: this is the second place a stale awake.working
+        // from a previous login gets replaced by what reflexd lists now.
+        root.startAwake()
+        root.noteAwake()
       } else if (status === WebSocket.Error) {
         root.lost(socket.errorString)
       } else if (status === WebSocket.Closed && socket.active) {

@@ -162,6 +162,47 @@ test("env file: last wins, quotes, bad port ignored", () => {
   expect(plain(Rail.parseEnv(""))).toEqual({ token: "", port: 47823 })
 })
 
+test("keep-awake count: what the helper is told, and when", () => {
+  expect(Rail.working(null)).toBe(0)
+  expect(Rail.working({ agents: [] })).toBe(0)
+  expect(Rail.working({ agents: [agent("t1", "working"), agent("t2", "blocked"), agent("t3", "working"), null] })).toBe(2)
+  // Only "working" counts: done, blocked and a pane that never reported are not.
+  expect(Rail.working({ agents: [agent("t1", "done"), agent("t2", "idle"), agent("t3", "unknown")] })).toBe(0)
+  // A restart with a stale awake.working (the shell went away while agents
+  // worked) still writes 0: -1 is "nothing written yet", so the first count
+  // always goes out and the helper stops holding the machine awake for good.
+  expect(Rail.countChanged(-1, 0)).toBe(true)
+  expect(Rail.countChanged(-1, 2)).toBe(true)
+  expect(Rail.countChanged(0, 0)).toBe(false)
+  expect(Rail.countChanged(2, 0)).toBe(true)
+  expect(Rail.countChanged(2, 2)).toBe(false)
+  expect(Rail.countChanged(2, 3)).toBe(true)
+  expect(Rail.countChanged(undefined, 0)).toBe(true)
+})
+
+test("keep-awake state: the helper's file, checked", () => {
+  const held = { holding: true, why: "1 agent is working", mode: "agents", floor: 20, display: false, what: "sleep", working: 1, battery: false, percent: null }
+  expect(plain(Rail.awake(JSON.stringify({ holding: true, why: "1 agent is working", mode: "agents", floor: 20, display: 0, what: "sleep", working: 1, battery: false, percent: null })))).toEqual(held)
+  expect(Rail.awake('{"holding":true,"display":1,"what":"sleep:idle","percent":42,"battery":true,"floor":0}'))
+    .toMatchObject({ display: true, what: "sleep:idle", percent: 42, battery: true, floor: 0 })
+  expect(Rail.awake('{"mode":"off","what":""}')).toMatchObject({ mode: "off", what: "", holding: false })
+  expect(Rail.awake('{"mode":"always"}').mode).toBe("always")
+  for (const bad of ["", "not json", "null", "[1]", "42", null, undefined]) expect(Rail.awake(bad)).toBe(null)
+  // Nothing in a file the plugin did not write reaches a screen unchecked.
+  const odd = Rail.awake(JSON.stringify({ holding: "yes", why: 7, mode: "root", floor: 500, display: "yes", what: "--what=$(id)", working: -3, battery: "true", percent: 250 }))
+  expect(plain(odd)).toEqual({ holding: false, why: "", mode: "agents", floor: 20, display: false, what: "", working: 0, battery: false, percent: null })
+  expect(Rail.awake(JSON.stringify({ why: "w".repeat(400) })).why.length).toBe(120)
+  // A file nobody has rewritten for three ticks is not reporting: the helper
+  // (or the rail, or the shell) is gone and the last "Awake" would be a lie.
+  const stale = JSON.stringify({ holding: true, why: "1 agent is working", working: 1, at: 1000 })
+  expect(Rail.awake(stale, 1030)).not.toBe(null)
+  expect(Rail.awake(stale, 1090)).not.toBe(null)
+  expect(Rail.awake(stale, 1091)).toBe(null)
+  expect(Rail.awake(stale, 5000)).toBe(null)
+  // A file that does not say when it was written cannot be stale.
+  expect(Rail.awake('{"holding":true,"why":"always"}', 999999)).not.toBe(null)
+})
+
 test("backoff doubles to 30 s; redact hides the token", () => {
   expect([1, 2, 3, 4, 7, 50].map(Rail.backoff)).toEqual([500, 1000, 2000, 4000, 30000, 30000])
   expect(Rail.redact("ws://127.0.0.1:1/ws/state?t=rxabc failed", "rxabc")).toBe("ws://127.0.0.1:1/ws/state?t=*** failed")

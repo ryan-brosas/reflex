@@ -1,0 +1,291 @@
+#!/bin/sh
+# reflex-awake: keep this machine awake while Reflex's agents work
+# (app/Sources/Reflex/KeepAwake.swift). One process holds a systemd inhibitor
+# lock and re-decides every 20 s, as KeepAwake.timer does on the Mac:
+#
+#   off      the machine sleeps as usual
+#   agents   awake while any agent is working, and for 60 s after the last one
+#            stops, so the gap between turns does not let it doze (default)
+#   always   awake for as long as Reflex runs
+#
+# On battery at or below the floor it lets go, whatever the mode: a laptop
+# left unplugged stops holding itself awake before it dies. The screen is a
+# second, opt-in lock (KeepAwake.swift:89 makes two assertions): by default
+# only sleep is blocked; REFLEX_AWAKE_DISPLAY=1 adds idle, logind's own idle
+# action. That is weaker than the Mac's display assertion: a compositor that
+# dims the screen from its own timer (Hypridle, watching Hyprland's
+# idle-inhibit protocol) may still dim and lock it under this lock.
+#
+# What it reads, so it never polls reflexd:
+#   $REFLEX_DATA/reflexd.env  REFLEX_AWAKE_MODE=off|agents|always (agents)
+#                             REFLEX_AWAKE_BATTERY=0..100         (20, 0 never)
+#                             REFLEX_AWAKE_DISPLAY=0|1            (0)
+#                             re-read every tick: a change takes effect at once
+#   $REFLEX_DATA/awake.working  how many agents are working, written by the
+#                               rail (Service.qml) as reflexd's state arrives
+#   /sys/class/power_supply/BAT*/  capacity and status
+#
+# For tests and unusual boxes: REFLEX_AWAKE_TICK (20 s), REFLEX_AWAKE_GRACE
+# (60 s), REFLEX_AWAKE_POWER (the power_supply tree to read).
+#
+# And it writes $REFLEX_DATA/awake.json, {holding, why, mode, floor, display,
+# what, working, battery, percent, at}: the plain-words state the rail and the
+# web Settings show ("Awake — 1 agent is working").
+#
+#   reflex-awake            hold or let go until killed; the rail runs it
+#   reflex-awake --once     decide once, print that state, change nothing
+#
+# The inhibitor is this process's child and its exit trap kills it, so a
+# plugin reload that stops the helper never leaves the lock behind. It does
+# not inherit the singleton lock fd either (`9>&-` in start_hold): a SIGKILL
+# on a shell reload or crash skips the trap, and a child holding fd 9 would
+# keep both the sleep block and the lock with no owner to release them, so
+# the next helper would exit at flock and the machine would never sleep.
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+workfile=$data/awake.working
+statefile=$data/awake.json
+supply=${REFLEX_AWAKE_POWER:-/sys/class/power_supply}
+tick=${REFLEX_AWAKE_TICK:-20}
+grace=${REFLEX_AWAKE_GRACE:-60}
+why_hold='Reflex: keeping the machine awake for your agents'
+
+once=0
+case ${1:-} in
+  '') ;;
+  --once) once=1 ;;
+  *)
+    echo "usage: reflex-awake [--once]" >&2
+    exit 2
+    ;;
+esac
+
+case $tick in '' | *[!0-9]*) tick=20 ;; esac
+case $grace in '' | *[!0-9]*) grace=60 ;; esac
+
+mode=agents
+floor=20
+display=0
+working=0
+percent=
+charging=0
+want=0
+why=
+what=
+holding=0
+child=
+napping=
+held_what=
+last=0
+lockopen=0
+now=$(date +%s)
+
+# reflexd.env: KEY=value, quotes optional, last line wins, as install.sh and
+# the other helpers read it.
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1; }
+
+# Settings are read every tick, so the mode, the floor and the display toggle
+# take effect without a restart (KeepAwake.swift:42 republishes on change).
+read_settings() {
+  mode=$(setting REFLEX_AWAKE_MODE)
+  case $mode in
+    off | agents | always) ;;
+    *) mode=agents ;;
+  esac
+  floor=$(setting REFLEX_AWAKE_BATTERY)
+  case $floor in
+    '' | *[!0-9]*) floor=20 ;;
+  esac
+  if [ "$floor" -gt 100 ]; then floor=100; fi
+  display=$(setting REFLEX_AWAKE_DISPLAY)
+  case $display in
+    1) display=1 ;;
+    *) display=0 ;;
+  esac
+}
+
+# The rail writes the count; a missing or unreadable file is nothing working.
+read_working() {
+  working=0
+  if [ ! -r "$workfile" ]; then return 0; fi
+  working=$(tr -cd '0-9' < "$workfile" | cut -c1-3)
+  case $working in
+    '' | *[!0-9]*) working=0 ;;
+  esac
+  return 0
+}
+
+# The first battery: its charge, and whether it is on AC power. "Not charging"
+# is plugged in on a laptop that caps its charge, so it counts as charging.
+read_battery() {
+  percent=
+  charging=0
+  for d in "$supply"/BAT*; do
+    if [ ! -r "$d/capacity" ] || [ ! -r "$d/status" ]; then continue; fi
+    percent=$(tr -cd '0-9' < "$d/capacity")
+    case $percent in
+      '' | *[!0-9]*) percent= ;;
+    esac
+    if [ -z "$percent" ]; then continue; fi
+    case $(tr -cd 'A-Za-z' < "$d/status") in
+      Charging | Full | Notcharging) charging=1 ;;
+      *) charging=0 ;;
+    esac
+    return 0
+  done
+  return 0
+}
+
+# KeepAwake.swift:57-82. A working agent is never let go to sleep; the last
+# one is remembered so the grace period can cover the gap between turns; the
+# battery gate drops the hold in every mode, always included.
+decide() {
+  want=0
+  why=
+  what=
+  case $mode in
+    off) ;;
+    always)
+      want=1
+      why="Always on"
+      ;;
+    agents)
+      if [ "$working" -gt 0 ]; then
+        want=1
+        if [ "$working" -eq 1 ]; then
+          why="1 agent is working"
+        else
+          why="$working agents are working"
+        fi
+      elif [ "$last" -gt 0 ] && [ $((now - last)) -lt "$grace" ]; then
+        want=1
+        why="An agent just finished — letting go in a minute"
+      fi
+      ;;
+  esac
+  if [ "$want" -eq 0 ]; then return 0; fi
+  if [ -n "$percent" ] && [ "$floor" -gt 0 ] && [ "$charging" -eq 0 ] && [ "$percent" -le "$floor" ]; then
+    want=0
+    why="On battery at $percent% — letting the machine sleep"
+    return 0
+  fi
+  # Quoted: `sleep`, `true` and `false` are command names too, and an
+  # unquoted one reads to a lint as a command substitution (SC2209).
+  what='sleep'
+  if [ "$display" -eq 1 ]; then what='sleep:idle'; fi
+  return 0
+}
+
+start_hold() {
+  if [ -n "$child" ] && [ "$what" = "$held_what" ] && kill -0 "$child" 2> /dev/null; then return 0; fi
+  stop_hold
+  # --what=sleep only by default: the screen may dim and lock while the
+  # agents keep running, as the Mac's separate display assertion allows.
+  # 9>&- whenever the singleton lock is open (no runtime dir or no flock: it
+  # never is): the inhibitor must not inherit that fd, or it outlives a
+  # SIGKILLed helper on its own.
+  if [ "$lockopen" -eq 1 ]; then
+    systemd-inhibit --what="$what" --mode=block --who=Reflex --why="$why_hold" sleep infinity 9>&- &
+  else
+    systemd-inhibit --what="$what" --mode=block --who=Reflex --why="$why_hold" sleep infinity &
+  fi
+  child=$!
+  held_what=$what
+  return 0
+}
+
+stop_hold() {
+  if [ -z "$child" ]; then return 0; fi
+  kill "$child" 2> /dev/null
+  wait "$child" 2> /dev/null
+  child=
+  held_what=
+  return 0
+}
+
+apply() {
+  if [ "$want" -eq 1 ]; then
+    start_hold
+  else
+    stop_hold
+  fi
+  holding=0
+  if [ -n "$child" ] && kill -0 "$child" 2> /dev/null; then holding=1; fi
+  return 0
+}
+
+print_state() {
+  battery='false'
+  percent_json=null
+  holding_json='false'
+  if [ -n "$percent" ]; then
+    battery='true'
+    percent_json=$percent
+  fi
+  if [ "$holding" -eq 1 ]; then holding_json='true'; fi
+  printf '{"holding":%s,"why":"%s","mode":"%s","floor":%s,"display":%s,"what":"%s","working":%s,"battery":%s,"percent":%s,"at":%s}\n' \
+    "$holding_json" "$why" "$mode" "$floor" "$display" "$what" "$working" "$battery" "$percent_json" "$(date +%s)"
+}
+
+write_state() {
+  mkdir -p "$data" 2> /dev/null || true
+  print_state > "$statefile.new" && mv "$statefile.new" "$statefile"
+  return 0
+}
+
+# A signal interrupts wait, so the trap runs at once rather than after the tick.
+nap() {
+  sleep "$tick" &
+  napping=$!
+  wait "$napping" 2> /dev/null
+  napping=
+  return 0
+}
+
+cleanup() {
+  if [ -n "$napping" ]; then kill "$napping" 2> /dev/null; fi
+  napping=
+  stop_hold
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 0' HUP INT TERM
+
+read_settings
+read_battery
+
+if [ "$once" -eq 1 ]; then
+  read_working
+  decide
+  holding=$want
+  print_state
+  exit 0
+fi
+
+if ! command -v systemd-inhibit > /dev/null 2>&1; then
+  echo "reflex-awake: needs systemd-inhibit (systemd)" >&2
+  exit 1
+fi
+
+# One helper at a time: a shell reload that races the old process must not
+# leave a second lock behind. The lock fd tracks only this process (the
+# inhibitor does not inherit it), so a helper that exits at flock is telling
+# the truth: another live helper is holding.
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock > /dev/null 2>&1; then
+  exec 9> "$XDG_RUNTIME_DIR/reflex-awake.lock"
+  flock -n 9 || exit 0
+  lockopen=1
+fi
+
+while :; do
+  now=$(date +%s)
+  read_settings
+  read_working
+  if [ "$working" -gt 0 ]; then last=$now; fi
+  read_battery
+  decide
+  apply
+  write_state
+  nap
+done
