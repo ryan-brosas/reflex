@@ -930,9 +930,18 @@ Item {
   function toggleAsk() { return askBar.toggle() }
 
   function arrive(s) {
-    var r = Rail.arrivals(s, waits, !settled, frontPane)
+    // The first listing since the link came up is quiet for every kind of
+    // arrival, but each kind keeps its own one-shot flag: waits hold `settled`
+    // back until the listing has agents (a restarted reflexd lists none for
+    // its first seconds), while items and posts are quiet exactly once, since
+    // a note needs no agent to exist (reflexd's "failed: " note means none
+    // does).
+    var quiet = !settled
+    var r = Rail.arrivals(s, waits, quiet, frontPane)
     waits = r.known
     if (s.agents.length > 0) settled = true
+    arriveItems(s)
+    arriveFeed(s)
     if (!r.fresh.length) return
     var now = Date.now()
     var next = {}
@@ -945,14 +954,135 @@ Item {
       // An argv, never a shell. Agent text is the headline and description
       // only; the pane, checked, goes after --with, where the script keeps
       // untrusted words (omarchy-notification-send).
-      if (n) notices = notices.concat([[
-        "omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient",
-        n.title, n.body,
-        "--action", strings.t("notice.answer"), "omarchy-shell", "reflex.rail", "peekHere", "--with", n.pane
-      ]])
+      if (n) notices = notices.concat([noticeArgv({
+        title: n.title, body: n.body, pane: n.pane,
+        actions: [{ label: strings.t("notice.answer"), ipc: "peekHere" }]
+      })])
     }
     bumps = next
     sendNotice()
+  }
+
+  // Finished, posted, and notes (board 10)
+  // --------------------------------------
+  // The three notifications board 10 draws, on the same argv queue as a
+  // wait's: a session that stopped working ("pi finished · reflex" over its
+  // last lines, Open terminal), a post to your For You feed ("hermes posted ·
+  // For You" over the post, Open and Inbox, both the web app), and reflex's
+  // own note ("reflex · could not route" over the note). One per item id,
+  // nothing for what the first state after the link came up already listed,
+  // nothing for the pane whose terminal has the keys, and never for the
+  // decision model's route picks (Rail.itemArrivals). reflexd sends only the
+  // feed's count in its state (main.ts statePayload), so the posts themselves
+  // are read from /api/feed once each time that revision moves.
+  property var itemSeen: ({})
+  // The first state after the link came up lists the items that were already
+  // there: taken as known, not announced. Its own flag, not `settled`: a note
+  // arrives with no agent listed at all, and must still be heard.
+  property bool itemsSettled: false
+  property var postSeen: ({})
+  property int feedRev: -1
+  property bool feedFetching: false
+  // The first listing after the link came up lists the posts that were already
+  // there: taken as known, not announced. Consumed by the listing itself, fetch
+  // or not: an empty feed at start never fetches, and leaving the flag standing
+  // would make the first post of the session read as known and never heard.
+  property bool postsSettled: false
+  // What went out of each kind, for the dump.
+  property var noticeCounts: ({ finished: 0, posted: 0, note: 0 })
+
+  function noticeWords() {
+    return {
+      finished: strings.t("notice.finished"),
+      posted: strings.t("notice.posted"),
+      note: strings.t("notice.note"),
+      openTerminal: strings.t("notice.openTerminal"),
+      open: strings.t("notice.open"),
+      inbox: strings.t("notice.inbox")
+    }
+  }
+
+  function counted(kind) {
+    var next = {}
+    for (var k in noticeCounts) next[k] = noticeCounts[k]
+    next[kind] = (next[kind] || 0) + 1
+    noticeCounts = next
+  }
+
+  function arriveItems(s) {
+    var r = Rail.itemArrivals(s, itemSeen, !itemsSettled, frontPane)
+    itemSeen = r.known
+    itemsSettled = true
+    if (!r.fresh.length) return 0
+    var words = noticeWords()
+    var sent = 0
+    for (var i = 0; i < r.fresh.length; i++) {
+      var made = Rail.itemNotice(s, r.fresh[i], words)
+      if (!made) continue
+      notices = notices.concat([noticeArgv(made)])
+      counted(made.kind)
+      sent++
+    }
+    if (sent > 0) sendNotice()
+    return sent
+  }
+
+  function arriveFeed(s) {
+    var feed = s && s.feed && typeof s.feed === "object" ? s.feed : null
+    if (!feed) {
+      // A reflexd that sends no feed at all has still made its first listing:
+      // were one to appear later on this link, its posts were already there.
+      postsSettled = true
+      return false
+    }
+    var rev = typeof feed.rev === "number" ? feed.rev : -1
+    var open = typeof feed.open === "number" && feed.open > 0 ? Math.floor(feed.open) : 0
+    if (open === 0) {
+      // Nothing open in For You: the next post is news again. An empty listing
+      // is still the first listing, so it settles the quiet here too; left to
+      // the fetch, the flag would survive into the first post and swallow it.
+      postSeen = ({})
+      postsSettled = true
+      feedRev = rev
+      return false
+    }
+    if (feedFetching || rev === feedRev) return false
+    feedRev = rev
+    feedFetching = true
+    getJson("/api/feed?scope=user&limit=80", function (status, v) {
+      feedFetching = false
+      if (status !== 200 || !v || !Array.isArray(v.forYou)) return
+      var r = Rail.postArrivals(v.forYou, postSeen, !postsSettled, frontPane)
+      postSeen = r.known
+      postsSettled = true
+      if (!r.fresh.length) return
+      var words = noticeWords()
+      for (var i = 0; i < r.fresh.length; i++) {
+        var made = Rail.postNotice(r.fresh[i], words)
+        if (!made) continue
+        notices = notices.concat([noticeArgv(made)])
+        counted("posted")
+      }
+      sendNotice()
+    })
+    return true
+  }
+
+  // One notification's argv, never a shell: the headline and description are
+  // agent text and go as plain arguments (Rail.argText), and every button is a
+  // fixed `omarchy-shell reflex.rail <call>`, with the pane only after --with,
+  // where the script keeps untrusted words (omarchy-notification-send). A pane
+  // here is one the notice was built with, already Rail.validPane.
+  function noticeArgv(n) {
+    var argv = ["omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient", n.title, n.body]
+    var actions = Array.isArray(n.actions) ? n.actions : []
+    for (var i = 0; i < actions.length; i++) {
+      var a = actions[i]
+      if (!a || typeof a.ipc !== "string" || !/^[a-zA-Z]+$/.test(a.ipc)) continue
+      argv.push("--action", String(a.label || ""), "omarchy-shell", "reflex.rail", a.ipc)
+    }
+    if (typeof n.pane === "string" && n.pane !== "") argv.push("--with", n.pane)
+    return argv
   }
 
   // One at a time, in order.
@@ -1026,8 +1156,15 @@ Item {
     agentState = null
     // reflexd renumbers its inbox items on a restart, so a pending id kept
     // across the drop would shadow a new item that got the same number and
-    // readsOf would skip it for good.
+    // readsOf would skip it for good. The items and posts already announced
+    // go with them, and the first listing after the link is up is quiet
+    // anyway (Rail.itemArrivals, postArrivals).
     dismissing = {}
+    itemSeen = ({})
+    postSeen = ({})
+    feedRev = -1
+    itemsSettled = false
+    postsSettled = false
     noteAwake()
     lastError = Rail.redact(reason, token)
     failures++
@@ -1056,6 +1193,9 @@ Item {
       settled: settled,
       arrivals: arrivals,
       announced: announced,
+      notices: noticeCounts,
+      items: Object.keys(itemSeen),
+      posts: Object.keys(postSeen),
       noticeError: noticeError,
       peek: peekPhase === "" ? null : {
         pane: peekPane,
@@ -1180,6 +1320,12 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
+    // A post's Open and Inbox (board 10): the web app, where the For You feed
+    // and the inbox are read and answered (reflex-web, ADR 0001).
+    function web(): string {
+      Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
+      return "ok"
+    }
     // A wait notification's Answer: Peek on the focused monitor; with no
     // question left to answer, the agent's terminal.
     function peekHere(pane: string): string {

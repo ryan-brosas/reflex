@@ -85,5 +85,11 @@
   "peek.movedOn": "moved on",
   "peek.notSent": "not sent",
   "notice.waiting": "{kind} is waiting",
-  "notice.answer": "Answer"
+  "notice.answer": "Answer",
+  "notice.finished": "{kind} finished",
+  "notice.posted": "{agent} posted \u00b7 For You",
+  "notice.note": "{agent} \u00b7 {title}",
+  "notice.openTerminal": "Open terminal",
+  "notice.open": "Open",
+  "notice.inbox": "Inbox"
 }
