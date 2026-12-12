@@ -169,6 +169,12 @@ grep -q "herdr-core 0.9.1 ($d/bin/hc)" "$out" || fail "status lost herdr-core"
 grep -q "instabox not installed: curl -fsSL https://instabox.sh/install.sh | sh" "$out" ||
   fail "status lost the instabox install line"
 
+# --help after a command prints usage and runs no updater.
+run "$subject" update --help
+[ "$code" = 0 ] || fail "update --help should exit 0: $code"
+grep -q "reflex-tools update" "$out" || fail "update --help printed no usage"
+[ ! -s "$LOG" ] || fail "update --help ran something"
+
 run "$subject" command core
 [ "$(cat "$out")" = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh" ] ||
   fail "command core printed the wrong installer"
