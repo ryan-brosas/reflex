@@ -1,0 +1,722 @@
+#!/bin/sh
+# reflex-roots: manage REFLEX_ROOTS and REFLEX_HARNESS in
+# ~/.local/share/reflex/reflexd.env (mode 0600), align settings.json, restart
+# reflexd, and publish non-secret setup metadata to $REFLEX_DATA/setup.json.
+#
+# Note: setup.json is linked beside web/ (like awake.json and machines.json)
+# and is readable without auth over HTTP. Never write tokens, API keys, or
+# credential commands into setup.json or print them on stdout/stderr.
+#
+#   reflex-roots                       print roots, default harness, status info
+#   reflex-roots --json                write setup.json and print it
+#   reflex-roots --refresh             write setup.json quietly
+#   reflex-roots add PATH              add a folder to REFLEX_ROOTS and restart
+#   reflex-roots remove PATH           remove a folder from REFLEX_ROOTS and restart
+#   reflex-roots set auto|PATH...      set REFLEX_ROOTS and restart
+#   reflex-roots auto                  reset REFLEX_ROOTS=auto and restart
+#   reflex-roots harness SPEC          set REFLEX_HARNESS (if on PATH) and restart
+set -u
+
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+settingsfile=$data/settings.json
+setupfile=$data/setup.json
+harnesses="claude codex agy pi pi-fabric opencode amp grok"
+tries=${REFLEX_ROOTS_TRIES:-30}
+case $tries in '' | *[!0-9]*) tries=30 ;; esac
+
+say() { printf 'reflex-roots: %s\n' "$1" >&2; }
+die() {
+  say "$1"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+usage: reflex-roots                       print setup summary (no secrets)
+       reflex-roots --json                write setup.json and print it
+       reflex-roots --refresh             refresh setup.json silently
+       reflex-roots add [--no-restart] PATH
+       reflex-roots remove [--no-restart] PATH
+       reflex-roots set [--no-restart] auto|PATH...
+       reflex-roots auto [--no-restart]
+       reflex-roots harness [--no-restart] SPEC
+EOF
+}
+
+setting() {
+  sed -n "s/^$1=//p" "$envfile" 2>/dev/null | tail -n 1 |
+    sed "s/^\(['\"]\)\(.*\)\1\$/\2/"
+}
+
+probe_path() {
+  _ep=$(setting PATH)
+  if [ -n "$_ep" ]; then
+    printf '%s:%s' "$_ep" "$PATH"
+  else
+    printf '%s' "$PATH"
+  fi
+}
+
+on_path() {
+  _pp=$(probe_path)
+  (
+    PATH=$_pp
+    export PATH
+    command -v "$1" >/dev/null 2>&1
+  )
+}
+
+provider_name() {
+  case $1 in
+    typesafe) printf '%s' 'TypeSafe Jev' ;;
+    gemini) printf '%s' 'Gemini Decision' ;;
+    openai) printf '%s' 'OpenAI Decisions' ;;
+    subq) printf '%s' 'SubQ Snap' ;;
+    openrouter) printf '%s' 'OpenRouter' ;;
+    vercel) printf '%s' 'Vercel' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+account_name() {
+  _u=${USER:-$(id -un 2>/dev/null || true)}
+  _gecos=
+  if [ -n "$_u" ] && command -v getent >/dev/null 2>&1; then
+    _gecos=$(getent passwd "$_u" 2>/dev/null | cut -d: -f5 | cut -d, -f1 |
+      sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  fi
+  if [ -n "$_gecos" ]; then
+    printf '%s' "$_gecos"
+  elif [ -n "$_u" ]; then
+    printf '%s' "$_u"
+  else
+    printf '%s' 'user'
+  fi
+}
+
+effective_harness() {
+  _sh=
+  if [ -f "$settingsfile" ] && command -v jq >/dev/null 2>&1; then
+    _sh=$(jq -r 'if type == "object" and (.harness | type) == "string" then .harness else "" end' "$settingsfile" 2>/dev/null || true)
+  fi
+  if [ -n "$_sh" ]; then
+    printf '%s' "$_sh"
+    return 0
+  fi
+  _eh=$(setting REFLEX_HARNESS)
+  printf '%s' "${_eh:-pi}"
+}
+
+effective_provider() {
+  _p=$(setting DECISION_PROVIDER)
+  [ -n "$_p" ] || _p=$(setting JEV_PROVIDER)
+  printf '%s' "${_p:-typesafe}"
+}
+
+effective_roots() {
+  _r=$(setting REFLEX_ROOTS)
+  printf '%s' "${_r:-auto}"
+}
+
+has_bad_path_chars() {
+  [ -n "$1" ] || return 0
+  case $1 in
+    *:* | *\'* | *\"* | *\\*) return 0 ;;
+  esac
+  _ctrl=$(printf '%s' "$1" | LC_ALL=C tr -cd '\001-\037\177'; printf x)
+  [ "$_ctrl" = x ] || return 0
+  return 1
+}
+
+norm_path() {
+  _p=$1
+  if has_bad_path_chars "$_p"; then
+    return 1
+  fi
+  _tilde='~'
+  case $_p in
+    "$_tilde") _p=$HOME ;;
+    "$_tilde/"*) _p=$HOME/${_p#"$_tilde"/} ;;
+  esac
+  if has_bad_path_chars "$_p"; then
+    return 1
+  fi
+  case $_p in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  while :; do
+    case $_p in
+      /) break ;;
+      */) _p=${_p%/} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$_p"
+}
+
+norm_seg() {
+  norm_path "$1" 2>/dev/null || printf '%s' "$1"
+}
+
+roots_lines() {
+  _rl_rest=$1
+  _rl_seen=
+  while :; do
+    case $_rl_rest in
+      *:*)
+        _rl_seg=${_rl_rest%%:*}
+        _rl_rest=${_rl_rest#*:}
+        _rl_more=1
+        ;;
+      *)
+        _rl_seg=$_rl_rest
+        _rl_rest=
+        _rl_more=0
+        ;;
+    esac
+    if [ -n "$_rl_seg" ]; then
+      _rl_nseg=$(norm_seg "$_rl_seg")
+      case ":$_rl_seen:" in
+        *":$_rl_nseg:"*) ;;
+        *)
+          _rl_seen=${_rl_seen:+$_rl_seen:}$_rl_nseg
+          printf '%s\n' "$_rl_nseg"
+          ;;
+      esac
+    fi
+    [ "$_rl_more" = 1 ] || break
+  done
+}
+
+rewrite_env() {
+  _key=$1
+  _val=$2
+  mkdir -p "$data" || die "could not create $data"
+  _tmp=$( (umask 077 && mktemp "$envfile.XXXXXX") ) || die "could not create temp file"
+  if [ -f "$envfile" ]; then
+    (
+      umask 077
+      _seen=0
+      while IFS= read -r _line || [ -n "$_line" ]; do
+        case $_line in
+          "$_key="*)
+            if [ "$_seen" = 0 ]; then
+              printf '%s=%s\n' "$_key" "$_val"
+              _seen=1
+            fi
+            ;;
+          *) printf '%s\n' "$_line" ;;
+        esac
+      done <"$envfile"
+      if [ "$_seen" = 0 ]; then
+        printf '%s=%s\n' "$_key" "$_val"
+      fi
+    ) >"$_tmp" || {
+      rm -f "$_tmp"
+      die "could not write $envfile"
+    }
+  else
+    printf '%s=%s\n' "$_key" "$_val" >"$_tmp" || {
+      rm -f "$_tmp"
+      die "could not write $envfile"
+    }
+  fi
+  chmod 600 "$_tmp" || {
+    rm -f "$_tmp"
+    die "could not set mode on $envfile"
+  }
+  mv "$_tmp" "$envfile" || {
+    rm -f "$_tmp"
+    die "could not write $envfile"
+  }
+}
+
+clear_settings_harness() {
+  [ -f "$settingsfile" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  jq -e 'type == "object" and has("harness")' "$settingsfile" >/dev/null 2>&1 || return 0
+  _tmp=$( (umask 077 && mktemp "$settingsfile.XXXXXX") ) || die "could not update $settingsfile"
+  jq 'del(.harness)' "$settingsfile" >"$_tmp" || {
+    rm -f "$_tmp"
+    die "could not update $settingsfile"
+  }
+  chmod 600 "$_tmp" || {
+    rm -f "$_tmp"
+    die "could not set mode on $settingsfile"
+  }
+  mv "$_tmp" "$settingsfile" || {
+    rm -f "$_tmp"
+    die "could not update $settingsfile"
+  }
+}
+
+installed_lines() {
+  for _h in $harnesses; do
+    if on_path "$_h"; then
+      printf '%s\n' "$_h"
+    fi
+  done
+}
+
+build_setup_json() {
+  command -v jq >/dev/null 2>&1 || die "needs jq"
+  _now=$(date +%s 2>/dev/null || printf '0')
+  _user=$(account_name)
+  _roots_raw=$(effective_roots)
+  _mode='explicit'
+  case $_roots_raw in
+    '' | auto)
+      _mode='auto'
+      _roots_raw='auto'
+      ;;
+  esac
+  _harness=$(effective_harness)
+  _prov=$(effective_provider)
+  _pname=$(provider_name "$_prov")
+  _inst=$(installed_lines | jq -Rn '[inputs | select(length > 0)]')
+  _all=$(printf '%s' "$harnesses" | tr ' ' '\n' | jq -Rn '[inputs | select(length > 0)]')
+  _roots_json='[]'
+  if [ "$_mode" = explicit ]; then
+    _roots_json=$(roots_lines "$_roots_raw" | jq -Rn '[inputs | select(length > 0)]')
+    _roots_joined=$(printf '%s' "$_roots_json" | jq -r 'join(":")')
+    if [ -n "$_roots_joined" ]; then
+      _roots_raw=$_roots_joined
+    else
+      _mode='auto'
+      _roots_raw='auto'
+    fi
+  fi
+  jq -nc \
+    --argjson at "$_now" \
+    --arg user "$_user" \
+    --arg rootsMode "$_mode" \
+    --arg rootsRaw "$_roots_raw" \
+    --argjson roots "$_roots_json" \
+    --arg harness "$_harness" \
+    --argjson harnesses "$_all" \
+    --argjson installed "$_inst" \
+    --arg provider "$_prov" \
+    --arg providerName "$_pname" \
+    '{
+      at: $at,
+      user: $user,
+      rootsMode: $rootsMode,
+      rootsRaw: $rootsRaw,
+      roots: $roots,
+      harness: $harness,
+      harnesses: $harnesses,
+      installed: $installed,
+      reporting: ["claude", "pi", "pi-fabric"],
+      provider: $provider,
+      providerName: $providerName
+    }'
+}
+
+write_setup() {
+  _json=$(build_setup_json) || return 1
+  mkdir -p "$data" || die "could not create $data"
+  _tmp=$(mktemp "$setupfile.XXXXXX") || die "could not create temp file"
+  printf '%s\n' "$_json" >"$_tmp" || {
+    rm -f "$_tmp"
+    die "could not write $setupfile"
+  }
+  chmod 644 "$_tmp" || {
+    rm -f "$_tmp"
+    die "could not set mode on $setupfile"
+  }
+  mv "$_tmp" "$setupfile" || {
+    rm -f "$_tmp"
+    die "could not write $setupfile"
+  }
+}
+
+restart_reflexd() {
+  command -v systemctl >/dev/null 2>&1 ||
+    die "systemctl is missing: restart reflexd yourself after editing $envfile"
+  systemctl --user restart reflexd || die "systemctl --user restart reflexd failed"
+  _port=$(setting REFLEX_PORT)
+  case $_port in '' | *[!0-9]*) _port=47823 ;; esac
+  _i=0
+  until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$_port/api/health" 2>/dev/null; do
+    _i=$((_i + 1))
+    [ "$_i" -lt "$tries" ] || die "reflexd did not come back; see: journalctl --user -u reflexd"
+    sleep 0.5
+  done
+}
+
+status_sentence() {
+  _quiet=
+  _qcount=0
+  for _h in agy amp codex grok opencode; do
+    if on_path "$_h"; then
+      _quiet=${_quiet:+$_quiet, }$_h
+      _qcount=$((_qcount + 1))
+    fi
+  done
+  if [ "$_qcount" -eq 0 ]; then
+    printf '%s\n' 'Claude Code, pi and pi-fabric report working, done and questions themselves.'
+  elif [ "$_qcount" -eq 1 ]; then
+    printf 'Claude Code, pi and pi-fabric report working, done and questions themselves; %s doesn'\''t yet, so it shows without a status.\n' "$_quiet"
+  else
+    printf 'Claude Code, pi and pi-fabric report working, done and questions themselves; %s don'\''t yet, so they show without a status.\n' "$_quiet"
+  fi
+}
+
+show_summary() {
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
+  _inst=$(installed_lines | tr '\n' ' ' | sed 's/ $//')
+  printf 'Account: %s\n' "$(account_name)"
+  printf 'Roots: %s\n' "$(effective_roots)"
+  printf 'Default harness: %s\n' "$(effective_harness)"
+  printf 'Installed harnesses: %s\n' "${_inst:-none}"
+  printf 'Decision provider: %s\n' "$(provider_name "$(effective_provider)")"
+  printf 'Status reporting: %s\n' "$(status_sentence)"
+}
+
+cmd_add() {
+  _restart=1
+  if [ "${1:-}" = --no-restart ]; then
+    _restart=0
+    shift
+  fi
+  [ $# -eq 1 ] || {
+    usage
+    exit 2
+  }
+  _p=$(norm_path "$1") || die "add: invalid folder path: $1"
+  [ -d "$_p" ] || die "add: folder does not exist: $_p"
+  _cur=$(effective_roots)
+  if [ -z "$_cur" ] || [ "$_cur" = auto ]; then
+    _next=$_p
+  else
+    _next=
+    _found=0
+    _rest=$_cur
+    while :; do
+      case $_rest in
+        *:*)
+          _seg=${_rest%%:*}
+          _rest=${_rest#*:}
+          _more=1
+          ;;
+        *)
+          _seg=$_rest
+          _rest=
+          _more=0
+          ;;
+      esac
+      if [ -n "$_seg" ]; then
+        _nseg=$(norm_seg "$_seg")
+        case ":$_next:" in
+          *":$_nseg:"*) ;;
+          *) _next=${_next:+$_next:}$_nseg ;;
+        esac
+        [ "$_nseg" = "$_p" ] && _found=1
+      fi
+      [ "$_more" = 1 ] || break
+    done
+    if [ "$_found" = 0 ]; then
+      _next=${_next:+$_next:}$_p
+    fi
+  fi
+  rewrite_env REFLEX_ROOTS "$_next"
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
+  [ "$_restart" = 1 ] && restart_reflexd
+  printf 'REFLEX_ROOTS=%s\n' "$_next"
+}
+
+cmd_remove() {
+  _restart=1
+  if [ "${1:-}" = --no-restart ]; then
+    _restart=0
+    shift
+  fi
+  [ $# -eq 1 ] || {
+    usage
+    exit 2
+  }
+  _p=$(norm_path "$1") || die "remove: invalid folder path: $1"
+  _cur=$(effective_roots)
+  if [ -z "$_cur" ] || [ "$_cur" = auto ]; then
+    die "REFLEX_ROOTS is auto; nothing to remove"
+  fi
+  _next=
+  _found=0
+  _rest=$_cur
+  while :; do
+    case $_rest in
+      *:*)
+        _seg=${_rest%%:*}
+        _rest=${_rest#*:}
+        _more=1
+        ;;
+      *)
+        _seg=$_rest
+        _rest=
+        _more=0
+        ;;
+    esac
+    if [ -n "$_seg" ]; then
+      _nseg=$(norm_seg "$_seg")
+      if [ "$_nseg" = "$_p" ]; then
+        _found=1
+      else
+        case ":$_next:" in
+          *":$_nseg:"*) ;;
+          *) _next=${_next:+$_next:}$_nseg ;;
+        esac
+      fi
+    fi
+    [ "$_more" = 1 ] || break
+  done
+  [ "$_found" = 1 ] || die "remove: $_p is not in REFLEX_ROOTS"
+  [ -n "$_next" ] || _next=auto
+  rewrite_env REFLEX_ROOTS "$_next"
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
+  [ "$_restart" = 1 ] && restart_reflexd
+  printf 'REFLEX_ROOTS=%s\n' "$_next"
+}
+
+cmd_set() {
+  _restart=1
+  if [ "${1:-}" = --no-restart ]; then
+    _restart=0
+    shift
+  fi
+  [ $# -ge 1 ] || {
+    usage
+    exit 2
+  }
+  if [ $# -eq 1 ] && [ "$1" = auto ]; then
+    _next=auto
+  else
+    _next=
+    for _arg in "$@"; do
+      case $_arg in
+        '' | :* | *: | *::*) die "set: empty folder in $_arg" ;;
+      esac
+      _rest=$_arg
+      while :; do
+        case $_rest in
+          *:*)
+            _seg=${_rest%%:*}
+            _rest=${_rest#*:}
+            _more=1
+            ;;
+          *)
+            _seg=$_rest
+            _rest=
+            _more=0
+            ;;
+        esac
+        _p=$(norm_path "$_seg") || die "set: invalid folder path: $_seg"
+        case ":$_next:" in
+          *":$_p:"*) ;;
+          *) _next=${_next:+$_next:}$_p ;;
+        esac
+        [ "$_more" = 1 ] || break
+      done
+    done
+    [ -n "$_next" ] || die "set: no folders given"
+  fi
+  rewrite_env REFLEX_ROOTS "$_next"
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
+  [ "$_restart" = 1 ] && restart_reflexd
+  printf 'REFLEX_ROOTS=%s\n' "$_next"
+}
+
+local_profiles() {
+  _lp_root=${HOME:-}/.reflex/profiles
+  [ -d "$_lp_root" ] || return 0
+  for _lp_h in $harnesses; do
+    [ -d "$_lp_root/$_lp_h" ] || continue
+    for _lp_d in "$_lp_root/$_lp_h"/*; do
+      [ -d "$_lp_d" ] || continue
+      _lp_n=${_lp_d##*/}
+      case $_lp_n in
+        '' | .*) continue ;;
+      esac
+      printf '%s[%s]\n' "$_lp_h" "$_lp_n"
+    done
+  done
+}
+
+profile_choices() {
+  _pc_profs=$(local_profiles)
+  [ -n "$_pc_profs" ] || return 0
+  for _pc_h in $harnesses; do
+    _pc_has=0
+    while IFS= read -r _pc_p || [ -n "$_pc_p" ]; do
+      case $_pc_p in
+        "${_pc_h}["*']')
+          printf '%s\n' "$_pc_p"
+          _pc_has=1
+          ;;
+      esac
+    done <<EOF
+$_pc_profs
+EOF
+    if [ "$_pc_has" = 0 ]; then
+      case $_pc_h in
+        pi | pi-fabric | opencode) printf '%s\n' "$_pc_h" ;;
+      esac
+    fi
+  done
+}
+
+settings_choices() {
+  [ -f "$settingsfile" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  _sc_raw=$(jq -r 'if type == "object" and (.choices | type) == "array" then .choices[] | select(type == "string") else empty end' "$settingsfile" 2>/dev/null || true)
+  [ -n "$_sc_raw" ] || return 0
+  while IFS= read -r _sc_c || [ -n "$_sc_c" ]; do
+    _sc_c=$(printf '%s' "$_sc_c" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -n "$_sc_c" ] || continue
+    _sc_k=${_sc_c%%'['*}
+    case " $harnesses " in
+      *" $_sc_k "*) printf '%s\n' "$_sc_c" ;;
+    esac
+  done <<EOF
+$_sc_raw
+EOF
+}
+
+restricted_choices() {
+  _rc_sc=$(settings_choices)
+  if [ -n "$_rc_sc" ]; then
+    printf '%s\n' "$_rc_sc"
+    return 0
+  fi
+  profile_choices
+}
+
+cmd_harness() {
+  _restart=1
+  if [ "${1:-}" = --no-restart ]; then
+    _restart=0
+    shift
+  fi
+  [ $# -eq 1 ] || {
+    usage
+    exit 2
+  }
+  _spec=$1
+  case $_spec in
+    *'['*']')
+      _kind=${_spec%%'['*}
+      _prof=${_spec#*'['}
+      _prof=${_prof%']'}
+      case $_prof in
+        '' | *[!A-Za-z0-9._-]*) die "harness: invalid profile in $_spec" ;;
+      esac
+      ;;
+    *'['* | *']'*)
+      die "harness: name it kind or kind[profile]: $_spec"
+      ;;
+    *)
+      _kind=$_spec
+      ;;
+  esac
+  case " $harnesses " in
+    *" $_kind "*) ;;
+    *) die "harness: $_kind is not a harness Reflex starts ($harnesses)" ;;
+  esac
+  on_path "$_kind" || die "harness: $_kind is not installed on PATH"
+  _choices=$(restricted_choices)
+  if [ -n "$_choices" ]; then
+    _ok=0
+    _list=
+    while IFS= read -r _c || [ -n "$_c" ]; do
+      [ -n "$_c" ] || continue
+      [ "$_c" = "$_spec" ] && _ok=1
+      case ", $_list," in
+        *", $_c,"*) ;;
+        *) _list=${_list:+$_list, }$_c ;;
+      esac
+    done <<EOF
+$_choices
+EOF
+    [ "$_ok" = 1 ] || die "harness: $_spec is excluded by local profiles or settings.json choices (reflexd would override it); choose one of: $_list"
+  fi
+  rewrite_env REFLEX_HARNESS "$_spec"
+  clear_settings_harness
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
+  [ "$_restart" = 1 ] && restart_reflexd
+  printf 'REFLEX_HARNESS=%s\n' "$_spec"
+}
+
+case ${1:-} in
+  -h | --help | help)
+    usage
+    ;;
+  '' | show)
+    [ $# -le 1 ] || {
+      usage
+      exit 2
+    }
+    show_summary
+    ;;
+  --json)
+    [ $# -eq 1 ] || {
+      usage
+      exit 2
+    }
+    write_setup
+    cat "$setupfile"
+    ;;
+  --refresh)
+    [ $# -eq 1 ] || {
+      usage
+      exit 2
+    }
+    write_setup
+    ;;
+  add)
+    shift
+    cmd_add "$@"
+    ;;
+  remove)
+    shift
+    cmd_remove "$@"
+    ;;
+  set)
+    shift
+    cmd_set "$@"
+    ;;
+  auto)
+    shift
+    if [ "${1:-}" = --no-restart ]; then
+      [ $# -eq 1 ] || {
+        usage
+        exit 2
+      }
+      cmd_set --no-restart auto
+    else
+      [ $# -eq 0 ] || {
+        usage
+        exit 2
+      }
+      cmd_set auto
+    fi
+    ;;
+  harness)
+    shift
+    cmd_harness "$@"
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac

@@ -1,0 +1,14 @@
+# Rewrite the Machines card's rows every 30 s, and soon after login: a tunnel
+# that dropped says so within a tick or two, and a machine hc started answering
+# for appears without a reload. A herdr or hc that does not answer leaves the
+# last file alone, so the card never reads "no machines" because a call timed
+# out.
+[Unit]
+Description=Reflex: the machines web Settings reads, every 30 s
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=30s
+
+[Install]
+WantedBy=timers.target

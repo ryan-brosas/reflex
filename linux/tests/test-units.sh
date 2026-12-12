@@ -118,4 +118,15 @@ for dir in \
   esac
 done
 
+# The Permission Guard's mode and undo delay are reflexd's own defaults (off,
+# Instant). The unit pins neither, so a change made in the web Settings page
+# (POST /api/gate/config, the Mac's syncGateConfig) or written to reflexd.env is
+# what a restart comes back to.
+! grep -q '^Environment=REFLEX_GATE_MODE=' linux/systemd/reflexd.service ||
+  fail "reflexd.service pins REFLEX_GATE_MODE: every start would override Settings"
+! grep -q '^Environment=REFLEX_UNDO_MS=' linux/systemd/reflexd.service ||
+  fail "reflexd.service pins REFLEX_UNDO_MS: the TUI undo delay could not be chosen"
+! grep -q '^Environment=REFLEX_GATE_UNDO_MS=' linux/systemd/reflexd.service ||
+  fail "reflexd.service pins REFLEX_GATE_UNDO_MS: the TUI undo delay could not be chosen"
+
 echo "ok: units"

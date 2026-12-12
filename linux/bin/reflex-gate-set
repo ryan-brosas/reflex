@@ -50,8 +50,8 @@ value() {
   printf '%s' "${v:-$2}"
 }
 
-# The knobs as they are. REFLEX_GATE_UNDO_MS is what reflexd reads; the unit
-# still sets the older REFLEX_UNDO_MS, so both are looked at.
+# The knobs as they are. REFLEX_GATE_UNDO_MS is what reflexd reads; an older
+# reflexd.env may still carry REFLEX_UNDO_MS, so both are looked at.
 show() {
   undo=$(setting REFLEX_GATE_UNDO_MS)
   [ -n "$undo" ] || undo=$(setting REFLEX_UNDO_MS)

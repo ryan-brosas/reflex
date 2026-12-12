@@ -1837,3 +1837,64 @@ test("keys: beadKeyStep handles typing, backspace, two-esc clear/close, arrows, 
     result: "open", query: "", sel: 1, shown: true, close: false, open: true,
   })
 })
+
+test("unknown status stays on the bead while drawing as idle, and tooltip explains reporting agents", () => {
+  const s = {
+    now: 1000,
+    agents: [
+      agent("t1", "unknown", { kind: "codex" }),
+      agent("t2", "idle", { kind: "pi" }),
+      agent("t3", "working", { kind: "claude" }),
+    ],
+    inbox: [],
+  }
+  const v = plain(Rail.view(s, ["t1", "t2", "t3"], true, null))
+  // The rail ranks by state (working before idle), so look beads up by pane.
+  expect(v.beads.map((b) => [b.pane, b.mark, b.status])).toEqual([
+    ["t3", "working", undefined],
+    ["t1", "idle", "unknown"],
+    ["t2", "idle", undefined],
+  ])
+  const at = Object.fromEntries(v.beads.map((b) => [b.pane, b]))
+
+  expect(Rail.statusDetail(["claude", "pi", "pi-fabric"])).toBe(
+    "Claude Code, pi and pi-fabric report working, done and questions themselves."
+  )
+  expect(Rail.statusDetail(["claude", "codex", "pi"])).toBe(
+    "Claude Code, pi and pi-fabric report working, done and questions themselves; codex doesn\u2019t yet, so it shows without a status."
+  )
+  expect(Rail.statusDetail(["opencode", "claude[work]", "codex[team]", "codex", "pi"])).toBe(
+    "Claude Code, pi and pi-fabric report working, done and questions themselves; codex, opencode don\u2019t yet, so they show without a status."
+  )
+  expect(Rail.statusDetail(["codex"], { statusReportsOne: "{quiet} silent" })).toBe("codex silent")
+
+  const words = { idle: "idle", working: "working" }
+  expect(Rail.tooltip(at.t1, words, 0, "click: open terminal", ["claude", "codex", "pi"])).toBe(
+    "codex \u00b7 herdr \u00b7 idle \u00b7 click: open terminal\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex doesn\u2019t yet, so it shows without a status."
+  )
+  expect(Rail.tooltip(at.t1, words, 0, "")).toBe(
+    "codex \u00b7 herdr \u00b7 idle\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex doesn\u2019t yet, so it shows without a status."
+  )
+  expect(Rail.tooltip(at.t2, words, 0, "click: open terminal", ["claude", "codex", "pi"])).toBe(
+    "pi \u00b7 herdr \u00b7 idle \u00b7 click: open terminal"
+  )
+  expect(Rail.tooltip(at.t3, words, 0, "", ["claude", "codex", "pi"])).toBe(
+    "claude \u00b7 herdr \u00b7 working"
+  )
+
+  const profileHarnesses = ["claude[work]", "opencode", "pi"]
+  expect(Rail.tooltip(at.t1, words, 0, "click: open terminal", profileHarnesses)).toBe(
+    "codex \u00b7 herdr \u00b7 idle \u00b7 click: open terminal\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex, opencode don\u2019t yet, so they show without a status."
+  )
+  expect(profileHarnesses).toEqual(["claude[work]", "opencode", "pi"])
+
+  const agyBead = plain(Rail.view({ now: 1000, agents: [agent("t4", "unknown", { kind: "agy" })], inbox: [] }, ["t4"], true, null)).beads[0]
+  expect(Rail.tooltip(agyBead, words, 0, "", ["claude[work]", "pi"])).toBe(
+    "agy \u00b7 herdr \u00b7 idle\nClaude Code, pi and pi-fabric report working, done and questions themselves; agy doesn\u2019t yet, so it shows without a status."
+  )
+
+  const aiderBead = plain(Rail.view({ now: 1000, agents: [agent("t5", "unknown", { kind: "aider" })], inbox: [] }, ["t5"], true, null)).beads[0]
+  expect(Rail.tooltip(aiderBead, words, 0, "", ["claude[work]", "pi"])).toBe(
+    "aider \u00b7 herdr \u00b7 idle\nClaude Code, pi and pi-fabric report working, done and questions themselves; aider doesn\u2019t yet, so it shows without a status."
+  )
+})

@@ -22,6 +22,11 @@
 #   - machines/ is 0700 and ssh binds its sockets with StreamLocalBindMask=0177,
 #     ControlMaster/ControlPath off: no other local user can open them and
 #     drive your other machines' agents;
+#   - each machine's link word goes to machines/<key>.link for web Settings'
+#     Machines card (reflex-machines-ui reads it), as Machines.publish shows it:
+#     connected, connecting, or down with the tunnel's reason;
+#   - a retry (reflex-machines-ui --retry) is a USR1: the tick it was napping
+#     away runs now, so a machine is tried at once instead of at its backoff;
 #   - on exit every tunnel is killed, machines/list emptied and every .sock
 #     deleted, and tunnels a crashed Reflex left behind are swept at startup
 #     (Machines.stop, Machines.endOrphans): a stale socket never passes for a
@@ -89,8 +94,11 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock > /dev/null 2>&1; then
   exec 9> "$XDG_RUNTIME_DIR/reflex-machines-tunnel.lock"
   flock -n 9 || exit 0
 fi
+# The one helper's own pid: a retry asks it for a tick (USR1) through this.
+printf '%s\n' "$$" > "$state/.pid" 2> /dev/null || :
 
 napping=
+wake=
 listed=
 listed_set=0
 last_problem=
@@ -111,14 +119,15 @@ load() {
   t_next=$(num "$(field next_try "$1")")
   t_api=$(field api "$1")
   t_client=$(field client "$1")
+  t_problem=$(field problem "$1")
   case $t_api in /*.sock) ;; *) t_api= ;; esac
   case $t_client in /*.sock) ;; *) t_client= ;; esac
   return 0
 }
 
 save() {
-  printf 'pid=%s\ntarget=%s\nsession=%s\nstarted=%s\nlast_up=%s\nfailures=%s\nnext_try=%s\napi=%s\nclient=%s\n' \
-    "$t_pid" "$t_target" "$t_session" "$t_started" "$t_last_up" "$t_fail" "$t_next" "$t_api" "$t_client" \
+  printf 'pid=%s\ntarget=%s\nsession=%s\nstarted=%s\nlast_up=%s\nfailures=%s\nnext_try=%s\napi=%s\nclient=%s\nproblem=%s\n' \
+    "$t_pid" "$t_target" "$t_session" "$t_started" "$t_last_up" "$t_fail" "$t_next" "$t_api" "$t_client" "$t_problem" \
     > "$state/.$key.tmp" && mv "$state/.$key.tmp" "$state/$key"
   return 0
 }
@@ -196,7 +205,7 @@ close_tunnel() {
   fi
   t_pid=0
   t_started=0
-  rm -f "$machines/$key.sock" "$machines/$key-client.sock"
+  rm -f "$machines/$key.sock" "$machines/$key-client.sock" "$machines/$key.link"
   return 0
 }
 
@@ -210,11 +219,13 @@ open_tunnel() {
   case $len in '' | *[!0-9]*) len=0 ;; esac
   if [ "$len" -ge 104 ]; then
     say "$key: its name is too long for a socket path; rename it in herdr"
+    t_problem="Its name is too long for a socket path; rename it in herdr."
     t_next=$((now + 3600))
     return 0
   fi
   if [ -z "$t_api" ] && ! probe; then
     say "$key: can't reach herdr on $t_target over ssh (asleep, offline, or herdr isn't running)"
+    t_problem="Can't reach herdr on it over ssh (asleep, offline, or herdr isn't running)."
     back_off
     return 0
   fi
@@ -230,6 +241,7 @@ open_tunnel() {
   t_started=$now
   t_last_up=$now
   t_next=0
+  t_problem=
   return 0
 }
 
@@ -277,6 +289,23 @@ sweep() {
   return 0
 }
 
+# Machines.publish: the word web Settings' Machines card shows for this
+# machine (reflex-machines-ui reads machines/<key>.link), and the tunnel's own
+# reason when it is down. A tunnel younger than three seconds is still proving
+# it can forward, so it is connecting rather than connected.
+link() {
+  if alive "$t_pid"; then
+    if [ $((now - t_started)) -gt 3 ]; then lw=connected; else lw=connecting; fi
+  elif [ -n "$t_problem" ]; then
+    lw=down
+  else
+    lw=connecting
+  fi
+  printf '%s\t%s\n' "$lw" "$t_problem" > "$state/.$key.link" &&
+    mv "$state/.$key.link" "$machines/$key.link"
+  return 0
+}
+
 # One herdr machine's line of the list: what runs keeps its lastUp, what
 # dropped backs off, what is due is opened.
 machine_tick() {
@@ -295,6 +324,7 @@ machine_tick() {
   t_next=0
   t_api=
   t_client=
+  t_problem=
   if [ -f "$state/$key" ]; then load "$state/$key"; fi
   # herdr moved this machine: its tunnel goes and a fresh one is opened.
   if [ "$t_target" != "$target" ] || [ "$t_session" != "$session" ]; then
@@ -305,10 +335,13 @@ machine_tick() {
     t_next=0
     t_api=
     t_client=
+    t_problem=
   fi
 
   if alive "$t_pid"; then
     t_last_up=$now
+    # A tunnel that came back is not failing.
+    t_problem=
     # A tunnel that has held for a minute is not failing.
     if [ $((now - t_started)) -gt 60 ]; then t_fail=0; fi
   else
@@ -319,10 +352,12 @@ machine_tick() {
       t_pid=0
       t_api=
       t_client=
+      t_problem="The connection dropped; reconnecting."
       back_off
     fi
     if [ "$now" -ge "$t_next" ]; then open_tunnel; fi
   fi
+  link
   save
   return 0
 }
@@ -392,18 +427,30 @@ cleanup() {
   # behind would pass for a live machine (Machines.stop).
   : > "$machines/list"
   rm -f "$machines"/*.sock
+  rm -f "$machines"/*.link
   rm -rf "$state"
   return 0
 }
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
+# USR1 is a retry (reflex-machines-ui --retry) asking for the next tick now:
+# the nap ends and the loop ticks again rather than waiting its backoff. A
+# signal that arrives while a tick is running sets wake, so the loop ticks once
+# more at once — the tick in flight may have read the record before the retry
+# rewrote it.
+trap 'wake=1; if [ -n "$napping" ]; then kill "$napping" 2> /dev/null; fi' USR1
 
 sweep
 while :; do
   now=$(date +%s)
   tick_once
+  if [ -n "$wake" ]; then
+    wake=
+    continue
+  fi
   sleep "$tick" &
   napping=$!
   wait "$napping" 2> /dev/null
   napping=
+  wake=
 done

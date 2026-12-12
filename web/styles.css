@@ -2715,6 +2715,193 @@ button:disabled {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--hair);
 }
 
+/* ---------- Permission Guard (Settings › Routing, Linux only) ---------- */
+
+/* The header's pills, after RoutingPane's StatusPill row: Off, Active or
+   Shadow, then Present or Away with the idle time. */
+.gate-pills {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gate-pill {
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: var(--raise);
+  color: var(--ink2);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gate-pill.on {
+  color: var(--green);
+}
+
+.gate-pill.shadow {
+  color: var(--amber);
+}
+
+/* The three mode cards (GateModeCard): a title and its own line under it. */
+.gate-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.gate-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 11px;
+  border: 1px solid var(--hair);
+  background: var(--raise);
+  text-align: left;
+  align-items: stretch;
+}
+
+.gate-mode b {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.gate-mode span {
+  font-size: 11.5px;
+  color: var(--ink2);
+  white-space: normal;
+}
+
+.gate-mode[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--blue);
+}
+
+/* Recent decisions: the total, the Deferred only chip and Refresh on the
+   right of its row, then one expandable row per decision. */
+.gate-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gate-tools .gate-count {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--raise);
+  color: var(--ink2);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: var(--raise);
+  color: var(--ink2);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gate-chip[aria-pressed="true"] {
+  color: var(--blue);
+}
+
+.gate-more {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--blue);
+}
+
+.pref-row.gate-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.gate-stack .seg button {
+  height: auto;
+  min-height: 34px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  line-height: 1.25;
+  white-space: normal;
+  min-width: 0;
+}
+
+@media (max-width: 520px) {
+  .gate-stack .seg {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  }
+}
+
+.pref-row.gate-decision {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.gate-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  text-align: left;
+}
+
+.gate-decision .gate-open b {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.gate-open .gate-when {
+  margin-left: auto;
+  color: var(--ink3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.gate-open .gate-cmd {
+  font-family: var(--mono);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gate-detail {
+  flex-basis: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--raise);
+}
+
+.gate-detail code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.gate-decision .gate-detail span {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--ink2);
+}
+
 .themes {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -2854,6 +3041,275 @@ button:disabled {
   display: block;
   font-size: 12.5px;
   color: var(--ink2);
+}
+
+/* ---------- Settings › Machines: one row per machine ---------- */
+
+/* The Mac's MachineRow: the label, its key in a chip when herdr files it under
+   another name, the ssh line, then the link word with hc's why and version.
+   The link word keeps its own colour, so a machine that is down reads as down
+   at a glance and a connected one does not. */
+.machine-row b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.machine-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--hair);
+  font: 600 10.5px var(--mono);
+  color: var(--ink2);
+  vertical-align: 1px;
+}
+
+.machine-ssh {
+  font-size: 11.5px;
+  color: var(--ink2);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.machine-link.down {
+  color: var(--amber);
+}
+
+.machine-link.connected {
+  color: var(--green);
+}
+
+.machine-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.machine-actions .btn.danger {
+  color: var(--red);
+}
+
+/* ---------- Settings: the pane window ---------- */
+
+.settings {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.set-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.set-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink3);
+}
+
+.set-search:focus-within {
+  border-color: var(--blue);
+}
+
+.set-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 13.5px var(--sans);
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.set-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.set-ident {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 4px;
+}
+
+.set-ident b {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.set-ident-line {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink2);
+}
+
+.set-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 9px;
+  color: var(--ink2);
+  text-align: left;
+}
+
+.set-row[hidden] {
+  display: none;
+}
+
+.set-row[aria-selected="true"] {
+  background: var(--raise);
+  color: var(--ink);
+}
+
+.set-ico {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: #fff;
+  font: 600 10.5px/1 var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.set-row-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.set-none {
+  padding: 9px;
+  font-size: 12.5px;
+  color: var(--ink3);
+}
+
+.set-none[hidden] {
+  display: none;
+}
+
+.set-pane {
+  min-width: 0;
+}
+
+.set-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 2px 2px 4px;
+}
+
+.set-steps {
+  display: flex;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.set-step {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--raise);
+  color: var(--ink2);
+}
+
+.set-step:disabled {
+  opacity: 0.35;
+}
+
+.set-heading {
+  min-width: 0;
+}
+
+.set-heading h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.set-blurb {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--ink2);
+  max-width: 52ch;
+}
+
+.set-body .section:first-child {
+  margin-top: 10px;
+}
+
+@media (min-width: 760px) {
+  .settings {
+    grid-template-columns: 218px minmax(0, 1fr);
+    gap: 22px;
+    align-items: start;
+  }
+  .set-side {
+    position: sticky;
+    top: 64px;
+  }
+  .set-list {
+    max-height: calc(100vh - 190px);
+  }
+}
+
+/* On a phone the pane list is one horizontal strip, so the open pane stays in
+   reach without a ten-row list in front of it. */
+@media (max-width: 759px) {
+  .set-list {
+    flex-direction: row;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .set-list::-webkit-scrollbar {
+    display: none;
+  }
+  .set-row {
+    width: auto;
+    flex: none;
+  }
+  .set-row-title {
+    white-space: nowrap;
+  }
 }
 
 .pref-row.signout-row {
@@ -5975,6 +6431,176 @@ html.feed-mode #feedTop {
   color: var(--ink);
   overflow-x: auto;
   white-space: nowrap;
+}
+
+/* ---------- Settings › Projects & Setup (Linux) ---------- */
+
+.setup-label-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setup-scan-act {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.setup-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink2);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.roots-add input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  color: var(--ink);
+  font: 12.5px var(--mono);
+  outline: none;
+}
+
+.roots-add input:focus {
+  border-color: var(--blue);
+}
+
+.setup-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+  padding: 14px 14px 8px;
+}
+
+.setup-tile {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink2);
+  background: var(--raise);
+  border: 1px solid var(--hair);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.setup-tile.on {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.setup-tile.off {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.setup-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.setup-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.setup-wordmark {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: var(--ink2);
+}
+
+.setup-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--raise);
+  border: 1px solid var(--hair);
+}
+
+.setup-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: block;
+}
+
+.setup-dot.working {
+  background: var(--blue);
+}
+
+.setup-dot.waiting {
+  background: var(--amber);
+}
+
+.setup-dot.done {
+  background: var(--green);
+}
+
+.setup-name {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.setup-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.setup-stat {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setup-stat b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.setup-stat span {
+  font-size: 11px;
+  color: var(--ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 480px) {
+  .setup-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

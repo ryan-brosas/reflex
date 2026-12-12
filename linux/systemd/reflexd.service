@@ -53,8 +53,10 @@ Environment=REFLEX_PORT=47823
 Environment=REFLEX_HARNESS=pi
 Environment=REFLEX_ROOTS=auto
 Environment=REFLEX_THRESHOLD=6000
-Environment=REFLEX_UNDO_MS=0
-Environment=REFLEX_GATE_MODE=off
+# The Permission Guard is not pinned here: reflexd keeps its own defaults (off,
+# Instant undo) until the web Settings page or the bar posts a change to
+# /api/gate/config, and ~/.local/share/reflex/reflexd.env is the value a restart
+# reads (linux/bin/reflex-gate-set writes it).
 # The decision model's key comes from your keyring when needed, never a file:
 # reflex-decision-key puts it there. Jev wants the command as a JSON argv.
 Environment=DECISION_PROVIDER=typesafe

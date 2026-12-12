@@ -39,21 +39,27 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   mkdir -p "$tmp/run" "$tmp/.local/bin" "$tmp/.local/share/reflex/bin"
   printf '#!/bin/sh\n' > "$tmp/.local/bin/reflexd"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines.sh"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines-ui"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-updates"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-roots"
   chmod +x "$tmp/.local/bin/reflexd" \
     "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
+    "$tmp/.local/share/reflex/bin/reflex-machines-ui" \
     "$tmp/.local/share/reflex/bin/reflex-index" \
     "$tmp/.local/share/reflex/bin/reflex-updates" \
     "$tmp/.local/share/reflex/bin/reflex-bus" \
-    "$tmp/.local/share/reflex/bin/reflex"
+    "$tmp/.local/share/reflex/bin/reflex" \
+    "$tmp/.local/share/reflex/bin/reflex-roots"
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$tmp/run" HOME="$tmp" \
     systemd-analyze --user verify \
     linux/systemd/reflexd.service \
     linux/systemd/reflex-machines.service \
     linux/systemd/reflex-machines.timer \
+    linux/systemd/reflex-machines-ui.service \
+    linux/systemd/reflex-machines-ui.timer \
     linux/systemd/reflex-updates.service \
     linux/systemd/reflex-updates.timer \
     linux/systemd/reflex-sessions.service \
@@ -99,6 +105,7 @@ for f in \
   web/app.js \
   web/keyboard.js \
   web/optimistic-echo.js \
+  web/settings-panes.js \
   web/term.js \
   web/voxl-audio.js \
   web/voxl-overlay.js; do
@@ -118,6 +125,12 @@ sh scripts/test-session-folders.sh
 
 step "rail plugin unit tests"
 bun test linux/plugin/reflex.rail/tests
+
+step "web settings pane unit tests"
+bun test linux/tests/web-settings-panes.test.mjs
+
+step "web setup settings unit tests"
+bun test linux/tests/web-setup-settings.test.mjs
 
 if [ "$linux_only" = 0 ]; then
   step "daemon typecheck & tests"

@@ -15,7 +15,7 @@
 #   linux/install.sh
 #   linux/install.sh --tools                   also install or update hc and jev-fabric,
 #                                              and herdr, instabox and boat where installed
-#   REFLEX_ROOTS=/src:/work linux/install.sh   first install: limit search to these folders
+#   REFLEX_ROOTS=/src:/work linux/install.sh   limit search to these folders (works on reruns too)
 #
 # Settings live in ~/.local/share/reflex/reflexd.env (private, yours to edit;
 # `systemctl --user restart reflexd` after a change).
@@ -156,7 +156,7 @@ install -m 644 "$repo/integrations/pi/reflex-shells.ts" "$share/integrations.new
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-machine-add" \
-  "$repo/linux/bin/reflex-machines-tunnel" "$repo/linux/bin/reflex-web" \
+  "$repo/linux/bin/reflex-machines-tunnel" "$repo/linux/bin/reflex-machines-ui" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-open-in" \
@@ -170,6 +170,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-pair" \
   "$repo/linux/bin/reflex-route" \
   "$repo/linux/bin/reflex-profiles" "$repo/linux/bin/reflex-settings" \
+  "$repo/linux/bin/reflex-roots" \
   "$repo/linux/bin/reflex-gate-hooks" "$repo/linux/bin/reflex-gate-idle" \
   "$repo/linux/bin/reflex-gate-set" \
   "$repo/linux/bin/reflex-image" \
@@ -200,6 +201,12 @@ ln -sfn ../remote.json "$share/web/remote.json"
 # Same for the tailnet: reflex-tailscale writes $share/tailscale.json, which
 # web Settings reads as a plain file.
 ln -sfn ../tailscale.json "$share/web/tailscale.json"
+# The Machines card's rows: reflex-machines-ui rewrites $share/machines.json
+# every 30 s (its own timer), and web Settings reads it as a plain file.
+ln -sfn ../machines.json "$share/web/machines.json"
+# Setup summary for web Settings (account name, roots, installed harnesses,
+# default harness, decision provider; no secrets). Written by reflex-roots.
+ln -sfn ../setup.json "$share/web/setup.json"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -249,6 +256,13 @@ else
   echo "install: left your own $bin/reflex-tailscale; Reflex's is $share/bin/reflex-tailscale"
 fi
 
+# So web Settings' Roots and default-harness commands work under their bare name.
+if [ ! -e "$bin/reflex-roots" ] || [ -L "$bin/reflex-roots" ]; then
+  ln -sfn "$share/bin/reflex-roots" "$bin/reflex-roots"
+else
+  echo "install: left your own $bin/reflex-roots; Reflex's is $share/bin/reflex-roots"
+fi
+
 # One private settings file with the token, made once and then kept.
 if [ ! -f "$envfile" ]; then
   token=rx$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -259,7 +273,7 @@ if [ ! -f "$envfile" ]; then
       echo "REFLEX_TOKEN=$token"
       echo "# Folders the Ask bar searches, colon-separated. \"auto\" scans \$HOME and"
       echo "# mounted drives under /mnt, /media, and /run/media/\$USER."
-      echo "REFLEX_ROOTS=${REFLEX_ROOTS:-auto}"
+      echo "REFLEX_ROOTS=auto"
       echo "# Remote Access: 127.0.0.1 is this machine only; 0.0.0.0 lets your"
       echo "# phone and other browsers reach Reflex on your network or tailnet."
       echo "# reflex-remote on|off writes it and restarts reflexd for you."
@@ -304,7 +318,20 @@ if [ ! -f "$envfile" ]; then
       echo "# REFLEX_GATE_SHADOW=0"
     } > "$envfile"
   )
+  if [ -n "${REFLEX_ROOTS:-}" ]; then
+    if ! REFLEX_DATA="$share" "$share/bin/reflex-roots" set --no-restart "$REFLEX_ROOTS" > /dev/null; then
+      rm -f "$envfile"
+      exit 1
+    fi
+  fi
   echo "Wrote $envfile"
+else
+  # A rerun with REFLEX_ROOTS explicitly set rewrites only that line at
+  # mode 0600, keeping your token and every other setting.
+  if [ -n "${REFLEX_ROOTS:-}" ]; then
+    REFLEX_DATA="$share" "$share/bin/reflex-roots" set --no-restart "$REFLEX_ROOTS" > /dev/null
+    echo "Updated REFLEX_ROOTS in $envfile"
+  fi
 fi
 chmod 600 "$envfile"
 
@@ -361,6 +388,7 @@ mv "$tmp" "$envfile"
 
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \
+  reflex-machines-ui.service reflex-machines-ui.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
   reflexd-crash-notify.service reflex-stall.service reflex-stall.timer \
   reflex-updates.service reflex-updates.timer \
@@ -372,10 +400,11 @@ done
 systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
+  reflex-machines-ui.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-bus.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
-  reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
+  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-bus.service reflex-mesh.timer
 
@@ -440,6 +469,15 @@ echo "reflexd is running on 127.0.0.1:$port"
 # install says "this machine only" and how to turn the phone on, instead of
 # saying nothing about it until you happen to run the command.
 "$bin/reflex-remote" status > /dev/null || true
+
+# The Machines card's rows, from the same run: one call writes machines.json
+# beside the web UI, so a fresh install lists the machines hc has, not just
+# what /api/config knows until the timer first fires.
+"$share/bin/reflex-machines-ui" > /dev/null 2>&1 || true
+
+# Setup summary for web Settings (account name, roots, harnesses on PATH,
+# default harness, decision provider; no secrets).
+REFLEX_DATA="$share" "$share/bin/reflex-roots" --refresh > /dev/null 2>&1 || true
 
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.

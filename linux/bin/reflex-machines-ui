@@ -1,0 +1,589 @@
+#!/bin/sh
+# reflex-machines-ui: what web Settings' Machines card shows, and the two
+# things a row's buttons stand for.
+#
+# The Linux side of app/Sources/Reflex/Machines.swift — publish(), reconnect()
+# and remove() — and of the machine rows in SettingsView's Machines pane.
+# web/app.js draws the card; reflexd serves the web folder and nothing else
+# (ADR 0002, no daemon change), so this writes $REFLEX_DATA/machines.json and
+# install.sh links it into the web folder as machines.json, the way awake.json,
+# remote.json and tailscale.json are served. A web page cannot run a program
+# on this machine, so a row's buttons carry the command this helper runs and
+# say so; nothing here pretends the page ran it.
+#
+#   reflex-machines-ui                 write machines.json (reflex-machines-ui.timer, every 30 s)
+#   reflex-machines-ui --json          the same rows on stdout
+#   reflex-machines-ui --retry NAME    try that machine now: drop its herdr tunnel and
+#                                      reopen it (Machines.reconnect), or dial it in hc
+#   reflex-machines-ui --remove NAME   forget it in herdr/hc and drop only its tunnel
+#                                      (Machines.remove): its agents keep running there
+#
+# NAME is a herdr id, a label, an hc name, an ssh target, or the key its socket
+# is named after. A row's link word comes from $REFLEX_DATA/machines/<key>.link,
+# which reflex-machines-tunnel writes each tick: connected, connecting, off (not
+# enabled in herdr, or no tunnel yet), or down with the reason in its second
+# field. hc's state/why/version come from `hc machine ls --json`, the same core
+# the bar and reflexd watch.
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+machines=$data/machines
+state=$machines/.tunnels
+out=$data/machines.json
+envfile=$data/reflexd.env
+tab=$(printf '\t')
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/reflex-machines-ui.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+say() { printf 'reflex-machines-ui: %s\n' "$1" >&2; }
+
+usage() {
+  cat <<'EOF'
+reflex-machines-ui                 write machines.json (the Machines card reads it)
+reflex-machines-ui --json          the same rows on stdout
+reflex-machines-ui --retry NAME    reconnect NAME now (herdr tunnel and/or hc)
+reflex-machines-ui --remove NAME   forget NAME in herdr/hc and drop only its tunnel
+
+NAME is a herdr id, a label, an hc name, an ssh target, or the key it is filed under.
+EOF
+}
+
+# ssh and hc run with your own credentials; reflexd's token has no use here and
+# an hc call keeps the environment it starts a stopped core with, so no agent
+# terminal gets it (reflex-machines.sh unsets it for the same reason).
+unset REFLEX_TOKEN
+unset HC_TERMINAL_ID
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1; }
+# hc's own search can land on another core than reflexd's; the session and the
+# socket reflexd was given are the ones the bar lists (HerdrCore.prime).
+session=$(setting HC_SESSION)
+[ -n "$session" ] || session=default
+case $session in *[!A-Za-z0-9._-]*) session=default ;; esac
+HC_SESSION=$session
+export HC_SESSION
+sock=$(setting REFLEX_CORE_SOCKET)
+if [ -n "$sock" ]; then
+  HC_SOCKET=$sock
+  export HC_SOCKET
+fi
+
+# A call that hangs must not hold the timer: herdr and hc get a deadline, as
+# HerdrCore.call and Machines.run have one.
+tmo() {
+  n=$1
+  shift
+  if command -v timeout > /dev/null 2>&1; then timeout "$n" "$@"; else "$@"; fi
+}
+
+num() { case ${1:-} in '' | *[!0-9]*) printf '0' ;; *) printf '%s' "$1" ;; esac; }
+field() { sed -n "s/^$1=//p" "$2" 2> /dev/null | tail -n 1; }
+
+# Alive, and not a zombie: kill -0 alone would keep a dead tunnel looking live.
+alive() {
+  if [ -z "${1:-}" ] || [ "$1" = 0 ]; then return 1; fi
+  kill -0 "$1" 2> /dev/null || return 1
+  case "$(ps -o stat= -p "$1" 2> /dev/null)" in
+    '' | Z*) return 1 ;;
+  esac
+  return 0
+}
+
+# What hc takes as a name: it reaches herdr as one argument word, never through
+# a shell, but a leading - or . is a typo or someone else's command line.
+name_ok() {
+  case ${1:-} in
+    '' | -* | .* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  return 0
+}
+
+# herdr's saved machines: TSV id, label, target, session, enabled (1 or 0).
+# A herdr that does not answer is not an empty list: the caller keeps what it
+# published (Machines.tick says the same).
+herdr_rows() {
+  list=$(tmo 10 herdr machine list --json 2> /dev/null) || list=
+  [ -n "$list" ] || return 1
+  printf '%s\n' "$list" | jq -r '
+    def clean: tostring | gsub("[\\t\\n\\r]"; " ");
+    if type == "object" then (.machines // []) else . end
+    | if type != "array" then error("no machine list") else . end
+    | .[]
+    | select(type == "object")
+    | [(.id // "" | clean), (.label // "" | clean), (.target // "" | clean),
+       (.session // "" | clean), (if .enabled == false then "0" else "1" end)]
+    | @tsv' 2> /dev/null
+}
+
+# hc's list: TSV name, target, state, why, version (HerdrCore.Machine). The
+# core's own exit matters: jq given nothing exits 0, which would read as "no
+# machines at all".
+hc_rows() {
+  list=$(tmo 10 hc machine ls --json 2> /dev/null) || list=
+  [ -n "$list" ] || return 1
+  printf '%s\n' "$list" | jq -r '
+    def clean: tostring | gsub("[\\t\\n\\r]"; " ");
+    if type == "object" then (.machines // []) else . end
+    | if type != "array" then error("no machine list") else . end
+    | .[]
+    | select(type == "object")
+    | [(.name // "" | clean), (.target // .host // "" | clean), (.state // "" | clean),
+       (.why // "" | clean), (.version // "" | clean)]
+    | @tsv' 2> /dev/null
+}
+
+# Machines.key: lowercase letters, digits, '.', '_' and '-', 20 at most, no
+# leading or trailing mark (it names a socket file and sits in pane ids), its
+# id when that leaves nothing — the same key reflex-machines-tunnel gives it.
+make_key() {
+  k=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-' | cut -c1-20 | sed 's/^[-._]*//; s/[-._]*$//')
+  if [ -z "$k" ]; then k=$(printf '%s' "$2" | cut -c1-8); fi
+  printf '%s' "$k"
+}
+
+# The key of the machine with that id, computed over the enabled rows in their
+# own order, so a duplicate label gets the same -xxxx suffix the tunnel gave it.
+key_of() {
+  tk=
+  while IFS= read -r rowline; do
+    [ -n "$rowline" ] || continue
+    id=${rowline%%"$tab"*}
+    rest=${rowline#*"$tab"}
+    label=${rest%%"$tab"*}
+    rest=${rest#*"$tab"}
+    rest=${rest#*"$tab"}
+    rest=${rest#*"$tab"}
+    enabled=${rest%%"$tab"*}
+    [ -n "$id" ] || continue
+    [ "$enabled" = 1 ] || continue
+    key=$(make_key "$label" "$id")
+    case " $tk " in *" $key "*) key=$key-$(printf '%s' "$id" | cut -c1-4) ;; esac
+    tk="$tk $key"
+    if [ "$id" = "$1" ]; then printf '%s' "$key"; return 0; fi
+  done < "$tmp/rows"
+  return 1
+}
+
+# The row NAME names: its id, label, ssh target or host part (hc names a
+# machine after the host part of user@host), else the key it is filed under.
+machine_row() {
+  [ -f "$tmp/rows" ] || return 1
+  if found=$(awk -F "$tab" -v n="$1" '
+    { h = $3; sub(/^.*@/, "", h)
+      if ($1 == n || $2 == n || $3 == n || h == n) { print; found = 1; exit } }
+    END { exit !found }' "$tmp/rows") && [ -n "$found" ]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  while IFS= read -r rowline; do
+    [ -n "$rowline" ] || continue
+    id=${rowline%%"$tab"*}
+    rest=${rowline#*"$tab"}
+    label=${rest%%"$tab"*}
+    rest=${rest#*"$tab"}
+    target=${rest%%"$tab"*}
+    rest=${rest#*"$tab"}
+    sess=${rest%%"$tab"*}
+    enabled=${rest#*"$tab"}
+    [ -n "$id" ] || continue
+    [ "$enabled" = 1 ] || continue
+    if [ "$(key_of "$id")" = "$1" ]; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$label" "$target" "$sess" "$enabled"
+      return 0
+    fi
+  done < "$tmp/rows"
+  return 1
+}
+
+# The hc row NAME names: its hc name, ssh target or host part, or the key
+# assemble() gave it.
+hc_find() {
+  [ -s "$tmp/hc" ] || return 1
+  if found=$(awk -F "$tab" -v n="$1" '
+    { h = $2; sub(/^.*@/, "", h)
+      if ($1 != "" && ($1 == n || $2 == n || (h != "" && h == n))) { print; found = 1; exit } }
+    END { exit !found }' "$tmp/hc") && [ -n "$found" ]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  while IFS= read -r hcline; do
+    [ -n "$hcline" ] || continue
+    name=${hcline%%"$tab"*}
+    [ -n "$name" ] || continue
+    if [ "$(make_key "$name" "$name")" = "$1" ]; then
+      printf '%s\n' "$hcline"
+      return 0
+    fi
+  done < "$tmp/hc"
+  return 1
+}
+
+# The row of the hc machine that is this one (if any): name, target, state,
+# why, version. Its name is what reflex-machines.sh files its folders under.
+hc_row_of() {
+  [ -s "$tmp/hc" ] || return 1
+  awk -F "$tab" -v l="$1" -v i="$2" -v t="$3" '
+    BEGIN { h = t; sub(/^.*@/, "", h) }
+    { if ($1 != "" && ($1 == l || $1 == i || (t != "" && $2 == t) || (h != "" && $1 == h))) { print; found = 1; exit } }
+    END { exit !found }' "$tmp/hc"
+}
+
+# One line per machine, TSV: id, key, label, target, session, enabled, link,
+# reason, state, why, version. herdr's saved machines first (Machines.publish),
+# then the ones only hc lists (a core the app never saved in herdr).
+assemble() {
+  rm -f "$tmp/any_ok"
+  if herdr_rows > "$tmp/rows"; then : > "$tmp/any_ok"; else : > "$tmp/rows"; fi
+  if hc_rows > "$tmp/hc"; then : > "$tmp/any_ok"; else : > "$tmp/hc"; fi
+  taken=
+  covered=$tab
+  while IFS= read -r rowline; do
+    [ -n "$rowline" ] || continue
+    id=${rowline%%"$tab"*}
+    rest=${rowline#*"$tab"}
+    label=${rest%%"$tab"*}
+    rest=${rest#*"$tab"}
+    target=${rest%%"$tab"*}
+    rest=${rest#*"$tab"}
+    sess=${rest%%"$tab"*}
+    enabled=${rest#*"$tab"}
+    [ -n "$id" ] || continue
+    key=
+    if [ "$enabled" = 1 ]; then
+      key=$(make_key "$label" "$id")
+      case " $taken " in *" $key "*) key=$key-$(printf '%s' "$id" | cut -c1-4) ;; esac
+      taken="$taken $key"
+    fi
+    link=off
+    reason=
+    if [ -n "$key" ] && [ -f "$machines/$key.link" ]; then
+      linkline=
+      IFS= read -r linkline < "$machines/$key.link" || :
+      w=${linkline%%"$tab"*}
+      r=
+      case $linkline in
+        *"$tab"*) r=${linkline#*"$tab"} ;;
+      esac
+      case ${w:-} in
+        connected | connecting | off | down) link=$w reason=${r:-} ;;
+        *) link=off ;;
+      esac
+    fi
+    state_word=
+    why=
+    ver=
+    if line=$(hc_row_of "$label" "$id" "$target"); then
+      hc_name=$(printf '%s' "$line" | cut -f1)
+      state_word=$(printf '%s' "$line" | cut -f3)
+      why=$(printf '%s' "$line" | cut -f4)
+      ver=$(printf '%s' "$line" | cut -f5)
+      covered="$covered$hc_name$tab"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$id" "$key" "$label" "$target" "$sess" "$enabled" "$link" "$reason" \
+      "$state_word" "$why" "$ver"
+  done < "$tmp/rows"
+  while IFS= read -r hcline; do
+    [ -n "$hcline" ] || continue
+    name=${hcline%%"$tab"*}
+    rest=${hcline#*"$tab"}
+    target=${rest%%"$tab"*}
+    rest=${rest#*"$tab"}
+    state_word=${rest%%"$tab"*}
+    rest=${rest#*"$tab"}
+    why=${rest%%"$tab"*}
+    ver=${rest#*"$tab"}
+    [ -n "$name" ] || continue
+    case "$covered" in *"$tab$name$tab"*) continue ;; esac
+    key=$(make_key "$name" "$name")
+    case " $taken " in *" $key "*) continue ;; esac
+    taken="$taken $key"
+    covered="$covered$name$tab"
+    case $state_word in
+      connected) link=connected reason= ;;
+      connecting) link=connecting reason= ;;
+      *) link=down reason= ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$name" "$key" "$name" "$target" "" 1 "$link" "$reason" "$state_word" "$why" "$ver"
+  done < "$tmp/hc"
+}
+
+# The rows as the page reads them. Every field a word, so a label with a tab or
+# a state the page does not know cannot reach a screen as markup.
+to_json() { # to_json IN
+  jq -R -s '
+    split("\n") | map(select(length > 0) | split("\t"))
+    | map({id: .[0], key: .[1], label: .[2], target: .[3], session: .[4],
+           enabled: (.[5] == "1"), link: .[6], reason: .[7],
+           state: .[8], why: .[9], version: .[10]})
+    | {at: (now | floor), rows: .}' "$1"
+}
+
+# Machines.publish: the rows settings shows. When neither list answered, keep
+# what was published before; when at least one answered with an empty list,
+# publish rows: [] so removing the last machine clears the card.
+publish() {
+  assemble > "$tmp/tsv" 2> /dev/null || return 1
+  if [ ! -f "$tmp/any_ok" ]; then return 0; fi
+  mkdir -p "$data" 2> /dev/null || return 1
+  tmpout=$data/.machines.json.tmp.$$
+  to_json "$tmp/tsv" > "$tmpout" || { rm -f "$tmpout"; return 1; }
+  [ -s "$tmpout" ] || { rm -f "$tmpout"; return 1; }
+  chmod 600 "$tmpout" 2> /dev/null
+  mv "$tmpout" "$out" || { rm -f "$tmpout"; return 1; }
+  return 0
+}
+
+# Dial an hc-managed machine now (SettingsView.swift:1143: machine.connect).
+hc_connect_machine() { # hc_connect_machine NAME
+  hcname=$1
+  if ! name_ok "$hcname"; then
+    say "refusing to reconnect '$hcname': not a machine name"
+    return 1
+  fi
+  if ! command -v hc > /dev/null 2>&1; then
+    say "hc isn't on PATH here; nothing can reconnect it without it"
+    return 1
+  fi
+  req=$(jq -cn --arg m "$hcname" '{jsonrpc:"2.0",id:1,method:"machine.connect",params:{machine:$m}}') || return 1
+  resp=$(printf '%s\n' "$req" | tmo 30 hc connect 2>&1) || {
+    why=$(printf '%s' "${resp:-hc exited nonzero}" | sed -n '/./p' | tail -n 1)
+    say "hc couldn't reconnect $hcname: $why"
+    return 1
+  }
+  err=$(printf '%s\n' "$resp" | jq -rs '
+    map(select(type == "object" and .id == 1))
+    | if length == 0 then "unexpected reply from hc"
+      elif .[0].error != null then (.[0].error.message // .[0].error.data.kind // "error")
+      elif (.[0] | has("result")) then ""
+      else "unexpected reply from hc"
+      end' 2> /dev/null) || err="unexpected reply from hc"
+  if [ -n "$err" ]; then
+    say "hc couldn't reconnect $hcname: $err"
+    return 1
+  fi
+  return 0
+}
+
+# Ask reflexd to re-merge remote folders right away (HerdrCore.swift:318).
+reindex_machines() {
+  command -v curl > /dev/null 2>&1 || return 0
+  tok=$(setting REFLEX_TOKEN)
+  [ -n "$tok" ] || return 0
+  port=$(setting REFLEX_PORT)
+  case ${port:-} in '' | *[!0-9]*) port=47823 ;; esac
+  printf 'X-Reflex-Token: %s\n' "$tok" |
+    curl -fsS -m 5 -o /dev/null -H @- -H 'Content-Type: application/json' \
+      -d '{"machines":true}' "http://127.0.0.1:$port/api/reindex" 2> /dev/null || :
+  return 0
+}
+
+# The tunnel helper ticks every 10 s; a retry asks it to tick now instead, and
+# only a process whose words are its own is signalled.
+wake_tunnel() {
+  if [ ! -f "$state/.pid" ]; then return 0; fi
+  p=$(cat "$state/.pid" 2> /dev/null) || p=
+  case ${p:-} in '' | *[!0-9]*) return 0 ;; esac
+  case "$(ps -o args= -p "$p" 2> /dev/null)" in
+    *reflex-machines-tunnel*) kill -USR1 "$p" 2> /dev/null || : ;;
+  esac
+  return 0
+}
+
+# Drop that machine's tunnel only: the ssh, its socket pair, its link word and
+# the record the tunnel keeps. Nothing on the other machine is touched.
+drop_tunnel() { # drop_tunnel KEY
+  key=$1
+  [ -n "$key" ] || return 0
+  pid=0
+  if [ -f "$state/$key" ]; then pid=$(num "$(field pid "$state/$key")"); fi
+  if alive "$pid"; then
+    case "$(ps -o args= -p "$pid" 2> /dev/null)" in
+      *" -L $machines/"*) kill "$pid" 2> /dev/null ;;
+    esac
+  fi
+  rm -f "$machines/$key.sock" "$machines/$key-client.sock" "$machines/$key.link"
+  rm -f "$state/$key"
+  return 0
+}
+
+# Machines.reconnect: its herdr may have moved, so the socket pair is asked for
+# again, and the failures it counted are gone. For an hc-managed machine, dial
+# it now through hc connect (machine.connect).
+retry() { # retry NAME
+  if ! herdr_rows > "$tmp/rows"; then : > "$tmp/rows"; fi
+  if ! hc_rows > "$tmp/hc"; then : > "$tmp/hc"; fi
+  row=$(machine_row "$1") || row=
+  if [ -n "$row" ]; then
+    id=$(printf '%s' "$row" | cut -f1)
+    label=$(printf '%s' "$row" | cut -f2)
+    target=$(printf '%s' "$row" | cut -f3)
+    sess=$(printf '%s' "$row" | cut -f4)
+    enabled=$(printf '%s' "$row" | cut -f5)
+    shown=${label:-$id}
+    if [ "$enabled" != 1 ]; then
+      say "$shown is turned off in herdr; turn it on there first"
+      return 1
+    fi
+    key=$(key_of "$id") || key=
+    if [ -z "$key" ]; then say "$shown has no tunnel key"; return 1; fi
+    last_up=0
+    if [ -f "$state/$key" ]; then last_up=$(num "$(field last_up "$state/$key")"); fi
+    drop_tunnel "$key"
+    mkdir -p "$state" "$machines" 2> /dev/null
+    tmprec=$state/.$key.tmp.$$
+    if printf 'pid=0\ntarget=%s\nsession=%s\nstarted=0\nlast_up=%s\nfailures=0\nnext_try=0\nproblem=\napi=\nclient=\n' \
+      "$target" "$sess" "$last_up" > "$tmprec"; then
+      chmod 600 "$tmprec" 2> /dev/null
+      mv "$tmprec" "$state/$key" || { rm -f "$tmprec"; return 1; }
+    else
+      rm -f "$tmprec"
+      return 1
+    fi
+    tmplink=$machines/.$key.link.tmp.$$
+    if printf 'connecting\t\n' > "$tmplink"; then
+      chmod 600 "$tmplink" 2> /dev/null
+      mv "$tmplink" "$machines/$key.link" || rm -f "$tmplink"
+    else
+      rm -f "$tmplink"
+    fi
+    wake_tunnel
+    if hcline=$(hc_row_of "$label" "$id" "$target"); then
+      hcname=$(printf '%s' "$hcline" | cut -f1)
+      hcstate=$(printf '%s' "$hcline" | cut -f3)
+      if [ -n "$hcname" ] && [ "$hcstate" != connected ]; then
+        hc_connect_machine "$hcname" || :
+      fi
+    fi
+    publish || :
+    say "trying $shown again"
+    return 0
+  fi
+  if hcline=$(hc_find "$1"); then
+    hcname=$(printf '%s' "$hcline" | cut -f1)
+    hc_connect_machine "$hcname" || return 1
+    publish || :
+    say "trying $hcname again"
+    return 0
+  fi
+  say "no machine named $1"
+  return 1
+}
+
+# Extract .error.message from `hc ... --json` failure output, falling back to
+# the last non-empty line when hc writes plain text or fails before JSON.
+hc_err_msg() { # hc_err_msg OUTPUT
+  msg=$(printf '%s\n' "${1:-}" | jq -r 'if type == "object" then (.error.message // empty) else empty end' 2> /dev/null | head -n 1) || msg=
+  if [ -n "$msg" ]; then
+    printf '%s' "$msg"
+    return 0
+  fi
+  printf '%s' "${1:-hc exited nonzero}" | sed -n '/./p' | tail -n 1
+}
+
+# Machines.remove / HerdrCore.remove: forget the saved connection in herdr
+# and/or hc and drop only its tunnel. Its agents keep running there.
+remove() { # remove NAME
+  if ! herdr_rows > "$tmp/rows"; then : > "$tmp/rows"; fi
+  if ! hc_rows > "$tmp/hc"; then : > "$tmp/hc"; fi
+  row=$(machine_row "$1") || row=
+  if [ -n "$row" ]; then
+    id=$(printf '%s' "$row" | cut -f1)
+    label=$(printf '%s' "$row" | cut -f2)
+    target=$(printf '%s' "$row" | cut -f3)
+    shown=${label:-$id}
+    if ! name_ok "$id"; then say "refusing to remove '$id': not a machine name"; return 1; fi
+    if ! command -v herdr > /dev/null 2>&1; then
+      say "herdr isn't on PATH here (package herdr); nothing can forget a machine without it"
+      return 1
+    fi
+    out_words=$(tmo 10 herdr machine remove "$id" 2>&1) || {
+      why=$(printf '%s' "${out_words:-herdr exited nonzero}" | sed -n '/./p' | tail -n 1)
+      say "herdr couldn't remove it: $why"
+      return 1
+    }
+    key=$(key_of "$id") || key=
+    drop_tunnel "$key"
+    # Its folder list is keyed by hc's name for it; forget it in hc too when
+    # both know it, so it does not reappear as an hc-only row or stay in Ask.
+    if hcline=$(hc_row_of "$label" "$id" "$target"); then
+      hcname=$(printf '%s' "$hcline" | cut -f1)
+      if name_ok "$hcname"; then
+        if command -v hc > /dev/null 2>&1; then
+          tmo 10 hc machine rm "$hcname" --json > /dev/null 2>&1 || :
+        fi
+        rm -f "$machines/$hcname.folders"
+        reindex_machines
+      fi
+    fi
+    wake_tunnel
+    publish || :
+    say "removed $shown; its agents keep running there"
+    return 0
+  fi
+  if hcline=$(hc_find "$1"); then
+    hcname=$(printf '%s' "$hcline" | cut -f1)
+    if ! name_ok "$hcname"; then say "refusing to remove '$hcname': not a machine name"; return 1; fi
+    if ! command -v hc > /dev/null 2>&1; then
+      say "hc isn't on PATH here; nothing can forget a machine without it"
+      return 1
+    fi
+    out_words=$(tmo 10 hc machine rm "$hcname" --json 2>&1) || {
+      why=$(hc_err_msg "$out_words")
+      say "hc couldn't remove it: $why"
+      return 1
+    }
+    rm -f "$machines/$hcname.folders"
+    reindex_machines
+    publish || :
+    say "removed $hcname; its agents keep running there"
+    return 0
+  fi
+  if ! name_ok "$1"; then say "refusing to remove '$1': not a machine name"; return 1; fi
+  if command -v herdr > /dev/null 2>&1; then
+    out_words=$(tmo 10 herdr machine remove "$1" 2>&1) || {
+      why=$(printf '%s' "${out_words:-herdr exited nonzero}" | sed -n '/./p' | tail -n 1)
+      say "herdr couldn't remove it: $why"
+      return 1
+    }
+    publish || :
+    say "removed $1; its agents keep running there"
+    return 0
+  fi
+  if command -v hc > /dev/null 2>&1; then
+    out_words=$(tmo 10 hc machine rm "$1" --json 2>&1) || {
+      why=$(hc_err_msg "$out_words")
+      say "hc couldn't remove it: $why"
+      return 1
+    }
+    rm -f "$machines/$1.folders"
+    reindex_machines
+    publish || :
+    say "removed $1; its agents keep running there"
+    return 0
+  fi
+  say "neither herdr nor hc is on PATH here; nothing can forget a machine without them"
+  return 1
+}
+
+mode=publish
+name=
+case ${1:-} in
+  '') ;;
+  --json) mode=json ;;
+  --publish) mode=publish ;;
+  --retry | --remove)
+    mode=${1#--}
+    shift
+    if [ $# -ne 1 ]; then usage >&2; exit 2; fi
+    name=$1
+    ;;
+  -h | --help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+case $mode in
+  json) assemble > "$tmp/tsv" && to_json "$tmp/tsv" ;;
+  publish) publish || : ;;
+  retry) retry "$name" ;;
+  remove) remove "$name" ;;
+esac
