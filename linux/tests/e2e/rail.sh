@@ -97,12 +97,12 @@ until_state() {
 }
 
 # The rail agrees with reflexd: every live bead's mark is its agent's status
-# in reflexd's words, beads plus +N count every agent, and every monitor drew
-# every bead. reflexd's status mapping is written out here on its own, not
-# taken from Rail.js. The folded stopped ring is not an agent: it is marked
-# stopped, with pane "", so it is left out of the per-bead checks and of the
-# count (either test would do it; both say why), and screen counts still
-# include it (it is drawn).
+# in reflexd's words, the beads plus the counts on the state rows count every
+# agent, and every monitor drew every bead. reflexd's status mapping is written
+# out here on its own, not taken from Rail.js. The folded stopped ring is not
+# an agent: it is marked stopped, with pane "", so it is left out of the
+# per-bead checks and of the count (either test would do it; both say why), and
+# screen counts still include it (it is drawn).
 agrees() {
   i=0
   while [ "$i" -lt 40 ]; do
@@ -111,9 +111,10 @@ agrees() {
         elif . == "done" or . == "finished" then "done" else "idle" end;
       ($s[0].agents | map({key: .pane, value: (.status | mark)}) | from_entries) as $want
       | $d[0] as $r
-      | ($r.beads | map(select((.starting | not) and (.stopped | not) and .pane != ""))) as $beads
+      | ($r.beads | map(select((.starting | not) and (.stopped | not) and (.state | not) and .pane != ""))) as $beads
+      | ($r.beads | map(select(.state == true) | .count) | add // 0) as $folded
       | ($beads | all(.pane as $p | $want[$p] == .mark))
-        and (($beads | length) + $r.more == ($want | length))
+        and (($beads | length) + $folded == ($want | length))
         and (($r.screens | length) >= 1)
         and ($r.screens | to_entries | all(.value == ($r.beads | length)))' > /dev/null 2>&1; then
       return 0
@@ -164,18 +165,20 @@ if agrees; then ok "rail agrees with reflexd on $(jq '.beads | length' "$w/dump"
 # 2. A new agent appears, and each state it reports reaches the bead.
 agent=$(hc run --bg --json --name reflex-e2e --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
 if [ -z "$agent" ]; then bad "could not start the fake agent"; exit 1; fi
-# A full rail (12 or more agents) folds idle and done beads into "+N" (only
-# working and waiting always show), so there the fake agent's idle and done
-# are checked as folded; agrees still counts every agent.
-dump && full=$(jq '(.beads | length) + .more >= 12' "$w/dump")
-[ "$full" = true ] && echo "note: the rail is full ($(jq '(.beads | length) + .more' "$w/dump") agents): idle and done fold into +N"
+# A full rail (more than 12 agents) keeps a bead for working and waiting and
+# folds done and idle into one row per state with its count, so there the fake
+# agent's idle and done are checked in that row; agrees still counts every
+# agent.
+dump && full=$(jq --arg p "$agent" '((.beads | map(select(.state == true) | .count) | add // 0) + (.beads | map(select((.state | not) and (.stopped | not) and .pane != $p)) | length)) >= 12' "$w/dump")
+[ "$full" = true ] && echo "note: the rail is full: done and idle are one row per state ($(jq -c '[.beads[] | select(.state == true) | .mark + ":" + (.count | tostring)]' "$w/dump"))"
 shows() {
   if [ "${full:-false}" = true ] && { [ "$1" = idle ] || [ "$1" = "done" ]; }; then
-    # Folded: reflexd has it in that state, and the rail counts it in +N.
+    # Folded: reflexd has it in that state, and the rail counts it in the row
+    # for that state.
     i=0
     while [ "$i" -lt 80 ]; do
       if state && dump && jq -e --arg p "$agent" --arg m "$1" '[.agents[] | select(.pane == $p) | .status | if . == "finished" then "done" else . end] == [$m]' "$w/state" > /dev/null &&
-        jq -e --arg p "$agent" 'all(.beads[]; .pane != $p) and .more > 0' "$w/dump" > /dev/null; then return 0; fi
+        jq -e --arg p "$agent" --arg m "$1" 'all(.beads[]; .pane != $p) and any(.beads[]; .state == true and .mark == $m and .count > 0)' "$w/dump" > /dev/null; then return 0; fi
       sleep 0.25
       i=$((i + 1))
     done
@@ -183,7 +186,7 @@ shows() {
   fi
   until_rail 20 --arg mark "$1" 'any(.beads[]; .pane == $pane and .mark == $mark)'
 }
-if shows idle; then ok "new agent $agent shows idle$([ "$full" = true ] && echo ', folded into +N')"; else bad "new agent $agent never showed"; fi
+if shows idle; then ok "new agent $agent shows idle$([ "$full" = true ] && echo ', in its state row')"; else bad "new agent $agent never showed"; fi
 for step in working:working blocked:waiting done:done; do
   word=${step%%:*}
   mark=${step#*:}
@@ -199,11 +202,19 @@ for step in working:working blocked:waiting done:done; do
   [ "$word" = blocked ] && hc keys "$agent" 1 > /dev/null 2>&1 && until_rail 10 'any(.beads[]; .pane == $pane and .mark == "working")'
 done
 
-# 3. The bead keeps its place: it was added last and stays last, and the
-#    stopped ring drawn after the beads leaves it alone (it is not an agent).
-if [ "$full" = true ]; then
-  echo "note: the rail is full; done folded the bead, so its place is not checked"
-elif dump && jq -e --arg pane "$agent" '[.beads[] | select((.starting | not) and (.stopped | not) and .pane != "") | .pane] | index($pane) == (length - 1)' "$w/dump" > /dev/null; then ok "bead kept its place through state changes"; else bad "bead moved"; fi
+# 3. The rail is ordered by state: waiting, then working, done, idle (the Mac's
+#    Rail.ordered), the folded states' rows after the beads, and the stopped
+#    ring last (it is not an agent). A state change moves a bead now, so its
+#    place inside its state — the recents tie-break — is not checked here.
+if dump && jq -e --arg pane "$agent" '
+    def rank: if . == "waiting" then 0 elif . == "working" then 1 elif . == "done" then 2 elif . == "idle" then 3 else 4 end;
+    ([.beads[] | select(.mark != "stopped") | .mark | rank]) as $r
+    | ($r == ($r | sort))
+      and ([.beads[] | select(.mark == "stopped") | .mark] as $ring
+        | if ($ring | length) == 0 then true else (.beads | last | .mark) == "stopped" end)
+      and (any(.beads[]; .pane == $pane) or any(.beads[]; .state == true))' "$w/dump" > /dev/null; then
+  ok "the rail is ordered by state (waiting, working, done, idle), and $agent is on it"
+else bad "the rail is not ordered by state"; fi
 
 # 3b. Click, through open(), the call a bead click makes: its
 #     terminal opens in one window of class reflex.<pane> running hc attach;
@@ -719,8 +730,8 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
     [ "$i" -lt 120 ] || break
     sleep 0.25
   done
-  if agrees && [ "$(jq '(.beads | length) + .more' "$w/dump")" -ge "${before:-1}" ]; then
-    ok "rail agrees with reflexd after the restart, $(jq '.beads | length' "$w/dump") beads back"
+  if agrees && [ "$(jq '(.beads | map(select(.state == true) | .count) | add // 0) + (.beads | map(select((.starting | not) and (.stopped | not) and (.state | not))) | length)' "$w/dump")" -ge "${before:-1}" ]; then
+    ok "rail agrees with reflexd after the restart, ${before:-0} agents back"
   else
     bad "rail and reflexd disagree after the restart"
   fi
@@ -771,9 +782,10 @@ agent=""
 #    (Paper board 2, measured: 17.5-18 apart, 12.5 clear). The lost agents'
 #    ring is the last bead, so it measures as one; from two lost its count
 #    draws just after it and takes the Ask glyph's place in the last check.
+#    No state row may be drawn: a glyph and its count are not an 18 px bead.
 sleep 1
 one=$(hyprctl monitors -j | jq -r '[.[] | select(.scale == 1)][0] | "\(.x) \(.y) \(.width)"')
-if [ -n "$one" ] && [ "$one" != null ] && dump && [ "$(jq '.more' "$w/dump")" = 0 ]; then
+if [ -n "$one" ] && [ "$one" != null ] && dump && [ "$(jq '[.beads[] | select(.state == true)] | length' "$w/dump")" = 0 ]; then
   read -r ox oy ow <<EOF
 $one
 EOF
@@ -822,10 +834,11 @@ fi
 # 7. Paper board 2's states, drawn by the plugin itself (look's preview),
 #    and set beside the approved board when its export is at $E2E_BOARD.
 b() { printf '{"pane":"t%s","machine":"%s","kind":"pi","folder":"herdr","mark":"%s"}' "$1" "$2" "$3"; }
+sr() { printf '{"state":true,"mark":"%s","count":%s,"machine":"","pane":""}' "$1" "$2"; }
 calm="[$(b 1 '' working),$(b 2 '' working),$(b 3 '' idle),$(b 4 '' working),$(b 5 '' "done")]"
 waiting="[$(b 1 '' working),$(b 2 '' waiting),$(b 3 '' working),$(b 4 '' idle),$(b 5 '' "done")]"
-many="[$(b 1 '' working),$(b 2 vps working),$(b 3 '' waiting),$(b 4 '' working),$(b 5 vps working),$(b 6 '' working),$(b 7 '' working)]"
-for s in "calm:$calm:0:false" "waiting:$waiting:0:false" "many:$many:8:false" "empty:[]:0:false" "down:[]:0:true"; do
+many="[$(b 3 '' waiting),$(b 1 '' working),$(b 2 vps working),$(b 4 '' working),$(b 5 vps working),$(b 6 '' working),$(b 7 '' working),$(sr "done" 3),$(sr idle 5)]"
+for s in "calm:$calm:0:false" "waiting:$waiting:0:false" "many:$many:0:false" "empty:[]:0:false" "down:[]:0:true"; do
   name=${s%%:*}
   rest=${s#*:}
   down=${rest##*:}

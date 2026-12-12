@@ -69,23 +69,48 @@ test("view: beads, machine, ask id, wait, inbox count", () => {
   expect(v.posts).toBe(2)
   expect(v.urgent).toBe(1)
   expect(v.beads).toEqual([
-    { pane: "t1", machine: "", kind: "pi", folder: "herdr", mark: "working", askId: null, waitedMs: null },
     { pane: "t2", machine: "", kind: "pi", folder: "herdr", mark: "waiting", askId: 41, waitedMs: 60000 },
+    { pane: "t1", machine: "", kind: "pi", folder: "herdr", mark: "working", askId: null, waitedMs: null },
     { pane: "vps/t3", machine: "vps", kind: "hermes", folder: "jev", mark: "done", askId: null, waitedMs: null },
   ])
   expect(v.stale).toBe(false)
 })
 
-test("view: over 12, idle and done fold into +N; working and waiting stay", () => {
+test("order: waiting, then working, done, idle; the panes switched to last first inside a state", () => {
+  const agents = [agent("t1", "idle"), agent("t2", "working"), agent("t3", "blocked"), agent("t4", "done"), agent("t5", "working"), agent("t6", "blocked")]
+  const ord = Rail.order([], agents)
+  // No recents: where each pane first got its place breaks the tie.
+  expect(plain(Rail.view({ agents }, ord, true)).beads.map((b) => b.pane)).toEqual(["t3", "t6", "t2", "t5", "t4", "t1"])
+  // Recents, most recently switched to first, come first inside a state.
+  expect(plain(Rail.view({ agents }, ord, true, null, null, null, ["t5", "t3"])).beads.map((b) => b.pane))
+    .toEqual(["t3", "t6", "t5", "t2", "t4", "t1"])
+})
+
+test("view: past 12, working and waiting keep a bead, done and idle fold into a row per state", () => {
   const agents = []
   for (let i = 1; i <= 15; i++) agents.push(agent("t" + i, i <= 3 ? "working" : i === 4 ? "blocked" : i % 2 ? "idle" : "done"))
   const v = plain(Rail.view({ agents, inbox: [] }, Rail.order([], agents), true))
-  expect(v.beads.map((b) => b.pane)).toEqual(["t1", "t2", "t3", "t4"])
-  expect(v.more).toBe(11)
+  // Waiting first, then working; the folded ones are one row per state with
+  // their count, and no "+N" number is left.
+  expect(v.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
+    "t4:waiting", "t1:working", "t2:working", "t3:working", "done:5", "idle:6",
+  ])
+  expect(v.more).toBe(0)
   const twelve = agents.slice(0, 12)
   const w = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true))
   expect(w.beads.length).toBe(12)
+  expect(w.beads.every((b) => !b.state)).toBe(true)
   expect(w.more).toBe(0)
+})
+
+test("a state row's tooltip names the count and where a click goes", () => {
+  const rows = plain(Rail.stateRows([{ mark: "waiting" }, { mark: "waiting" }, { mark: "idle" }]))
+  expect(rows.map((r) => [r.mark, r.count, r.state])).toEqual([["waiting", 2, true], ["idle", 1, true]])
+  expect(Rail.stateTip(rows[0], { waiting: "waiting", list: "All agents" })).toBe("2 waiting · click for All agents")
+  // No words: the same in English, as every other default.
+  expect(Rail.stateTip(rows[1], {})).toBe("1 idle · click for all agents")
+  expect(Rail.stateTip({ pane: "t1", mark: "working" }, {})).toBe("")
+  expect(Rail.stateTip(null, {})).toBe("")
 })
 
 test("view: down or empty state draws nothing, and no count", () => {
@@ -115,16 +140,25 @@ test("herdr: a core that stopped answering reaches the rail, a healthy or older 
   expect(plain(Rail.view({ agents: [] }, [], true, { beads: dead.beads, more: 0 })).herdr).toBe(true)
 })
 
-test("starting sessions draw first, as working beads with no pane, and never fold", () => {
-  const twelve = Array.from({ length: 12 }, (_, i) => agent("t" + (i + 1), "idle"))
+test("starting sessions draw first, as working beads with no pane; past the cap they stay individual working beads", () => {
+  const five = Array.from({ length: 5 }, (_, i) => agent("t" + (i + 1), "idle"))
   const starting = [{ id: "5", at: 1, kind: "claude", folder: "fresh", machine: "" }, { id: "6", at: 0, kind: "pi", folder: "app", machine: "vps" }]
-  const v = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true, null, starting))
-  expect(v.beads.map((b) => [b.key || b.pane, b.mark, !!b.starting])).toEqual([["start:5", "working", true], ["start:6", "working", true]])
-  expect(v.more).toBe(12)
+  const v = plain(Rail.view({ agents: five }, Rail.order([], five), true, null, starting))
+  expect(v.beads.map((b) => [b.key || b.pane, b.mark, !!b.starting])).toEqual([
+    ["start:5", "working", true], ["start:6", "working", true],
+    ["t1", "idle", false], ["t2", "idle", false], ["t3", "idle", false], ["t4", "idle", false], ["t5", "idle", false],
+  ])
+  expect(v.more).toBe(0)
   expect(v.beads[1]).toMatchObject({ pane: "", machine: "vps", kind: "pi", folder: "app", askId: null })
   const words = { working: "working", starting: "starting" }
   expect(Rail.tooltip(v.beads[0], words, 0)).toBe("claude \u00b7 fresh \u00b7 starting")
   expect(Rail.tooltip(v.beads[1], {}, 0)).toBe("pi \u00b7 app \u00b7 vps \u00b7 starting")
+  // Past MAX_BEADS a start is a working bead like any other, and the idle
+  // agents fold into their own row.
+  const twelve = Array.from({ length: 12 }, (_, i) => agent("t" + (i + 1), "idle"))
+  const capped = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true, null, starting))
+  expect(capped.beads.map((b) => b.state ? b.mark + ":" + b.count : (b.key || b.pane) + ":" + b.mark))
+    .toEqual(["start:5:working", "start:6:working", "idle:12"])
   // Down: no starts drawn, as no agents are.
   expect(plain(Rail.view({ agents: [] }, [], false, null, starting)).beads).toEqual([])
 })
@@ -1175,11 +1209,12 @@ test("view: the agents hc lost are one folded ring after the live beads", () => 
   // Lost in different ways: the ring says only how many.
   const mixed = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, Rail.stoppedRows([stoppedRow({}), stoppedRow({ pane: "t5", why: "signaled" })])))
   expect(mixed.beads[0].why).toBe("")
-  // Over MAX_BEADS the ring is still drawn, and never folds into "+N".
+  // Over MAX_BEADS the ring is still drawn, after the state row it does not
+  // fold into.
   const many = Array.from({ length: 13 }, (_, i) => agent("t" + (i + 1), "idle"))
   const folded = plain(Rail.view({ agents: many, inbox: [] }, Rail.order([], many), true, null, null, lost))
-  expect(folded.more).toBe(13)
-  expect(folded.beads.map((b) => b.mark)).toEqual(["stopped"])
+  expect(folded.more).toBe(0)
+  expect(folded.beads.map((b) => [b.mark, b.count || 0])).toEqual([["idle", 13], ["stopped", 2]])
   // Down, or no state: no ring, as for every other bead.
   expect(plain(Rail.view(null, [], false, null, null, lost)).beads).toEqual([])
   expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], true, null, null, [])).beads.length).toBe(1)

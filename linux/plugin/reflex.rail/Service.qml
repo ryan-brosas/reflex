@@ -122,7 +122,7 @@ Item {
   // the pane, or after 10 s.
   property var leaving: ({})
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped)
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents)
 
   // A bead's terminal and every other place: reflex-attach focuses the window
   // showing a pane, or opens one, and reflex-open-in runs it for the terminal
@@ -1903,6 +1903,9 @@ Item {
   // after the question has gone.
   function liveMark(pane) {
     for (var i = 0; i < view.beads.length; i++) if (view.beads[i].pane === pane) return view.beads[i].mark
+    // Folded into a state row: its agent still says what it is doing.
+    var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+    for (var j = 0; j < agents.length; j++) if (agents[j] && agents[j].pane === pane) return Rail.markOf(agents[j].status)
     return "stopped"
   }
 

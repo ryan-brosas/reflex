@@ -8,6 +8,14 @@ var MAX_BEADS = 12
 var MAX_MESSAGE = 16 * 1024 * 1024
 var DEFAULT_PORT = 47823
 
+// The rail's order (the Mac's Rail.states): waiting first, then working,
+// done, idle; the ring of lost agents comes after them whatever its rank.
+var MARK_ORDER = { waiting: 0, working: 1, done: 2, idle: 3, stopped: 4 }
+
+function markRank(mark) {
+  return Object.prototype.hasOwnProperty.call(MARK_ORDER, mark) ? MARK_ORDER[mark] : 9
+}
+
 // Tone (app/Sources/Reflex/Design.swift): the theme here is all greys, so
 // state colours are fixed. Idle and stopped use the bar's own foreground.
 // route is the decision model's pick (the Ask bar's one accent).
@@ -79,9 +87,11 @@ function comparePanes(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-// Stable order: a pane keeps the place it first got; new ones go after it,
-// this machine first, then by terminal number. A state change never moves a
-// bead (seq changes with every status, so it can't be the key).
+// The place a pane first got: seen ones keep it, new ones go after them,
+// this machine first, then by terminal number. The rail's own order (ranked,
+// below) is by state; this is what breaks a tie inside a state, and it is
+// what the All agents list keeps. (seq changes with every status, so it can't
+// be the key.)
 function order(previous, agents) {
   var list = Array.isArray(agents) ? agents : []
   // No prototype: a pane may be named "constructor" or "toString".
@@ -103,8 +113,12 @@ function order(previous, agents) {
   return kept.concat(fresh)
 }
 
-// The rail as drawn. Over MAX_BEADS, idle and done beads fold into "+N";
-// working and waiting always show.
+// The rail as drawn. Past MAX_BEADS working and waiting keep a bead each (a
+// waiting bead is where a click answers the question), and done and idle fold
+// into one row per state with its count: the row says how many and opens the
+// whole list, so the bar cannot grow and no agent slips off the count (the
+// Mac's Rail.dots). Inside a state the panes switched to last come first
+// (recents, Service.qml's).
 //
 // held: the beads last drawn before reflexd went away ({beads, more}), kept
 // by Service.qml for up to 15 s. While nothing live replaces them, they
@@ -124,8 +138,8 @@ function order(previous, agents) {
 // stopped: the agents hc lost, as stoppedRows() reads them; they count as
 // content, so a rail of only lost agents never says "no agents" (the Mac's
 // MenuBar-1.4).
-function view(state, ord, connected, held, starting, stopped) {
-  var out = live(state, ord, connected, starting, stopped)
+function view(state, ord, connected, held, starting, stopped, recents) {
+  var out = live(state, ord, connected, starting, stopped, recents)
   if (out.beads.length > 0 || out.more > 0) return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return {
@@ -134,7 +148,7 @@ function view(state, ord, connected, held, starting, stopped) {
   }
 }
 
-function live(state, ord, connected, starting, stopped) {
+function live(state, ord, connected, starting, stopped, recents) {
   var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true }
   if (!connected || !state || !Array.isArray(state.agents)) return out
   // Only a state reflexd sent that says the core is down is a warning.
@@ -155,22 +169,23 @@ function live(state, ord, connected, starting, stopped) {
   out.posts = badge.posts
   out.urgent = badge.urgent
 
-  var all = []
-  var starts = Array.isArray(starting) ? starting : []
-  for (var s = 0; s < starts.length; s++) {
-    if (!starts[s]) continue
-    all.push({
-      pane: "", key: "start:" + clip(starts[s].id, 24), starting: true,
-      machine: clip(starts[s].machine, 64), kind: clip(starts[s].kind || "agent", 24), folder: clip(starts[s].folder, 48),
+  var starts = []
+  var startList = Array.isArray(starting) ? starting : []
+  for (var s = 0; s < startList.length; s++) {
+    if (!startList[s]) continue
+    starts.push({
+      pane: "", key: "start:" + clip(startList[s].id, 24), starting: true,
+      machine: clip(startList[s].machine, 64), kind: clip(startList[s].kind || "agent", 24), folder: clip(startList[s].folder, 48),
       mark: "working", askId: null, waitedMs: null
     })
   }
   var o = Array.isArray(ord) ? ord : []
+  var liveBeads = []
   for (var j = 0; j < o.length; j++) {
     var ag = byPane[o[j]]
     if (!ag) continue
     var ask = asks[ag.pane]
-    all.push({
+    liveBeads.push({
       pane: ag.pane,
       machine: machineOf(ag.pane),
       kind: clip(ag.kind || "agent", 24),
@@ -182,10 +197,18 @@ function live(state, ord, connected, starting, stopped) {
       waitedMs: ask && typeof ask.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - ask.at) : null
     })
   }
+  // A start has no pane yet, so it draws before the panes, as the Mac draws
+  // its starts; then waiting, working, done, idle (the Mac's Rail.ordered).
+  var all = starts.concat(ranked(liveBeads, o, recents))
 
   if (all.length > MAX_BEADS) {
-    out.beads = all.filter(function (b) { return b.mark === "working" || b.mark === "waiting" })
-    out.more = all.length - out.beads.length
+    var shown = []
+    var folded = []
+    for (var k = 0; k < all.length; k++) {
+      if (all[k].mark === "working" || all[k].mark === "waiting") shown.push(all[k])
+      else folded.push(all[k])
+    }
+    out.beads = shown.concat(stateRows(folded))
   } else {
     out.beads = all
   }
@@ -194,6 +217,72 @@ function live(state, ord, connected, starting, stopped) {
   var ring = stoppedBead(stopped)
   if (ring) out.beads = out.beads.concat([ring])
   return out
+}
+
+// The rail's order: waiting, working, done, idle (markRank), and inside a
+// state the panes switched to last first (Service.qml's recents, the Mac's
+// Recents), then the place a pane first got (order), then its id, so the
+// order never depends on the order reflexd listed them in.
+function ranked(beads, ord, recents) {
+  var recent = Object.create(null)
+  var r = Array.isArray(recents) ? recents : []
+  for (var i = 0; i < r.length; i++) {
+    if (typeof r[i] !== "string" || r[i] === "") continue
+    if (!(r[i] in recent)) recent[r[i]] = i
+  }
+  var place = Object.create(null)
+  var o = Array.isArray(ord) ? ord : []
+  for (var j = 0; j < o.length; j++) if (!(o[j] in place)) place[o[j]] = j
+  function at(map, pane) {
+    return pane !== "" && pane in map ? map[pane] : Number.MAX_SAFE_INTEGER
+  }
+  return beads.slice().sort(function (a, b) {
+    var d = markRank(a.mark) - markRank(b.mark)
+    if (d !== 0) return d
+    d = at(recent, a.pane) - at(recent, b.pane)
+    if (d !== 0) return d
+    d = at(place, a.pane) - at(place, b.pane)
+    if (d !== 0) return d
+    return comparePanes(a.pane, b.pane)
+  })
+}
+
+// One row per state with its count, in the order the rail draws states. A row
+// is a bead to the rest of the rail (pane "", no ask), so a click opens the
+// whole list and nothing sends its empty pane anywhere.
+function stateRows(beads) {
+  var counts = Object.create(null)
+  var order = []
+  for (var i = 0; i < beads.length; i++) {
+    var m = String(beads[i].mark || "idle")
+    if (!(m in counts)) {
+      counts[m] = 1
+      order.push(m)
+    } else counts[m]++
+  }
+  order.sort(function (a, b) { return markRank(a) - markRank(b) })
+  var out = []
+  for (var j = 0; j < order.length; j++) {
+    var mark = order[j]
+    out.push({
+      pane: "", key: "state:" + mark, state: true, count: counts[mark], mark: mark,
+      machine: "", kind: "", folder: "", askId: null, waitedMs: null
+    })
+  }
+  return out
+}
+
+// A state row's tooltip: "3 working · click for All agents". words holds the
+// state word per mark ({working, waiting, done, idle, stopped}), the row's
+// own sentence ({n}, {mark}, {list}) and the list's name.
+function stateTip(row, words) {
+  if (!row || row.state !== true) return ""
+  var w = words || {}
+  var n = Math.max(1, Math.floor(Number(row.count) || 0))
+  var mark = w[row.mark] || String(row.mark || "")
+  return clip(fill(w.stateRow || "{n} {mark} \u00b7 click for {list}", {
+    n: n, mark: mark, list: w.list || "all agents"
+  }), 160)
 }
 
 // Each pane's current question: reflexd puts new items first, so the first
@@ -1776,6 +1865,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
+    ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
