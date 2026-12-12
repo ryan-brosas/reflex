@@ -38,7 +38,17 @@ need systemctl "systemd"
 }
 
 echo "Building reflexd"
-(cd "$repo/daemon" && bun run --silent build:linux > /dev/null)
+build_err=$(mktemp)
+if (cd "$repo/daemon" && bun run --silent build:linux > /dev/null) 2> "$build_err"; then
+  rm -f "$build_err"
+else
+  status=$?
+  # One reason from bun itself, as CLIUpdates.extractFailureMessage keeps the
+  # tool's own last line rather than a fixed sentence.
+  echo "install: reflexd did not build: $(sh "$repo/linux/bin/reflex-updates" --failure "$status" "$build_err")" >&2
+  rm -f "$build_err"
+  exit 1
+fi
 mkdir -p "$bin" "$share" "$units"
 install -m 755 "$repo/build/reflexd-linux-x64" "$bin/reflexd.new"
 mv "$bin/reflexd.new" "$bin/reflexd"
@@ -52,11 +62,17 @@ install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflex-updates" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
+# The rows reflex-updates writes, served beside the web UI so Settings can
+# show which tool is behind (reflexd's REFLEX_WEB, which the unit fixes at
+# ~/.local/share/reflex/web). No Mac has that file, so the section stays away
+# there, and nothing Linux-only goes into the shared web/ directory.
+ln -sfn "$HOME/.local/share/reflex/updates.tsv" "$HOME/.local/share/reflex/web/updates.tsv"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -86,12 +102,13 @@ if [ ! -f "$envfile" ]; then
 fi
 chmod 600 "$envfile"
 
-for u in reflexd.service reflex-machines.service reflex-machines.timer; do
+for u in reflexd.service reflex-machines.service reflex-machines.timer \
+  reflex-updates.service reflex-updates.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer
-systemctl --user restart reflexd.service reflex-machines.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-updates.timer
+systemctl --user restart reflexd.service reflex-machines.timer reflex-updates.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
@@ -99,13 +116,32 @@ i=0
 until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
   i=$((i + 1))
   [ "$i" -lt 30 ] || {
-    echo "install: reflexd did not answer; see: journalctl --user -u reflexd" >&2
+    # reflexd's own last line, as the Mac's row shows the tool's reason and not
+    # a fixed sentence; journalctl stays the place with the rest.
+    why="nothing in its log yet"
+    if command -v journalctl > /dev/null 2>&1; then
+      log=$(mktemp)
+      journalctl --user -u reflexd -n 30 --no-pager -o cat > "$log" 2> /dev/null || :
+      why=$("$share/bin/reflex-updates" --reason "$log")
+      rm -f "$log"
+      why=${why:-nothing in its log yet}
+    fi
+    echo "install: reflexd did not answer: $why" >&2
+    echo "install: see: journalctl --user -u reflexd" >&2
     exit 1
   }
   sleep 0.5
 done
 systemctl --user start --no-block reflex-machines.service
+systemctl --user start --no-block reflex-updates.service
 echo "reflexd is running on 127.0.0.1:$port"
+
+# The version of each tool that updates itself (herdr-core, herdr, jev-fabric),
+# as the Mac's setup screen reads them. reflex-updates.timer asks the vendors
+# for newer ones once a day and says so in a notification; nothing updates
+# Omarchy itself.
+echo "Installed CLIs (newer releases are checked daily):"
+"$share/bin/reflex-updates" --versions || :
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.

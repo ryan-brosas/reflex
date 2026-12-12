@@ -1,0 +1,314 @@
+#!/bin/sh
+# reflex-updates: hear about a newer herdr-core, herdr or jev-fabric, and run
+# their own updater under a deadline.
+#
+# The Linux side of app/Sources/Reflex/CLIUpdates.swift and Onboarding.swift's
+# tool rows: each installed tool's version is read by running it, the newest
+# release comes from the vendor's own document, and the two are compared by
+# number and not by text. One row per installed tool goes to
+# $REFLEX_DATA/updates.tsv (<tool> <installed> <latest> <behind|current|unknown>)
+# for the web UI and the rail to show, and a tool that is behind gets one
+# Omarchy notification per newly seen version, whose action opens this script
+# on that tool's own updater.
+#
+# Silent when a vendor does not answer: offline or rate-limited is not news. It
+# never updates anything by itself, and never runs omarchy-update, which
+# updates Omarchy rather than hc. reflex-updates.timer runs it once a day.
+#
+#   reflex-updates                   read versions, ask, write rows, notify
+#   reflex-updates --versions        print the installed versions; no network
+#   reflex-updates --update TOOL     TOOL's own updater, stdin closed, stopped
+#                                    after REFLEX_UPDATE_TIMEOUT seconds (180).
+#                                    TOOL is a row's name (`jev-fabric`, which
+#                                    updates jev through its installer), or the
+#                                    tool's own name (`jev`).
+#   reflex-updates --update all      every tool whose last row says behind
+#   reflex-updates --failure N FILE  the one reason a command that exited N gave
+#   reflex-updates --reason FILE     its last meaningful line, or nothing
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+state=$data/updates.tsv
+notified=$data/updates.notified
+limit=${REFLEX_UPDATE_TIMEOUT:-180}
+tools="herdr-core herdr jev"
+esc=$(printf '\033')
+
+# The tool as it is written out: jev is jev-fabric.
+name_of() {
+  case $1 in
+    jev) printf 'jev-fabric\n' ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# The binary to run, and to look for. herdr-core installs as herdr-core, and on
+# a machine where only its client is here as hc (HerdrCore.binary looks for
+# both).
+bin_of() {
+  case $1 in
+    herdr-core) first_on_path herdr-core hc ;;
+    jev) first_on_path jev-fabric ;;
+    *) first_on_path "$1" ;;
+  esac
+}
+
+first_on_path() {
+  for b in "$@"; do
+    if command -v "$b" > /dev/null 2>&1; then
+      printf '%s\n' "$b"
+      return 0
+    fi
+  done
+  printf '%s\n' "$1"
+}
+
+# A command with a deadline and stdin closed (CLIUpdates.runCommand): an
+# installer that hangs on a dead network is stopped, not waited on.
+with_deadline() {
+  s=$1
+  shift
+  if command -v timeout > /dev/null 2>&1; then
+    timeout "$s" "$@" < /dev/null
+  else
+    "$@" < /dev/null
+  fi
+}
+
+# The number in what a tool printed (CLIUpdates.parseSemver), or nothing.
+read_version() {
+  v_bin=$(bin_of "$1")
+  case $1 in
+    # jev-fabric needs the `--` pass-through, as readVersion's default pair does.
+    jev) v_out=$(with_deadline 10 "$v_bin" -- --version 2> /dev/null) ;;
+    *) v_out=$(with_deadline 10 "$v_bin" --version 2> /dev/null) ;;
+  esac
+  printf '%s\n' "$v_out" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+}
+
+# A is an older release than B, by the numbers and not the text
+# (CLIUpdates.isOlder): sort -V orders x.y.z as numbers.
+older() {
+  [ "$1" != "$2" ] || return 1
+  printf '%s\n%s\n' "$1" "$2" | sort -V -c 2> /dev/null
+}
+
+# The x.y.z in a vendor's release document (CLIUpdates.parseReleaseJSON): only a
+# plain version counts, so a prerelease tag or an error body leaves the row
+# alone instead of offering a bogus update.
+release_json() {
+  r_out=$(curl -fsS -m 10 "$1" 2> /dev/null) || return 0
+  r_v=$(printf '%s\n' "$r_out" | jq -r '.version // empty' 2> /dev/null) || return 0
+  printf '%s\n' "$r_v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || return 0
+  printf '%s\n' "$r_v"
+}
+
+# GitHub answers jev-fabric's /releases/latest with a redirect to the tag
+# (Onboarding.jevRelease).
+release_jev() {
+  r_url=$(curl -fsS -m 10 -I -o /dev/null -w '%{redirect_url}' \
+    https://github.com/fabric-runtime/jev-fabric/releases/latest 2> /dev/null) || return 0
+  r_tag=${r_url##*/}
+  printf '%s\n' "$r_tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || return 0
+  printf '%s\n' "${r_tag#v}"
+}
+
+# The newest release, or nothing when the vendor did not answer.
+latest_of() {
+  case $1 in
+    herdr-core) release_json https://releases.herdr.dev/core/latest.json ;;
+    herdr) release_json https://herdr.dev/latest.json ;;
+    jev) release_jev ;;
+  esac
+}
+
+# A column of a tool's row from the last run, so a vendor that stays quiet does
+# not erase what we already know.
+previous() {
+  [ -f "$state" ] || return 0
+  awk -F '\t' -v t="$1" -v c="$2" '$1 == t { v = $c } END { if (v != "") print v }' "$state"
+}
+
+# One Omarchy notification, as an argv and never a shell: a word in a vendor's
+# version string can then never be read as an option. Title, body, then the
+# action's own argv (`--action Label cmd...`), as Service.qml's wait notice is.
+say() {
+  command -v omarchy-notification-send > /dev/null 2>&1 || return 1
+  omarchy-notification-send --app-name Reflex -u normal --transient "$@" > /dev/null 2>&1
+}
+
+# The last meaningful line a command printed (CLIUpdates.lastMeaningfulLine):
+# ANSI colour and ✗/! marks off, blank lines dropped, a JSON error unwrapped,
+# cut to 160 characters. Nothing when the file has no line left.
+reason() {
+  if [ -z "${1:-}" ] || [ ! -s "$1" ]; then return 0; fi
+  e_line=$(sed -e "s/$esc\[[0-9;]*[A-Za-z]//g" "$1" |
+    sed -e 's/^[[:space:]✗!>]*//' -e 's/[[:space:]✗!>]*$//' |
+    grep -v '^$' | tail -n 1)
+  [ -n "$e_line" ] || return 0
+  case $e_line in
+    '{'*'}')
+      e_msg=$(printf '%s\n' "$e_line" | jq -r \
+        '.error | if type == "string" then . elif type == "object" then (.message // empty) else empty end' 2> /dev/null)
+      [ -n "$e_msg" ] || e_msg=$(printf '%s\n' "$e_line" | jq -r '.message // empty' 2> /dev/null)
+      if [ -n "$e_msg" ]; then e_line=$e_msg; fi
+      ;;
+  esac
+  printf '%s\n' "$e_line" | cut -c1-160
+}
+
+# One short human reason for a failed command (extractFailureMessage): its own
+# last line, else "it stopped with status N.".
+failure() {
+  f_msg=$(reason "${2:-}")
+  [ -n "$f_msg" ] || f_msg="it stopped with status ${1:-0}."
+  printf '%s\n' "$f_msg"
+}
+
+print_versions() {
+  for p_tool in $tools; do
+    p_bin=$(bin_of "$p_tool")
+    command -v "$p_bin" > /dev/null 2>&1 || continue
+    p_v=$(read_version "$p_tool")
+    if [ -n "$p_v" ]; then
+      printf '%s %s\n' "$(name_of "$p_tool")" "$p_v"
+    else
+      printf '%s installed (no version)\n' "$(name_of "$p_tool")"
+    fi
+  done
+}
+
+# A tool's own updater, as Onboarding.Tool.command runs it: hc update keeps the
+# running core and its agents, herdr update replaces the binary, and jev-fabric
+# updates through its installer.
+run_update() {
+  case $1 in
+    herdr-core) with_deadline "$limit" hc update ;;
+    herdr) with_deadline "$limit" herdr update ;;
+    jev)
+      with_deadline "$limit" sh -c \
+        'curl -fsSL https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh | sh'
+      ;;
+  esac > "$update_out" 2> "$update_err"
+}
+
+update_one() {
+  mkdir -p "$data"
+  update_out=$data/updates.out
+  update_err=$data/updates.err
+  u_name=$(name_of "$1")
+  run_update "$1"
+  u_status=$?
+  if [ "$u_status" = 0 ]; then
+    u_now=$(read_version "$1")
+    rm -f "$update_out" "$update_err"
+    printf '%s is %s\n' "$u_name" "${u_now:-up to date}"
+    return 0
+  fi
+  u_why=$(failure "$u_status" "$update_err")
+  rm -f "$update_out" "$update_err"
+  printf 'reflex-updates: %s did not update: %s\n' "$u_name" "$u_why" >&2
+  say "$u_name did not update" "$u_why" || :
+  return 1
+}
+
+# The tool a row names: jev-fabric is jev. Both names are taken, because the
+# rows the rail and web read say jev-fabric while the notification's Update
+# action names jev.
+tool_of() {
+  case ${1:-} in
+    jev-fabric | jev) printf 'jev\n' ;;
+    herdr-core | herdr) printf '%s\n' "$1" ;;
+  esac
+}
+
+# Every tool whose last row says behind, in the rows' order: the badge's one
+# click when more than one is out. It reads the rows already written, so it
+# asks no vendor anything.
+update_all() {
+  if [ ! -s "$state" ]; then
+    echo "reflex-updates: nothing checked yet: no $state" >&2
+    return 2
+  fi
+  mkdir -p "$data"
+  u_list=$data/updates.behind
+  cut -f1,4 "$state" | awk -F '\t' '$2 == "behind" { print $1 }' > "$u_list" || :
+  u_any=""
+  u_failed=0
+  # A plain file, not a pipe: a pipeline would run this loop in a subshell
+  # and drop the count.
+  while read -r u_row; do
+    u_tool=$(tool_of "$u_row")
+    [ -n "$u_tool" ] || continue
+    u_any=1
+    update_one "$u_tool" || u_failed=$((u_failed + 1))
+  done < "$u_list"
+  rm -f "$u_list"
+  [ -n "$u_any" ] || echo "reflex-updates: nothing is behind"
+  [ "$u_failed" = 0 ]
+}
+
+update() {
+  case ${1:-} in
+    all) update_all ;;
+    *)
+      # The badge and web Settings pass the row's name (jev-fabric), so the one
+      # click goes through the same map update_all uses.
+      u_tool=$(tool_of "${1:-}")
+      [ -n "$u_tool" ] || {
+        echo "reflex-updates: update what? herdr-core, herdr, jev-fabric, jev or all" >&2
+        return 2
+      }
+      update_one "$u_tool"
+      ;;
+  esac
+}
+
+check() {
+  mkdir -p "$data"
+  : > "$state.new"
+  for c_tool in $tools; do
+    c_bin=$(bin_of "$c_tool")
+    command -v "$c_bin" > /dev/null 2>&1 || continue
+    c_name=$(name_of "$c_tool")
+    c_have=$(read_version "$c_tool")
+    c_latest=$(latest_of "$c_tool")
+    # A vendor that did not answer keeps the last number we heard, and says
+    # nothing about it.
+    if [ -z "$c_latest" ]; then c_latest=$(previous "$c_name" 3); fi
+    c_row=unknown
+    if [ -n "$c_have" ] && [ -n "$c_latest" ]; then
+      if older "$c_have" "$c_latest"; then c_row=behind; else c_row=current; fi
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$c_name" "$c_have" "$c_latest" "$c_row" >> "$state.new"
+    [ "$c_row" = behind ] || continue
+    # One notification per newly seen version; a version already announced
+    # stays quiet on the next run.
+    c_key=$(printf '%s\t%s' "$c_name" "$c_latest")
+    if [ -f "$notified" ] && grep -Fxq "$c_key" "$notified"; then continue; fi
+    c_self=$(readlink -f "$0" 2> /dev/null)
+    if [ -z "$c_self" ]; then c_self=$0; fi
+    say "$c_name $c_latest is out" "This is $c_have." \
+      --action Update xdg-terminal-exec "$c_self" --update "$c_tool" &&
+      printf '%s\n' "$c_key" >> "$notified"
+  done
+  if [ -f "$state" ] && cmp -s "$state.new" "$state"; then
+    rm -f "$state.new"
+  else
+    mv "$state.new" "$state"
+  fi
+}
+
+case ${1:-} in
+  "") check ;;
+  --versions | -v) print_versions ;;
+  --update) update "${2:-}" ;;
+  --failure) failure "${2:-0}" "${3:-}" ;;
+  --reason) reason "${2:-}" ;;
+  -h | --help)
+    echo "usage: reflex-updates [--versions | --update herdr-core|herdr|jev-fabric|jev|all | --failure STATUS FILE | --reason FILE]"
+    ;;
+  *)
+    echo "reflex-updates: $1: not a thing it does (try --help)" >&2
+    exit 2
+    ;;
+esac
