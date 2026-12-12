@@ -1,5 +1,8 @@
 import { test, expect } from "bun:test"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import vm from "node:vm"
 
 // Memory.js is a QML JavaScript library: load it the way the shell does,
@@ -220,4 +223,69 @@ test("where a request went, in the words Jev reads", () => {
   expect(M.folderTarget("claude", "vps:/root/x", "vps", "/home/me")).toBe("a new claude session in /root/x on vps")
   expect(M.folderTarget("", "/srv/x", "", "")).toBe("a new agent session in /srv/x")
   expect(M.newFolderTarget()).toBe("a new project folder")
+})
+
+test("Service.qml watches external memory.json writes so rail sends never restore forgotten entries", () => {
+  const serviceQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  expect(serviceQml).toMatch(/id:\s*memoryFile[\s\S]{0,220}?watchChanges:\s*true[\s\S]{0,220}?onLoaded:\s*root\.memory = Memory\.parse\(text\(\)\)[\s\S]{0,220}?onLoadFailed:\s*root\.memory = Memory\.empty\(\)[\s\S]{0,220}?onFileChanged:\s*reload\(\)/)
+  expect(serviceQml).toMatch(/function onOpenedChanged\(\)\s*\{[\s\S]{0,180}?if \(root\.askOpen\)[\s\S]{0,180}?memoryFile\.reload\(\)/)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "memory-watch-"))
+  try {
+    const dataDir = path.join(dir, "data")
+    const queueDir = path.join(dataDir, "actions", "queue")
+    const doneDir = path.join(dataDir, "actions", "done")
+    fs.mkdirSync(queueDir, { recursive: true })
+    const memPath = path.join(dataDir, "memory.json")
+    const runnerPath = new URL("../../../bin/reflex-actions", import.meta.url).pathname
+
+    const initial = {
+      sends: [
+        { at: NOW - 2000, text: "old one", target: "the pi session in ~/a" },
+        { at: NOW - 1000, text: "keep two", target: "the pi session in ~/b" }
+      ],
+      corrections: [
+        { at: NOW - 1500, text: "old corr", jev: "a new project folder", chose: "the pi session in ~/a" }
+      ]
+    }
+    fs.writeFileSync(memPath, JSON.stringify(initial) + "\n")
+
+    // External memoryRemove drops send:0; reloading before the next rail send keeps only keep two + new send.
+    fs.writeFileSync(
+      path.join(queueDir, "1000000000000001.json"),
+      JSON.stringify({ id: "1000000000000001", action: "memoryRemove", args: ["send:0"], at: 1, local: true })
+    )
+    execFileSync(runnerPath, [], { env: { ...process.env, REFLEX_DATA: dataDir } })
+    expect(JSON.parse(fs.readFileSync(path.join(doneDir, "1000000000000001.json"), "utf8")).ok).toBe(true)
+
+    let reloaded = M.parse(fs.readFileSync(memPath, "utf8"))
+    let afterSend = M.sent(reloaded, "fresh after remove", "the pi session in ~/c", NOW)
+    fs.writeFileSync(memPath, JSON.stringify(afterSend) + "\n")
+    expect(afterSend.sends.map((s) => s.text)).toEqual(["keep two", "fresh after remove"])
+    expect(afterSend.corrections.length).toBe(1)
+
+    // External memoryForget clears memory.json; reloading before the next rail send does not bring old entries back.
+    fs.writeFileSync(
+      path.join(queueDir, "1000000000000002.json"),
+      JSON.stringify({ id: "1000000000000002", action: "memoryForget", args: [], at: 2, local: true })
+    )
+    execFileSync(runnerPath, [], { env: { ...process.env, REFLEX_DATA: dataDir } })
+    expect(JSON.parse(fs.readFileSync(path.join(doneDir, "1000000000000002.json"), "utf8")).ok).toBe(true)
+
+    reloaded = M.parse(fs.readFileSync(memPath, "utf8"))
+    expect(plain(reloaded)).toEqual({ sends: [], corrections: [] })
+    const postForgetSend = M.sent(reloaded, "fresh after forget", "the pi session in ~/d", NOW + 1000)
+    fs.writeFileSync(memPath, JSON.stringify(postForgetSend) + "\n")
+    expect(plain(postForgetSend)).toEqual({
+      sends: [{ at: NOW + 1000, text: "fresh after forget", target: "the pi session in ~/d" }],
+      corrections: []
+    })
+    const ctx = M.context(postForgetSend, "old corr", NOW + 2000)
+    expect(ctx).toContain("fresh after forget")
+    expect(ctx).not.toContain("old one")
+    expect(ctx).not.toContain("keep two")
+    expect(ctx).not.toContain("old corr")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -24,8 +24,16 @@
 #
 # REFLEX_SYNC_WAIT: seconds to wait for a build to answer (20).
 set -eu
-repo=$(cd "$(dirname "$0")/../.." && pwd)
-src=$repo/linux/plugin/reflex.rail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+if [ -d "$repo/linux/plugin/reflex.rail" ]; then
+  src=$repo/linux/plugin/reflex.rail
+elif [ -d "$here/../plugin/reflex.rail" ]; then
+  src=$here/../plugin/reflex.rail
+else
+  echo "reflex-rail-sync: plugin source not found" >&2
+  exit 1
+fi
 plugins=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins
 dest=$plugins/reflex.rail
 prev=${XDG_STATE_HOME:-$HOME/.local/state}/reflex-rail-sync/prev

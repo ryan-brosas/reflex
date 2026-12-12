@@ -235,9 +235,12 @@ fi
 # opencode hooks by copying from `$here/../integrations`: without it `reflex
 # gate install pi` answers false and writes nothing (scripts/build-app.sh does
 # the same for the Mac app).
-for d in web scripts bin integrations skills; do rm -rf "${share:?}/$d.new"; done
+for d in web scripts bin integrations skills plugin; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
 cp -R "$repo/integrations" "$share/integrations.new"
+mkdir -p "$share/plugin.new"
+cp -R "$repo/linux/plugin/reflex.rail" "$share/plugin.new/reflex.rail"
+rm -rf "$share/plugin.new/reflex.rail/tests"
 # The web UI is shared with the Mac app (scripts/build-app.sh ships it), so the
 # Linux-only rows show only where this marker sits beside the page: the row
 # that names reflex-pair, and Tailscale. The Mac app's copy of web/ has none.
@@ -276,7 +279,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \
-  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$share/bin.new/"
+  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$share/bin.new/"
 # The skill a moved session follows (`reflex skill install` looks for it next
 # to scripts/reflex.sh): without it a session Reflex moves here arrives with no
 # `reflex home`, and the install only fails in a line nobody sees.
@@ -289,7 +292,7 @@ elif [ -x "$share/bin/reflex-keys" ]; then
   cp -p "$share/bin/reflex-keys" "$share/bin.new/reflex-keys"
 fi
 install -m 755 "$repo/build/reflex-link-linux-x64" "$share/bin.new/reflex-link"
-for d in web scripts bin integrations skills; do
+for d in web scripts bin integrations skills plugin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
@@ -512,6 +515,8 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-updates.service reflex-updates.timer \
   reflex-sessions.service reflex-sessions.timer \
   reflex-bg-watch.service reflex-bg-watch.timer \
+  reflex-actions.path reflex-actions.service \
+  reflex-settings-apply.path reflex-settings-apply.service \
   reflex-bus.service reflex-link.service reflex-keys.service reflex-mesh.service reflex-mesh.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
@@ -520,11 +525,11 @@ systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-machines-ui.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-bus.service reflex-link.service reflex-mesh.timer
+  reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-stall.timer reflex-bus.service reflex-link.service reflex-mesh.timer
+  reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 # reflex-keys' service starts the binary this install just linked, so a build
 # that was skipped above (no binary) also skips its enable and start.
 if [ "$keys_built" = 1 ]; then
