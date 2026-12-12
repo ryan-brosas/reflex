@@ -190,12 +190,22 @@ test("view: past 12, working and waiting keep a bead, done and idle fold into a 
   expect(w.more).toBe(0)
 })
 
-test("a state row's tooltip names the count and where a click goes", () => {
+test("a state row's tooltip has two lines with count, mark, and hint", () => {
   const rows = plain(Rail.stateRows([{ mark: "waiting" }, { mark: "waiting" }, { mark: "idle" }]))
   expect(rows.map((r) => [r.mark, r.count, r.state])).toEqual([["waiting", 2, true], ["idle", 1, true]])
-  expect(Rail.stateTip(rows[0], { waiting: "waiting", list: "All agents" })).toBe("2 waiting · click for All agents")
+  expect(Rail.stateTip(rows[0], {
+    waiting: "waiting",
+    hintWaiting: "click to answer them in turn",
+    hintAll: "click to see them all"
+  })).toBe("2 waiting\nclick to answer them in turn")
+  expect(Rail.stateTip(rows[1], {
+    idle: "idle",
+    hintWaiting: "click to answer them in turn",
+    hintAll: "click to see them all"
+  })).toBe("1 idle\nclick to see them all")
   // No words: the same in English, as every other default.
-  expect(Rail.stateTip(rows[1], {})).toBe("1 idle · click for all agents")
+  expect(Rail.stateTip(rows[0], {})).toBe("2 waiting\nclick to answer them in turn")
+  expect(Rail.stateTip(rows[1], {})).toBe("1 idle\nclick to see them all")
   expect(Rail.stateTip({ pane: "t1", mark: "working" }, {})).toBe("")
   expect(Rail.stateTip(null, {})).toBe("")
 })
@@ -2280,4 +2290,98 @@ test("ask: the tooltip names the chord, the count after it, plain when none", ()
   expect(Rail.askTip(en, "taken", "")).toBe("Ask Reflex \u00b7 right-click: the inbox")
   expect(Rail.askTip({}, "SUPER+R", "")).toBe("Ask Reflex \u00b7 SUPER+R \u00b7 right-click: the inbox")
   expect(Rail.askTip(null, "", "")).toBe("Ask Reflex \u00b7 right-click: the inbox")
+})
+
+test("freeze: keeps snapshot order, drops gone beads, and adds new keys before the stopped ring", () => {
+  const initial = [
+    agent("t1", "idle"),
+    agent("t2", "working"),
+    agent("t3", "blocked"),
+  ]
+  const stopped = [{ pane: "s1", folder: "app", kind: "pi", why: "restart", atMs: 100 }]
+  const base = plain(Rail.view({ agents: initial, inbox: [] }, Rail.order([], initial), true, null, [], stopped))
+  expect(base.beads.map((b) => Rail.beadKey(b))).toEqual(["t3", "t2", "t1", "stopped"])
+  const snapshot = base.beads.map((b) => Rail.beadKey(b))
+
+  // t1 turns blocked (would normally move to front) and t3 turns idle; t2 disappears; t4 arrives.
+  const changed = [
+    agent("t1", "blocked"),
+    agent("t3", "idle"),
+    agent("t4", "working"),
+  ]
+  // Unfrozen reorders to ranked order (t1 waiting first, then t4 working, t3 idle).
+  const unfrozen = plain(Rail.view({ agents: changed, inbox: [] }, Rail.order([], changed), true, null, [], stopped))
+  expect(unfrozen.beads.map((b) => Rail.beadKey(b))).toEqual(["t1", "t4", "t3", "stopped"])
+
+  // Frozen keeps snapshot order (t3 then t1), drops t2, inserts t4 before stopped ring.
+  const frozen = plain(Rail.view({ agents: changed, inbox: [] }, Rail.order([], changed), true, null, [], stopped, [], [], null, "", snapshot))
+  expect(frozen.beads.map((b) => Rail.beadKey(b))).toEqual(["t3", "t1", "t4", "stopped"])
+
+  // Fresh ring appended if stopped was empty when snapshot was taken, plus start/chip keys.
+  const noRing = plain(Rail.freeze([
+    { pane: "t4", mark: "working" },
+    { pane: "", key: "start:1", starting: true, mark: "working" },
+    { pane: "", state: true, mark: "done", count: 2 },
+    { pane: "", stopped: true, count: 1, mark: "stopped" },
+    { pane: "t1", mark: "idle" },
+  ], ["t1", "state:done"]))
+  expect(noRing.map((b) => Rail.beadKey(b))).toEqual(["t1", "state:done", "t4", "start:1", "stopped"])
+})
+
+test("folding: three-step folding past 12 (done/idle first, then working, then waiting)", () => {
+  // 14 agents (2 waiting, 4 working, 3 done, 5 idle) -> 6 beads + done:3 + idle:5
+  const fourteen = []
+  for (let i = 1; i <= 2; i++) fourteen.push(agent("w" + i, "blocked"))
+  for (let i = 1; i <= 4; i++) fourteen.push(agent("r" + i, "working"))
+  for (let i = 1; i <= 3; i++) fourteen.push(agent("d" + i, "done"))
+  for (let i = 1; i <= 5; i++) fourteen.push(agent("i" + i, "idle"))
+  const v1 = plain(Rail.view({ agents: fourteen, inbox: [] }, Rail.order([], fourteen), true))
+  expect(v1.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
+    "w1:waiting", "w2:waiting", "r1:working", "r2:working", "r3:working", "r4:working", "done:3", "idle:5",
+  ])
+
+  // 20 agents (1 waiting, 15 working, 4 idle) -> 1 waiting bead + working:15 + idle:4
+  const twenty = [agent("w1", "blocked")]
+  for (let i = 1; i <= 15; i++) twenty.push(agent("r" + i, "working"))
+  for (let i = 1; i <= 4; i++) twenty.push(agent("i" + i, "idle"))
+  const v2 = plain(Rail.view({ agents: twenty, inbox: [] }, Rail.order([], twenty), true))
+  expect(v2.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
+    "w1:waiting", "working:15", "idle:4",
+  ])
+
+  // 14 waiting agents -> waiting:14 chip only
+  const waits = Array.from({ length: 14 }, (_, i) => agent("w" + (i + 1), "blocked"))
+  const v3 = plain(Rail.view({ agents: waits, inbox: [] }, Rail.order([], waits), true))
+  expect(v3.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["waiting:14"])
+
+  // 14 waiting + mixed + start -> start bead stays first, chips ordered waiting/working/done/idle
+  const mixed = waits.concat([agent("r1", "working"), agent("d1", "done"), agent("i1", "idle")])
+  const starting = [{ id: "9", at: 1, kind: "claude", folder: "app", machine: "" }]
+  const v4 = plain(Rail.view({ agents: mixed, inbox: [] }, Rail.order([], mixed), true, null, starting))
+  expect(v4.beads.map((b) => b.state ? b.mark + ":" + b.count : (b.key || b.pane))).toEqual([
+    "start:9", "waiting:14", "working:1", "done:1", "idle:1",
+  ])
+})
+
+test("newestWaiting: picks youngest waiting pane even when waiting beads are folded", () => {
+  const agents = []
+  const inbox = []
+  for (let i = 1; i <= 14; i++) {
+    const pane = "w" + i
+    agents.push(agent(pane, "blocked"))
+    inbox.push({ id: i, kind: "ask", pane, at: 1000 + i * 10, options: [{ key: "1", label: "Yes" }] })
+  }
+  const state = { now: 2000, agents, inbox }
+  const ord = Rail.order([], agents)
+  // Highest `at` (1140) is youngest wait -> smallest waitedMs (860) -> w14.
+  expect(Rail.newestWaiting(state, ord, [])).toBe("w14")
+  // Ties without ask.at follow rail order (recents first, then ord).
+  const tiedState = {
+    agents: [agent("w1", "blocked"), agent("w2", "blocked")],
+    inbox: [
+      { id: 1, kind: "ask", pane: "w1", options: [{ key: "1", label: "Yes" }] },
+      { id: 2, kind: "ask", pane: "w2", options: [{ key: "1", label: "Yes" }] },
+    ],
+  }
+  expect(Rail.newestWaiting(tiedState, ["w1", "w2"], ["w2"])).toBe("w2")
 })

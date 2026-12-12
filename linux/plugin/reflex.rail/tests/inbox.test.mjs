@@ -175,6 +175,21 @@ test("the filter: title, kind, folder or machine, the board's '3 of 6'", () => {
   expect(plain(Inbox.rows({ ...args, filter: "CLAUDE" })).map((r) => r.pane)).toEqual(["t9"])
   expect(plain(Inbox.rows({ ...args, filter: "  " })).length).toBe(5)
   expect(plain(Inbox.rows({ ...args, filter: "zzz" }))).toEqual([])
+  // Filtering by state word matches row.mark so chip clicks ("done", "idle",
+  // "working", "waiting") narrow All agents cleanly.
+  const idleAgents = {
+    now,
+    agents: [
+      agent("t1", "idle"),
+      agent("t2", "working"),
+      agent("t3", "idle"),
+      agent("t4", "done"),
+    ],
+    inbox: [],
+  }
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "idle", words })).map((r) => r.pane)).toEqual(["t1", "t3"])
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "done", words })).map((r) => r.pane)).toEqual(["t4"])
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "working", words })).map((r) => r.pane)).toEqual(["t2"])
 })
 
 test("agents: harness profile, nested children, depth clamping, and startedBy", () => {

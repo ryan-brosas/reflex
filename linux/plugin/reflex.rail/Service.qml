@@ -186,7 +186,55 @@ Item {
   // when the rail draws none.
   readonly property int beadSelAt: view && Array.isArray(view.beads) && view.beads.length > 0 ? Rail.clampIndex(beadSel, view.beads.length) : -1
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, agentQuery)
+  // Freeze rail order (EdgeStrip-1.2): snapshot the bead keys whenever a
+  // pointer sits on any monitor's rail or while Peek, Stopped, Inbox, Find, or
+  // a bead menu is open, and release back to live ranking once all close.
+  property var pointerScreens: ({})
+  readonly property bool railPointerOn: Object.keys(pointerScreens).length > 0
+  property bool beadMenuOpen: false
+  readonly property bool freezeActive: railPointerOn || peekPhase !== "" || stoppedOpen || inboxScreen !== "" || beadKeysHeld || beadMenuOpen
+  property var frozenKeys: null
+
+  onFreezeActiveChanged: {
+    if (freezeActive) {
+      var list = view && Array.isArray(view.beads) ? view.beads : []
+      var keys = []
+      for (var i = 0; i < list.length; i++) {
+        var k = Rail.beadKey(list[i])
+        if (k !== "") keys.push(k)
+      }
+      frozenKeys = keys
+    } else {
+      frozenKeys = null
+    }
+  }
+
+  function railPointer(screen, on) {
+    var s = String(screen === undefined || screen === null ? "" : screen)
+    if (s === "") return
+    var had = pointerScreens[s] === true
+    var want = on === true
+    if (had === want) return
+    var next = Object.assign({}, pointerScreens)
+    if (want) next[s] = true
+    else delete next[s]
+    pointerScreens = next
+  }
+
+  function reportMenu(open) {
+    beadMenuOpen = open === true
+  }
+
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, agentQuery, frozenKeys)
+
+  // Newest waiting pane across the live beads or directly from agentState when
+  // waiting agents are folded into the waiting chip.
+  function newestWaitPane() {
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    var p = InboxModel.newestWait(list)
+    if (p !== "") return p
+    return Rail.newestWaiting(agentState, order, recents)
+  }
 
   // The pointer came onto the rail (on true) or left it. The keys are held
   // while it is there, as the Mac holds them while the pointer is on the rail;
@@ -252,8 +300,14 @@ Item {
     if (!b) return "empty"
     var screen = beadKeysScreen
     if (b.state === true) {
-      if (!openInbox(screen)) return "refused"
-      inboxSetTab("agents")
+      if (b.mark === "waiting") {
+        var wp = newestWaitPane()
+        if (wp === "" || view.stale === true || !openPeek(wp, screen, "keys")) return "refused"
+      } else {
+        if (!openInbox(screen)) return "refused"
+        inboxSetTab("agents")
+        inboxSetFilter(b.mark)
+      }
     } else if (b.stopped === true) {
       if (!openStopped(screen)) return "none"
     } else if (b.starting === true) {
@@ -2903,6 +2957,12 @@ Item {
     return true
   }
 
+  function inboxSetFilter(text) {
+    inboxFilter = String(text === undefined || text === null ? "" : text).slice(0, InboxModel.MAX_FILTER)
+    inboxCursor = inboxTab === "agents" && inboxRows.length > 0 ? 0 : -1
+    return true
+  }
+
   function inboxSelect(i) {
     var c = Math.floor(Number(i))
     if (!(c >= 0 && c < inboxRows.length)) return false
@@ -3923,6 +3983,7 @@ Item {
       more: view.more,
       down: view.down,
       stale: view.stale,
+      frozen: freezeActive,
       // hc answering (Models-1.3): the e2e reads the rail's own warning from it.
       herdr: view.herdr,
       holding: hold.running,

@@ -614,13 +614,77 @@ function paneGone(v) {
 // query: what was typed at the bar (the Filter section above). It narrows what
 // is drawn, and a query that keeps nothing really draws nothing: the held
 // beads are the answer for a machine that went quiet, not for your typing.
-function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query) {
+// frozenKeys: optional array of beadKey(b) strings snapshotted when freeze turns
+// on; preserves that order, drops disappeared beads, and inserts newly arrived
+// beads right before the stopped ring.
+function beadKey(b) {
+  if (!b || typeof b !== "object") return ""
+  if (typeof b.pane === "string" && b.pane !== "") return b.pane
+  if (typeof b.key === "string" && b.key !== "") return b.key
+  if (b.state === true && b.mark) return "state:" + String(b.mark)
+  if (b.stopped === true) return "stopped"
+  return ""
+}
+
+function freeze(beads, frozenKeys) {
+  var list = Array.isArray(beads) ? beads : []
+  if (!Array.isArray(frozenKeys)) return list.slice()
+  var byKey = Object.create(null)
+  var unkeyed = []
+  for (var i = 0; i < list.length; i++) {
+    var b = list[i]
+    var k = beadKey(b)
+    if (k !== "" && !(k in byKey)) byKey[k] = b
+    else if (k === "") unkeyed.push(b)
+  }
+  var used = Object.create(null)
+  var kept = []
+  for (var j = 0; j < frozenKeys.length; j++) {
+    var fk = String(frozenKeys[j] || "")
+    if (fk !== "" && (fk in byKey) && !used[fk]) {
+      used[fk] = true
+      kept.push(byKey[fk])
+    }
+  }
+  var fresh = []
+  var freshRings = []
+  for (var m = 0; m < list.length; m++) {
+    var item = list[m]
+    var ik = beadKey(item)
+    if (ik === "" || used[ik]) continue
+    used[ik] = true
+    if (item && item.stopped === true) freshRings.push(item)
+    else fresh.push(item)
+  }
+  if (fresh.length > 0) {
+    var ringAt = -1
+    for (var r = 0; r < kept.length; r++) {
+      if (kept[r] && kept[r].stopped === true) {
+        ringAt = r
+        break
+      }
+    }
+    if (ringAt >= 0) {
+      kept = kept.slice(0, ringAt).concat(fresh).concat(kept.slice(ringAt))
+    } else {
+      kept = kept.concat(fresh)
+    }
+  }
+  if (freshRings.length > 0) kept = kept.concat(freshRings)
+  if (unkeyed.length > 0) kept = kept.concat(unkeyed)
+  return kept
+}
+
+function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query, frozenKeys) {
   var st = withHeld(state, missing, machines)
   // The held agents a state merged in bring their own places: a caller that
   // passes an order built from the raw state still draws them.
   var places = st === state ? ord : order(ord, st.agents)
   var out = live(st, places, connected, starting, stopped, recents, machines, query)
-  if (out.beads.length > 0 || out.more > 0) return out
+  if (out.beads.length > 0 || out.more > 0) {
+    if (Array.isArray(frozenKeys) && out.beads.length > 0) out.beads = freeze(out.beads, frozenKeys)
+    return out
+  }
   if (queryOf(query).trim() !== "") return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return {
@@ -716,11 +780,25 @@ function live(state, ord, connected, starting, stopped, recents, machines, query
   // of a folded starter stays in its state position with depth 0.
   var ordered = ranked(liveBeads, o, recents)
   if (starts.length + ordered.length > MAX_BEADS) {
-    var shown = []
-    var folded = []
+    var waiting = []
+    var working = []
+    var rest = []
     for (var k = 0; k < ordered.length; k++) {
-      if (ordered[k].mark === "working" || ordered[k].mark === "waiting") shown.push(ordered[k])
-      else folded.push(ordered[k])
+      if (ordered[k].mark === "waiting") waiting.push(ordered[k])
+      else if (ordered[k].mark === "working") working.push(ordered[k])
+      else rest.push(ordered[k])
+    }
+    var shown
+    var folded
+    if (waiting.length > MAX_BEADS) {
+      shown = []
+      folded = ordered
+    } else if (starts.length + waiting.length + working.length > MAX_BEADS) {
+      shown = waiting
+      folded = working.concat(rest)
+    } else {
+      shown = waiting.concat(working)
+      folded = rest
     }
     out.beads = starts.concat(nestBeads(shown, byPane)).concat(stateRows(folded))
   } else {
@@ -816,17 +894,18 @@ function stateRows(beads) {
   return out
 }
 
-// A state row's tooltip: "3 working · click for All agents". words holds the
-// state word per mark ({working, waiting, done, idle, stopped}), the row's
-// own sentence ({n}, {mark}, {list}) and the list's name.
+// A state row's tooltip: two lines: "<n> <mark>\n<hint>". words holds the
+// state word per mark ({working, waiting, done, idle, stopped}), plus
+// hintWaiting / hintAll.
 function stateTip(row, words) {
   if (!row || row.state !== true) return ""
   var w = words || {}
   var n = Math.max(1, Math.floor(Number(row.count) || 0))
   var mark = w[row.mark] || String(row.mark || "")
-  return clip(fill(w.stateRow || "{n} {mark} \u00b7 click for {list}", {
-    n: n, mark: mark, list: w.list || "all agents"
-  }), 160)
+  var hint = row.mark === "waiting"
+    ? (w.hintWaiting || "click to answer them in turn")
+    : (w.hintAll || "click to see them all")
+  return clip(n + " " + mark + "\n" + hint, 160)
 }
 
 // Each pane's current question: reflexd puts new items first, so the first
@@ -873,6 +952,50 @@ function questions(inbox) {
     if (it && it.kind === "ask" && validPane(it.pane) && typeof it.id === "number" && asks[it.pane] === it) out.push(it)
   }
   return out
+}
+
+// The pane with the newest waiting question directly from state (used when
+// waiting agents are folded into the state:waiting chip). Youngest wait wins
+// (smallest waitedMs / largest ask.at), breaking ties in rail order.
+function newestWaiting(state, ord, recents) {
+  var asks = asksOf(state && state.inbox)
+  var agents = state && Array.isArray(state.agents) ? state.agents : []
+  var candidates = []
+  for (var i = 0; i < agents.length; i++) {
+    var a = agents[i]
+    if (!a || !validPane(a.pane) || markOf(a.status) !== "waiting") continue
+    var ask = asks[a.pane]
+    if (!ask) continue
+    candidates.push({
+      pane: a.pane,
+      mark: "waiting",
+      askAt: typeof ask.at === "number" ? ask.at : null
+    })
+  }
+  if (candidates.length > 0) {
+    var ordered = ranked(candidates, ord, recents)
+    var now = state && typeof state.now === "number" ? state.now : null
+    var best = null
+    for (var j = 0; j < ordered.length; j++) {
+      var c = ordered[j]
+      if (!best) {
+        best = c
+        continue
+      }
+      if (now !== null) {
+        var wc = c.askAt !== null ? Math.max(0, now - c.askAt) : Number.MAX_SAFE_INTEGER
+        var wbest = best.askAt !== null ? Math.max(0, now - best.askAt) : Number.MAX_SAFE_INTEGER
+        if (wc < wbest) best = c
+      } else {
+        var ac = c.askAt !== null ? c.askAt : -Number.MAX_SAFE_INTEGER
+        var abest = best.askAt !== null ? best.askAt : -Number.MAX_SAFE_INTEGER
+        if (ac > abest) best = c
+      }
+    }
+    if (best) return best.pane
+  }
+  var qs = questions(state ? state.inbox : null)
+  return qs.length > 0 ? qs[0].pane : ""
 }
 
 // Where `pane` sits among them, 0-based; -1 when it is not one of them (a
@@ -3029,6 +3152,7 @@ if (typeof module !== "undefined") {
     MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
     matches: matches, filtered: filtered, clampIndex: clampIndex, beadKeyStep: beadKeyStep,
     ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
+    beadKey: beadKey, freeze: freeze, newestWaiting: newestWaiting,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,

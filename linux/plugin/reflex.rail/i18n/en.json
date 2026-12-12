@@ -168,6 +168,8 @@
   "starting": "starting",
   "reconnecting": "reconnecting",
   "stateRow": "{n} {mark} \u00b7 click for {list}",
+  "chip.hintAll": "click to see them all",
+  "chip.hintWaiting": "click to answer them in turn",
   "startedBy": "started by {title}",
   "away": "On {machine} \u2014 not connected; this is what it showed last",
   "rail.keys": "type to filter \u00b7 \u2191\u2193 move \u00b7 enter opens \u00b7 esc closes",

@@ -211,7 +211,7 @@ function matches(filter) {
   var q = String(filter || "").trim().toLowerCase().slice(0, MAX_FILTER)
   if (q === "") return function () { return true }
   return function (row) {
-    var hay = [row.title, row.spec, row.kind, row.folder, row.machine, row.head, row.startedBy].join("\n").toLowerCase()
+    var hay = [row.title, row.spec, row.kind, row.folder, row.machine, row.head, row.startedBy, row.mark].join("\n").toLowerCase()
     return hay.indexOf(q) >= 0
   }
 }

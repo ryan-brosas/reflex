@@ -39,6 +39,7 @@ BarWidget {
   readonly property color ground: bar ? bar.background : Commons.Color.bar.background
   readonly property string screenName: QsWindow.window && QsWindow.window.screen ? QsWindow.window.screen.name : ""
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
+  readonly property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.75)
   // A newer herdr-core, herdr or jev-fabric: Rail reads the rows
   // reflex-updates wrote (Service.qml), and none draws in a preview.
   readonly property var updateRows: rail && !preview ? rail.updateRows : []
@@ -134,27 +135,28 @@ BarWidget {
     return text === "" ? "" : text + " \u00b7 " + strings.t("update.click")
   }
 
-  // A state row's tooltip: how many agents are in it, and where a click goes.
+  // A state row's tooltip: "<n> <mark>\n<hint>".
   function stateTip(row) {
     return Rail.stateTip(row, {
       working: strings.t("working"), waiting: strings.t("waiting"),
       done: strings.t("done"), idle: strings.t("idle"), stopped: strings.t("stopped"),
-      stateRow: strings.t("stateRow"), list: strings.t("inbox.tab.agents")
+      hintAll: strings.t("chip.hintAll"), hintWaiting: strings.t("chip.hintWaiting")
     })
   }
 
-  // A state row's click: the whole list, opened on its All agents tab (the Mac
-  // opens the agents list from the row; its chips filter it).
-  function openAgents() {
+  // A state row's click: All agents filtered to that state word.
+  function openAgents(stateWord) {
     if (!rail || preview) return
-    if (rail.openInbox(screenName)) rail.inboxSetTab("agents")
+    if (!rail.openInbox(screenName)) return
+    rail.inboxSetTab("agents")
+    if (stateWord) rail.inboxSetFilter(stateWord)
   }
 
-  // A bead's click: a state row opens the whole list; a waiting one with a
-  // question (or one with a move note / queued move) opens Peek on this
-  // monitor; the ring opens the agents hc lost; any other runs the place
-  // picked last — its terminal until you pick another in its menu (the Mac's
-  // split button, OpenIn.swift:58).
+  // A bead's click: a waiting chip opens Peek on the newest question, while
+  // any other state chip opens All agents filtered to that state; a waiting
+  // bead with a question (or a bead with a move note / queued move) opens Peek
+  // on this monitor; the ring opens the agents hc lost; any other runs the
+  // place picked last — its terminal until you pick another in its menu.
   function clicked(bead) {
     if (!rail || preview || !bead || bead.starting) return
     // A click is an action: the rail lets go of the keys and of the filter, so
@@ -163,7 +165,11 @@ BarWidget {
     keysLeaveTimer.stop()
     if (rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     if (bead.state) {
-      openAgents()
+      if (bead.mark === "waiting") {
+        if (!stale) openWait()
+      } else {
+        openAgents(bead.mark)
+      }
       return
     }
     if (bead.stopped) {
@@ -181,6 +187,7 @@ BarWidget {
   // the rest of the shell keeps opening the terminal (rail.open).
   property string menuPane: ""
   property bool menuOpen: false
+  onMenuOpenChanged: if (rail && !preview) rail.reportMenu(menuOpen)
   readonly property color popupText: Commons.Color.popups.text
   // Ending an agent twice-armed is red (the Mac's CloseSessionButton).
   readonly property color closeRed: "#E05252"
@@ -330,7 +337,9 @@ BarWidget {
   // waiting it is still the Ask bar. False when Peek cannot open (no ask any
   // more, the link down), so the Ask bar comes up instead.
   function openWait() {
+    if (!root.rail || root.preview) return false
     var pane = InboxModel.newestWait(root.beads)
+    if (pane === "") pane = root.rail.newestWaitPane()
     return pane !== "" && root.rail.openPeek(pane, screenName, "click")
   }
 
@@ -406,6 +415,9 @@ BarWidget {
     }
     if (rail.peekPane === "") return -1
     for (var i = 0; i < beads.length; i++) if (beads[i].pane === rail.peekPane) return i
+    if (rail.peekPhase === "ask" || rail.liveMark(rail.peekPane) === "waiting") {
+      for (var k = 0; k < beads.length; k++) if (beads[k].state === true && beads[k].mark === "waiting") return k
+    }
     return -1
   }
 
@@ -465,11 +477,22 @@ BarWidget {
     if (rail && rail.beadKeysScreen === screenName) rail.holdBeadKeys(screenName, false)
   }
 
-  // The pointer is on the rail or has left it: the keys wait a beat, then are
-  // taken; leaving lets go after keysLeave (or keysLeaveActive while
-  // filtering/selecting), so a pass over the bar never takes the keyboard from
-  // the window you are typing in.
+  // The pointer is on the rail or has left it: freeze the bead order at once
+  // and wait a beat before taking the keys; leaving unfreezes and lets go
+  // after keysLeave (or keysLeaveActive while filtering/selecting), so a pass
+  // over the bar never takes the keyboard from the window you are typing in.
+  property string hoveredScreen: ""
   function railHovered(on) {
+    if (rail && !preview) {
+      if (on) {
+        if (hoveredScreen !== "" && hoveredScreen !== screenName) rail.railPointer(hoveredScreen, false)
+        hoveredScreen = screenName
+        if (hoveredScreen !== "") rail.railPointer(hoveredScreen, true)
+      } else {
+        if (hoveredScreen !== "") rail.railPointer(hoveredScreen, false)
+        hoveredScreen = ""
+      }
+    }
     if (on) {
       keysLeaveTimer.stop()
       if (!keysOpen) keysDwellTimer.restart()
@@ -598,26 +621,47 @@ BarWidget {
     }
   }
 
-  Component.onCompleted: attach()
+  Component.onCompleted: {
+    syncBeadModel()
+    attach()
+  }
   Component.onDestruction: {
+    if (rail && !preview && hoveredScreen !== "") rail.railPointer(hoveredScreen, false)
+    if (rail && !preview && menuOpen) rail.reportMenu(false)
     if (rail && rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     if (rail && screenName !== "") rail.report(screenName, -1)
   }
-  onBeadsChanged: report()
-  onRailChanged: report()
+  onBeadsChanged: {
+    syncBeadModel()
+    report()
+  }
+  onRailChanged: {
+    report()
+    if (rail && !preview && railHover.hovered && screenName !== "") {
+      hoveredScreen = screenName
+      rail.railPointer(hoveredScreen, true)
+    }
+  }
   onScreenNameChanged: report()
 
   // Over its bead while the bead is drawn; where it last was when it is
   // not (folded into its state row, or gone), without reading its own x. The
-  // row's beads are not all 12 wide (a state row carries a count), so the
-  // x comes from the drawn child, not from the index times 18.
+  // row's beads are not all 12 wide (a state row carries a count), so both
+  // the x and width come from the drawn child (centring Peek on a chip too).
   readonly property real peekBeadX: {
-    if (peekIndex < 0 || peekIndex >= beadRepeater.count || peekIndex >= beadRow.children.length) return -1
+    if (peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
     var item = beadRepeater.itemAt(peekIndex)
     return item ? row.x + beadRow.x + item.x : -1
   }
+  readonly property real peekBeadWidth: {
+    if (peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
+    var item = beadRepeater.itemAt(peekIndex)
+    return item ? item.width : -1
+  }
   property real peekX: 0
+  property real peekW: 12
   onPeekBeadXChanged: if (peekBeadX >= 0) peekX = peekBeadX
+  onPeekBeadWidthChanged: if (peekBeadWidth > 0) peekW = peekBeadWidth
 
   // Where the bead menu hangs: over the bead it was asked from, 6 px under
   // the bar, and centred on it.
@@ -626,7 +670,7 @@ BarWidget {
     return -1
   }
   readonly property real menuBeadX: {
-    if (menuIndex < 0 || menuIndex >= beadRepeater.count || menuIndex >= beadRow.children.length) return -1
+    if (menuIndex < 0 || menuIndex >= beadRepeater.count) return -1
     var item = beadRepeater.itemAt(menuIndex)
     return item ? row.x + beadRow.x + item.x : -1
   }
@@ -645,7 +689,7 @@ BarWidget {
     id: peekAnchor
     x: root.peekX
     y: (root.height - height) / 2
-    width: 12
+    width: root.peekW
     height: 12
   }
 
@@ -1086,6 +1130,57 @@ BarWidget {
     }
   }
 
+  // Keyed ListModel sync for beadRow so delegates survive reorders and
+  // animate their x position smoothly in one 200 ms ease-out slide.
+  function keyForBead(b, i) {
+    var k = Rail.beadKey(b)
+    return k !== "" ? k : "idx:" + i
+  }
+
+  readonly property var beadsByKey: {
+    var map = ({})
+    var list = root.beads || []
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i]
+      if (!b) continue
+      var k = root.keyForBead(b, i)
+      if (!(k in map)) map[k] = b
+    }
+    return map
+  }
+
+  ListModel { id: beadModel }
+
+  function beadModelIndex(key) {
+    for (var i = 0; i < beadModel.count; i++) {
+      if (beadModel.get(i).beadKey === key) return i
+    }
+    return -1
+  }
+
+  function syncBeadModel() {
+    var list = root.beads || []
+    var targetKeys = []
+    var targetSet = ({})
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i]
+      if (!b) continue
+      var k = root.keyForBead(b, i)
+      if (targetSet[k]) continue
+      targetSet[k] = true
+      targetKeys.push(k)
+    }
+    for (var r = beadModel.count - 1; r >= 0; r--) {
+      if (!targetSet[beadModel.get(r).beadKey]) beadModel.remove(r, 1)
+    }
+    for (var t = 0; t < targetKeys.length; t++) {
+      var key = targetKeys[t]
+      var cur = beadModelIndex(key)
+      if (cur < 0) beadModel.insert(t, { beadKey: key })
+      else if (cur !== t) beadModel.move(cur, t, 1)
+    }
+  }
+
   Row {
     id: row
     x: root.fixedEdge === "end"
@@ -1104,27 +1199,42 @@ BarWidget {
       leftPadding: shown ? 6 : 0
       rightPadding: shown ? 6 : 0
       spacing: 6
+      move: Transition {
+        NumberAnimation {
+          properties: "x"
+          duration: Style.reduceMotion || root.preview ? 0 : 200
+          easing.type: Easing.OutCubic
+        }
+      }
+      add: Transition {
+        NumberAnimation {
+          properties: "x"
+          duration: Style.reduceMotion || root.preview ? 0 : 200
+          easing.type: Easing.OutCubic
+        }
+      }
 
-      // One bead per agent, in the service's order (Rail.view, narrowed by
-      // what is typed on the rail).
+      // One bead per agent, keyed by pane/key so delegates stay alive across
+      // reorders (Service's Rail.freeze + live ranking).
       Repeater {
         id: beadRepeater
-        model: root.beads
+        model: beadModel
 
         delegate: Item {
           id: cell
-          required property var modelData
+          required property string beadKey
           required property int index
-          readonly property bool isState: cell.modelData.state === true
+          readonly property var bead: root.beadsByKey[beadKey] || null
+          readonly property bool isState: !!bead && bead.state === true
           // The bar asks its target this before it shows a tooltip.
           readonly property bool tooltipHovered: hover.containsMouse
           // The bead the arrows are on: a ring once an arrow has moved the
           // selection, so a fresh hover leaves the row calm.
-          readonly property bool selected: root.keysOpen && root.rail.beadSelShown
+          readonly property bool selected: root.keysOpen && !!root.rail && root.rail.beadSelShown
             && root.rail.beadSelAt >= 0 && cell.index === root.rail.beadSelAt
           anchors.verticalCenter: parent.verticalCenter
           width: cell.isState ? stateRow.implicitWidth : 12
-          height: 12
+          height: cell.isState ? Math.max(12, stateRow.implicitHeight) : 12
 
           // The ring around it, under the bead so the bead keeps its colour.
           Rectangle {
@@ -1141,37 +1251,36 @@ BarWidget {
           // Dimmed while reflexd is not drawing (stale), and while the bead's
           // machine has no tunnel: the Mac fades a remote glyph to 40%
           // (Glyph.machine, EdgeStrip-1.1).
-          opacity: root.stale || cell.modelData.away === true ? 0.4 : 1
+          opacity: root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1
 
           Bead {
             id: bead
-            visible: !cell.isState
+            visible: !cell.isState && !!cell.bead
             anchors.verticalCenter: parent.verticalCenter
             width: 12
             height: width
-            mark: cell.modelData.mark
-            remote: cell.modelData.machine !== ""
-            plated: root.menuOpen && root.menuPane === cell.modelData.pane
-            bumpedAt: root.rail && !root.preview ? (root.rail.bumps[cell.modelData.pane] || 0) : 0
+            mark: cell.bead ? (cell.bead.mark || "idle") : "idle"
+            remote: !!cell.bead && cell.bead.machine !== ""
+            plated: root.menuOpen && !!cell.bead && root.menuPane === cell.bead.pane
+            bumpedAt: root.rail && !root.preview && cell.bead && cell.bead.pane ? (root.rail.bumps[cell.bead.pane] || 0) : 0
             foreground: root.foreground
             ground: root.ground
           }
 
-          // Past MAX_BEADS, one row per folded state (done, idle): its glyph
-          // and how many agents are in it (the Mac's glyph-and-count,
-          // EdgeStrip.dotRows), so no agent is folded away unseen and the row's
-          // click opens the list.
+          // Past MAX_BEADS, one chip per folded state (waiting, working, done,
+          // idle): 10 px frame, 3 px gap, 11/700 count in secondary (board 17.1).
           Row {
             id: stateRow
             visible: cell.isState
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: 3
 
             Bead {
-              width: 9
+              width: 10
               height: width
               anchors.verticalCenter: parent.verticalCenter
-              mark: cell.modelData.mark
+              mark: cell.bead ? (cell.bead.mark || "idle") : "idle"
+              remote: false
               foreground: root.foreground
               ground: root.ground
             }
@@ -1179,10 +1288,10 @@ BarWidget {
             Text {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: String(cell.modelData.count || 0)
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.7)
+              text: String(cell.bead && cell.bead.count ? cell.bead.count : 0)
+              color: root.secondary
               font.family: root.bar ? root.bar.fontFamily : Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: 11
               font.bold: true
             }
           }
@@ -1190,23 +1299,23 @@ BarWidget {
           MouseArea {
             id: hover
             anchors.fill: parent
-            // A bead's hit area reaches 3 px into the gap (18 px pitch, touch
-            // only); a state row is wider than that, so it keeps its own box.
-            anchors.margins: cell.isState ? 0 : -3
+            // Hit area reaches 3 px into the gap around both beads and chips.
+            anchors.margins: -3
             hoverEnabled: true
             // A right click is the bead's menu (board 8): where its folder
             // opens, Ask this agent…, Close agent.
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
             onClicked: function (mouse) {
+              if (!cell.bead) return
               if (mouse.button === Qt.RightButton) {
-                if (!cell.isState) root.openMenu(cell.modelData)
-              } else root.clicked(cell.modelData)
+                if (!cell.isState) root.openMenu(cell.bead)
+              } else root.clicked(cell.bead)
             }
             onEntered: {
-              if (!root.bar) return
-              if (cell.isState) root.bar.showTooltip(cell, root.stateTip(cell.modelData))
-              else root.bar.showTooltip(cell, root.tip(cell.modelData))
+              if (!root.bar || !cell.bead) return
+              if (cell.isState) root.bar.showTooltip(cell, root.stateTip(cell.bead))
+              else root.bar.showTooltip(cell, root.tip(cell.bead))
             }
             onExited: if (root.bar) root.bar.hideTooltip(cell)
           }
