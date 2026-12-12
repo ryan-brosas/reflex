@@ -1,0 +1,265 @@
+#!/bin/sh
+# reflex-bg-watch: Claude's background sessions, in Reflex's inbox.
+#
+# A `claude --bg` session — or one left running after its terminal closed —
+# is in no hc pane, so reflexd never lists it and a finish would go unseen.
+# This looks at Claude's own list (`claude agents --json`) and, when such a
+# session stops working, posts a note so the finish is not missed
+# (app/Sources/Reflex/BackgroundWatch.swift). Its pane is "bg:<session id>":
+# the web inbox attaches that session when the note is opened.
+#
+# The title says why it stopped: "needs you (background)" when it waits on an
+# answer or a permission, "finished in the background" when it is merely
+# done. The web inbox keys a waiting-vs-done glyph off that prefix, so the
+# two words are exact. The body is the session's last reply, read from its
+# Claude transcript and retried a few times (the file can be written a moment
+# after the session stops), or its name when there is no reply yet
+# (BackgroundWatch.swift:83, Replies.lastReply).
+#
+# Run by reflex-bg-watch.timer every 30 s, and every 8 s inside one run while
+# a background session works (the Mac's 8/30 s loop). What it needs between
+# looks — whether each session was working — lives in a file under
+# $XDG_RUNTIME_DIR, so a run that starts again posts no second note, a
+# session a pane already shows is left to that pane, and a session that had
+# already stopped when the watcher started is not reported at all
+# (BackgroundWatch.swift:70): only a change from working makes a note.
+#
+#   reflex-bg-watch            one run, as the timer starts it
+#   reflex-bg-watch --once     one look, no waiting (tests)
+#
+# Settings, as the other helpers read them (reflexd.env): REFLEX_PORT, and
+# REFLEX_TOKEN for the request's header only. Claude never sees the token.
+#
+# For tests and unusual boxes: REFLEX_BG_STATE (the state file),
+# REFLEX_BG_CLAUDE (the claude CLI), REFLEX_BG_TICK (8 s while one works),
+# REFLEX_BG_LOOKS (looks in one run, 30), REFLEX_BG_RETRY (1 s between reply
+# reads), REFLEX_BG_TIMEOUT (20 s for claude agents).
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+claude=${REFLEX_BG_CLAUDE:-claude}
+tick=${REFLEX_BG_TICK:-8}
+looks_max=${REFLEX_BG_LOOKS:-30}
+retry=${REFLEX_BG_RETRY:-1}
+ctimeout=${REFLEX_BG_TIMEOUT:-20}
+TAIL=524288
+RETRIES=5
+TITLE_NEEDS='needs you (background)'
+TITLE_DONE='finished in the background'
+
+once=0
+case ${1:-} in
+  '') ;;
+  --once) once=1 ;;
+  *)
+    echo "usage: reflex-bg-watch [--once]" >&2
+    exit 2
+    ;;
+esac
+
+case $tick in '' | *[!0-9]*) tick=8 ;; esac
+case $looks_max in '' | *[!0-9]*) looks_max=30 ;; esac
+case $retry in '' | *[!0-9]*) retry=1 ;; esac
+case $ctimeout in '' | *[!0-9]*) ctimeout=20 ;; esac
+[ "$looks_max" -gt 0 ] || looks_max=1
+
+# Between looks, in the runtime dir (a reboot drops it, which is right: the
+# sessions it names are gone too).
+run=${XDG_RUNTIME_DIR:-}
+state=${REFLEX_BG_STATE:-}
+if [ -z "$state" ]; then
+  if [ -n "$run" ] && [ -d "$run" ] && [ -w "$run" ]; then
+    state=$run/reflex-bg-watch.state
+  else
+    state=$data/bg-watch.state
+  fi
+fi
+dir=$(dirname "$state")
+rows=$dir/bg-watch.rows
+next=$dir/bg-watch.next
+attached=$dir/bg-watch.attached
+sep=$(printf '\037')
+
+# Nothing to watch without Claude. A box that never used it gets no timer
+# work, and no state to explain.
+command -v "$claude" > /dev/null 2>&1 || exit 0
+mkdir -p "$dir" 2> /dev/null || true
+if [ ! -d "$dir" ] || [ ! -w "$dir" ]; then exit 0; fi
+
+# One watcher at a time: the timer and a hand-run look must not both decide
+# that the same session just stopped, or the inbox gets two notes.
+if command -v flock > /dev/null 2>&1; then
+  exec 9> "$dir/bg-watch.lock"
+  flock -n 9 || exit 0
+fi
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1; }
+
+# The token is read from the env file for curl only. One inherited from the
+# caller must not reach claude: an agent terminal started from it would keep
+# it (as reflex-machines.sh has it).
+unset REFLEX_TOKEN
+token=$(setting REFLEX_TOKEN)
+port=$(setting REFLEX_PORT)
+port=${port:-47823}
+base=http://127.0.0.1:$port
+
+# The state reflexd lists: its agents' Claude session ids, one per line. A
+# session in a pane is herdr's to report, so it is not ours to note. An
+# unreadable state skips the look entirely (better a late note than a
+# duplicate for a pane the rail already shows).
+read_attached() {
+  if ! state_json=$(printf 'X-Reflex-Token: %s\n' "$token" |
+    curl -fsS -m 10 -H @- "$base/api/state" 2> /dev/null); then
+    return 1
+  fi
+  printf '%s\n' "$state_json" |
+    jq -r '.agents[]? | .session // empty | select(type == "string")' > "$attached" 2> /dev/null || return 1
+  return 0
+}
+
+# The session's transcript: a project folder's <id>.jsonl, your own login
+# first and then any profile's Claude folder (the order reflex-question reads,
+# and scripts/reflex.sh's prof_session_home). The id is checked before it
+# reaches find's -name.
+locate() {
+  for root in "$HOME/.claude/projects" "$HOME"/.reflex/profiles/claude/*/claude/projects; do
+    [ -d "$root" ] || continue
+    f=$(find "$root" -mindepth 2 -maxdepth 2 -type f -name "$1.jsonl" -print 2> /dev/null | head -n 1)
+    if [ -n "$f" ]; then
+      printf '%s\n' "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The last reply in a transcript (Replies.lastReply): Claude's own trailing
+# "assistant" line with text in it, read from the file's last bytes and only
+# when no prompt of yours comes after it — a reply that is not written yet is
+# no answer, never the one before it. A subagent's sidechain line is not the
+# session's. jq reads the lines and reports "U" for a prompt and "A <text>"
+# for a reply; awk keeps the segment after the last prompt.
+last_reply() { # last_reply FILE
+  tail -c "$TAIL" -- "$1" 2> /dev/null | jq -Rr '
+    def text:
+      if type == "string" then .
+      elif type == "array" then ([.[] | select(type == "object" and .type == "text") | .text] | join(" "))
+      else "" end;
+    (try fromjson catch null) as $l
+    | select($l != null and ($l | type) == "object")
+    | select(($l.isSidechain // false) != true)
+    | ($l.message // null) as $m
+    | select($m != null and ($m | type) == "object")
+    | if ($l.type == "user" and $m.role == "user" and ($l.isMeta // false) != true) then "U"
+      elif ($l.type == "assistant" and $m.role == "assistant") then
+        ($m.content | text | gsub("^\\s+|\\s+$"; "")) as $t
+        | if $t == "" then empty else "A " + ($t | gsub("\\s+"; " ")) end
+      else empty end
+  ' 2> /dev/null | awk '/^U$/ { body = ""; next } /^A / { body = substr($0, 3) } END { if (body != "") print body }'
+}
+
+# One note: the title says why it stopped, the body is its last reply (or its
+# name). The agent reads "claude · <folder>", as the Mac's does.
+note() { # note ID STATE STATUS CWD NAME
+  id=$1
+  st=$2
+  stat=$3
+  cwd=$4
+  name=$5
+  title=$TITLE_DONE
+  case $st$stat in
+    *waiting* | *blocked* | *needs_input* | *input* | *permission*) title=$TITLE_NEEDS ;;
+  esac
+  folder=${cwd##*/}
+  agent='claude'
+  if [ -n "$folder" ]; then
+    agent=$(printf 'claude \302\267 %s' "$folder")
+  fi
+  body=
+  i=0
+  while [ "$i" -lt "$RETRIES" ]; do
+    i=$((i + 1))
+    f=$(locate "$id") || f=
+    if [ -n "$f" ]; then
+      body=$(last_reply "$f")
+    fi
+    if [ -n "$body" ]; then break; fi
+    if [ "$i" -lt "$RETRIES" ]; then sleep "$retry"; fi
+  done
+  body=${body:-$name}
+  # The Mac's notes are prose (Replies.plain cuts at 1200): an inbox row
+  # shows a gist, and a whole transcript page is not one.
+  body=$(printf '%s' "$body" | cut -c 1-1200)
+  payload=$(jq -cn --arg pane "bg:$id" --arg agent "$agent" --arg title "$title" --arg body "$body" \
+    '{pane: $pane, agent: $agent, title: $title, body: $body}') || return 0
+  # The token goes in the header on stdin, never in argv or the URL.
+  if ! printf 'X-Reflex-Token: %s\n' "$token" |
+    curl -fsS -m 10 -o /dev/null -H @- -H 'Content-Type: application/json' \
+      -d "$payload" "$base/api/note" 2> /dev/null; then
+    echo "reflex-bg-watch: reflexd did not take the note for $id" >&2
+    failed=1
+  fi
+  return 0
+}
+
+# One look. Returns nonzero when Claude's list or reflexd's state could not
+# be read: nothing is recorded and nothing is posted, so a failure never
+# looks like every session stopping at once.
+look() {
+  list=
+  if command -v timeout > /dev/null 2>&1; then
+    list=$(cd "$HOME" && timeout "$ctimeout" "$claude" agents --json < /dev/null 2> /dev/null) || return 1
+  else
+    list=$(cd "$HOME" && "$claude" agents --json < /dev/null 2> /dev/null) || return 1
+  fi
+  # Claude's background sessions, as id, state, status, folder and name,
+  # joined by 0x1f: unlike a tab, an empty field stays a field (a session
+  # with no state yet must not shift the rest along). A separator or a line
+  # break inside a field would split the row, so both become spaces.
+  claude_rows=$(printf '%s\n' "$list" | jq -r '
+    if type != "array" then error("not a list") else . end
+    | .[]
+    | select((.kind // "") == "background")
+    | [(.sessionId // ""), ((.state // "") | tostring | ascii_downcase),
+       ((.status // "") | tostring | ascii_downcase), ((.cwd // "") | tostring),
+       ((.name // "") | tostring)]
+    | map(gsub("[\u001f\t\n\r]"; " "))
+    | join("\u001f")
+  ' 2> /dev/null) || return 1
+  read_attached || return 1
+  printf '%s\n' "$claude_rows" > "$rows"
+  : > "$next"
+  while IFS=$sep read -r id st stat cwd name; do
+    [ -n "$id" ] || continue
+    case $id in
+      *[!A-Za-z0-9._-]*) continue ;;
+    esac
+    working=0
+    if [ "$st" = working ] || [ "$stat" = busy ]; then working=1; fi
+    was=$(awk -v k="$id" '$1 == k { print $2 }' "$state" 2> /dev/null | head -n 1)
+    printf '%s\t%s\n' "$id" "$working" >> "$next"
+    if [ "$working" -eq 1 ]; then busy=1; fi
+    # Only a change from working, only for a session no pane shows, and only
+    # once: `was` is what the last look recorded, so a session already
+    # stopped when the watcher started is silent.
+    if [ "$was" = 1 ] && [ "$working" -eq 0 ] && ! grep -qxF -- "$id" "$attached"; then
+      note "$id" "$st" "$stat" "$cwd" "$name"
+    fi
+  done < "$rows"
+  mv "$next" "$state" 2> /dev/null || true
+  return 0
+}
+
+failed=0
+looks=0
+busy=0
+while :; do
+  looks=$((looks + 1))
+  busy=0
+  if ! look; then break; fi
+  if [ "$busy" -eq 0 ]; then break; fi
+  if [ "$once" -eq 1 ] || [ "$looks" -ge "$looks_max" ]; then break; fi
+  sleep "$tick"
+done
+exit "$failed"

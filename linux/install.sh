@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Reflex on Omarchy (and other systemd Linux): reflexd as a user
 # service, its web UI and scripts, the `reflex` command, an hourly index of the folders on your
-# other hc machines, "Reflex" in the app launcher for the web UI, and on
+# other hc machines, a note when a Claude background session stops, "Reflex" in the app launcher for the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 #
@@ -54,6 +54,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web"
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
+  "$repo/linux/bin/reflex-bg-watch" "$repo/linux/bin/reflex-claude-bg" \
   "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
@@ -99,12 +100,13 @@ if [ ! -f "$envfile" ]; then
 fi
 chmod 600 "$envfile"
 
-for u in reflexd.service reflex-machines.service reflex-machines.timer; do
+for u in reflexd.service reflex-machines.service reflex-machines.timer \
+  reflex-bg-watch.service reflex-bg-watch.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer
-systemctl --user restart reflexd.service reflex-machines.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-bg-watch.timer
+systemctl --user restart reflexd.service reflex-machines.timer reflex-bg-watch.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}

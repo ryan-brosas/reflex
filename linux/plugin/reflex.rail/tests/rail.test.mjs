@@ -265,6 +265,34 @@ test("keep-awake state: the helper's file, checked", () => {
   expect(Rail.awake('{"holding":true,"why":"always"}', 999999)).not.toBe(null)
 })
 
+test("a background session's pane: its id, or nothing", () => {
+  expect(Rail.bgSession("bg:7f3a-1b2c")).toBe("7f3a-1b2c")
+  expect(Rail.bgSession("bg:a.b_c-d")).toBe("a.b_c-d")
+  // The id becomes an argv word (reflex-claude-bg): never an option, never a
+  // path, never anything claude did not name a session.
+  for (const other of ["t7", "vps/t7", "bg:", "bg:--force", "bg:-x", "bg:a b", "bg:../x", "bg:$(id)", "bg:x;rm -rf ~", "bg:" + "a".repeat(65), "", null, undefined, 7, {}]) {
+    expect(Rail.bgSession(other)).toBe("")
+  }
+  // A pane hc would take is still a pane; only a bg pane is a session.
+  expect(Rail.validPane("bg:s1")).toBe(true)
+  expect(Rail.bgSession("t7")).toBe("")
+})
+
+test("Remove: the first ask arms, the same id again removes, the rest is refused", () => {
+  expect(plain(Rail.bgRemove("", "bg:s1"))).toEqual({ step: "confirm", id: "s1", armed: "s1" })
+  expect(plain(Rail.bgRemove("s1", "bg:s1"))).toEqual({ step: "removing", id: "s1", armed: "" })
+  // Another session's arm does not carry over, and an arm the caller let
+  // lapse (its ten-second timer) asks again rather than removing.
+  expect(plain(Rail.bgRemove("s2", "bg:s1"))).toEqual({ step: "confirm", id: "s1", armed: "s1" })
+  expect(plain(Rail.bgRemove("", "bg:s1"))).toEqual({ step: "confirm", id: "s1", armed: "s1" })
+  // Anything that is not a background session leaves the arm where it was:
+  // a note from an agent, or a body that smuggled something in.
+  expect(plain(Rail.bgRemove("s1", "t7"))).toEqual({ step: "refused", id: "", armed: "s1" })
+  expect(plain(Rail.bgRemove("s1", undefined))).toEqual({ step: "refused", id: "", armed: "s1" })
+  expect(plain(Rail.bgRemove("s1", "bg:--force"))).toEqual({ step: "refused", id: "", armed: "s1" })
+  expect(plain(Rail.bgRemove(7, "bg:s1"))).toEqual({ step: "confirm", id: "s1", armed: "s1" })
+})
+
 test("backoff doubles to 30 s; redact hides the token", () => {
   expect([1, 2, 3, 4, 7, 50].map(Rail.backoff)).toEqual([500, 1000, 2000, 4000, 30000, 30000])
   expect(Rail.redact("ws://127.0.0.1:1/ws/state?t=rxabc failed", "rxabc")).toBe("ws://127.0.0.1:1/ws/state?t=*** failed")

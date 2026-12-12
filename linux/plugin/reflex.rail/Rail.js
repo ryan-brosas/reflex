@@ -786,6 +786,36 @@ function awake(text, now) {
   }
 }
 
+// Claude's background sessions (app/Sources/Reflex/Sessions.swift:
+// removeBackground). reflex-bg-watch posts a note whose pane is
+// "bg:<session id>", and Remove on that note runs linux/bin/reflex-claude-bg.
+// The id ends up in an argv word, so it is checked here as well as there:
+// Claude's own ids are letters, digits, dot, dash and underscore, start with
+// a letter or digit, and never with a dash (that would be an option).
+var BG_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+// The session id of a background note's pane, or "" for any other pane.
+function bgSession(pane) {
+  var v = String(pane === undefined || pane === null ? "" : pane)
+  if (v.indexOf("bg:") !== 0) return ""
+  var id = v.slice(3)
+  return BG_ID.test(id) ? id : ""
+}
+
+// Remove's two steps, as the Mac's are (Sessions.removeBackground): the first
+// ask arms that session, and the same id again while it is armed removes it.
+// A pane that is not a background session is refused, and an expired or
+// forgotten arm (the caller's ten-second timer) comes back as a new confirm
+// rather than a remove. `armed` is what the caller stores; the caller owns
+// when it lapses.
+function bgRemove(armed, pane) {
+  var held = typeof armed === "string" ? armed : ""
+  var id = bgSession(pane)
+  if (id === "") return { step: "refused", id: "", armed: held }
+  if (held !== id) return { step: "confirm", id: id, armed: id }
+  return { step: "removing", id: id, armed: "" }
+}
+
 // Never let the token reach a log or the IPC dump.
 function redact(text, token) {
   var s = String(text || "")
@@ -797,6 +827,7 @@ if (typeof module !== "undefined") {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact, awake: awake,
+    bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
     LINE_KEYS: LINE_KEYS,
