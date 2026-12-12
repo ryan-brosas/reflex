@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -14,7 +15,9 @@ import "Rail.js" as Rail
 // it. Omarchy's OverlayWindow maps a fresh fullscreen surface on the
 // focused output and takes the keyboard while it shows; closed, nothing is
 // mapped and nothing here runs. No scrim, as on the board: the screen stays
-// as it was, and a click anywhere outside the bar closes it.
+// as it was, the surface takes the mouse only over the bar, and so a click
+// anywhere else closes the bar and lands in the app beneath it (the Mac's
+// ignoresMouseEvents outside its card, Panels.swift:87).
 //
 // A few words search: live sessions and folders, Enter opens the terminal
 // or starts a session there. A sentence asks: the local list at once,
@@ -63,6 +66,7 @@ Item {
     var keys = ["working", "waiting", "done", "idle", "stopped", "ask.openSession", "ask.sessions", "ask.open", "ask.close",
       "ask.choose", "ask.openTerminal", "ask.noMatch", "ask.closeAgain", "ask.startFolder", "ask.pick", "ask.bestGuess",
       "ask.sendTo", "ask.startIn", "ask.reading", "ask.indexing", "ask.typesafe", "ask.notSure", "ask.notAnswering",
+      "ask.noKey", "ask.noJev", "ask.tooLong",
       "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
       "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
       "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
@@ -106,7 +110,7 @@ Item {
   // reflexd down: the sessions it last listed (board 6, state 11).
   readonly property bool offline: !!service && !service.connected
   readonly property var agentsNow: service ? (service.connected ? service.agentState : service.knownState) : null
-  readonly property var listed: opened && service ? Ask.scoped(Ask.sessions(agentsNow, service.order, service.recents, home), tokens) : []
+  readonly property var listed: opened && service ? Ask.without(Ask.scoped(Ask.sessions(agentsNow, service.order, service.recents, home), tokens), dropped) : []
   // The index's folders for these words (this machine's for a request,
   // every machine's for a lookup), and TypeSafe's answer for answerText.
   property var localFolders: []
@@ -153,6 +157,9 @@ Item {
   property string armedLabel: ""
   property string problem: ""
   property int closing: 0
+  // Sessions whose close is in flight: gone from the list at once, back only
+  // if reflexd refuses (the Mac's optimistic Store.close).
+  property var dropped: []
 
   // A draft brought back with ctrl+z: the footer says so, until you type.
   property bool restoredNow: false
@@ -903,7 +910,10 @@ Item {
 
   Connections {
     target: root.service
-    function onAgentStateChanged() { root.checkReceipt() }
+    function onAgentStateChanged() {
+      root.pruneDropped()
+      root.checkReceipt()
+    }
     // reflexd back (or gone): folders and TypeSafe for the words as they are.
     function onConnectedChanged() { if (root.opened && !root.busy && !root.naming) root.schedule() }
   }
@@ -985,18 +995,21 @@ Item {
     if (count >= 2) submit(false)
   }
 
-  // Twice within 3 s on the same session: reflexd closes its pane, which
-  // ends the agent.
+  // Twice within 3 s on the same session: the row goes at once, reflexd
+  // closes its pane in the background, and only a refusal brings the row back
+  // (the Mac's Sessions.close and Store.close: optimistic, silent rollback).
   function closeSelected() {
     var r = selected
     if (!r || r.kind !== "session" || !service) return "no session"
     if (armed === r.pane) {
       var pane = r.pane
-      var label = r.label
       disarm()
       closing++
-      service.closeAgent(pane, function (ok, error) {
-        if (!ok) root.problem = Rail.fill(root.t("ask.couldNotClose"), { label: label, error: error })
+      hold(pane)
+      service.closeAgent(pane, function (ok) {
+        if (!ok) return root.release(pane)
+        // Its Peek card goes with it: the agent is gone, its question too.
+        if (root.service.peekPane === pane) root.service.closePeek()
       })
       return "closing"
     }
@@ -1004,6 +1017,34 @@ Item {
     armedLabel = r.label
     disarming.restart()
     return "armed"
+  }
+
+  // A closed session stays out of the list while reflexd closes its pane.
+  function hold(pane) {
+    dropped = Ask.closeHold(dropped, pane, true)
+    holdCap.restart()
+  }
+
+  // reflexd refused: the row is back, and nothing else is said.
+  function release(pane) { dropped = Ask.closeHold(dropped, pane, false) }
+
+  // A close reflexd never confirms — its state goes on listing the pane —
+  // stops hiding the row after 30 s, the Mac's safety cap on a closing entry
+  // (Client.swift:462: 15 s once confirmed, 30 s otherwise). The row comes
+  // back as it was; closing it again says so if the pane is really gone.
+  Timer {
+    id: holdCap
+    interval: 30000
+    onTriggered: if (root.dropped.length) root.dropped = []
+  }
+
+  // A close that went through leaves nothing to hold back, and a pane's name
+  // comes back as a new session's.
+  function pruneDropped() {
+    if (dropped.length === 0) return
+    var list = agentsNow && Array.isArray(agentsNow.agents) ? agentsNow.agents : []
+    var keep = Ask.stillListed(dropped, list)
+    if (keep.length !== dropped.length) dropped = keep
   }
 
   Timer {
@@ -1098,6 +1139,7 @@ Item {
       held: held !== null,
       armed: armed,
       closing: closing,
+      dropped: dropped.slice(),
       folders: localFolders.length,
       thinking: thinking,
       asked: asked,
@@ -1137,13 +1179,52 @@ Item {
     id: window
     shown: root.opened
     WlrLayershell.namespace: "reflex-ask"
+    // The surface takes the mouse only over the bar, so a click anywhere else
+    // reaches whatever is underneath (Panels-1.2): the mask is the bar's own
+    // geometry, so the rest of the screen stays live. `mask` is the window's
+    // own property, not WlrLayershell's (Ui/PopupCard.qml:75,
+    // Ui/KeyboardPanel.qml:180 set it the same way): an attached write there
+    // would be a silent no-op and the surface would keep the whole screen.
+    mask: Region { item: bar }
 
-    // Clicking away only keeps the words until they are sent: as on resign
-    // (ReflexApp.swift:1079 keeps the bar in typing/failed), a send in flight
-    // or done goes without the draft. toggle() keeps in every phase.
-    MouseArea {
-      anchors.fill: parent
-      onClicked: root.close(!root.busy)
+    // Keyboard focus, in two steps (Ui/KeyboardPanel.qml:145-159, for the same
+    // reason): Exclusive while the surface maps, because layer-shell only
+    // gives a fresh surface the keyboard that way, then OnDemand. The second
+    // step is what makes the mask mean anything: for as long as this surface
+    // is keyboard-exclusive, Hyprland keeps compositor-wide pointer
+    // hit-testing on it, so the click meant for the window beneath never
+    // arrives and no grab can clear. OnDemand releases hit-testing and keeps
+    // the keyboard.
+    property bool focusPrimed: false
+    shownKeyboardFocus: focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
+
+    Timer {
+      id: focusPrimeTimer
+      // Enough Qt and Wayland commits to map and take the keyboard, short
+      // enough that a click in the first moments still lands (the interval
+      // KeyboardPanel uses).
+      interval: 75
+      onTriggered: if (root.opened) window.focusPrimed = true
+    }
+
+    // Exclusive again from every fresh map: the overlay maps a new surface on
+    // each open, and remaps one on a monitor change. Not onShownChanged:
+    // OverlayWindow has a handler of its own there, and an instance handler
+    // would replace it.
+    onBackingWindowVisibleChanged: {
+      window.focusPrimed = false
+      if (backingWindowVisible) focusPrimeTimer.restart()
+    }
+
+    // A click elsewhere closes the bar and still lands in that app: Hyprland's
+    // grab reports it, and there is no scrim to swallow it. Clicking away only
+    // keeps the words until they are sent: as on resign (ReflexApp.swift:1079
+    // keeps the bar in typing/failed), a send in flight or done goes without
+    // the draft. toggle() keeps in every phase.
+    HyprlandFocusGrab {
+      active: root.opened
+      windows: [window]
+      onCleared: if (root.opened) root.close(!root.busy)
     }
 
     Column {

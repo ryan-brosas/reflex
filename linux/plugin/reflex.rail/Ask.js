@@ -705,6 +705,34 @@ function sessions(state, ord, recents, home) {
   return out
 }
 
+// Closing an agent (the Mac's Store.close): the row goes at once and comes
+// back only if reflexd refuses. `dropped` holds the panes whose close is
+// still going; closeHold adds one and, with keep false, takes it off again.
+function closeHold(dropped, pane, keep) {
+  var p = String(pane === undefined || pane === null ? "" : pane)
+  var out = (Array.isArray(dropped) ? dropped : []).filter(function (x) { return String(x) !== p })
+  if (keep) out.push(p)
+  return out
+}
+
+// The panes still worth holding back: one reflexd no longer lists closed, and
+// a pane's name comes back as a new session's.
+function stillListed(dropped, agents) {
+  var up = Object.create(null)
+  var list = Array.isArray(agents) ? agents : []
+  for (var i = 0; i < list.length; i++) if (list[i] && list[i].pane) up[String(list[i].pane)] = true
+  return (Array.isArray(dropped) ? dropped : []).filter(function (p) { return up[String(p)] === true })
+}
+
+// The sessions without the panes held back.
+function without(list, panes) {
+  var gone = Object.create(null)
+  var held = Array.isArray(panes) ? panes : []
+  if (held.length === 0) return Array.isArray(list) ? list : []
+  for (var i = 0; i < held.length; i++) gone[String(held[i])] = true
+  return (Array.isArray(list) ? list : []).filter(function (s) { return !s || gone[String(s.pane)] !== true })
+}
+
 // "pi · reflex", "pi · herdr on vps": the Mac's label.
 function label(s) {
   return s.spec + " \u00b7 " + s.folder + (s.machine ? " on " + s.machine : "")
@@ -1118,6 +1146,22 @@ function enterLabel(mode, row, words, kind, naming) {
   return ""
 }
 
+// A decision-model failure in words you can act on (Onboarding.plain): no
+// key yet, jev-fabric not answering, the provider too slow; else the one line
+// the bar has always shown. Same substrings as the Mac, in the same order.
+function notAnswering(error, w) {
+  var words = w || {}
+  var e = String(error === undefined || error === null ? "" : error).toLowerCase()
+  var has = function () {
+    for (var i = 0; i < arguments.length; i++) if (e.indexOf(arguments[i]) >= 0) return true
+    return false
+  }
+  if (has("missing provider key", "credential", "api key", "api_key", "401", "403", "unauthorized")) return words["ask.noKey"] || ""
+  if (has("no response", "not found", "no such file")) return words["ask.noJev"] || ""
+  if (has("timeout", "timed out")) return words["ask.tooLong"] || ""
+  return words["ask.notAnswering"] || ""
+}
+
 // The footer (CommandBar.swift footer): a status on the left, or hints;
 // on the right, what Enter does once something is typed.
 // o: { phase, failure, mode, text, count, selected: row or null, armed:
@@ -1178,7 +1222,7 @@ function footer(o, words) {
       out.status = o.unsure ? (w["ask.notSure"] || "") : (w["ask.typesafe"] || "")
       if (typeof o.answer.ms === "number") out.meta = Math.round(o.answer.ms) + " ms"
       if (typing) out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
-    } else warn(w["ask.notAnswering"] || "")
+    } else warn(notAnswering(o.answer.error, w))
   } else if (numberOf(o.images) > 0 && typing) {
     // Board 9, state 1: how an image got here, and how to take it off.
     out.hints.push({ key: "ctrl+v", what: w["ask.imageHint"] || "" })
@@ -1439,7 +1483,8 @@ if (typeof module !== "undefined") {
     MAX_ANSWERS: MAX_ANSWERS, NEW_BELOW: NEW_BELOW, place: place, looksLikeProse: looksLikeProse,
     modeOf: modeOf, sessions: sessions, label: label, matches: matches, rows: rows, settle: settle, move: move,
     caretKey: caretKey, arrowStep: arrowStep, keepOnOpen: keepOnOpen, LEFT_MS: LEFT_MS,
-    enterLabel: enterLabel, footer: footer, touch: touch, parseRecents: parseRecents, paneOfApp: paneOfApp,
+    enterLabel: enterLabel, footer: footer, notAnswering: notAnswering, touch: touch, parseRecents: parseRecents, paneOfApp: paneOfApp,
+    closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
     folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
     wantsAnswer: wantsAnswer, answerKey: answerKey, recall: recall, remember: remember, enterPlan: enterPlan,

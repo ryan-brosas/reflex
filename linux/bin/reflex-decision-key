@@ -68,6 +68,26 @@ attrs=(service "$service")
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
 
+# reflexd's error in words you can act on (Onboarding.plain, as the Ask bar
+# tells them apart): no key yet, jev-fabric not answering, the provider too
+# slow; anything else as reflexd said it.
+plain() {
+  local e
+  e=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case $e in
+    *"missing provider key"* | *credential* | *"api key"* | *api_key* | *401* | *403* | *unauthorized*)
+      printf '%s\n' "No TypeSafe key yet — paste one: rerun this script and enter it."
+      ;;
+    *"no response"* | *"not found"* | *"no such file"*)
+      printf '%s\n' "jev-fabric isn't answering — install it, then run this script again."
+      ;;
+    *timeout* | *"timed out"*)
+      printf '%s\n' "TypeSafe took too long — check your connection, then try again."
+      ;;
+    *) printf '%s\n' "${1:-no answer}" ;;
+  esac
+}
+
 port=$(setting REFLEX_PORT)
 base=http://127.0.0.1:${port:-47823}
 
@@ -169,6 +189,7 @@ if [ "$(jq -r '.ok' <<< "$out" 2> /dev/null)" = true ]; then
   echo "ok: the decision model answered in $(jq -r '.ms' <<< "$out") ms. The Ask bar can route tasks."
   exit 0
 fi
-echo "The check failed: $(jq -r '.error // "no answer"' <<< "$out" 2> /dev/null)"
+why=$(jq -r '.error // ""' <<< "$out" 2> /dev/null)
+echo "The check failed: $(plain "$why")"
 echo "Rerun to enter a different key: $0"
 exit 1

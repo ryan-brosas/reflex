@@ -94,6 +94,30 @@ test("sessions: what a row is made of", () => {
   expect(Ask.label(vps)).toBe("pi \u00b7 vps-hermes-migration on vps")
 })
 
+test("closing a session: the row goes at once, back only if reflexd refuses", () => {
+  const list = Ask.sessions(state, ord, [], "/home/me")
+  const panes = (dropped) => Ask.without(list, dropped).map((s) => s.pane)
+  // Nothing closing: every row is there.
+  expect(panes([])).toEqual(["t9", "t7", "vps/t3", "t5", "t2"])
+  // The second press: the row goes before reflexd answers (the Mac's
+  // Store.close), so it is not in the list while the call is out.
+  let dropped = Ask.closeHold([], "t9", true)
+  expect(dropped).toEqual(["t9"])
+  expect(panes(dropped)).toEqual(["t7", "vps/t3", "t5", "t2"])
+  // reflexd refused: the row comes back, and says nothing else.
+  dropped = Ask.closeHold(dropped, "t9", false)
+  expect(dropped).toEqual([])
+  expect(panes(dropped)).toEqual(["t9", "t7", "vps/t3", "t5", "t2"])
+  // Two closes of one pane, or a release with nothing held: still one list.
+  expect(Ask.closeHold(Ask.closeHold([], "t9", true), "t9", true)).toEqual(["t9"])
+  expect(Ask.closeHold([], "t9", false)).toEqual([])
+  // A close that went through: reflexd no longer lists the pane, so nothing
+  // stays held and a new session can take its name.
+  expect(Ask.stillListed(["t9", "t2"], [{ pane: "t2" }])).toEqual(["t2"])
+  expect(Ask.stillListed(["t9"], null)).toEqual([])
+  expect(Ask.stillListed(null, [{ pane: "t2" }])).toEqual([])
+})
+
 test("search: every word, anywhere in title, agent, folder, place, name or machine", () => {
   const s = Ask.sessions(state, ord, [], "/home/me")
   const panes = (text) => Ask.matches(s, text).map((x) => x.pane)
@@ -359,9 +383,18 @@ test("footer: TypeSafe reading, its answer, not sure, not answering; sending and
     tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [{ key: "ctrl+enter", what: "send & open" }], enter: "Send to pi"
   })
   expect(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, unsure: true }, en).status).toBe("TypeSafe isn\u2019t sure \u2014 \u2191\u2193 to choose")
+  // A failure says what to do about it (Onboarding.plain): no key yet,
+  // jev-fabric not answering, the provider too slow; else the plain line.
   expect(plain(Ask.footer({ ...o, answer: { ok: false, error: "no credential" } }, en))).toMatchObject({
-    tone: "urgent", icon: "warn", status: "TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key", enter: "Send to pi"
+    tone: "urgent", icon: "warn", status: "No TypeSafe key yet \u2014 paste one with reflex-decision-key", enter: "Send to pi"
   })
+  const why = (error) => Ask.footer({ ...o, answer: { ok: false, error } }, en).status
+  expect(why("Private credential command failed")).toBe("No TypeSafe key yet \u2014 paste one with reflex-decision-key")
+  expect(why("401 Unauthorized")).toBe("No TypeSafe key yet \u2014 paste one with reflex-decision-key")
+  expect(why("jev-fabric: no such file or directory")).toBe("jev-fabric isn\u2019t answering \u2014 install it, then run reflex-decision-key")
+  expect(why("jev request timed out")).toBe("TypeSafe took too long \u2014 check your connection")
+  expect(why("pane t7 is gone")).toBe("TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key")
+  expect(why("")).toBe("TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key")
   expect(Ask.footer({ ...o, indexing: true }, en).status).toBe("Indexing your projects\u2026")
   // Sending: TypeSafe's line stays, nothing to press.
   expect(plain(Ask.footer({ ...o, phase: "sending", answer: { ok: true, ms: 263 } }, en))).toEqual({
@@ -1151,4 +1184,16 @@ test("its chips: the footer says how, an unreachable machine stops it, a draft k
   expect(Ask.machineState(machines, "work.lan")).toBe("asleep")
   expect(Ask.machineState(machines, "nowhere")).toBe("")
   expect(Ask.machineState(null, "vps")).toBe("")
+})
+
+// Panels-1.2 rests on the mask alone, and a mask written on the attached
+// object is a silent no-op: Quickshell's WlrLayershell has no `mask` (it
+// does have layer, namespace, keyboardFocus, cursorShape, anchors,
+// exclusiveZone, exclusionMode, margins), while the window does
+// (quickshell-window.qmltypes, WindowInterface). Omarchy sets it on the
+// window itself, so the surface really does let the outside click through.
+test("Panels-1.2: the bar's mask is the window's own, not an attached write", () => {
+  const qml = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  expect(qml).not.toMatch(/WlrLayershell\.mask/)
+  expect(qml).toMatch(/^\s*mask: Region \{ item: bar \}/m)
 })
