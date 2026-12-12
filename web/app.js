@@ -413,6 +413,15 @@
     'jev-fabric': 'curl -fsSL https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh | sh',
   }
 
+  // Remote Access: what linux/bin/reflex-remote last wrote, in remote.json
+  // ($REFLEX_DATA, linked into $REFLEX_DATA/web, the only folder reflexd
+  // serves, by install.sh: ADR 0002). Read-only
+  // here, and absent on a Mac: a browser can neither restart reflexd nor
+  // rewrite reflexd.env, so Settings says what is on, how a phone reaches it,
+  // and the command that changes it. No secrets are in that file.
+  let remoteState = null
+  let remoteTimer = null
+
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
   let serverConfig = {
@@ -3081,6 +3090,84 @@
     </div></div>`
   }
 
+  // remote.json, as linux/bin/reflex-remote writes it: the bind, the address a
+  // phone would use, and whether a pairing code is live. Nothing from that file
+  // reaches a screen unchecked, and a file that is not this shape is null, so
+  // a Mac - where install.sh makes no link to it - shows none of this.
+  function parseRemote(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    if (typeof v.bind !== 'string' || !/^[0-9a-zA-Z.:]{1,64}$/.test(v.bind)) return null
+    const port = typeof v.port === 'number' && v.port > 0 && v.port < 65536 ? Math.floor(v.port) : null
+    if (port === null) return null
+    return {
+      on: v.on === true,
+      bind: v.bind,
+      port,
+      url: typeof v.url === 'string' && /^http:\/\/[0-9a-zA-Z.:]{1,64}:\d{1,5}$/.test(v.url) ? v.url : '',
+      tailnet: v.tailnet === true,
+      pairing: v.pairing === true,
+      at: typeof v.at === 'number' && v.at > 0 ? Math.floor(v.at) : null,
+    }
+  }
+
+  function remoteKey(s) {
+    return s ? `${s.on}:${s.bind}:${s.url}:${s.tailnet}:${s.pairing}` : ''
+  }
+
+  async function refreshRemote() {
+    let next = null
+    try {
+      const r = await fetch('remote.json', {cache: 'no-store'})
+      if (r.ok) next = parseRemote(await r.json())
+    } catch {}
+    const before = remoteKey(remoteState)
+    remoteState = next
+    if (activeTab === 'settings' && remoteKey(remoteState) !== before) render()
+  }
+
+  // The Connection rows that turn the phone and other browsers on: the switch,
+  // the on-this-Wi-Fi warning when there is no Tailscale, the pairing code and
+  // the sign-out that makes every paired browser ask for a code again
+  // (SettingsView.swift:1588, 1703). Empty unless reflex-remote has written its
+  // state (install.sh runs it once, so on Linux it always has), so a Mac never
+  // sees it.
+  function renderRemoteRows() {
+    const r = remoteState
+    if (!r) return ''
+    const cmd = (c) => `<code>${esc(c)}</code>`
+    const copy = (command, label) =>
+      `<button type="button" class="btn sm" data-copy-cmd="${esc(command)}" data-copy-label="${esc(label)}">${esc(label)}</button>`
+    const when = r.at ? new Date(r.at * 1000).toLocaleString() : ''
+    let h = `<div class="pref-row">
+        <div><b>${r.on ? 'Your phone and browsers can reach Reflex' : 'Reflex is on this machine only'}</b><span>${
+          r.on
+            ? `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env, so ${esc(r.url || 'this network')} answers.`
+            : `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env: only this machine reaches it.`
+        } Reflex restarts to take the change, so it is a command, not a click here: ${cmd(r.on ? 'reflex-remote off' : 'reflex-remote on')}${when ? ` (last changed ${esc(when)})` : ''}.</span></div>
+        ${copy(r.on ? 'reflex-remote off' : 'reflex-remote on', r.on ? 'Stop' : 'Allow')}
+      </div>`
+    if (r.on && !r.tailnet) {
+      h += `<div class="pref-row">
+        <div><b>Allow on this Wi-Fi</b><span>No Tailscale on this machine, so that address is plain HTTP on your network, unencrypted: a phone on the same Wi-Fi can reach Reflex, and so can anyone else on it. Fine on your own network, not on a shared one.</span></div>
+      </div>`
+    } else if (r.on) {
+      h += `<div class="pref-row">
+        <div><b>Over Tailscale</b><span>Tailscale is up, so that address works wherever your tailnet is; on this Wi-Fi it is plain HTTP.</span></div>
+      </div>`
+    }
+    h += `<div class="pref-row">
+        <div><b>Pair a phone</b><span>${cmd('reflex-remote pair')} turns the remote on if it is off, then prints a one-time code and the URL to open or scan. The code pairs one phone or browser, and goes by itself after ten minutes.</span></div>
+        ${copy('reflex-remote pair', 'Pair')}
+      </div>
+      <div class="pref-row">
+        <div><b>Sign out every browser</b><span>${cmd('reflex-remote sign-out')} writes a new token and restarts Reflex, so every paired phone and browser needs a pairing code again.${
+          r.pairing ? ' A pairing code is live now.' : ''
+        }</span></div>
+        ${copy('reflex-remote sign-out', 'Sign out all')}
+      </div>`
+    return h
+  }
+
   function renderSettingsTab() {
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
@@ -3213,8 +3300,11 @@
 
     h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
+      ${renderRemoteRows()}
       <div class="pref-row signout-row">
-        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).</span></div>
+        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).${
+          remoteState ? ' On Linux, reflex-remote pair prints the URL to open instead.' : ''
+        }</span></div>
         <button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign Out" title="Sign Out">
           <svg class="signout-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           <span class="signout-label">Sign Out</span>
@@ -5275,6 +5365,8 @@
     clearInterval(desktopListTimer)
     clearInterval(awakeTimer)
     awakeTimer = null
+    clearInterval(remoteTimer)
+    remoteTimer = null
     if (next === 'feed') {
       feedActiveReelId = feedActiveReelByTab[feedSubTab] || feedActiveReelId || ''
       feedNeedsScrollRestore = Boolean(feedActiveReelId)
@@ -5292,6 +5384,8 @@
       // The Permission Guard's knobs and verdicts come from reflexd, not from
       // this page's own storage.
       if (isLinuxHost) void loadGate()
+      void refreshRemote()
+      remoteTimer = setInterval(() => void refreshRemote(), 15000)
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()
@@ -7599,11 +7693,11 @@
     const copyCmd = target.closest('[data-copy-cmd]')
     if (copyCmd) {
       const text = copyCmd.dataset.copyCmd || ''
-      const was = copyCmd.textContent
+      const was = copyCmd.dataset.copyLabel || copyCmd.textContent
       const say = (label) => {
         copyCmd.textContent = label
         setTimeout(() => {
-          copyCmd.textContent = was
+          if (copyCmd.isConnected) copyCmd.textContent = was
         }, 1200)
       }
       if (!navigator.clipboard?.writeText) say('Clipboard unavailable')

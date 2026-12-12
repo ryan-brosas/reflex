@@ -39,6 +39,10 @@ Environment=REFLEX_START_CORE=1
 # reflex-pair --lan flips this to 0.0.0.0 while the phone link is up (plain
 # http: that answers this Wi-Fi too), and --off puts it back to 127.0.0.1; both
 # restart this unit.
+# Loopback is the default: this machine only. Turning the phone and other
+# browsers on is a deliberate act - linux/bin/reflex-remote rewrites
+# REFLEX_BIND in reflexd.env and restarts this unit (the env file wins over the
+# line below), so nothing here listens on the network by itself.
 Environment=REFLEX_BIND=127.0.0.1
 Environment=REFLEX_PORT=47823
 Environment=REFLEX_HARNESS=pi

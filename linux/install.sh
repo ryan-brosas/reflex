@@ -108,20 +108,23 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-gate-set" \
   "$repo/linux/bin/reflex-image" \
   "$repo/linux/bin/reflex-integrations" \
-  "$share/bin.new/"
+  "$repo/linux/bin/reflex-remote" "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
-# The rail's keep-awake helper writes $share/awake.json, and reflexd serves
-# only $share/web (no daemon change, ADR 0002): the link is how the web
-# Settings can say "Awake - 1 agent is working".
+# The rail's keep-awake helper writes $share/awake.json and reflex-remote
+# writes $share/remote.json, but reflexd serves only $share/web (no daemon
+# change, ADR 0002): the links are how the web Settings can say "Awake - 1
+# agent is working", and show the Remote Access switch and its commands. They
+# live outside web/, so a reinstall that recopies web/ keeps them.
 ln -sfn ../awake.json "$share/web/awake.json"
 # The rows reflex-updates writes, served beside the web UI so Settings can
 # show which tool is behind (reflexd's REFLEX_WEB, which the unit fixes at
 # ~/.local/share/reflex/web). No Mac has that file, so the section stays away
 # there, and nothing Linux-only goes into the shared web/ directory.
 ln -sfn "$HOME/.local/share/reflex/updates.tsv" "$HOME/.local/share/reflex/web/updates.tsv"
+ln -sfn ../remote.json "$share/web/remote.json"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -160,6 +163,10 @@ if [ -d "$HOME/.pi" ]; then
   echo "pi extension: ~/.pi/agent/extensions/reflex-shells.ts (background shells stay working)"
 fi
 
+# "reflex-remote on|off|pair|sign-out" is what the web Settings prints, so the
+# bare command has to be on PATH, not only in $share/bin.
+ln -sfn "$share/bin/reflex-remote" "$bin/reflex-remote"
+
 # One private settings file with the token, made once and then kept.
 if [ ! -f "$envfile" ]; then
   token=rx$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -171,6 +178,10 @@ if [ ! -f "$envfile" ]; then
       echo "# Folders the Ask bar searches, colon-separated. \"auto\" scans \$HOME and"
       echo "# mounted drives under /mnt, /media, and /run/media/\$USER."
       echo "REFLEX_ROOTS=${REFLEX_ROOTS:-auto}"
+      echo "# Remote Access: 127.0.0.1 is this machine only; 0.0.0.0 lets your"
+      echo "# phone and other browsers reach Reflex on your network or tailnet."
+      echo "# reflex-remote on|off writes it and restarts reflexd for you."
+      echo "# REFLEX_BIND=127.0.0.1"
       echo "# The agent new tasks start with: pi, claude, codex, opencode, ..."
       echo "# REFLEX_HARNESS=pi"
       echo "# Start herdr-core when it is not running: 1 (default), or 0 to run it"
@@ -301,6 +312,11 @@ systemctl --user start --no-block reflex-updates.service
 # fresh install; the timer then keeps it up to date.
 systemctl --user start --no-block reflex-sessions.service
 echo "reflexd is running on 127.0.0.1:$port"
+# The web Settings shows Remote Access from remote.json, which the helper
+# writes. One run here, once the token and port are in place, so a fresh
+# install says "this machine only" and how to turn the phone on, instead of
+# saying nothing about it until you happen to run the command.
+"$bin/reflex-remote" status > /dev/null || true
 
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.
