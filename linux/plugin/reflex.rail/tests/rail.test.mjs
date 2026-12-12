@@ -241,9 +241,38 @@ test("state messages: whole state only", () => {
 })
 
 test("env file: last wins, quotes, bad port ignored", () => {
-  expect(plain(Rail.parseEnv("# c\nREFLEX_TOKEN=a\nREFLEX_TOKEN='b'\nREFLEX_PORT=\"47999\"\n"))).toEqual({ token: "b", port: 47999 })
-  expect(plain(Rail.parseEnv("REFLEX_PORT=99999\nREFLEX_PORT=abc\n"))).toEqual({ token: "", port: 47823 })
-  expect(plain(Rail.parseEnv(""))).toEqual({ token: "", port: 47823 })
+  expect(plain(Rail.parseEnv("# c\nREFLEX_TOKEN=a\nREFLEX_TOKEN='b'\nREFLEX_PORT=\"47999\"\n"))).toEqual({ token: "b", port: 47999, session: "", socket: "" })
+  expect(plain(Rail.parseEnv("REFLEX_PORT=99999\nREFLEX_PORT=abc\n"))).toEqual({ token: "", port: 47823, session: "", socket: "" })
+  expect(plain(Rail.parseEnv(""))).toEqual({ token: "", port: 47823, session: "", socket: "" })
+})
+
+// The core session reflexd was given: the bar's hc calls go to that core, so
+// the rail reads the same file reflex-attach and install.sh write.
+test("env file: the herdr-core session, last line wins, quoted or not", () => {
+  expect(plain(Rail.parseEnv("HC_SESSION=work\n")).session).toBe("work")
+  expect(plain(Rail.parseEnv("HC_SESSION=one\nHC_SESSION='two'\n")).session).toBe("two")
+  expect(plain(Rail.parseEnv("HC_SESSION=\"two\"\r\n")).session).toBe("two")
+  // A commented line, or one with no name, is not a setting.
+  expect(plain(Rail.parseEnv("# HC_SESSION=gone\nREFLEX_PORT=47823\n")).session).toBe("")
+  expect(plain(Rail.parseEnv("HC_SESSION=\n")).session).toBe("")
+  // The token and port are still read beside it.
+  expect(plain(Rail.parseEnv("REFLEX_TOKEN=a\nHC_SESSION=work\n"))).toEqual({ token: "a", port: 47823, session: "work", socket: "" })
+})
+
+// The core's socket, as install.sh writes it beside the session: the bar's hc
+// press is given it, so hc cannot resolve another core than reflexd's
+// (HerdrCore.socketPath). A value that is not a path is no setting at all.
+test("env file: the core socket, last line wins, and only a path is one", () => {
+  expect(plain(Rail.parseEnv("REFLEX_CORE_SOCKET=/run/user/1000/herdr-core/work.sock\n")).socket).toBe("/run/user/1000/herdr-core/work.sock")
+  expect(plain(Rail.parseEnv("REFLEX_CORE_SOCKET=/a.sock\nREFLEX_CORE_SOCKET='/b.sock'\n")).socket).toBe("/b.sock")
+  expect(plain(Rail.parseEnv('REFLEX_CORE_SOCKET="/b.sock"\r\n')).socket).toBe("/b.sock")
+  // Not a setting: commented out, empty, or not a path hc can use.
+  expect(plain(Rail.parseEnv("# REFLEX_CORE_SOCKET=/gone.sock\n")).socket).toBe("")
+  expect(plain(Rail.parseEnv("REFLEX_CORE_SOCKET=\n")).socket).toBe("")
+  expect(Rail.socketPath("/run/user/1000/herdr-core/work.sock")).toBe("/run/user/1000/herdr-core/work.sock")
+  for (const bad of ["", "  ", "/tmp/a b.sock", "/tmp/a\nsock", "/tmp/\u0000", "/" + "x".repeat(300), null, undefined]) {
+    expect(Rail.socketPath(bad)).toBe("")
+  }
 })
 
 test("keep-awake count: what the helper is told, and when", () => {

@@ -98,7 +98,8 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
   "$repo/linux/bin/reflex-bg-watch" "$repo/linux/bin/reflex-claude-bg" \
-  "$repo/linux/bin/reflex-core-up" "$repo/linux/bin/reflexd-watch" \
+  "$repo/linux/bin/reflex-core-up" "$repo/linux/bin/reflex-core-socket" \
+  "$repo/linux/bin/reflexd-watch" \
   "$repo/linux/bin/reflexd-crash-notify" "$repo/linux/bin/reflex-updates" \
   "$repo/linux/bin/reflex-doctor" \
   "$repo/linux/bin/reflex-index" "$repo/linux/bin/reflex-session-remove" \
@@ -263,6 +264,31 @@ echo "Permission Guard: mode ${gatemode:-off} (REFLEX_GATE_MODE; set it with $sh
 if command -v python3 > /dev/null 2>&1; then
   "$share/bin/reflex-gate-hooks" status | sed 's/^/  /' || true
 fi
+
+# herdr-core's session and socket, worked out the way the core works them out
+# (reflex-core-socket: HC_SOCKET, its config.toml, the runtime dir,
+# /run/user/<uid>, the state dir), and written into reflexd.env so reflexd and
+# the bar's terminals address one core. Rewritten on every install, from the
+# session you set: a moved config.toml, a new runtime dir or another session
+# would otherwise leave reflexd on a socket nothing serves (HerdrCore.prime,
+# HerdrCore.swift:29,50).
+coreSession=$(sed -n "s/^HC_SESSION=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
+coreSession=${coreSession:-${HC_SESSION:-default}}
+# A session is herdr-core's own file name, and install.sh does not fail on a
+# line you edited into something else: the core's default is used instead.
+case $coreSession in *[!A-Za-z0-9._-]* | '') coreSession=default ;; esac
+HC_SESSION="$coreSession" "$share/bin/reflex-core-socket" --env > "$envfile.core"
+tmp=$envfile.new
+{
+  grep -v -e '^HC_SESSION=' -e '^REFLEX_CORE_SOCKET=' -e '^# herdr-core:' "$envfile" || true
+  echo "# herdr-core: its session and socket, as reflex-core-socket works them out"
+  echo "# herdr-core: (HC_SOCKET, its config.toml, the runtime dir, the state dir)."
+  echo "# herdr-core: rewritten on every install: set HC_SESSION, not these."
+  cat "$envfile.core"
+} > "$tmp"
+rm -f "$envfile.core"
+chmod 600 "$tmp"
+mv "$tmp" "$envfile"
 
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \

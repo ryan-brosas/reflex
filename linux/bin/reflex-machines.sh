@@ -19,10 +19,39 @@ setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile"
 # caller must not reach hc: an hc call starts a stopped core, which keeps it
 # for every agent terminal.
 unset REFLEX_TOKEN
+# The core reflexd watches: its session names the socket hc looks for, so this
+# scan lists the machines of the same core the bar and reflexd see
+# (HerdrCore.prime). HC_TERMINAL_ID is cleared: a scan is not a terminal
+# inside a core.
+session=$(setting HC_SESSION)
+[ -n "$session" ] || session=${HC_SESSION:-default}
+case $session in *[!A-Za-z0-9._-]*) session=default ;; esac
+HC_SESSION=$session
+export HC_SESSION
+# And the socket reflexd was given: hc's own search (HC_SOCKET, herdr-core's
+# config.toml, the runtime dir) can otherwise land on another core than
+# reflexd's, and this scan would list another core's machines
+# (HerdrCore.socketPath, HerdrCore.swift:50).
+sock=$(setting REFLEX_CORE_SOCKET)
+if [ -n "$sock" ]; then
+  HC_SOCKET=$sock
+  export HC_SOCKET
+fi
+unset HC_TERMINAL_ID
+
+# An hc call that has to answer: a core or machine that stopped answering must
+# not hold the timer for good (HerdrCore.call's deadline).
+quick() { # quick ARGS
+  if command -v timeout > /dev/null 2>&1; then
+    timeout "${REFLEX_HC_DEADLINE:-10}" hc "$@"
+  else
+    hc "$@"
+  fi
+}
 
 # hc's own exit, not jq's: jq given nothing exits 0, which would make
 # herdr-core down look like no machines at all.
-list=$(hc machine ls --json) || list=
+list=$(quick machine ls --json) || list=
 if [ -z "$list" ] ||
   ! machines=$(printf '%s\n' "$list" | jq -r '.machines | if type == "array" then .[] | select(.state == "connected") | .name else error("no machine list") end'); then
   echo "reflex-machines: hc machine ls failed" >&2

@@ -980,15 +980,21 @@ function parseState(message) {
   return v && typeof v === "object" && Array.isArray(v.agents) ? v : null
 }
 
-// reflexd.env: the token and port, last line wins, as install.sh and
-// the shell scripts read it.
+// reflexd.env: the token, port, herdr-core session and that session's socket,
+// last line wins, as install.sh and the shell scripts read it. The session is
+// what reflexd was given (HC_SESSION) and the socket is the one the core it
+// watches is served on (REFLEX_CORE_SOCKET), so the bar's own hc calls can
+// address that same core; both are parsed as written and validated by the
+// caller (socketPath).
 function parseEnv(text) {
-  var out = { token: "", port: DEFAULT_PORT }
+  var out = { token: "", port: DEFAULT_PORT, session: "", socket: "" }
   var lines = String(text || "").split("\n")
   for (var i = 0; i < lines.length; i++) {
-    var m = /^(REFLEX_TOKEN|REFLEX_PORT)=["']?([^"'\s]*)["']?\s*$/.exec(lines[i])
+    var m = /^(REFLEX_TOKEN|REFLEX_PORT|HC_SESSION|REFLEX_CORE_SOCKET)=["']?([^"'\s]*)["']?\s*$/.exec(lines[i])
     if (!m) continue
     if (m[1] === "REFLEX_TOKEN") out.token = m[2]
+    else if (m[1] === "HC_SESSION") out.session = m[2]
+    else if (m[1] === "REFLEX_CORE_SOCKET") out.socket = m[2]
     else {
       var p = Number(m[2])
       if (Math.floor(p) === p && p > 0 && p < 65536) out.port = p
@@ -1390,6 +1396,21 @@ function gateAdopt(knobs, status) {
   return out
 }
 
+// The core's socket as a value hc can be given: the path install.sh wrote,
+// when it is one a unix socket can live at — no space, no control character,
+// no absurd length. Anything else is no setting at all (empty), and hc works
+// the socket out the way the core does, rather than being handed a value from
+// a file that something else wrote.
+function socketPath(s) {
+  var v = String(s === undefined || s === null ? "" : s)
+  if (!v || v.length > 200) return ""
+  for (var i = 0; i < v.length; i++) {
+    var c = v.charCodeAt(i)
+    if (c <= 0x20 || c === 0x7f) return ""
+  }
+  return v
+}
+
 // Reconnect delay after n failures in a row: 0.5 s doubling to 30 s.
 function backoff(n) {
   return Math.min(30000, 500 * Math.pow(2, Math.max(0, Math.min(n, 7) - 1)))
@@ -1497,7 +1518,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
-    parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact, awake: awake,
+    parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,

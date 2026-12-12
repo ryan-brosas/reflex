@@ -5,12 +5,13 @@
 # pane as the class, so a second click still finds the window, focuses
 # that window on the next click instead of opening another, matches the class
 # exactly, opens nothing for a second click while the first window is coming,
-# says so for a finished or unknown terminal, names a stopped or missing
-# herdr-core as such rather than blaming the pane, retries an attach herdr
-# refused while a read was in flight before calling the pane held, keeps the
-# window of a pane another client holds, keeps control characters in a folder
-# name out of the title, and lets no hostile pane id reach hc,
-# hyprctl or the terminal.
+# keeps the window of a finished terminal on the last screen and the reason it
+# ended, says so for
+# an unknown terminal, names a stopped or missing herdr-core as such rather
+# than blaming the pane, retries an attach herdr refused while a read was in
+# flight before calling the pane held, keeps the window of a pane another
+# client holds, keeps control characters in a folder name out of the title,
+# and lets no hostile pane id reach hc, hyprctl or the terminal.
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-attach
@@ -21,6 +22,9 @@ mkdir -p "$d/bin" "$d/run"
 export LOG="$d/log" CLIENTS="$d/clients" RUNLOG="$d/runlog" XDG_RUNTIME_DIR="$d/run" REFLEX_ATTACH_WAIT=2
 # Counts attaches to REFUSE_ONCE's pane, to refuse the first one only.
 export REFUSE_ONCE="$d/refuse-once"
+# Two hc answers are enough to prove a retry here; the reconnect loop and the
+# tunnel wait have their own test (test-reflex-attach.sh).
+export REFLEX_ATTACH_RETRIES=2
 export PATH="$d/bin:$PATH"
 
 cat > "$d/bin/hyprctl" <<'EOF'
@@ -46,6 +50,14 @@ EOF
 cat > "$d/bin/hc" <<'EOF'
 #!/bin/sh
 echo "hc $*" >> "$LOG"
+# The screen of a pane is terminal.read (hc read), the only call that answers
+# with text; hc get never carries it.
+if [ "$1" = read ]; then
+  case $2 in
+    t9) printf 'the last screen: it said bye\n' ;;
+  esac
+  exit 0
+fi
 if [ "$1" = attach ]; then
   case $2 in
     t5) printf 'hc: t5 already has an attached client\n' >&2; exit 1 ;;
@@ -80,6 +92,18 @@ esac
 EOF
 # shellcheck disable=SC2016 # $* and $LOG expand in the fake, not here
 printf '#!/bin/sh\necho "notify $*" >> "$LOG"\n' > "$d/bin/omarchy-notification-send"
+# No `hc attach` process by default: nothing is taken for the pane's window,
+# and no leftover is reaped, unless a test says which pid (the walk up /proc is
+# tested in test-reflex-attach.sh).
+cat > "$d/bin/pgrep" <<'EOF'
+#!/bin/sh
+case $1 in
+  -fx) out=${PGREP_ATTACH:-} ;;
+  *) out=${PGREP_SHIM:-} ;;
+esac
+[ -n "$out" ] || exit 1
+printf '%s\n' "$out"
+EOF
 chmod +x "$d"/bin/*
 
 fail() { echo "FAIL: $1"; echo "--- log"; cat "$LOG"; echo "--- clients"; cat "$CLIENTS"; exit 1; }
@@ -154,11 +178,29 @@ sleep 0.3
 wait "$first" || fail "first click exited $?"
 [ "$(count '^term')" = 1 ] || fail "double click opened $(count '^term') windows"
 
-# Finished or unknown terminal: a notification, no window, nonzero exit.
+# A finished terminal: the window stays on the reason it ended rather than a
+# notification that vanishes, keeps the last screen above it (read with hc
+# read, the only call that has one) and never tries to attach what is not there
+# (AgentPopout.swift:1556).
 reset
-if "$subject" t9 2> /dev/null; then fail "finished exited 0"; fi
-grep -qx 'notify Reflex t9 has finished' "$LOG" || fail "finished notification"
-[ "$(count '^term')" = 0 ] || fail "opened a finished terminal"
+: > "$RUNLOG"
+STUB_RUN=1 "$subject" t9 || fail "finished exited $?"
+grep -qF "term --app-id=reflex.t9 --title=t9 -- sh -c" "$LOG" || fail "finished: no terminal"
+grep -q 'reflex-attach t9 exited' "$LOG" || fail "finished: wrong argv:
+$(grep '^term' "$LOG")"
+grep -q 'the last screen: it said bye' "$RUNLOG" || fail "finished screen:
+$(cat "$RUNLOG")"
+grep -q 'Session ended: exited' "$RUNLOG" || fail "finished reason:
+$(cat "$RUNLOG")"
+[ "$(grep -n 'the last screen' "$RUNLOG" | cut -d: -f1)" -lt "$(grep -n 'Session ended' "$RUNLOG" | cut -d: -f1)" ] ||
+  fail "the reason came before the screen:
+$(cat "$RUNLOG")"
+grep -qx 'Press Enter to close.' "$RUNLOG" || fail "finished window did not stay:
+$(cat "$RUNLOG")"
+[ "$(count 'hc attach t9')" = 0 ] || fail "attached a finished terminal"
+[ "$(count '^notify')" = 0 ] || fail "notified instead of showing the window"
+
+# An unknown terminal: a notification, no window, nonzero exit.
 reset
 if "$subject" t8 2> /dev/null; then fail "unknown exited 0"; fi
 grep -qx 'notify Reflex no terminal "t8"' "$LOG" || fail "unknown notification"

@@ -1,0 +1,96 @@
+#!/bin/sh
+# reflex-core-socket: the socket of the herdr-core session Reflex talks to,
+# worked out the way the core itself works it out, so reflexd and every `hc`
+# Reflex runs address the same core (HerdrCore.socketPath, HerdrCore.swift:50).
+#
+# Looked for in this order, the core's own:
+#   1. HC_SOCKET, when set and not empty
+#   2. `socket = "..."` at the top level of herdr-core's config.toml
+#   3. <XDG_RUNTIME_DIR>/herdr-core/<session>.sock
+#   4. /run/user/<uid>/herdr-core/<session>.sock, when that directory is there
+#   5. <XDG_STATE_HOME>/herdr-core/<session>/<session>.sock
+#
+# Not reflexd's own default (~/.local/state/...), which ignores the config
+# and the runtime dir, and so sees no agents on a machine whose core runs
+# from /run/user. install.sh writes both settings into reflexd.env with
+# --env, and recomputes them on every install, so a moved config.toml or a
+# new runtime dir does not leave reflexd on a socket nothing serves.
+#
+# The session is the first argument, else HC_SESSION, else default:
+#
+#   reflex-core-socket            the socket Reflex's session uses
+#   reflex-core-socket work       the socket of session work
+#   reflex-core-socket --session  the session name alone
+#   reflex-core-socket --env      HC_SESSION=... and REFLEX_CORE_SOCKET=...,
+#                                 the two lines reflexd.env takes
+set -u
+mode=socket
+session=${HC_SESSION:-}
+case ${1:-} in
+  --session) mode=session ;;
+  --env) mode=envfile ;;
+  -?*)
+    echo "reflex-core-socket: unknown option $1" >&2
+    exit 2
+    ;;
+  '') ;;
+  *) session=$1 ;;
+esac
+[ -n "$session" ] || session=default
+# A session name is herdr-core's own file name: letters, digits, . _ -
+case $session in
+  *[!A-Za-z0-9._-]*)
+    echo "reflex-core-socket: not a session name: $session" >&2
+    exit 2
+    ;;
+esac
+if [ "$mode" = session ]; then
+  printf '%s\n' "$session"
+  exit 0
+fi
+
+home=${HOME:-}
+config=${XDG_CONFIG_HOME:-$home/.config}/herdr-core/config.toml
+
+socket=${HC_SOCKET:-}
+if [ -z "$socket" ] && [ -r "$config" ]; then
+  # `socket = ...` before the first table (`[`), as the core reads it: once a
+  # table starts, a `socket` key belongs to that table, not to the core.
+  socket=$(awk '
+    /^[[:space:]]*\[/ { exit }
+    /^[[:space:]]*socket[[:space:]]*=/ {
+      sub(/^[[:space:]]*socket[[:space:]]*=[[:space:]]*/, "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' "$config")
+  # The core takes the quotes off and expands a leading ~ to $HOME (paths.rs):
+  # ~ alone, or ~/rest. Only that first character is dropped; the / after it
+  # stays part of the path.
+  socket=$(printf '%s' "$socket" | tr -d "\"'")
+  case $socket in
+    '~') socket=$home ;;
+    '~'/*) socket=$home${socket#?} ;;
+  esac
+fi
+
+if [ -z "$socket" ]; then
+  uid=$(id -u)
+  name=$session.sock
+  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    socket=$XDG_RUNTIME_DIR/herdr-core/$name
+  elif [ -d "/run/user/$uid" ]; then
+    socket=/run/user/$uid/herdr-core/$name
+  else
+    socket=${XDG_STATE_HOME:-$home/.local/state}/herdr-core/$session/$name
+  fi
+fi
+
+case $mode in
+  envfile)
+    printf 'HC_SESSION=%s\n' "$session"
+    printf 'REFLEX_CORE_SOCKET=%s\n' "$socket"
+    ;;
+  *) printf '%s\n' "$socket" ;;
+esac

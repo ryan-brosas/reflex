@@ -20,7 +20,7 @@ mkdir "$d/bin"
 cat > "$d/bin/hc" << EOF
 #!/bin/sh
 printf 'hc %s\n' "\$*" >> "$d/log"
-env | grep '^REFLEX_TOKEN=\|^HC_SESSION=' | sed 's/^/hc saw /' >> "$d/log"
+env | grep '^REFLEX_TOKEN=\|^HC_SESSION=\|^HC_SOCKET=' | sed 's/^/hc saw /' >> "$d/log"
 exit 0
 EOF
 chmod +x "$d/bin/hc"
@@ -94,6 +94,20 @@ fi
 # reflexd. Both lines list the same places (dropping one silently loses rows).
 update_path=$(sed -n 's/^Environment=PATH=//p' linux/systemd/reflex-updates.service)
 [ -n "$update_path" ] || fail "reflex-updates.service sets no PATH"
+
+# And the socket reflexd watches: the core it starts is served there, not where
+# hc would have looked by itself (HerdrCore.socketPath: HC_SOCKET first), so a
+# core started here is the one reflexd reads.
+: > "$d/log"
+REFLEX_CORE_SOCKET=/run/user/1/herdr-core/work.sock HC_SESSION=$session PATH="$d/bin:$PATH" /bin/sh -c "$body"
+grep -qx 'hc saw HC_SOCKET=/run/user/1/herdr-core/work.sock' "$d/log" ||
+  fail "hc server start did not get reflexd's socket:
+$(cat "$d/log")"
+
+# The PATH reflexd runs with: the places the tools land, since a user unit
+# starts with systemd's own PATH and does not read your shell profile.
+path=$(sed -n 's/^Environment=PATH=//p' linux/systemd/reflexd.service)
+[ -n "$path" ] || fail "reflexd.service sets no PATH"
 for dir in \
   %h/.local/bin %h/.bun/bin %h/.cargo/bin %h/.npm-global/bin %h/.ascii/bin \
   %h/.linuxbrew/bin /home/linuxbrew/.linuxbrew/bin /usr/local/bin /usr/bin /bin \
