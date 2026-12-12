@@ -150,12 +150,19 @@ function removeToken(t, which) {
 // "@x" machines; with /new or a harness it asks; else a request asks and
 // anything else is a lookup, which only ever opens a session and is never
 // sent anywhere.
-function modeOf(text, tokens) {
+function modeOf(text, tokens, images) {
   if (commandQuery(text) !== null) return "commands"
   if (machineQuery(text) !== null) return "machines"
   var k = tokensOf(tokens)
-  if (k.newFolder || k.harness) return "ask"
+  if (k.newFolder || k.harness || numberOf(images) > 0) return "ask"
   return looksLikeProse(text) ? "ask" : "search"
+}
+
+// How many images are attached: a list's length, or a count as it is.
+function numberOf(images) {
+  if (Array.isArray(images)) return images.length
+  var n = Number(images)
+  return isFinite(n) && n > 0 ? Math.floor(n) : 0
 }
 
 // /api/config's machines, with how each is ("connected"), checked.
@@ -313,13 +320,109 @@ function scoped(list, tokens) {
   })
 }
 
-// The field's placeholder for the tokens in it.
-function placeholder(tokens, w) {
+// The field's placeholder for the tokens in it; with an image pasted or
+// dropped, it asks what to do with it (board 9).
+function placeholder(tokens, w, images) {
   var k = tokensOf(tokens)
+  if (numberOf(images) > 1) return w["ask.placeholderImages"] || ""
+  if (numberOf(images) === 1) return w["ask.placeholderImage"] || ""
   if (k.newFolder) return w["ask.placeholderNew"] || ""
   if (k.harness) return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
   if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine })
   return w["ask.placeholder"] || ""
+}
+
+// Images pasted or dropped into the Ask bar (the Mac's Attachments.swift)
+// ------
+// Each one is a file on this machine: a dropped image keeps its own path, a
+// pasted one is written as a PNG of at most 2048 px by linux/bin/reflex-image.
+// Jev never sees them: the routing is by your words. The agent does, as a
+// path after the words, so it can read the image itself.
+
+// An image by its extension: what a drop from a file manager gives, and what
+// reflex-image takes.
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?|avif|heic)$/i
+
+function isImageFile(path) {
+  return IMAGE_EXT.test(String(path === undefined || path === null ? "" : path))
+}
+
+// The paths among the images: real paths only, each once, in their order.
+function imagePaths(images) {
+  var list = Array.isArray(images) ? images : []
+  var out = []
+  var seen = Object.create(null)
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i]
+    if (typeof p !== "string" || !validPath(p) || seen[p] === true) continue
+    seen[p] = true
+    out.push(p)
+  }
+  return out
+}
+
+// A file: URI (a drop, or the clipboard's text/uri-list) as the path it
+// names: the host dropped, percent escapes off, as any other path is.
+function uriPath(uri) {
+  var s = String(uri === undefined || uri === null ? "" : uri)
+  if (/^file:/i.test(s)) {
+    s = s.slice(5).replace(/^\/\//, "")
+    if (s.charAt(0) !== "/") {
+      var i = s.indexOf("/")
+      s = i < 0 ? "/" : s.slice(i)
+    }
+  }
+  try { s = decodeURIComponent(s) } catch (e) {}
+  return s
+}
+
+// What reflex-image printed: a path per line, a clipboard file as its file:
+// URI, a pasted image as the PNG it wrote.
+function clipPaths(text) {
+  var lines = String(text === undefined || text === null ? "" : text).split("\n")
+  var out = []
+  for (var i = 0; i < lines.length; i++) {
+    var l = lines[i].replace(/\s+$/, "")
+    if (l === "") continue
+    var p = uriPath(l)
+    if (validPath(p)) out.push(p)
+  }
+  return imagePaths(out)
+}
+
+// A chip's name: the file's own, clipped (board 9, state 3).
+function chipName(path) {
+  return Rail.clip(leaf(path), 40)
+}
+
+// The chip's thumbnail: a file URL, spaces and all escaped.
+function fileUrl(path) {
+  var p = String(path === undefined || path === null ? "" : path)
+  try {
+    return "file://" + encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F")
+  } catch (e) {
+    return "file://" + p
+  }
+}
+
+// The prompt as the agent gets it: your words, then one [image: <path>] per
+// image (Attachments.prompt), so it reads the file itself. The daemon takes
+// the markers off before it routes the text.
+function promptWith(text, images) {
+  var t = String(text === undefined || text === null ? "" : text)
+  var paths = imagePaths(images)
+  if (paths.length === 0) return t
+  var marks = paths.map(function (p) { return "[image: " + p + "]" }).join(" ")
+  return t === "" ? marks : t + " " + marks
+}
+
+// How a machine is, as /api/config says it ("connected"); "" when it is not
+// listed, which is nothing to go on either way.
+function machineState(machines, name) {
+  var list = Array.isArray(machines) ? machines : []
+  var n = String(name || "")
+  for (var i = 0; i < list.length; i++) if (list[i] && list[i].name === n) return String(list[i].state || "")
+  return ""
 }
 
 // The folder a new project gets: up to three of the request's words
@@ -763,19 +866,24 @@ function remember(answers, key, r, now) {
 }
 
 // What Enter does (CommandModel.submit). o: { phase, mode, request,
-// selected, userPicked, thinking, wants, answerText, kind }.
+// selected, userPicked, thinking, wants, answerText, kind, images (a count:
+// an image with no words is still something to send) }.
 // { act: "none" | "open" | "wait" | "send" | "start", pane, path, text,
 //   open, label }. "wait": TypeSafe has not answered these words yet; ask
 // at once, then send if it is sure, else show its pick to confirm.
 function enterPlan(o) {
   var r = o.selected
-  if (o.phase === "sending" || o.phase === "sent" || !r) return { act: "none" }
+  // Copying images to a machine counts as on its way: Enter again would start
+  // the copy over while its process is running (board 9, state 4).
+  if (o.phase === "copying" || o.phase === "sending" || o.phase === "sent" || !r) return { act: "none" }
   var kind = o.kind || "pi"
   if (o.mode === "commands" || o.mode === "machines") return r.kind === "command" ? { act: "apply", apply: r.apply } : { act: "none" }
   // reflexd down: a terminal opens (hc, not reflexd); a send or a start
   // waits for it, and your words stay.
-  if (o.offline) return (o.mode === "search" || !o.request) && r.kind === "session" ? { act: "open", pane: r.pane } : { act: "offline" }
-  if (o.mode === "search" || !o.request) {
+  if (o.offline) return (o.mode === "search" || (!o.request && !o.images)) && r.kind === "session" ? { act: "open", pane: r.pane } : { act: "offline" }
+  // With an image and no words, Enter sends the image: there is something to
+  // do with it (board 9, state 1).
+  if (o.mode === "search" || (!o.request && !o.images)) {
     if (r.kind === "session") return { act: "open", pane: r.pane }
     if (r.kind === "folder") return { act: "start", path: r.path, text: "", open: true, label: r.label }
     return { act: "none" }
@@ -851,11 +959,16 @@ function enterLabel(mode, row, words, kind, naming) {
 // on the right, what Enter does once something is typed.
 // o: { phase, failure, mode, text, count, selected: row or null, armed:
 //      label or "", problem: "" or a message, multiline, thinking,
-//      indexing, answer (fresh, or null), unsure, kind }
+//      indexing, answer (fresh, or null), unsure, kind, images (a count),
+//      imagesBlocked (the machine that can't take them, or ""), restored
+//      (a draft just brought back) }
 function footer(o, words) {
   var w = words || {}
   var out = { tone: "plain", icon: "", status: "", meta: "", hints: [], enter: "" }
   var typing = !o.phase || o.phase === "typing"
+  // Copying images to the machine (board 9, state 4): the line above the
+  // footer says so, and there is nothing to press meanwhile.
+  if (o.phase === "copying") return out
   var warn = function (status) {
     out.tone = "urgent"
     out.icon = "warn"
@@ -864,9 +977,14 @@ function footer(o, words) {
   // A warning takes the whole footer: Enter is not what it is about.
   // Offline, Enter only opens a session.
   var opens = o.mode === "search" && o.selected && o.selected.kind === "session"
-  if (typing && o.text && o.selected && !o.armed && !o.problem && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  if (typing && (o.text || numberOf(o.images) > 0) && o.selected && !o.armed && !o.problem && !o.imagesBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
-  else if (o.mode === "search" && o.text && o.count === 0 && typing) {
+  // An image the machine can't take: the send stops, and the footer says why
+  // (board 9, state 5).
+  else if (o.imagesBlocked) {
+    warn(o.imagesBlocked)
+    if (typing) out.enter = w["ask.tryAgain"] || ""
+  } else if (o.mode === "search" && o.text && o.count === 0 && typing) {
     out.icon = "search"
     out.status = Rail.fill(w["ask.noMatch"], { text: Rail.clip(o.text, 60) })
   } else if (o.phase === "failed") warn(o.failure || "")
@@ -878,6 +996,8 @@ function footer(o, words) {
     out.status = w["ask.offline"] || ""
     out.hints.push({ key: "", what: w["ask.offlineFix"] || "" })
   } else if (o.naming && typing) out.hints.push({ key: "esc", what: w["ask.keepLooking"] || "" })
+  // Board 9, state 6: a draft back with ctrl+z, words and images both.
+  else if (o.restored && o.text) out.status = w["ask.requestBack"] || ""
   else if (o.mode === "commands") {
     out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
     out.hints.push({ key: "@", what: w["ask.machinesHint"] || "" })
@@ -892,6 +1012,11 @@ function footer(o, words) {
       if (typeof o.answer.ms === "number") out.meta = Math.round(o.answer.ms) + " ms"
       if (typing) out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
     } else warn(w["ask.notAnswering"] || "")
+  } else if (numberOf(o.images) > 0 && typing) {
+    // Board 9, state 1: how an image got here, and how to take it off.
+    out.hints.push({ key: "ctrl+v", what: w["ask.imageHint"] || "" })
+    out.hints.push({ key: "backspace", what: w["ask.removeImage"] || "" })
+    out.hints.push({ key: "", what: w["ask.textPastes"] || "" })
   } else if (!o.text && !o.lastToken && o.lost) {
     // The last request you didn't send: ctrl+z brings it back.
     out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
@@ -925,6 +1050,8 @@ function keepOnOpen(o) {
   var k = tokensOf(o.tokens)
   // Trimmed, as the bar's request is: "why? " is still a question.
   var text = String(o.text === undefined || o.text === null ? "" : o.text).trim()
+  // An image is something to come back to, however little was typed.
+  if (imagePaths(o.images).length > 0) return true
   if (text === "" && k.harness === "" && k.machine === "" && !k.newFolder) return false
   if (modeOf(text, k) === "ask") return true
   var left = Number(o.leftAt) || 0
@@ -932,15 +1059,17 @@ function keepOnOpen(o) {
 }
 
 // The last request you didn't send (the Mac's Draft): a request (ask
-// mode, words typed) still to send, typing or failed. { text, harness,
-// machine, newFolder } or null.
+// mode, words typed) still to send, typing or failed, or copying its images
+// there. { text, harness, machine, newFolder } or null.
 var MAX_DRAFT = 16384
 function draftOf(o) {
   var text = String(o.request || "").trim()
   if (o.mode !== "ask" || text === "" || text.length > MAX_DRAFT) return null
-  if (o.phase && o.phase !== "typing" && o.phase !== "failed") return null
+  // Copying: the images are on their way, not the words yet; closing the bar
+  // then hands the request back instead of losing it.
+  if (o.phase && o.phase !== "typing" && o.phase !== "failed" && o.phase !== "copying") return null
   var k = o.tokens || {}
-  return { text: text, harness: k.harness || "", machine: k.machine || "", newFolder: !!k.newFolder }
+  return { text: text, harness: k.harness || "", machine: k.machine || "", newFolder: !!k.newFolder, images: imagePaths(o.images) }
 }
 
 // “fix the login page…”: its words on one line, 36 characters at most.
@@ -959,7 +1088,7 @@ function parseDraft(text) {
   if (t === "" || t.length > MAX_DRAFT) return null
   var h = typeof v.harness === "string" && validSpec(v.harness) ? v.harness : ""
   var m = typeof v.machine === "string" && MACHINE_NAME.test(v.machine) ? v.machine : ""
-  return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m }
+  return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m, images: imagePaths(v.images) }
 }
 
 // TypeSafe's pick is above the rows on screen (CommandBar.pickAbove): a
@@ -1153,6 +1282,8 @@ if (typeof module !== "undefined") {
     splitSpec: splitSpec, validSpec: validSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
+    numberOf: numberOf, isImageFile: isImageFile, imagePaths: imagePaths, uriPath: uriPath, clipPaths: clipPaths,
+    chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, IMAGE_EXT: IMAGE_EXT,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
     parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT
   }

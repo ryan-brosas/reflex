@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -66,7 +67,9 @@ Item {
       "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
       "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
-      "ask.bringBack"]
+      "ask.bringBack", "ask.placeholderImage", "ask.placeholderImages", "ask.imageHint", "ask.removeImage",
+      "ask.textPastes", "ask.copyingImage", "ask.copyingImages", "ask.imageNotConnected", "ask.imageNotCopied",
+      "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -95,7 +98,7 @@ Item {
   // only you and TypeSafe's pick move (Ask.settle). Closed, rows is empty
   // and nothing derives.
   readonly property string request: field.text.trim()
-  readonly property string mode: Ask.modeOf(request, tokens)
+  readonly property string mode: Ask.modeOf(request, tokens, images)
   readonly property bool listing: mode === "commands" || mode === "machines"
   // reflexd down: the sessions it last listed (board 6, state 11).
   readonly property bool offline: !!service && !service.connected
@@ -147,6 +150,27 @@ Item {
   property string problem: ""
   property int closing: 0
 
+  // A draft brought back with ctrl+z: the footer says so, until you type.
+  property bool restoredNow: false
+
+  // Images pasted or dropped on the bar (Paper board 9): each is a file on
+  // this machine (a dropped one as it is, a pasted one written as PNG by
+  // reflex-image), sent with the request as [image: <path>] and copied first
+  // to an agent on another machine. imageProblem: the one the machine can't
+  // get (the footer says so, in amber).
+  property var images: []
+  property var imageRestored: []
+  property string imageProblem: ""
+  property int hoverImage: -1
+  readonly property string imageBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-image"
+  // Copying them to the machine whose agent gets them: its line in place of
+  // the list while it runs, and what is left of the list.
+  property string copyLine: ""
+  property var copyPlan: null
+  property var copyGot: []
+  property var copyLeft: []
+  property string copyMachine: ""
+
   // Asking TypeSafe: one call in flight (asking, its generation), a pause
   // that came meanwhile (queued), answers from the last minute. asked counts
   // the calls made (each is paid), reads the times the line ran.
@@ -173,13 +197,14 @@ Item {
   property string pendingPane: ""
   property bool pendingOpen: false
   property int sent: 0
-  readonly property bool busy: phase === "sending" || phase === "sent"
+  readonly property bool busy: phase === "copying" || phase === "sending" || phase === "sent"
 
   readonly property var foot: Ask.footer({
     phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
-    lastToken: Ask.lastToken(tokens), offline: offline, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
+    lastToken: Ask.lastToken(tokens), offline: offline, images: images.length, imagesBlocked: imageProblem,
+    restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
   // The list scrolled past TypeSafe's pick: a button at its top says so.
@@ -320,6 +345,10 @@ Item {
     thinking = false
     sendWhenReady = false
     pendingId = -1
+    copyPlan = null
+    copyLine = ""
+    copyLeft = []
+    imageCopy.running = false
   }
 
   function open() {
@@ -330,12 +359,15 @@ Item {
     // The bar opens with what it was left holding (CommandBar.open): a
     // request waits until you send it or Esc lets it go, a lookup is worth
     // 90 s. What Esc let go is not in the field; ctrl+z brings that back.
-    if (!Ask.keepOnOpen({ text: field.text, tokens: tokens, leftAt: leftAt, now: Date.now() })) clearRequest()
+    if (!Ask.keepOnOpen({ text: field.text, tokens: tokens, images: images, leftAt: leftAt, now: Date.now() })) clearRequest()
     arrowAt = ""
     selection = ""
     userPicked = false
     held = null
     problem = ""
+    imageProblem = ""
+    restoredNow = false
+    hoverImage = -1
     phase = "typing"
     phaseLabel = ""
     failure = ""
@@ -357,23 +389,28 @@ Item {
     var was = opened
     if (was) keepDraft()
     opened = false
+    hoverImage = -1
     stopAll()
     disarm()
     if (was && !keep) clearRequest()
     if (keep) leftAt = Date.now()
   }
 
-  // Nothing in the bar: the words and the tokens.
+  // Nothing in the bar: the words, the tokens and the images.
   function clearRequest() {
     tokMachine = ""
     tokHarness = ""
     tokNew = false
+    images = []
+    imageProblem = ""
+    restoredNow = false
+    hoverImage = -1
     field.text = ""
   }
 
-  // A request let go unsent: ctrl+z brings it back.
+  // A request let go unsent: ctrl+z brings it back, its images too.
   function keepDraft() {
-    var d = Ask.draftOf({ mode: mode, request: request, phase: phase, tokens: tokens })
+    var d = Ask.draftOf({ mode: mode, request: request, phase: phase, tokens: tokens, images: images })
     if (d && service) service.keepUnsent(d)
   }
 
@@ -388,6 +425,9 @@ Item {
     if (!opened || busy || naming || field.text !== "" || !service || !service.unsent) return false
     var d = service.takeUnsent()
     applyTokens({ machine: d.machine || tokMachine, harness: d.harness || tokHarness, newFolder: d.newFolder || tokNew }, d.text)
+    restoreImages(d.images)
+    // After the text went in: that alone counts as typing.
+    restoredNow = true
     return true
   }
 
@@ -532,8 +572,10 @@ Item {
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent, offline: offline
+      parent: newParent, offline: offline, images: images.length
     })
+    // A new try at it: the last image trouble is over.
+    imageProblem = ""
     // reflexd down: nothing goes; your words stay for when it is back.
     if (plan.act === "offline") {
       nudge()
@@ -573,26 +615,200 @@ Item {
       }
       return "waiting"
     }
-    if (plan.act === "send") {
-      sendTo(plan.pane, plan.text, plan.label, !!openAfter)
-      return "sending"
-    }
+    if (plan.act === "send") return withImages(plan, !!openAfter)
     if (plan.act === "start") {
       if (naming) {
         naming = false
         nameInput = null
       }
-      startIn(plan.path, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
-      return "starting"
+      return withImages(plan, plan.open || !!openAfter)
     }
     return "nothing"
   }
 
-  function sendTo(pane, text, label, openAfter) {
+  // Images on the request (board 9). Here they ride as they are; an agent on
+  // another machine can't read this machine's files, so each one is copied
+  // there first and the prompt names its path there (the Mac's
+  // Attachments.copy). A machine that isn't connected stops the send: a path
+  // it can't read is worse than nothing.
+  function withImages(plan, openAfter) {
+    var paths = Ask.imagePaths(images)
+    var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : Ask.machineOfPath(plan.path)
+    var going = plan.act === "send" ? "sending" : "starting"
+    if (paths.length === 0 || machine === null) {
+      runPlan(plan, openAfter, [])
+      return going
+    }
+    if (machine === "") {
+      runPlan(plan, openAfter, paths)
+      return going
+    }
+    var state = service ? Ask.machineState(service.machineList, machine) : ""
+    if (state !== "" && state !== "connected") {
+      imageProblem = Rail.fill(t("ask.imageNotConnected"), { machine: machine })
+      phase = "typing"
+      nudge()
+      return "blocked"
+    }
+    startCopy(plan, openAfter, machine, paths)
+    return "copying"
+  }
+
+  // The request leaves with the paths its images have where the agent is.
+  function runPlan(plan, openAfter, paths) {
+    var text = Ask.promptWith(plan.text, paths)
+    if (plan.act === "send") sendTo(plan.pane, text, plan.text, plan.label, !!openAfter)
+    else startIn(plan.path, text, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
+  }
+
+  // Copying, one at a time, as the Mac does: each image to that machine's
+  // /tmp/Reflex, its path there in the prompt. The list gives way to the line
+  // that says so (board 9, state 4).
+  function startCopy(plan, openAfter, machine, paths) {
+    var list = Ask.imagePaths(paths)
+    copyPlan = { plan: plan, openAfter: openAfter }
+    copyMachine = machine
+    copyGot = []
+    copyLeft = list
+    phaseLabel = plan.label
+    copyLine = list.length > 1
+      ? Rail.fill(t("ask.copyingImages"), { n: list.length, machine: machine })
+      : Rail.fill(t("ask.copyingImage"), { machine: machine })
+    phase = "copying"
+    failure = ""
+    imageProblem = ""
+    askPause.stop()
+    sendWhenReady = false
+    nextCopy()
+  }
+
+  function nextCopy() {
+    if (copyLeft.length === 0) {
+      finishCopy()
+      return
+    }
+    var p = copyLeft[0]
+    copyLeft = copyLeft.slice(1)
+    imageCopy.command = [imageBin, "--on", copyMachine, p]
+    imageCopy.running = true
+  }
+
+  function copied(code, out) {
+    if (phase !== "copying" || !copyPlan) return
+    var path = code === 0 ? String(out === undefined || out === null ? "" : out).trim().split("\n")[0] : ""
+    if (!Ask.validPath(path)) {
+      copyFailed()
+      return
+    }
+    copyGot = copyGot.concat([path])
+    nextCopy()
+  }
+
+  function finishCopy() {
+    var plan = copyPlan ? copyPlan.plan : null
+    var openAfter = copyPlan ? copyPlan.openAfter : false
+    copyPlan = null
+    copyLine = ""
+    phase = "typing"
+    if (!plan) return
+    runPlan(plan, openAfter, copyGot)
+  }
+
+  function copyFailed() {
+    copyPlan = null
+    copyLine = ""
+    copyLeft = []
+    phase = "typing"
+    imageProblem = Rail.fill(t("ask.imageNotCopied"), { machine: copyMachine })
+    nudge()
+  }
+
+  // ctrl+v: an image on the clipboard becomes a chip; text still pastes as
+  // text, put in here because the key is taken either way.
+  function paste() {
+    if (!opened || busy || naming || imageClip.running) return false
+    imageClip.command = [imageBin, "--clip"]
+    imageClip.running = true
+    return true
+  }
+
+  function clipDone(code, out) {
+    if (!opened) return
+    var list = code === 0 ? Ask.clipPaths(out) : []
+    if (list.length > 0) {
+      addImages(list)
+      return
+    }
+    if (imageText.running) return
+    imageText.command = [imageBin, "--text"]
+    imageText.running = true
+  }
+
+  function textDone(code, out) {
+    if (!opened || code !== 0) return
+    var text = String(out === undefined || out === null ? "" : out)
+    if (text === "") return
+    if (field.selectedText !== "") field.remove(field.selectionStart, field.selectionEnd)
+    field.insert(field.cursorPosition, text)
+  }
+
+  // Images dropped or pasted, each once. A dropped file keeps its own path,
+  // as it does on the Mac.
+  function addImages(paths) {
+    var list = Ask.imagePaths(paths)
+    if (list.length === 0) return false
+    images = Ask.imagePaths(Ask.imagePaths(images).concat(list))
+    imageProblem = ""
+    field.forceActiveFocus()
+    return true
+  }
+
+  function removeImage(i) {
+    var list = Ask.imagePaths(images)
+    if (i < 0 || i >= list.length) return false
+    list.splice(i, 1)
+    images = list
+    hoverImage = -1
+    imageProblem = ""
+    field.forceActiveFocus()
+    return true
+  }
+
+  // Backspace on an empty field: the last image off.
+  function dropImage() {
+    var list = Ask.imagePaths(images)
+    if (list.length === 0) return false
+    return removeImage(list.length - 1)
+  }
+
+  // A draft's images, if their files are still there (board 9, state 6).
+  function restoreImages(paths) {
+    var list = Ask.imagePaths(paths)
+    if (list.length === 0) return false
+    images = Ask.imagePaths(Ask.imagePaths(images).concat(list))
+    // Everything a draft has brought since the last check.
+    imageRestored = Ask.imagePaths(imageRestored.concat(list))
+    if (imageExists.running) return true
+    imageExists.command = [imageBin, "--exists"].concat(imageRestored)
+    imageExists.running = true
+    return true
+  }
+
+  function existsDone(code, out) {
+    // A file that went is no chip; the rest stay as they were (board 9,
+    // state 6). Only the ones the draft brought are checked.
+    var there = Ask.imagePaths(Ask.clipPaths(out))
+    var restored = Ask.imagePaths(imageRestored)
+    imageRestored = []
+    if (restored.length === 0) return
+    images = Ask.imagePaths(images).filter(function (p) { return restored.indexOf(p) < 0 || there.indexOf(p) >= 0 })
+  }
+
+  function sendTo(pane, text, words, label, openAfter) {
     askPause.stop()
     sendWhenReady = false
     forgetDraft()
-    remember("s:" + pane, text)
+    remember("s:" + pane, words)
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
@@ -609,11 +825,11 @@ Item {
     })
   }
 
-  function startIn(path, text, openAfter, label, isNew) {
+  function startIn(path, text, words, openAfter, label, isNew) {
     askPause.stop()
     sendWhenReady = false
     forgetDraft()
-    remember(isNew ? "new" : "f:" + path, text)
+    remember(isNew ? "new" : "f:" + path, words)
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
@@ -708,6 +924,33 @@ Item {
     onTriggered: if (root.phase === "sent") root.close()
   }
 
+  // reflex-image, one call at a time: the clipboard (an image becomes a chip,
+  // text is put in the field), a draft's files, and the copy to another
+  // machine. The tokens and the paths never reach a shell: argv only.
+  Process {
+    id: imageClip
+    stdout: StdioCollector { id: imageClipOut }
+    onExited: function (code) { root.clipDone(code, imageClipOut.text) }
+  }
+
+  Process {
+    id: imageText
+    stdout: StdioCollector { id: imageTextOut }
+    onExited: function (code) { root.textDone(code, imageTextOut.text) }
+  }
+
+  Process {
+    id: imageExists
+    stdout: StdioCollector { id: imageExistsOut }
+    onExited: function (code) { root.existsDone(code, imageExistsOut.text) }
+  }
+
+  Process {
+    id: imageCopy
+    stdout: StdioCollector { id: imageCopyOut }
+    onExited: function (code) { root.copied(code, imageCopyOut.text) }
+  }
+
   // ctrl+1..9: that row, deliberately.
   function pickRow(n) {
     if (n < 1 || n > rows.length) return "no such row"
@@ -771,11 +1014,13 @@ Item {
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
     if (name === Ask.CLOSE_KEY) return closeSelected()
     if (name === "ctrl+z") return restore() ? "restored" : "nothing"
-    // Backspace: on an empty field the last token goes; else (for the e2e)
-    // the last character.
+    if (name === "ctrl+v") return paste() ? "pasting" : "nothing"
+    // Backspace: on an empty field the last token goes, then the last image;
+    // else (for the e2e) the last character.
     if (name === "backspace") {
       if (naming) return "naming"
       if (dropToken()) return "dropped"
+      if (dropImage()) return "removed"
       if (field.length === 0) return "nothing"
       field.remove(field.length - 1, field.length)
       return "ok"
@@ -827,12 +1072,16 @@ Item {
       chars: field.length,
       mode: mode,
       tokens: tokens,
-      placeholder: Ask.placeholder(tokens, words),
+      placeholder: Ask.placeholder(tokens, words, images.length),
       naming: naming,
       newName: newName,
       nameFocused: !!(nameInput && nameInput.activeFocus),
       parent: newParent,
       problem: problem,
+      imageProblem: imageProblem,
+      images: Ask.imagePaths(images),
+      hoverImage: hoverImage,
+      copying: phase === "copying" ? copyLine : "",
       front: front,
       rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "" } }),
       selected: selected ? selected.id : "",
@@ -927,6 +1176,31 @@ Item {
           onClicked: field.forceActiveFocus()
         }
 
+        // Images dropped on the bar (board 9, state 2): each keeps its own
+        // path, several at once. Anything that is not an image is said, not
+        // attached.
+        DropArea {
+          anchors.fill: parent
+          keys: ["text/uri-list"]
+          onDropped: function (drop) {
+            var urls = drop.urls
+            var paths = []
+            var refused = ""
+            for (var i = 0; i < urls.length; i++) {
+              var p = Ask.uriPath(String(urls[i]))
+              if (Ask.isImageFile(p)) paths.push(p)
+              else if (refused === "") refused = p
+            }
+            if (paths.length > 0) {
+              root.addImages(paths)
+              drop.acceptProposedAction()
+            } else if (refused !== "") {
+              root.imageProblem = Rail.fill(root.t("ask.couldNotRead"), { file: Ask.chipName(refused) })
+              root.nudge()
+            }
+          }
+        }
+
         Item {
           id: line
           x: surface.contentLeftInset
@@ -977,67 +1251,171 @@ Item {
             }
           }
 
-          // The tokens, as on the board: @vps teal, /claude violet, /new green.
-          Row {
-            id: tokenRow
+          // What sits before the text: the images' chips, then the tokens.
+          Item {
+            id: leftCluster
             anchors.left: glyph.right
             anchors.leftMargin: 10
-            y: 4
-            height: 20
-            spacing: 6
-            visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew
+            anchors.verticalCenter: parent.verticalCenter
+            height: 24
+            width: chipRow.visible ? chipRow.width + (tokenRow.visible ? 6 + tokenRow.width : 0) : tokenRow.visible ? tokenRow.width : 0
+            visible: width > 0
 
-            Repeater {
-              model: {
-                var out = []
-                if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
-                if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
-                if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
-                return out
+            // Images pasted or dropped (Paper board 9): a 34 x 24 chip each,
+            // its thumbnail, and an x plate on hover inside the top-right
+            // corner (board 9, state 3).
+            Row {
+              id: chipRow
+              x: 0
+              anchors.verticalCenter: parent.verticalCenter
+              height: 24
+              spacing: 6
+              visible: root.images.length > 0
+
+              Repeater {
+                model: root.images
+
+                Item {
+                  id: chipBox
+                  required property int index
+                  required property var modelData
+                  width: 34
+                  height: 24
+
+                  Rectangle {
+                    id: chipPlate
+                    anchors.fill: parent
+                    color: root.fade(root.foreground, 0.05)
+                    border.width: 1
+                    border.color: root.fade(root.foreground, chipHit.containsMouse ? 0.45 : 0.2)
+                    opacity: root.busy ? 0.6 : 1
+
+                    Image {
+                      id: chipThumb
+                      anchors.fill: parent
+                      anchors.margins: 1
+                      source: Ask.fileUrl(chipBox.modelData)
+                      sourceSize.width: 34
+                      sourceSize.height: 24
+                      fillMode: Image.PreserveAspectCrop
+                      asynchronous: true
+                      cache: false
+                      visible: status === Image.Ready
+                    }
+
+                    // A file that can't be drawn (gone, or not a picture):
+                    // nf-fa-image, the board's picture.
+                    Text {
+                      anchors.centerIn: parent
+                      visible: !chipThumb.visible
+                      textFormat: Text.PlainText
+                      text: "\uf03e"
+                      color: root.secondary
+                      font.family: root.fontFamily
+                      font.pixelSize: 12
+                    }
+
+                    Rectangle {
+                      visible: chipHit.containsMouse && !root.busy
+                      anchors.right: parent.right
+                      anchors.rightMargin: 2
+                      anchors.top: parent.top
+                      anchors.topMargin: 2
+                      width: 12
+                      height: 12
+                      color: root.fade(root.foreground, 0.85)
+
+                      Text {
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "\u00d7"
+                        color: root.background
+                        font.family: root.fontFamily
+                        font.pixelSize: 9
+                        font.bold: true
+                      }
+                    }
+                  }
+
+                  MouseArea {
+                    id: chipHit
+                    anchors.fill: parent
+                    enabled: !root.busy
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: root.hoverImage = chipBox.index
+                    onExited: if (root.hoverImage === chipBox.index) root.hoverImage = -1
+                    // The x takes it off; the chip itself only names it.
+                    onClicked: {
+                      if (mouseX >= chipBox.width - 16 && mouseY <= 16) root.removeImage(chipBox.index)
+                      else field.forceActiveFocus()
+                    }
+                  }
+                }
               }
+            }
 
-              // A token and its x, which takes it off (backspace on an
-              // empty field takes the last one). Always shown, not on hover
-              // as on the Mac: one look says how to take it off.
-              Rectangle {
-                id: pill
-                required property var modelData
-                width: tokenText.implicitWidth + removeText.implicitWidth + 20
-                height: 20
-                color: root.fade(modelData.tone, removeHit.containsMouse ? 0.34 : 0.24)
+            // The tokens, as on the board: @vps teal, /claude violet, /new green.
+            Row {
+              id: tokenRow
+              x: chipRow.visible ? chipRow.width + 6 : 0
+              anchors.verticalCenter: parent.verticalCenter
+              height: 20
+              spacing: 6
+              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew
 
-                Text {
-                  id: tokenText
-                  anchors.left: parent.left
-                  anchors.leftMargin: 8
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  text: pill.modelData.text
-                  color: pill.modelData.tone
-                  font.family: root.fontFamily
-                  font.pixelSize: 12
-                  font.bold: true
+              Repeater {
+                model: {
+                  var out = []
+                  if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
+                  if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
+                  if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
+                  return out
                 }
 
-                Text {
-                  id: removeText
-                  anchors.left: tokenText.right
-                  anchors.leftMargin: 4
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  text: "\u00d7"
-                  color: root.fade(pill.modelData.tone, removeHit.containsMouse ? 1 : 0.6)
-                  font.family: root.fontFamily
-                  font.pixelSize: 12
-                  font.bold: true
-                }
+                // A token and its x, which takes it off (backspace on an
+                // empty field takes the last one). Always shown, not on hover
+                // as on the Mac: one look says how to take it off.
+                Rectangle {
+                  id: pill
+                  required property var modelData
+                  width: tokenText.implicitWidth + removeText.implicitWidth + 20
+                  height: 20
+                  color: root.fade(modelData.tone, removeHit.containsMouse ? 0.34 : 0.24)
 
-                MouseArea {
-                  id: removeHit
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.removeToken(pill.modelData.which)
+                  Text {
+                    id: tokenText
+                    anchors.left: parent.left
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: pill.modelData.text
+                    color: pill.modelData.tone
+                    font.family: root.fontFamily
+                    font.pixelSize: 12
+                    font.bold: true
+                  }
+
+                  Text {
+                    id: removeText
+                    anchors.left: tokenText.right
+                    anchors.leftMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "\u00d7"
+                    color: root.fade(pill.modelData.tone, removeHit.containsMouse ? 1 : 0.6)
+                    font.family: root.fontFamily
+                    font.pixelSize: 12
+                    font.bold: true
+                  }
+
+                  MouseArea {
+                    id: removeHit
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.removeToken(pill.modelData.which)
+                  }
                 }
               }
             }
@@ -1045,7 +1423,7 @@ Item {
 
           TextEdit {
             id: field
-            anchors.left: tokenRow.visible ? tokenRow.right : glyph.right
+            anchors.left: leftCluster.visible ? leftCluster.right : glyph.right
             anchors.leftMargin: 10
             anchors.right: trailing.visible ? trailing.left : parent.right
             anchors.rightMargin: trailing.visible ? 10 : 0
@@ -1080,6 +1458,8 @@ Item {
               root.arrowAt = ""
               root.disarm()
               root.problem = ""
+              root.imageProblem = ""
+              root.restoredNow = false
               if (root.phase === "failed") root.phase = "typing"
               root.held = null
               // Cleared: at once. Typing: the list catches up after a pause.
@@ -1138,10 +1518,16 @@ Item {
               } else if (ctrl && !shift && (k === Qt.Key_N || k === Qt.Key_P)) {
                 root.act(k === Qt.Key_N ? "ctrl+n" : "ctrl+p")
                 event.accepted = true
+              } else if (ctrl && !shift && k === Qt.Key_V) {
+                // An image on the clipboard becomes a chip; text comes in
+                // from the helper too, so the key is taken either way.
+                root.paste()
+                event.accepted = true
               } else if (k === Qt.Key_Backspace && !ctrl && !shift && field.length === 0) {
-                // Backspace on an empty field: the last token goes. A fresh
-                // press only, or a held key would strip them all.
-                if (!event.isAutoRepeat && root.dropToken()) event.accepted = true
+                // Backspace on an empty field: the last token goes, then the
+                // last image. A fresh press only, or a held key would strip
+                // them all.
+                if (!event.isAutoRepeat && (root.dropToken() || root.dropImage())) event.accepted = true
               } else if (ctrl && shift && k === Qt.Key_Backspace) {
                 // A held key repeats: never let a repeat be the second press.
                 if (!event.isAutoRepeat) root.act(Ask.CLOSE_KEY)
@@ -1163,7 +1549,7 @@ Item {
             visible: field.length === 0 && field.preeditText === ""
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            text: Ask.placeholder(root.tokens, root.words)
+            text: Ask.placeholder(root.tokens, root.words, root.images.length)
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: 16
@@ -1183,7 +1569,7 @@ Item {
               anchors.centerIn: parent
               width: 16
               height: 16
-              visible: root.phase === "sending"
+              visible: root.phase === "sending" || root.phase === "copying"
               preferredRendererType: Shape.CurveRenderer
               ShapePath {
                 strokeColor: root.fade(root.foreground, 0.16)
@@ -1715,7 +2101,7 @@ Item {
                 anchors.centerIn: parent
                 width: 16
                 height: 16
-                visible: root.phase === "sending"
+                visible: root.phase === "sending" || root.phase === "copying"
                 preferredRendererType: Shape.CurveRenderer
                 ShapePath {
                   strokeColor: Rail.colour("working")
@@ -1744,7 +2130,7 @@ Item {
             Text {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: root.phase === "sent" ? root.t("ask.sent") : root.t("ask.sending")
+              text: root.phase === "sent" ? root.t("ask.sent") : root.phase === "copying" ? root.copyLine : root.t("ask.sending")
               color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: 13
@@ -1903,6 +2289,45 @@ Item {
               }
             }
           }
+        }
+      }
+    }
+
+    // A chip's tooltip (board 9, state 3): under the field, beside the chip,
+    // its name and what it does, and how to take it off.
+    Rectangle {
+      id: imageTip
+      readonly property var tipPath: root.hoverImage >= 0 && root.hoverImage < root.images.length ? String(root.images[root.hoverImage]) : ""
+      visible: tipPath !== "" && root.opened && !root.busy
+      x: Math.max(bar.x + 8, Math.min(bar.x + surface.contentLeftInset + 30 + root.hoverImage * 40, bar.x + bar.width - width - 8))
+      y: bar.y + surface.height + 8
+      width: tipColumn.implicitWidth + 20
+      height: tipColumn.height + 12
+      color: root.background
+      border.width: 1
+      border.color: root.fade(root.foreground, 0.2)
+      z: 3
+
+      Column {
+        id: tipColumn
+        x: 10
+        y: 6
+        spacing: 1
+
+        Text {
+          textFormat: Text.PlainText
+          text: Rail.fill(root.t("ask.imageTip"), { name: Ask.chipName(imageTip.tipPath) })
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: 11
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          text: root.t("ask.imageTipRemove")
+          color: root.muted
+          font.family: root.fontFamily
+          font.pixelSize: 11
         }
       }
     }
