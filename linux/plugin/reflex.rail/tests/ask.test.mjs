@@ -208,6 +208,113 @@ test("TypeSafe's pick: sure, its best row, a new folder when nothing fits, never
   expect(Ask.localNamed([{ name: "acme-web", path: "/p/acme-web" }], "fix acm login")).toBe("")
 })
 
+// A dry run (ctrl+shift+enter): the words ranked, where Enter would send them,
+// TypeSafe's ms, and nothing sent. The Mac's Try routing card
+// (RoutingPane.swift:1080), in the bar.
+test("dry run: where it would go, its ms, and that nothing was sent", () => {
+  const rows = [
+    { id: "s:t7", kind: "session", title: "Ask bar designs on Paper" },
+    { id: "f:/mnt/hdd2/projects/reflex", kind: "folder", title: "reflex" },
+    { id: "r:abc", kind: "resume", title: "herdr migration" }
+  ]
+  const dry = (over = {}) => Ask.dryOf({ mode: "ask", request: words, answer: answer(), answerText: words, rows, ...over })
+  // Not sure: TypeSafe's best row, named by its own label, and the bar says so.
+  expect(plain(dry({ pick: "s:t7" }))).toEqual({
+    verdict: "Would ask you", target: "pi \u00b7 reflex", ms: 263,
+    status: "Would ask you \u2192 pi \u00b7 reflex",
+    meta: "263 ms \u00b7 dry run, nothing sent",
+    line: "Would ask you \u2192 pi \u00b7 reflex \u00b7 263 ms \u00b7 dry run, nothing sent"
+  })
+  // Sure: the arrow TypeSafe puts on its label is not doubled.
+  const go = answer({ decision: { decision: "go", label: "\u2192 pi \u00b7 captain", why: "names the folder", action: { type: "prompt", pane: "t5" } } })
+  expect(plain(dry({ answer: go, pick: "s:t5" }))).toEqual({
+    verdict: "Would route", target: "pi \u00b7 captain", ms: 263,
+    status: "Would route \u2192 pi \u00b7 captain",
+    meta: "263 ms \u00b7 dry run, nothing sent",
+    line: "Would route \u2192 pi \u00b7 captain \u00b7 263 ms \u00b7 dry run, nothing sent"
+  })
+  // Nothing fits: a new folder, said in words (the Mac's pick is a new agent).
+  expect(plain(dry({ pick: "new" })).target).toBe("a new agent in a new folder")
+  expect(plain(dry({ pick: "new" })).verdict).toBe("Would ask you")
+  // The pill is TypeSafe's word, on the words alone: sure, even for a new folder.
+  expect(plain(dry({ pick: "new", answer: answer({ decision: { decision: "go", action: { type: "spawn", cwd: "/x" } } }) })).line)
+    .toBe("Would route \u2192 a new agent in a new folder \u00b7 263 ms \u00b7 dry run, nothing sent")
+  // /new token formats directly without needing a paid /api/candidates reply,
+  // and never mixes an unrelated decision: "go" with "new".
+  expect(plain(dry({ newFolder: true, machine: "", answer: null, answerText: "", pick: "new" }))).toEqual({
+    verdict: "Would ask you", target: "a new agent in a new folder", ms: null,
+    status: "Would ask you \u2192 a new agent in a new folder",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "Would ask you \u2192 a new agent in a new folder \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  expect(plain(dry({ newFolder: true, machine: "", answer: go, pick: "new" }))).toEqual({
+    verdict: "Would ask you", target: "a new agent in a new folder", ms: null,
+    status: "Would ask you \u2192 a new agent in a new folder",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "Would ask you \u2192 a new agent in a new folder \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  // No pick at all, an earlier session, a folder: still said, never sent.
+  expect(plain(dry({ pick: "" })).line).toBe("Would ask you \u2192 nothing to route to yet \u00b7 263 ms \u00b7 dry run, nothing sent")
+  // An earlier session and a folder: TypeSafe's label for that action first,
+  // else the row it sits on.
+  expect(plain(dry({ pick: "f:/mnt/hdd2/projects/reflex" })).target).toBe("new pi in reflex")
+  expect(plain(dry({ pick: "r:abc" })).target).toBe("resume")
+  expect(plain(dry({ pick: "f:/mnt/hdd2/projects/reflex", answer: answer({ ranked: [] }) })).target).toBe("reflex")
+  expect(plain(dry({ pick: "r:abc", answer: answer({ ranked: [] }) })).target).toBe("herdr migration")
+  // Real daemon ranked resume candidates carry cwd: a higher-bp resume in the
+  // same cwd as a spawn must not hijack pickName() for f:<cwd>.
+  const collision = answer({
+    decision: { decision: "choose", label: "", why: "", action: null },
+    ranked: [
+      { bp: 9100, label: "resume claude \u00b7 old thread", action: { type: "resume", session: "abc", cwd: "/mnt/hdd2/projects/reflex", kind: "claude" } },
+      { bp: 7200, label: "new pi in reflex", action: { type: "spawn", cwd: "/mnt/hdd2/projects/reflex" } }
+    ]
+  })
+  const collisionPick = Ask.pickOf(ask({ answer: collision }))
+  expect(collisionPick).toBe("f:/mnt/hdd2/projects/reflex")
+  expect(plain(dry({ answer: collision, pick: collisionPick })).target).toBe("new pi in reflex")
+  expect(plain(dry({ answer: collision, pick: "r:abc" })).target).toBe("resume claude \u00b7 old thread")
+  // A row is named by its title when TypeSafe's answer has no label for it.
+  expect(plain(dry({ pick: "s:t7", answer: answer({ ranked: [] }) })).target).toBe("Ask bar designs on Paper")
+  // Not reachable: no verdict, a dash for the ms (even when reflexd includes
+  // numeric ms on !ok replies), and still nothing sent.
+  expect(plain(dry({ pick: "", answer: { ok: false, error: "no credential" } }))).toEqual({
+    verdict: "", target: "", ms: null,
+    status: "No ranking",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "No ranking \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  expect(plain(dry({ pick: "", answer: { ok: false, error: "no credential", ms: 14 } }))).toEqual({
+    verdict: "", target: "", ms: null,
+    status: "No ranking",
+    meta: "\u2014 \u00b7 dry run, nothing sent",
+    line: "No ranking \u00b7 \u2014 \u00b7 dry run, nothing sent"
+  })
+  expect(plain(dry({ pick: "s:t7", answer: { ok: true, ranked: [] } })).ms).toBe(null)
+  expect(plain(dry({ pick: "s:t7", answer: { ok: true, ranked: [] } })).line).toBe("Would ask you \u2192 Ask bar designs on Paper \u00b7 \u2014 \u00b7 dry run, nothing sent")
+  // Nothing to dry run: a lookup, no request, no answer, a stale answer.
+  expect(dry({ mode: "search" })).toBe(null)
+  expect(dry({ request: "" })).toBe(null)
+  expect(dry({ answer: null })).toBe(null)
+  expect(dry({ answerText: "fix the flaky" })).toBe(null)
+  expect(Ask.DRY_KEY).toBe("ctrl+shift+enter")
+  // Passing the i18n catalog or custom translations overrides the defaults.
+  expect(plain(Ask.dryOf({ mode: "ask", request: words, answer: answer(), answerText: words, rows, pick: "s:t7" }, en)))
+    .toEqual(plain(dry({ pick: "s:t7" })))
+  expect(plain(Ask.dryOf({ mode: "ask", request: words, answer: answer(), answerText: words, rows, pick: "s:t7" }, {
+    "ask.dryAsk": "Ask", "ask.dryHead": "{verdict}: {target}", "ask.dryMeta": "{ms}", "ask.dryLine": "{verdict}: {target} ({ms})"
+  }))).toEqual({
+    verdict: "Ask", target: "pi \u00b7 reflex", ms: 263,
+    status: "Ask: pi \u00b7 reflex", meta: "263 ms", line: "Ask: pi \u00b7 reflex (263 ms)"
+  })
+  expect(plain(Ask.dryOf({ mode: "ask", request: words, answer: { ok: false, ms: 14 }, answerText: words, rows, pick: "" }, {
+    "ask.dryNoRank": "Down", "ask.dryMeta": "({ms})", "ask.dryFailed": "Down ({ms})", "ask.dryNoMs": "?"
+  }))).toEqual({
+    verdict: "", target: "", ms: null,
+    status: "Down", meta: "(?)", line: "Down (?)"
+  })
+})
+
 test("rows: search lists matching sessions, then matching folders", () => {
   const s = Ask.sessions(state, ord, [], "/home/me")
   const local = Ask.folders(folderList)
@@ -229,16 +336,16 @@ test("rows: ask lists sessions by TypeSafe's weight, then folders, its pick on t
   const local = Ask.folders(folderList)
   // Before TypeSafe answers: every session in recent order, the index's folders.
   const before = Ask.rows({ mode: "ask", request: words, sessions: s, folders: local, kind: "pi", home: "/home/me" }, en)
-  expect(before.map((r) => r.id)).toEqual(["s:t9", "s:t7", "s:vps/t3", "s:t5", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric"])
-  expect(before.map((r) => r.header)).toEqual(["Sessions", "", "", "", "", "Start in a folder", "", ""])
+  expect(before.map((r) => r.id)).toEqual(["s:t9", "s:t7", "s:vps/t3", "s:t5", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric", "choose"])
+  expect(before.map((r) => r.header)).toEqual(["Sessions", "", "", "", "", "Start in a folder", "", "", "Other"])
   // Its answer: weights, its folders first (once each), its pick on top.
   const o = { mode: "ask", request: words, sessions: s, folders: local, kind: "pi", home: "/home/me", answer: answer(), answerText: words }
   const pick = Ask.pickOf({ ...o, local, indexed: true })
   const after = Ask.rows({ ...o, pick, unsure: true }, en)
-  expect(after.map((r) => r.id)).toEqual(["s:t7", "s:t5", "s:t9", "s:vps/t3", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/home/me/herdr", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric"])
-  expect(after.map((r) => r.bp)).toEqual([9700, 100, null, null, null, 300, 200, null, null])
-  expect(after.map((r) => r.pick)).toEqual([true, false, false, false, false, false, false, false, false])
-  expect(after.map((r) => r.header)).toEqual(["TypeSafe\u2019s best guess", "Sessions", "", "", "", "Start in a folder", "", "", ""])
+  expect(after.map((r) => r.id)).toEqual(["s:t7", "s:t5", "s:t9", "s:vps/t3", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/home/me/herdr", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric", "choose"])
+  expect(after.map((r) => r.bp)).toEqual([9700, 100, null, null, null, 300, 200, null, null, null])
+  expect(after.map((r) => r.pick)).toEqual([true, false, false, false, false, false, false, false, false, false])
+  expect(after.map((r) => r.header)).toEqual(["TypeSafe\u2019s best guess", "Sessions", "", "", "", "Start in a folder", "", "", "", "Other"])
   expect(after[6]).toMatchObject({ title: "herdr", detail: "new pi \u00b7 ~/herdr" })
   expect(Ask.rows({ ...o, pick, unsure: false }, en)[0].header).toBe("TypeSafe\u2019s pick")
   // A folder pick comes up from below the sessions.
@@ -253,9 +360,11 @@ test("rows: ask lists sessions by TypeSafe's weight, then folders, its pick on t
   expect(np.some((r) => r.pick)).toBe(false)
   // A stale answer weighs nothing.
   expect(Ask.rows({ ...o, answerText: "fix" }, en).map((r) => r.bp).filter((b) => b !== null)).toEqual([])
-  // Eight folders at most.
+  // Eight folders at most, then the folder picker.
   const many = Array.from({ length: 12 }, (_, i) => ({ path: "/p/f" + i, name: "f" + i, short: "/p/f" + i, desc: "", machine: "" }))
-  expect(Ask.rows({ mode: "ask", request: words, sessions: [], folders: many }, en).length).toBe(8)
+  const crowded = Ask.rows({ mode: "ask", request: words, sessions: [], folders: many }, en)
+  expect(crowded.length).toBe(9)
+  expect(crowded[crowded.length - 1].id).toBe("choose")
 })
 
 test("rows: once you have chosen, an answer adds weights but moves nothing", () => {
@@ -316,8 +425,11 @@ test("Enter: open, start, send, or wait for TypeSafe", () => {
   expect(plan({ phase: "failed" }).act).toBe("send")
   expect(Ask.paneOfStart("started rx1-42 in t2g4")).toBe("t2g4")
   expect(Ask.paneOfStart("started rx1-42 in vps/t7")).toBe("vps/t7")
+  expect(Ask.paneOfStart("resumed rx1-42 in t7")).toBe("t7")
+  expect(Ask.paneOfStart("resumed rx1-42 in vps/t7")).toBe("vps/t7")
   expect(Ask.paneOfStart("started rx1-42 but could not give it your request (x) — is it still waiting on you?")).toBe("")
   expect(Ask.paneOfStart("started x in -bad")).toBe("")
+  expect(Ask.paneOfStart("resumed x in -bad")).toBe("")
 })
 
 test("selection: only you move it; a new list keeps it; alt+tab with nothing typed", () => {
@@ -380,7 +492,7 @@ test("footer: TypeSafe reading, its answer, not sure, not answering; sending and
   const o = { mode: "ask", text: "fix the rail now", count: 3, selected: row, armed: "", problem: "", phase: "typing" }
   expect(plain(Ask.footer({ ...o, thinking: true }, en))).toMatchObject({ status: "TypeSafe is reading\u2026", hints: [], enter: "Send to pi" })
   expect(plain(Ask.footer({ ...o, answer: { ok: true, ms: 263.4 } }, en))).toEqual({
-    tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [{ key: "ctrl+enter", what: "send & open" }], enter: "Send to pi"
+    tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [{ key: "ctrl+enter", what: "send & open" }, { key: "ctrl+shift+enter", what: "try routing" }], enter: "Send to pi"
   })
   expect(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, unsure: true }, en).status).toBe("TypeSafe isn\u2019t sure \u2014 \u2191\u2193 to choose")
   // A failure says what to do about it (Onboarding.plain): no key yet,
@@ -396,6 +508,37 @@ test("footer: TypeSafe reading, its answer, not sure, not answering; sending and
   expect(why("pane t7 is gone")).toBe("TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key")
   expect(why("")).toBe("TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key")
   expect(Ask.footer({ ...o, indexing: true }, en).status).toBe("Indexing your projects\u2026")
+  // A dry run's line takes the left and "{ms} · dry run, nothing sent" stays
+  // in meta so long targets elide without hiding the dry-run suffix.
+  const dryLine = "Would route \u2192 pi \u00b7 reflex \u00b7 263 ms \u00b7 dry run, nothing sent"
+  expect(plain(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, dry: dryLine }, en))).toEqual({
+    tone: "plain", icon: "", status: dryLine, meta: "", hints: [], enter: "Send to pi"
+  })
+  const dryObj = Ask.dryOf({ mode: "ask", request: o.text, answer: { ok: true, ms: 263, decision: { decision: "go", label: "pi \u00b7 reflex" }, ranked: [] }, answerText: o.text, rows: [row], pick: "s:t7" }, en)
+  expect(plain(Ask.footer({ ...o, answer: { ok: true, ms: 263 }, dry: dryObj }, en))).toEqual({
+    tone: "plain", icon: "", status: "Would route \u2192 pi \u00b7 reflex", meta: "263 ms \u00b7 dry run, nothing sent", hints: [], enter: "Send to pi"
+  })
+  const dryFailObj = Ask.dryOf({ mode: "ask", request: o.text, answer: { ok: false, error: "missing provider key", ms: 14 }, answerText: o.text, rows: [row], pick: "" }, en)
+  expect(plain(Ask.footer({ ...o, answer: { ok: false, error: "missing provider key" }, dry: dryFailObj }, en))).toEqual({
+    tone: "plain", icon: "", status: "No ranking", meta: "\u2014 \u00b7 dry run, nothing sent", hints: [], enter: "Send to pi"
+  })
+  expect(Ask.footer({ ...o, dry: dryLine, phase: "sending" }, en).status).toBe("")
+  expect(Ask.footer({ ...o, dry: dryObj, phase: "sending" }, en).status).toBe("")
+  expect(Ask.footer({ ...o, dry: dryLine, text: "" }, en).status).toBe("")
+  // Stale banners outrank dry output in footer(), which is why AskBar.qml's
+  // dryRoute() must clear armed, imagesBlocked, phase === "failed", problem,
+  // and restored before showing dryData.
+  expect(Ask.footer({ ...o, dry: dryObj, armed: row.label }, en)).toMatchObject({ tone: "urgent", icon: "warn" })
+  expect(Ask.footer({ ...o, dry: dryObj, imagesBlocked: "vps isn't connected" }, en)).toMatchObject({ tone: "urgent", status: "vps isn't connected" })
+  expect(Ask.footer({ ...o, dry: dryObj, phase: "failed", failure: "pane t7 is gone" }, en)).toMatchObject({ tone: "urgent", status: "pane t7 is gone", meta: "" })
+  expect(Ask.footer({ ...o, dry: dryObj, problem: "Couldn't close it" }, en)).toMatchObject({ tone: "urgent", status: "Couldn't close it" })
+  expect(Ask.footer({ ...o, dry: dryObj, restored: true }, en)).toMatchObject({ status: en["ask.requestBack"], meta: "" })
+  expect(plain(Ask.footer({
+    ...o, answer: { ok: true, ms: 263 }, dry: dryObj,
+    armed: "", imagesBlocked: "", phase: "typing", failure: "", problem: "", restored: false
+  }, en))).toEqual({
+    tone: "plain", icon: "", status: "Would route \u2192 pi \u00b7 reflex", meta: "263 ms \u00b7 dry run, nothing sent", hints: [], enter: "Send to pi"
+  })
   // Sending: TypeSafe's line stays, nothing to press.
   expect(plain(Ask.footer({ ...o, phase: "sending", answer: { ok: true, ms: 263 } }, en))).toEqual({
     tone: "plain", icon: "", status: "TypeSafe", meta: "263 ms", hints: [], enter: ""
@@ -431,7 +574,7 @@ const config = {
 }
 const machines = Ask.machinesOf(config)
 const harnesses = Ask.onPath(Ask.kindsOf(config), "claude\ncodex\npi\n")
-const tok = (over = {}) => ({ machine: "", harness: "", newFolder: false, ...over })
+const tok = (over = {}) => ({ machine: "", harness: "", newFolder: false, resume: false, ...over })
 
 test("config: plain kinds, checked machines, and which kinds are on PATH", () => {
   expect(Ask.kindsOf(config)).toEqual(["claude", "codex", "agy", "pi", "amp"])
@@ -447,6 +590,29 @@ test("config: plain kinds, checked machines, and which kinds are on PATH", () =>
   // Kept in the kinds' order; what the check did not print is left out.
   expect(harnesses).toEqual(["claude", "codex", "pi"])
   expect(Ask.onPath(["pi"], "")).toEqual([])
+})
+
+// CommandBar-1.6: a fresh bar starts on Settings → Machines' default target,
+// and only when that target is a machine reflexd lists now (CommandBar
+// .defaultMachine, CommandBar.swift:119).
+test("the default target: kept when reflexd lists it, nothing otherwise", () => {
+  expect(config.defaultMachine).toBe("")
+  expect(Ask.defaultMachineOf(config, machines)).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, machines)).toBe("vps")
+  expect(Ask.defaultMachineOf({ defaultMachine: "work.lan" }, machines)).toBe("work.lan")
+  // Gone, misspelt, a different case, spaced or a Mac sandbox name: no token,
+  // so a request never goes where no agent can start.
+  for (const m of ["gone", "VPS", " vps", "vps ", "boat", "instabox", "-x"]) {
+    expect(Ask.defaultMachineOf({ defaultMachine: m }, machines)).toBe("")
+  }
+  // No list yet (reflexd did not answer, or answered junk): nothing to seed.
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, null)).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, "vps")).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, [])).toBe("")
+  // Names work where only names were passed.
+  expect(Ask.defaultMachineOf({ defaultMachine: "vps" }, ["vps"])).toBe("vps")
+  expect(Ask.defaultMachineOf(null, machines)).toBe("")
+  expect(Ask.defaultMachineOf({ defaultMachine: 7 }, machines)).toBe("")
 })
 
 // A default harness may be a profile's spec: ~/.reflex/profiles has
@@ -473,10 +639,11 @@ test("a profile's default: a spec kept whole, a token, a start in its profile", 
   const hs = Ask.onPath(ks, "claude\npi\n")
   expect(hs).toEqual(["claude[tom]", "pi", "pi[work]"])
   expect(Ask.onPath(ks, "pi\n")).toEqual(["pi", "pi[work]"])
-  // "/" lists them, the default first, and picking one is that harness.
+  // "/" lists them after /resume, the default first, and picking one is that harness.
   const cmds = plain(Ask.rows({ mode: "commands", request: "/", harnesses: hs, harness: "claude[tom]", kind: "claude[tom]" }, en))
-  expect(cmds.map((r) => r.id)).toEqual(["c:/claude[tom]", "c:/pi", "c:/pi[work]", "c:/new"])
+  expect(cmds.map((r) => r.id)).toEqual(["c:/resume", "c:/claude[tom]", "c:/pi", "c:/pi[work]", "c:/new"])
   expect(cmds.map((r) => r.detail)).toEqual([
+    en["ask.cmdResume"],
     "Start new sessions with claude[tom] (your default)", "Start new sessions with pi instead of claude[tom]",
     "Start new sessions with pi[work] instead of claude[tom]", "Start in a new project folder"
   ])
@@ -484,7 +651,7 @@ test("a profile's default: a spec kept whole, a token, a start in its profile", 
   // A profile keeps its own case, and the list matches it lowercased too.
   const mixed = Ask.kindsOf({ harness: "claude[Tom]", choices: ["claude[Tom]"] })
   expect(plain(Ask.rows({ mode: "commands", request: "/claude[tom]", harnesses: mixed, harness: "claude[Tom]" }, en)).map((r) => r.id)).toEqual(["c:/claude[Tom]"])
-  const plan = plain(Ask.enterPlan({ phase: "typing", mode: "commands", request: "/", selected: cmds[2] }))
+  const plan = plain(Ask.enterPlan({ phase: "typing", mode: "commands", request: "/", selected: cmds[3] }))
   expect(plan).toEqual({ act: "apply", apply: { harness: "pi[work]" } })
   // Typing it makes the same token: the whole spec, not its kind.
   const o = (over = {}) => ({ tokens: tok(), harnesses: hs, harness: "claude[tom]", machines, ...over })
@@ -498,6 +665,20 @@ test("a profile's default: a spec kept whole, a token, a start in its profile", 
   const f = Ask.folders(folderList)[0]
   const row = plain(Ask.rows({ mode: "search", request: "reflex", sessions: [], folders: [f], kind: "claude[tom]" }, en))
   expect([row[0].detail, row[0].label]).toEqual(["new claude[tom] \u00b7 /mnt/hdd2/projects/reflex", "claude[tom] in reflex"])
+  // A folder on another machine starts as that machine's default profile, so
+  // its row and the footer say the bare kind (CommandBar.effectiveHarness); a
+  // /harness token you typed yourself keeps its profile there.
+  const vs = Ask.folders(folderList).find((x) => x.machine === "vps")
+  const rv = plain(Ask.rows({ mode: "search", request: "jev", sessions: [], folders: [vs], kind: "claude[tom]", harness: "claude[tom]" }, en))
+  expect([rv[0].start, rv[0].detail, rv[0].label]).toEqual(["claude", "new claude \u00b7 vps:/home/u/jev-fabric", "claude in jev-fabric on vps"])
+  expect(Ask.footer({ mode: "ask", text: "fix it", count: 1, selected: rv[0], kind: "claude[tom]" }, en).enter).toBe("Start claude in jev-fabric")
+  const rm = plain(Ask.rows({ mode: "search", request: "jev", sessions: [], folders: [vs], kind: "claude[tom]", harness: "claude[tom]", manual: true }, en))
+  expect([rm[0].start, rm[0].detail, rm[0].label]).toEqual(["claude[tom]", "new claude[tom] \u00b7 vps:/home/u/jev-fabric", "claude[tom] in jev-fabric on vps"])
+  // The one rule the row and the body share (spawnSpec).
+  expect(Ask.spawnSpec("claude[tom]", "claude[tom]", "/mnt/hdd2/projects/reflex", false)).toBe("claude[tom]")
+  expect(Ask.spawnSpec("claude[tom]", "claude[tom]", "vps:/home/u/jev-fabric", false)).toBe("claude")
+  expect(Ask.spawnSpec("claude[tom]", "claude[tom]", "vps:/home/u/jev-fabric", true)).toBe("claude[tom]")
+  expect(Ask.spawnSpec("claude[mono]", "claude[tom]", "vps:/home/u/jev-fabric", false)).toBe("claude[mono]")
   // That token's sessions: only tom's, not every claude one.
   const s = Ask.sessions(state, ord, [], "/home/me")
   expect(Ask.scoped(s, tok({ harness: "claude[tom]" })).map((x) => x.pane)).toEqual(["t9"])
@@ -543,7 +724,9 @@ test("tokens: a finished /word or a leading @word becomes one; backspace takes t
   expect(plain(Ask.tokenOf("/CODEX ", o()))).toEqual({ tokens: tok({ harness: "codex" }), rest: "" })
   expect(plain(Ask.tokenOf("/new ", o()))).toEqual({ tokens: tok({ newFolder: true }), rest: "" })
   // Not on PATH, not finished, not the whole field, or no such command.
-  for (const t of ["/amp ", "/claude", "/claude x", "/claude  ", "/resume ", "/nope ", " /claude "]) expect([t, Ask.tokenOf(t, o())]).toEqual([t, null])
+  for (const t of ["/amp ", "/claude", "/claude x", "/claude  ", "/nope ", " /claude "]) expect([t, Ask.tokenOf(t, o())]).toEqual([t, null])
+  // /resume is a command of its own: it makes the token that searches them.
+  expect(plain(Ask.tokenOf("/resume ", o()))).toEqual({ tokens: tok({ resume: true }), rest: "" })
   // A machine by name or the start of one, with the words after it.
   expect(plain(Ask.tokenOf("@vps ", o()))).toEqual({ tokens: tok({ machine: "vps" }), rest: "" })
   expect(plain(Ask.tokenOf("@WO fix the rail  ", o()))).toEqual({ tokens: tok({ machine: "work.lan" }), rest: "fix the rail" })
@@ -563,23 +746,26 @@ test("tokens: a finished /word or a leading @word becomes one; backspace takes t
 
 test("a token's x takes that one off, wherever it sits", () => {
   const all = tok({ machine: "vps", harness: "claude", newFolder: true })
-  expect(plain(Ask.removeToken(all, "machine"))).toEqual({ machine: "", harness: "claude", newFolder: true })
-  expect(plain(Ask.removeToken(all, "harness"))).toEqual({ machine: "vps", harness: "", newFolder: true })
-  expect(plain(Ask.removeToken(all, "newFolder"))).toEqual({ machine: "vps", harness: "claude", newFolder: false })
-  expect(plain(all)).toEqual({ machine: "vps", harness: "claude", newFolder: true })
+  expect(plain(Ask.removeToken(all, "machine"))).toEqual({ machine: "", harness: "claude", newFolder: true, resume: false })
+  expect(plain(Ask.removeToken(all, "harness"))).toEqual({ machine: "vps", harness: "", newFolder: true, resume: false })
+  expect(plain(Ask.removeToken(all, "newFolder"))).toEqual({ machine: "vps", harness: "claude", newFolder: false, resume: false })
+  expect(plain(all)).toEqual({ machine: "vps", harness: "claude", newFolder: true, resume: false })
   expect(Ask.removeToken(tok({ harness: "claude" }), "machine")).toBe(null)
   expect(Ask.removeToken(all, "profile")).toBe(null)
 })
 
-test("commands and machines: the board's list, your default first", () => {
+test("commands and machines: the board's list, /resume first, your default after it", () => {
   const cmds = plain(Ask.rows({ mode: "commands", request: "/", harnesses, harness: "pi" }, en))
-  expect(cmds.map((r) => r.id)).toEqual(["c:/pi", "c:/claude", "c:/codex", "c:/new"])
-  expect(cmds.map((r) => r.header)).toEqual(["Commands", "", "", ""])
+  expect(cmds.map((r) => r.id)).toEqual(["c:/resume", "c:/pi", "c:/claude", "c:/codex", "c:/new"])
+  expect(cmds.map((r) => r.header)).toEqual(["Commands", "", "", "", ""])
   expect(cmds.map((r) => r.detail)).toEqual([
+    en["ask.cmdResume"],
     "Start new sessions with pi (your default)", "Start new sessions with claude instead of pi",
     "Start new sessions with codex instead of pi", "Start in a new project folder"
   ])
-  expect(cmds[1]).toMatchObject({ kind: "command", icon: "command", title: "/claude", apply: { harness: "claude" }, pick: false })
+  expect(cmds[1]).toMatchObject({ kind: "command", icon: "command", title: "/pi", apply: { harness: "pi" }, pick: false })
+  expect(cmds[2]).toMatchObject({ kind: "command", icon: "command", title: "/claude", apply: { harness: "claude" }, pick: false })
+  expect(cmds[0]).toMatchObject({ title: "/resume", apply: { resume: true }, header: "Commands", pick: false })
   expect(Ask.rows({ mode: "commands", request: "/C", harnesses, harness: "pi" }, en).map((r) => r.id)).toEqual(["c:/claude", "c:/codex"])
   expect(Ask.rows({ mode: "commands", request: "/zz", harnesses, harness: "pi" }, en)).toEqual([])
   // Under a machine there is no /new.
@@ -593,7 +779,8 @@ test("commands and machines: the board's list, your default first", () => {
   expect(Ask.rows({ mode: "machines", request: "@w", machines }, en).map((r) => r.id)).toEqual(["c:@work.lan"])
   // Enter takes the command: it becomes a token.
   const plan = (mode, selected) => plain(Ask.enterPlan({ phase: "typing", mode, request: "/", selected }))
-  expect(plan("commands", cmds[1])).toEqual({ act: "apply", apply: { harness: "claude" } })
+  expect(plan("commands", cmds[2])).toEqual({ act: "apply", apply: { harness: "claude" } })
+  expect(plan("commands", cmds[0])).toEqual({ act: "apply", apply: { resume: true } })
   expect(plan("machines", ms[0])).toEqual({ act: "apply", apply: { machine: "vps" } })
   // No TypeSafe call for either list.
   expect(Ask.wantsAnswer(Ask.modeOf("/claude"), "/claude")).toBe(false)
@@ -725,8 +912,16 @@ test("new folder: a row after the folders; /new is the row alone, on top, yours"
   const local = Ask.folders(folderList)
   const o = { mode: "ask", request: "a status page for the vps", sessions: s, folders: local, kind: "pi", home: "/home/me", parent: "/mnt/hdd2/projects" }
   const rows = plain(Ask.rows(o, en))
+  // The new folder is after the folders, and the folder picker after it,
+  // sharing its "Other" section header (CommandBar.swift:1628-1635).
   const last = rows[rows.length - 1]
+  expect(last.id).toBe("choose")
   expect(last).toEqual({
+    id: "choose", kind: "chooseFolder", title: "Choose folder\u2026", detail: "start in any folder; added to your projects if it's new",
+    chip: "", mark: "", bp: null, pick: false, label: "Choose folder\u2026", header: ""
+  })
+  const newRow = rows[rows.length - 2]
+  expect(newRow).toEqual({
     id: "new", kind: "newFolder", name: "status-page-vps", path: "/mnt/hdd2/projects/status-page-vps",
     title: "New folder \u201cstatus-page-vps\u201d", detail: "new pi \u00b7 /mnt/hdd2/projects/status-page-vps", chip: "", mark: "",
     bp: null, pick: false, label: "pi in status-page-vps", header: "Other"
@@ -792,10 +987,63 @@ test("new folder: Enter names it, Enter again makes it and starts there with you
   expect(plan({ phase: "sending", naming: true, name: "ok" }).act).toBe("none")
 })
 
+test("any folder: a picker row, Enter opens it, never TypeSafe's pick", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const local = Ask.folders(folderList)
+  const ask = { mode: "ask", request: words, sessions: s, folders: local, kind: "claude[tom]", harness: "claude[tom]", parent: "/mnt/hdd2/projects" }
+  const rows = plain(Ask.rows(ask, en))
+  const choose = rows.find((r) => r.id === "choose")
+  expect(choose).toEqual({
+    id: "choose", kind: "chooseFolder", title: "Choose folder\u2026", detail: "start in any folder; added to your projects if it's new",
+    chip: "", mark: "", bp: null, pick: false, label: "Choose folder\u2026", header: ""
+  })
+  // Last, after the new folder row (CommandBar.swift:788-793); alone in Other
+  // when there is no new-folder row, it carries the "Other" section header.
+  expect(rows.map((r) => r.id).slice(-2)).toEqual(["new", "choose"])
+  expect(Ask.rows({ ...ask, parent: "" }, en).find((r) => r.id === "choose").header).toBe("Other")
+  // Not TypeSafe's to pick, and not in a lookup or under a machine.
+  expect(rows.some((r) => r.pick)).toBe(false)
+  expect(Ask.rows({ ...ask, mode: "search" }, en).some((r) => r.id === "choose")).toBe(false)
+  expect(Ask.rows({ ...ask, machine: "vps" }, en).some((r) => r.id === "choose")).toBe(false)
+  // /new stays its row alone (board 7).
+  expect(Ask.rows({ ...ask, newFolder: true }, en).map((r) => r.id)).toEqual(["new"])
+  // Enter opens the picker, not a send; not while sending, and offline it waits.
+  const base = { phase: "typing", mode: "ask", request: words, selected: choose, userPicked: false, thinking: false, wants: false, kind: "pi", parent: "/mnt/hdd2/projects" }
+  expect(plain(Ask.enterPlan(base))).toEqual({ act: "choose" })
+  expect(Ask.enterPlan({ ...base, phase: "sending" }).act).toBe("none")
+  expect(Ask.enterPlan({ ...base, offline: true }).act).toBe("offline")
+  expect(Ask.enterPlan({ ...base, selected: null }).act).toBe("none")
+  // The footer offers it even with no words (CommandBar.swift:1643).
+  expect(Ask.footer({ mode: "ask", text: "", count: 1, selected: choose }, en).enter).toBe("Choose\u2026")
+  expect(Ask.footer({ mode: "ask", text: "", count: 1, selected: choose, naming: true }, en).enter).toBe("Choose\u2026")
+  expect(Ask.enterLabel("ask", choose, en)).toBe("Choose\u2026")
+  // The session it starts is labelled like a folder row.
+  expect(Ask.startLabel("claude[tom]", "/mnt/hdd2/projects/reflex")).toBe("claude[tom] in reflex")
+  expect(Ask.startLabel("", "/x" )).toBe("pi in x")
+  // The dialog's argv: one argument word, starting where new folders go.
+  expect(Ask.folderArgv("zenity", "/mnt/hdd2/projects/", "Start in a folder")).toEqual(["zenity", "--file-selection", "--directory", "--title", "Start in a folder", "--filename", "/mnt/hdd2/projects/"])
+  expect(Ask.folderArgv("kdialog", "/mnt/hdd2/projects", "x")).toEqual(["kdialog", "--getexistingdirectory", "/mnt/hdd2/projects"])
+  expect(Ask.folderArgv("yad", "", "")).toEqual(["yad", "--file-selection", "--directory", "--title", "Start in a folder"])
+  expect(Ask.folderArgv("nope", "/x", "x")).toEqual([])
+  expect(Ask.folderArgv("zenity", "relative", "x")).toEqual(["zenity", "--file-selection", "--directory", "--title", "x"])
+  // Which dialog this shell has: the first of zenity, kdialog, yad.
+  expect(Ask.pickerOf(["gimp", "yad", "zenity"])).toBe("zenity")
+  expect(Ask.pickerOf(["yad"])).toBe("yad")
+  expect(Ask.pickerOf([])).toBe("")
+  expect(Ask.pickerOf(null)).toBe("")
+  // A chosen folder is local, and not the filesystem root.
+  expect(Ask.validFolder("/mnt/hdd2/projects/reflex/" )).toBe(true)
+  expect(Ask.validFolder("/")).toBe(false)
+  expect(Ask.validFolder("//")).toBe(false)
+  expect(Ask.validFolder("///")).toBe(false)
+  expect(Ask.validFolder("vps:/home/u/app")).toBe(false)
+  expect(Ask.validFolder("relative")).toBe(false)
+})
+
 test("footer: commands, machines, naming and a token with nothing typed (board 6)", () => {
   const cmds = Ask.rows({ mode: "commands", request: "/", harnesses, harness: "pi" }, en)
-  expect(plain(Ask.footer({ mode: "commands", text: "/", count: 4, selected: cmds[0] }, en))).toEqual({
-    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "@", what: "machines" }], enter: "Use /pi"
+  expect(plain(Ask.footer({ mode: "commands", text: "/", count: 5, selected: cmds[0] }, en))).toEqual({
+    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "@", what: "machines" }], enter: "Use /resume"
   })
   const ms = Ask.rows({ mode: "machines", request: "@", machines }, en)
   expect(plain(Ask.footer({ mode: "machines", text: "@", count: 2, selected: ms[0] }, en))).toEqual({
@@ -918,6 +1166,18 @@ test("the bar opens with what it was left holding; a lookup lasts 90 s", () => {
   expect(Ask.keepOnOpen({ text: "  ", tokens: tok(), leftAt: 1, now: 2 })).toBe(false)
   expect(Ask.keepOnOpen({ text: "", tokens: tok(), leftAt: 1, now: 2 })).toBe(false)
   expect(plain(Ask.keepOnOpen({}))).toBe(false)
+  // Default target machine (CommandBar.swift:234: machine != Self.defaultMachine):
+  // an untouched bar holding only the seeded default machine opens fresh,
+  // while clearing or changing that machine counts as something to come back
+  // to for 90 s.
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + 5000 })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS - 1 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "work" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS - 1 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "", tokens: tok({ machine: "work" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS })).toBe(false)
+  expect(Ask.keepOnOpen({ text: words, tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1e12 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "reflex", tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS - 1 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "reflex", tokens: tok({ machine: "vps" }), defaultMachine: "vps", leftAt: 1000, now: 1000 + Ask.LEFT_MS })).toBe(false)
 })
 
 test("↑↓: the caret first, then the rows, and an arrow the list took keeps it", () => {
@@ -1290,9 +1550,9 @@ test("move: a machine token offers the first session as a move to it", () => {
   expect(Ask.machineRows({ request: "@h", machines: mList, hasHere: true }, en).map((r) => r.id)).toEqual(["c:@here"])
   expect(Ask.machineRows({ request: "@", machines: mList, hasHere: false }, en).map((r) => r.id)).toEqual(["c:@vps"])
   expect(plain(Ask.tokenOf("@here fix", { tokens: {}, machines: mList, hasHere: true })))
-    .toEqual({ tokens: { machine: ".", harness: "", newFolder: false }, rest: "fix" })
+    .toEqual({ tokens: { machine: ".", harness: "", newFolder: false, resume: false }, rest: "fix" })
   expect(plain(Ask.tokenOf("@. fix", { tokens: {}, machines: mList, hasHere: true })))
-    .toEqual({ tokens: { machine: ".", harness: "", newFolder: false }, rest: "fix" })
+    .toEqual({ tokens: { machine: ".", harness: "", newFolder: false, resume: false }, rest: "fix" })
   expect(Ask.lastToken({ machine: "." })).toBe("@here")
   expect(Ask.scoped(s, tok({ machine: "." })).every((x) => x.machine === "")).toBe(true)
   expect(Ask.placeholder({ machine: "." }, en, 0)).toContain("this machine")
@@ -1330,4 +1590,287 @@ test("move: a machine token offers the first session as a move to it", () => {
   expect(askQml).toMatch(/entry\.modelData\.kind === "move"/)
   expect(askQml).toContain("hasHere: hasRemoteMove")
   expect(askQml).toContain('root.tokMachine === "." ? "@here"')
+})
+
+// CommandBar-1.6/1.8/1.9: what a fresh bar starts on, when the machines are
+// read again, and where the draft lives. All three sit in the QML, so this
+// reads the shell's own source: the pieces must stay wired to each other.
+test("ask bar state: default target, a fresh machine list on @, a draft that survives a reboot", () => {
+  const service = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  // 1.6: /api/config's defaultMachine is kept, watched for live settings.json
+  // edits, refreshed on a fresh bar open, passed into keepOnOpen, and cleared
+  // when openFor() targets an agent on another machine.
+  // readConfig takes the machine list through applyMachines, shared with the
+  // "@" refresh, and that is where the default target is set.
+  expect(service).toMatch(/function readConfig\(machinesOnly\) \{[\s\S]{0,400}?applyMachines\(v\)/)
+  expect(service).toMatch(/function applyMachines\(v\) \{[\s\S]{0,800}?root\.defaultMachine = Ask\.defaultMachineOf\(v, root\.machineList\)/)
+  expect(service).toMatch(/FileView \{[\s\S]{0,160}?path: root\.dataDir \+ "\/settings\.json"[\s\S]{0,200}?onLoaded: if \(root\.connected\) root\.readConfig\(\)/)
+  expect(bar).toMatch(/readonly property string defaultMachine: service \? service\.defaultMachine : ""/)
+  expect(bar).toMatch(/function clearRequest\(\) \{\n\s*tokMachine = defaultMachine/)
+  expect(bar).toMatch(/Ask\.keepOnOpen\(\{[\s\S]{0,140}?defaultMachine: defaultMachine/)
+  expect(bar).toMatch(/function openFor\(pane\) \{[\s\S]{0,420}?var paneMachine = Rail\.machineOf\(pane\)[\s\S]{0,120}?if \(tokMachine !== "" && tokMachine !== paneMachine\) \{[\s\S]{0,100}?tokMachine = ""[\s\S]{0,80}?schedule\(\)[\s\S]{0,80}?settle\(\)/)
+  expect(bar).toMatch(/if \(fresh && service && !offline\) \{[\s\S]{0,240}?service\.refreshMachines\(function \(ok\) \{/)
+  // 1.8: a lone @ re-reads the machines before it lists them.
+  // Through applyMachines, which sets the list and the default (checked above).
+  expect(service).toMatch(/function refreshMachines\(done\) \{[\s\S]{0,340}?applyMachines\(v\)/)
+  expect(service).toMatch(/function applyMachines\(v\) \{[\s\S]{0,800}?root\.machineList = next[\s\S]{0,120}?root\.defaultMachine = Ask\.defaultMachineOf\(v, root\.machineList\)/)
+  expect(bar).toMatch(/if \(text === "@" && root\.service\) root\.service\.refreshMachines\(\)/)
+  // 1.9: the draft is under ~/.local/state/reflex, not the runtime dir, so it
+  // is still there after a reboot, as the Mac's Draft file is, and an open
+  // bar flushes its unsent request on clean shell shutdown.
+  expect(service).toMatch(/readonly property string stateDir: Quickshell\.env\("XDG_STATE_HOME"\) \|\| \(Quickshell\.env\("HOME"\) \? Quickshell\.env\("HOME"\) \+ "\/\.local\/state" : ""\)/)
+  expect(service).toMatch(/readonly property string draftPath: stateDir !== "" \? stateDir \+ "\/reflex\/ask-draft\.json" : ""/)
+  expect(service).not.toMatch(/XDG_RUNTIME_DIR[\s\S]{0,200}?ask-draft\.json/)
+  expect(bar).toMatch(/Component\.onDestruction:\s*if \(opened\) keepDraft\(\)/)
+})
+
+// CommandBar-3.2 / SessionArchive-1.1: the earlier sessions reflexd serves
+// from sessions.tsv (reflex-index writes it) are rows of the bar, and /resume
+// searches them.
+const earlier = (id, over = {}) => ({
+  agent: "claude", id, cwd: "/home/me/apps/reflex", title: "Fix the rail", last: "and the tests",
+  ageHours: 3, state: "past", profile: "", ...over
+})
+const earlierList = (...rows) => Ask.pastsOf({ ok: true, sessions: rows })
+
+test("earlier sessions: /api/sessions as the bar keeps them", () => {
+  const list = plain(earlierList(
+    earlier("abc"),
+    earlier("def", { agent: "pi", cwd: "vps:/home/u/jev-fabric", title: "", last: "", state: "running", ageHours: 0 }),
+    earlier("ghi", { state: "weird", ageHours: -2, profile: "tom" }),
+    // Nothing reflexd could resume: no id, no agent, a cwd that is neither
+    // here nor on a machine.
+    earlier(""), earlier("x1", { agent: "" }), earlier("x2", { cwd: "relative/x" }), null, 7
+  ))
+  expect(list.map((p) => [p.id, p.agent, p.machine, p.state, p.age])).toEqual([
+    ["abc", "claude", "", "past", 3],
+    ["def", "pi", "vps", "running", 0],
+    ["ghi", "claude", "", "past", 0]
+  ])
+  expect([list[1].spec, list[1].folder]).toEqual(["pi", "jev-fabric"])
+  expect(list[2].spec).toBe("claude[tom]")
+  expect(Ask.pastsOf({ ok: false })).toEqual([])
+  expect(Ask.pastsOf(null)).toEqual([])
+})
+
+test("search over earlier sessions: live, then them, then folders; /resume alone", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const local = Ask.folders(folderList)
+  const pasts = earlierList(
+    earlier("abc", { title: "Rail e2e flakiness" }),
+    earlier("def", { agent: "pi", title: "Herdr core restart", cwd: "/home/me/herdr" }),
+    earlier("ghi", { title: "Streamvault audio", cwd: "/mnt/hdd2/projects/streamvault" })
+  )
+  // Match AskBar.qml: harness is always the default ("pi"), manual is only
+  // true when a /harness token is active, so all agents appear by default.
+  const o = { mode: "search", request: "reflex", sessions: s, pasts, folders: local, kind: "pi", harness: "pi", manual: false }
+  // The live match first, then the earlier conversation, then the folder.
+  expect(plain(Ask.rows(o, en)).map((r) => [r.id, r.header])).toEqual([
+    ["s:t7", "Open a session"],
+    ["r:abc", "Resume"],
+    ["f:/mnt/hdd2/projects/reflex", "Start in a folder"]
+  ])
+  // /resume with nothing typed: the earlier sessions alone, one header.
+  const only = plain(Ask.rows({ ...o, request: "", resumeOnly: true }, en))
+  expect(only.map((r) => [r.id, r.header])).toEqual([["r:abc", "Resume"], ["r:def", ""], ["r:ghi", ""]])
+  expect([only[0].kind, only[0].title, only[0].detail, only[0].label]).toEqual([
+    "resume", "Rail e2e flakiness", "claude \u00b7 reflex \u00b7 3 h ago", "claude \u00b7 reflex"
+  ])
+  // Typed: a live session that matches comes first from then on, no folders.
+  expect(plain(Ask.rows({ ...o, resumeOnly: true }, en)).map((r) => [r.id, r.header])).toEqual([
+    ["s:t7", "Open a session"], ["r:abc", "Resume"]
+  ])
+  // How it was saved, and a machine that is down: said on the row.
+  const states = plain(Ask.rows({ ...o, request: "", resumeOnly: true, machines: [{ name: "vps", state: "asleep" }],
+    pasts: earlierList(
+      earlier("run1", { state: "running" }),
+      earlier("bg1", { state: "background" }),
+      earlier("el1", { state: "elsewhere" }),
+      earlier("do1", { cwd: "vps:/home/u/x" })
+    ) }, en))
+  expect(states.map((r) => r.detail)).toEqual([
+    "claude \u00b7 reflex \u00b7 3 h ago \u00b7 running in the background",
+    "claude \u00b7 reflex \u00b7 3 h ago \u00b7 background, stopped",
+    "claude \u00b7 reflex \u00b7 3 h ago \u00b7 open elsewhere \u2014 forks",
+    "claude \u00b7 x \u00b7 3 h ago \u00b7 vps is down \u2014 resuming starts it first"
+  ])
+  expect(states.map((r) => [r.mode, r.chip])).toEqual([["attach", ""], ["resume", ""], ["fork", ""], ["resume", "vps"]])
+  // A @ machine and an explicit /harness token (manual: true, kind) scope
+  // the earlier sessions; the default harness alone never hides other agents.
+  expect(plain(Ask.rows({ ...o, request: "", resumeOnly: true, machine: "vps" }, en)).map((r) => r.id)).toEqual([])
+  expect(plain(Ask.rows({ ...o, request: "", resumeOnly: true, manual: true, kind: "claude" }, en)).map((r) => r.id)).toEqual(["r:abc", "r:ghi"])
+  expect(plain(Ask.rows({ ...o, request: "", resumeOnly: true, manual: true, kind: "pi" }, en)).map((r) => r.id)).toEqual(["r:def"])
+  // Nothing matches, and nothing else comes up in a /resume search.
+  expect(Ask.rows({ ...o, request: "zzz", resumeOnly: true }, en)).toEqual([])
+})
+
+// CommandBar-2.0 / CommandBar-2.1: TypeSafe's earlier conversations for a
+// request, after the folders, and its pick on top of them.
+test("a request: TypeSafe's earlier sessions come after the folders, its pick on top", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const pasts = earlierList(earlier("abc", { title: "Fix the rail" }))
+  const ans = answer({
+    decision: { decision: "go", action: { type: "resume", session: "abc", cwd: "/home/me/apps/reflex", kind: "claude" } },
+    ranked: [
+      { bp: 9800, action: { type: "resume", session: "abc", cwd: "/home/me/apps/reflex", kind: "claude" } },
+      { bp: 9700, action: { type: "prompt", pane: "t7" } },
+      { bp: 300, action: { type: "spawn", cwd: "/mnt/hdd2/projects/reflex" } },
+      // A session the list no longer holds: still a row, on what it said
+      // (daemon/src/route.ts puts label on the ranked entry and profile on action).
+      { bp: 2400, label: "pi[work] \u00b7 gone", action: { type: "resume", session: "gone", cwd: "/home/me/gone", kind: "pi", profile: "work" } }
+    ]
+  })
+  const o = { mode: "ask", request: words, sessions: s, pasts, folders: [], answer: ans, answerText: words, kind: "pi" }
+  const pick = Ask.pickOf({ ...o, local: [], indexed: true, machine: "" })
+  // A decided earlier conversation is the pick the row is there for.
+  expect(pick).toBe("r:abc")
+  const rows = plain(Ask.rows({ ...o, pick, unsure: false }, en))
+  expect([rows[0].id, rows[0].header, rows[0].pick, rows[0].bp]).toEqual(["r:abc", "TypeSafe\u2019s pick", true, 9800])
+  expect(rows.map((r) => r.id)).toEqual([
+    "r:abc", "s:t7", "s:t9", "s:vps/t3", "s:t5", "s:t2", "f:/mnt/hdd2/projects/reflex", "r:gone", "choose"
+  ])
+  expect(rows.map((r) => r.header)).toEqual([
+    "TypeSafe\u2019s pick", "Sessions", "", "", "", "", "Start in a folder", "Resume", "Other"
+  ])
+  const gone = rows.find((r) => r.id === "r:gone")
+  expect([gone.title, gone.agent, gone.profile, gone.cwd, gone.bp, gone.label]).toEqual([
+    "pi[work] \u00b7 gone", "pi", "work", "/home/me/gone", 2400, "pi[work] \u00b7 gone"
+  ])
+  // Not sure: an earlier conversation is never the guess on Enter.
+  const weak = answer({ decision: { decision: "choose" } })
+  expect(Ask.pickOf({ ...o, answer: weak, indexed: true, local: [], machine: "" })).toBe("s:t7")
+})
+
+// Sessions-1.2 / SessionArchive-1.2: Enter brings it back — attach, fork or
+// resume by how it was saved — and ctrl+enter in a lookup forks it.
+test("Enter on an earlier session: resume, fork or attach by how it was saved", () => {
+  const row = (over = {}) => ({
+    id: "r:abc", kind: "resume", session: "abc", agent: "claude", cwd: "/home/me/apps/reflex",
+    profile: "", past: "past", mode: "resume", label: "claude \u00b7 reflex", ...over
+  })
+  const base = { phase: "typing", mode: "search", request: "", selected: row(), userPicked: false, thinking: false, wants: false, answerText: "", kind: "pi" }
+  const plan = (over) => plain(Ask.enterPlan({ ...base, ...over }))
+  // A lookup: bring it back, and open its terminal once its pane is there.
+  expect(plan({})).toEqual({
+    act: "resume", session: "abc", cwd: "/home/me/apps/reflex", profile: "", agent: "claude", past: "past",
+    mode: "resume", text: "", open: true, label: "claude \u00b7 reflex"
+  })
+  expect(plan({ selected: row({ mode: "attach", past: "running" }) })).toMatchObject({ mode: "attach", past: "running" })
+  expect(plan({ selected: row({ mode: "fork", past: "elsewhere" }) })).toMatchObject({ mode: "fork", past: "elsewhere" })
+  // A stopped claude --bg session carries past: "background" in both search
+  // and ask plans so AskBar.qml hands background: true to Service.resume().
+  expect(plan({ selected: row({ mode: "resume", past: "background" }) })).toMatchObject({ act: "resume", mode: "resume", past: "background", open: true })
+  expect(plan({ mode: "ask", request: words, userPicked: true, selected: row({ mode: "resume", past: "background" }) })).toMatchObject({
+    act: "resume", mode: "resume", past: "background", text: words, open: false
+  })
+  // ctrl+enter in a lookup: a fork, not the session itself (forkSelected).
+  expect(plan({ fork: true })).toMatchObject({ act: "resume", mode: "fork", open: true, text: "" })
+  // From a request: bring it back and send the words there.
+  expect(plan({ mode: "ask", request: words, userPicked: true })).toMatchObject({ act: "resume", text: words, open: false, mode: "resume", past: "past" })
+  // reflexd down: nothing goes.
+  expect(plan({ offline: true })).toEqual({ act: "offline" })
+  // The footer's right side says how it comes back.
+  expect(Ask.enterLabel("search", row(), en, "pi", false)).toBe("Resume")
+  expect(Ask.enterLabel("ask", row(), en, "pi", false)).toBe("Resume and send")
+  expect(Ask.enterLabel("search", row({ mode: "fork" }), en, "pi", false)).toBe("Fork")
+  expect(Ask.enterLabel("ask", row({ mode: "attach" }), en, "pi", false)).toBe("Attach and send")
+  // In search mode (including /resume with nothing typed), a selected resume
+  // row advertises ctrl+enter "fork instead" (CommandBar.swift:1703).
+  expect(plain(Ask.footer({ mode: "search", text: "reflex", count: 1, selected: row() }, en)).hints).toContainEqual({
+    key: "ctrl+enter", what: "fork instead"
+  })
+  expect(plain(Ask.footer({ mode: "search", text: "", count: 2, selected: row(), lastToken: "/resume" }, en)).hints).toContainEqual({
+    key: "ctrl+enter", what: "fork instead"
+  })
+  expect(plain(Ask.footer({ mode: "ask", text: words, count: 1, selected: row() }, en)).hints).not.toContainEqual({
+    key: "ctrl+enter", what: "fork instead"
+  })
+})
+
+// CommandBar-1.2 / CommandBar-3.2: /resume is a token, and the field asks for
+// an earlier session while it is set.
+test("/resume: a token that searches earlier sessions, and nothing else", () => {
+  const k = { machine: "", harness: "", newFolder: false, resume: true }
+  expect(Ask.modeOf("", k)).toBe("search")
+  expect(Ask.modeOf("fix the rail", k)).toBe("search")
+  expect(Ask.placeholder(k, en, 0)).toBe("Find an earlier session\u2026")
+  expect(Ask.lastToken(k)).toBe("/resume")
+  // Typing "/resume " makes the token, as choosing the command does.
+  expect(plain(Ask.tokenOf("/resume ", { tokens: { machine: "", harness: "", newFolder: false }, harnesses: ["pi"], harness: "pi" })))
+    .toEqual({ tokens: k, rest: "" })
+  // Backspace takes it off first, then /new, then the harness, then @vps.
+  expect(plain(Ask.dropToken({ resume: true, newFolder: true, harness: "claude", machine: "vps" })))
+    .toEqual({ machine: "vps", harness: "claude", newFolder: true, resume: false })
+  // Its x takes just that one off.
+  expect(plain(Ask.removeToken({ machine: "vps", resume: true }, "resume")))
+    .toEqual({ machine: "vps", harness: "", newFolder: false, resume: false })
+  // Something to come back to: a lookup is only kept for 90 s.
+  expect(Ask.keepOnOpen({ text: "", tokens: k, images: [], leftAt: 0, now: 0 })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "", tokens: k, images: [], leftAt: 10, now: 20 })).toBe(true)
+  // A harness token with /resume still searches.
+  expect(Ask.modeOf("", { harness: "claude", resume: true })).toBe("search")
+})
+
+// Client-1.3 / Sessions-1.4: the pieces the QML must keep wired — the list
+// read, the resume posted with its session and how, and a stopped
+// `claude --bg` restarted before it is attached.
+test("the bar's /resume is wired end to end: the list, the call, the restart", () => {
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  const service = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  expect(service).toMatch(/getJson\("\/api\/sessions", function \(status, v\) \{[\s\S]{0,200}?Ask\.pastsOf\(v\)/)
+  expect(service).toMatch(/Timer \{\n\s*id: pastsPoll\n\s*interval: 30000[\s\S]{0,160}?root\.refreshPasts\(\)/)
+  expect(bar).toMatch(/if \(service\) service\.refreshPasts\(\)/)
+  expect(bar).toMatch(/pasts: service \? service\.pasts : \[\]/)
+  expect(bar).toMatch(/resumeOnly: tokResume/)
+  // CommandBar-1.2 / SessionArchive-1.1: the earlier sessions' search is scoped
+  // by a /harness token (manual, with kind as that token's spec), never by the
+  // default harness alone, so every agent's past sessions stay findable.
+  expect(bar).toMatch(/harness: service \? service\.harness : "pi", manual: tokHarness !== "",/)
+  expect(service).toMatch(/post\("\/api\/resume", body, function \(status, v\) \{[\s\S]{0,200}?watchResume\(/)
+  expect(service).toMatch(/respawnProc\.command = \[root\.claudeBgBin, "--respawn", id\]/)
+  expect(bar).toMatch(/service\.resume\(\{[\s\S]{0,240}?background: plan\.past === "background"/)
+  // The memory of where this resume went is the row and the words, as a send's
+  // is: nothing else on a plan is remembered.
+  expect(bar).toMatch(/remember\("r:" \+ plan\.session, plan\.text\)/)
+  expect(bar).toMatch(/if \(name === "ctrl\+enter"\) return mode === "search" \? submit\(true, true\) : submit\(true\)/)
+  // The command list carries it, and the tokens row draws it.
+  expect(bar).toMatch(/"ask\.placeholderResume"/)
+  expect(bar).toMatch(/if \(root\.tokResume\) out\.push\(\{ text: "\/resume"/)
+})
+
+// RoutingPane / Onboarding-4.4: dryRoute() must never fall through to a send,
+// must clear stale warnings/banners/timers, and must keep meta visible in the footer.
+test("AskBar.qml dry-run state machine and footer layout invariants", () => {
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  const dryStart = bar.indexOf("function dryRoute()")
+  const landStart = bar.indexOf("function land(")
+  expect(dryStart).toBeGreaterThan(-1)
+  expect(landStart).toBeGreaterThan(dryStart)
+  const dryFn = bar.slice(dryStart, landStart)
+  const clearEnd = dryFn.indexOf("if (!service || offline)")
+  expect(clearEnd).toBeGreaterThan(-1)
+  const dryPrelude = dryFn.slice(0, clearEnd)
+  expect(dryPrelude).toContain("sendWhenReady = false")
+  expect(dryPrelude).toContain('problem = ""')
+  expect(dryPrelude).toContain("disarm()")
+  expect(dryPrelude).toContain('imageProblem = ""')
+  expect(dryPrelude).toContain("restoredNow = false")
+  expect(dryPrelude).toMatch(/if \(phase === "failed"\) \{[^}]*phase = "typing"[^}]*failure = ""[^}]*\}/)
+  // dryRoute() must never fall through to a send or session mutation.
+  expect(dryFn).not.toMatch(/\b(submit|withImages|runPlan|sendTo|startIn|resumeTo|startCopy)\s*\(/)
+  expect(dryFn).not.toMatch(/\bservice\.(send|sendPrompt|spawn|startIn|resume|open|closeAgent|post)\s*\(/)
+  // catchUp() runs before checking !fresh, and both /new and !fresh stop askPause
+  // inside their own branch (the !fresh branch right before askNow()).
+  expect(dryFn).toMatch(/catchUp\(\)[\s\S]+if \(!fresh\)/)
+  expect(dryFn).toMatch(/if \(tokNew && !tokMachine\) \{[^}]*askPause\.stop\(\)[^}]*dryData = dryResult\(\)/)
+  expect(dryFn).toMatch(/if \(!fresh\) \{[^}]*askPause\.stop\(\)[^}]*askNow\(\)/)
+  expect(bar).toMatch(/function applyTokens\([\s\S]{0,300}dryData = null\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function schedule\([\s\S]{0,250}dryData = null\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function stopAll\([\s\S]{0,300}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function sendTo\([\s\S]{0,200}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function startIn\([\s\S]{0,300}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toMatch(/function resumeTo\([\s\S]{0,200}sendWhenReady = false\s+dryWhenReady = false/)
+  expect(bar).toContain("readonly property real statusMax: Math.max(0, width - (metaText.visible ? metaText.implicitWidth + spacing : 0))")
+  for (const key of ["ask.dryHead", "ask.dryNoRank", "ask.dryMeta"]) expect(bar).toContain(`"${key}"`)
 })

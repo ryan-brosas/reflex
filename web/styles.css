@@ -1127,6 +1127,31 @@ button:disabled {
   color: var(--ink);
 }
 
+/* A dry run in the composer: the button, then the line it prints. */
+.ask-live-dry-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--hair);
+  border-radius: 999px;
+  background: none;
+  color: var(--ink2);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ask-live-dry-btn:hover {
+  background: var(--raise);
+  color: var(--ink);
+}
+
+.ask-live-dry {
+  padding: 7px 12px 8px;
+  border-top: 1px solid var(--hair);
+  color: var(--ink2);
+  font-size: 11.5px;
+}
+
 .ask-live-list {
   max-height: min(248px, 42dvh);
   overflow-y: auto;
@@ -1576,9 +1601,10 @@ button:disabled {
 
 .route-what {
   flex: none;
-  width: 44px;
+  width: 18px;
   color: var(--ink3);
-  font: 10.5px var(--mono);
+  font: 12px var(--mono);
+  text-align: center;
 }
 
 .route-row.lead .route-what {
@@ -1636,6 +1662,13 @@ button:disabled {
 
 .route-err {
   color: var(--red);
+}
+
+/* The card says what it is: a dry run, with nothing sent. */
+.route-dry {
+  margin-top: 8px;
+  color: var(--ink3);
+  font-size: 10.5px;
 }
 
 /* ---------- Desktops Tab (Voxl Parsec Replacement) ---------- */

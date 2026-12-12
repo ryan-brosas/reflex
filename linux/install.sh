@@ -187,6 +187,14 @@ mkdir -p "$bin" "$share" "$units"
 install -m 755 "$repo/build/reflexd-linux-x64" "$bin/reflexd.new"
 mv "$bin/reflexd.new" "$bin/reflexd"
 
+# The Ask bar's unsent draft lives here (Service.qml's draftPath): state, not
+# the runtime dir, so it is still there after a logout or a reboot, as the
+# Mac's Draft file is. Private: it holds what you typed.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
+if mkdir -p "$state" 2> /dev/null; then
+  chmod 700 "$state" 2> /dev/null || true
+fi
+
 # The web UI, the scripts, their integrations and the helpers, copied so a
 # branch switch in the checkout cannot change the running app. integrations/
 # goes beside scripts/ because scripts/reflex-gate.sh writes its pi and
@@ -230,6 +238,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-gate-hooks" "$repo/linux/bin/reflex-gate-idle" \
   "$repo/linux/bin/reflex-gate-set" \
   "$repo/linux/bin/reflex-image" \
+  "$repo/linux/bin/reflex-add-folder" \
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \
@@ -581,6 +590,123 @@ else
   echo "Phone: $share/bin/reflex-pair (a one-time link, no QR: install qrencode for one; Tailscale HTTPS, or plain http on this Wi-Fi with --lan)"
 fi
 
+# ask-bar-functions-start
+# The Ask bar's chord. The Mac registers its hotkey in-process, so it works
+# whatever another app owns (Hotkey-1.1); on Hyprland the chord is one line
+# in your bindings.lua, so this asks the file on every run rather than a
+# marker from the first: a bind you deleted comes back (Hotkey-1.2) and one
+# you added is not bound twice (AccessGuide-1.0). SUPER+R first, and
+# SUPER+ALT+R -- the free second chord in linux/docs/design/MAP.md -- while
+# SUPER+R is someone else's. There is no Accessibility permission on Linux,
+# so the wording is the bind state, never a trust prompt. What it did lands
+# in $share/ask-key, one line, which the rail's Ask tooltip and web Settings
+# read to name the chord that is really bound (SettingsView-1.4).
+
+# The o.bind line for a chord written the way bindings.lua writes it
+# ("SUPER + ALT + R").
+askBind() {
+  printf 'o.bind("%s", "Reflex Ask", { ipc = "reflex.rail.ask" })' "$1"
+}
+# The chord a bind line binds, back in the rail's words: o.bind("SUPER + R",
+# ...) and o.rebind("SUPER + R", ...) are SUPER+R. "" when the line names no
+# chord this reads.
+askOf() {
+  sed -n 's/.*o\.rebind("\([^"]*\)".*/\1/p; t; s/.*o\.bind("\([^"]*\)".*/\1/p' | head -n 1 | tr -d ' '
+}
+# Whether Hyprland already owns a chord: free, taken, or "" when it never
+# answered (a TTY, SSH, a shell that is not up). The modmask bit is
+# Hyprland's: SUPER 64, ALT 8, so SUPER+ALT is 72. Ignore Reflex's own
+# still-loaded bind (bindings.lua does not autoreload on edit, so a rerun
+# before hyprctl reload still sees it live) and non-root submaps.
+askFree() {
+  # shellcheck disable=SC2016
+  hyprctl binds -j 2> /dev/null |
+    jq -r --argjson m "$1" --arg k "$2" \
+      'if any(.[]; .modmask == $m and .key == $k and (.submap // "") == "" and .description != "Reflex Ask") then "taken" else "free" end' 2> /dev/null
+}
+bindAskBar() {
+  binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
+  askkey=$share/ask-key
+
+  if [ ! -f "$binds" ]; then
+    printf '%s\n' missing > "$askkey"
+    echo "Ask bar: no $binds yet, so no chord was bound. Create it and add: $(askBind 'SUPER + R'), or open it with: omarchy-shell reflex.rail ask"
+  elif grep -q 'reflex\.rail\.ask' "$binds"; then
+    # The line is there, so the chord it names is the one that works, even
+    # after Hyprland or Omarchy rewrote the rest of the file.
+    askChordNow=$(grep 'reflex\.rail\.ask' "$binds" | askOf)
+    case "$askChordNow" in
+      SUPER+*|ALT+*|CTRL+*|SHIFT+*) ;;
+      *)
+        askChordNow=unread
+        ;;
+    esac
+    printf '%s\n' "$askChordNow" > "$askkey"
+    if [ "$askChordNow" = unread ]; then
+      echo "Ask bar: your bindings.lua has the Reflex Ask line, but its chord could not be read; it is whatever that line says"
+    else
+      echo "Ask bar: $askChordNow"
+    fi
+  else
+    askChordNow=""
+    case "$(askFree 64 R)" in
+      free) askChordNow=SUPER+R ;;
+      taken)
+        case "$(askFree 72 R)" in
+          free) askChordNow=SUPER+ALT+R ;;
+          taken)
+            printf '%s\n' taken > "$askkey"
+            echo "Ask bar: SUPER+R and SUPER+ALT+R are both taken, so no chord was bound; open it with: omarchy-shell reflex.rail ask"
+            ;;
+          *)
+            printf '%s\n' unasked > "$askkey"
+            echo "Ask bar: SUPER+R is taken and Hyprland did not answer about SUPER+ALT+R, so nothing was bound. Run install.sh again inside Hyprland, or open it with: omarchy-shell reflex.rail ask"
+            ;;
+        esac
+        ;;
+      *)
+        printf '%s\n' unasked > "$askkey"
+        echo "Ask bar: Hyprland did not answer about SUPER+R, so nothing was bound. Run install.sh again inside Hyprland, or open it with: omarchy-shell reflex.rail ask"
+        ;;
+    esac
+    if [ -n "$askChordNow" ]; then
+      askSpaced=$(printf '%s' "$askChordNow" | sed 's/+/ + /g')
+      printf '\n-- Reflex: %s opens the Ask bar.\n%s\n' "$askChordNow" "$(askBind "$askSpaced")" >> "$binds"
+      hyprctl reload > /dev/null 2>&1 || true
+      printf '%s\n' "$askChordNow" > "$askkey"
+      echo "Ask bar: $askChordNow"
+    fi
+  fi
+}
+printKeysCrib() {
+  # The shortcut crib the Mac's tour ends on (Onboarding-3.9). The chord really
+  # bound, as the Ask-bar block above recorded it, so the crib never names a key
+  # that does nothing; SUPER+R only when $share/ask-key does not exist (no
+  # omarchy-shell, so no Hyprland to bind in).
+  if [ ! -f "$share/ask-key" ]; then
+    askCribLine=$(printf '  %-14s %s' "SUPER+R" "the Ask bar: ask in a sentence, or open a session")
+  else
+    askCrib=$(sed -n '1p' "$share/ask-key" 2> /dev/null || :)
+    case "$askCrib" in
+      SUPER+*|ALT+*|CTRL+*|SHIFT+*)
+        askCribLine=$(printf '  %-14s %s' "$askCrib" "the Ask bar: ask in a sentence, or open a session")
+        ;;
+      *)
+        askCribLine="  omarchy-shell reflex.rail ask  the Ask bar: ask in a sentence, or open a session"
+        ;;
+    esac
+  fi
+  cat <<EOF
+
+Keys:
+$askCribLine
+  up/down        pick the agent or folder when TypeSafe is unsure
+  /pi            start a new agent: /pi, /claude, /codex
+  SUPER+SPACE    the web app: inbox, feed, settings
+EOF
+}
+# ask-bar-functions-end
+
 # The rail: Reflex's plugin in the Omarchy bar (beads, Peek, a notification
 # when an agent waits). Copied, not linked. It goes at the start of the
 # bar's right section on the first install only; a rerun leaves it where you
@@ -605,32 +731,17 @@ if command -v omarchy-shell > /dev/null 2>&1; then
     fi
   fi
 
-  # SUPER+R opens the Ask bar: one line in your bindings.lua. The file itself
-  # is asked on every run rather than a marker from the first, so a bind you
-  # deleted comes back, and one you added is not bound twice
-  # (AccessGuide-1.0). It is only added while SUPER+R is otherwise free.
-  binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
-  if [ -f "$binds" ]; then
-    if grep -q 'reflex\.rail\.ask' "$binds"; then
-      echo "Ask bar: SUPER+R"
-    else
-      # "taken", "free", or "" when Hyprland could not be asked (a TTY, SSH).
-      superR=$(hyprctl binds -j 2> /dev/null | jq -r 'if any(.[]; .modmask == 64 and .key == "R") then "taken" else "free" end' 2> /dev/null)
-      if [ "$superR" = taken ]; then
-        echo "Ask bar: SUPER+R is taken; open it with: omarchy-shell reflex.rail ask"
-      elif [ "$superR" != free ]; then
-        echo "Ask bar: Hyprland did not answer, so SUPER+R was not bound. Run install.sh again inside Hyprland, or open it with: omarchy-shell reflex.rail ask"
-      else
-        printf '\n-- Reflex: SUPER+R opens the Ask bar.\no.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
-        hyprctl reload > /dev/null 2>&1 || true
-        echo "Ask bar: SUPER+R"
-      fi
-    fi
-  fi
+  bindAskBar
 fi
 
 # Links in the bar's terminal (Alacritty [[hints.enabled]], AgentPopout-2.3).
 configure_alacritty_hints
+
+# The chord install.sh bound (or took, unasked, missing) is served beside the
+# web UI the way awake.json and remote.json are, so Settings can name it
+# without a daemon change (ADR 0002). No Mac has that file, so its card stays
+# away there.
+ln -sfn ../ask-key "$share/web/ask-key"
 
 # pi's extension, the reflex skill, and — only where a legacy `herdr` is on
 # PATH — that herdr's per-agent hooks. herdr-core, which is what this installs,
@@ -647,19 +758,7 @@ fi
 # fixes it, and never fails the install: the lines are for you to read.
 "$share/bin/reflex-doctor" || true
 
-# The shortcut crib the Mac's tour ends on (Onboarding-3.9). The list is
-# written here rather than read from linux/plugin/reflex.rail/i18n/en.json
-# (that file holds the ask and peek strings only), and the same list is not
-# in web/app.js renderSettingsTab yet, so the crib is visible at install time
-# only.
-cat <<'EOF'
-
-Keys:
-  SUPER+R        the Ask bar: ask in a sentence, or open a session
-  up/down        pick the agent or folder when TypeSafe is unsure
-  /pi            start a new agent: /pi, /claude, /codex
-  SUPER+SPACE    the web app: inbox, feed, settings
-EOF
+printKeysCrib
 
 if ! command -v secret-tool > /dev/null 2>&1 ||
   ! secret-tool lookup service dev.reflex.jev > /dev/null 2>&1; then

@@ -38,7 +38,7 @@ start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 since=$(date '+%Y-%m-%d %H:%M:%S')
 # Your own unsent request (ctrl+z): the run's requests replace it; put back
 # at the end.
-draft=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/reflex-ask-draft.json}
+draft=${XDG_STATE_HOME:-$HOME/.local/state}/reflex/ask-draft.json
 [ -n "$draft" ] && [ -f "$draft" ] && cp "$draft" "$w/draft.keep"
 start_window=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
 
@@ -76,6 +76,8 @@ cleanup() {
   done
   rm_newdir
   if [ -n "$draft" ]; then
+    mkdir -p "$(dirname "$draft")"
+    chmod 700 "$(dirname "$draft")" 2> /dev/null || true
     if [ -f "$w/draft.keep" ]; then cp "$w/draft.keep" "$draft"; else printf 'null\n' > "$draft"; fi
   fi
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
@@ -548,6 +550,25 @@ if until_ask 40 --arg t "$ask2" '.ask.fresh and .ask.answerText == $t' && sleep 
   ok "typed in 6 bursts: one call, for the whole request"
 else bad "bursts: $(jq -c '[.ask.asked, .ask.answerText]' "$w/dump")"; fi
 
+# A dry run (ctrl+shift+enter): with the answer just made it costs no call;
+# the bar says where Enter would send these words and that nothing went, and
+# it stays open with the words, so Enter still sends (RoutingPane's Try
+# routing, with no send armed by the key).
+if dump && jq -e '.ask.open and .ask.fresh' "$w/dump" > /dev/null; then
+  askedDry=$(jq '.ask.asked' "$w/dump")
+  sentDry=$(jq '.ask.sent' "$w/dump")
+  r=$(omarchy-shell reflex.rail askKey "ctrl+shift+enter" 2> /dev/null)
+  if [ "$r" = dry ] && dump &&
+    jq -e --argjson a "$askedDry" --argjson s "$sentDry" '
+      .ask.open and .ask.asked == $a and .ask.sent == $s
+      and (.ask.dry | contains("dry run, nothing sent"))
+      and (.ask.dry | test("Would route|Would ask you|No ranking"))' "$w/dump" > /dev/null; then
+    ok "dry run, nothing sent: $(jq -r '.ask.dry' "$w/dump")"
+  else bad "dry run said '$r', line '$(dump && jq -r '.ask.dry' "$w/dump")'"; fi
+else
+  echo "note: no answer in the field to dry run; dry run checks skipped"
+fi
+
 # Enter on the fake agent's row: sending, sent, the bar closes 0.7 s later;
 # the request is on its screen, it went to work, its bead bumped, and it is
 # the most recent.
@@ -877,6 +898,10 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" && bad "the request reached $agent4 while reflexd was down" || ok "nothing reached $agent4"
   omarchy-shell reflex.rail askKey esc > /dev/null
   until_ask 1 '.ask.chars == 0 and .ask.lost != ""' && ok "esc let it go: kept as $(jq -r .ask.lost "$w/dump")" || bad "esc kept nothing"
+  # CommandBar-1.9: the draft is a file under ~/.local/state, not the runtime
+  # dir, so it is still there after a reboot.
+  jq -e --arg t "$req4" '.text == $t' "$draft" > /dev/null 2>&1 &&
+    ok "the draft is on disk ($draft), so it survives a reboot" || bad "no draft at $draft after esc"
   omarchy-shell reflex.rail askClose > /dev/null
 
   systemctl --user start reflexd

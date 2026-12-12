@@ -1,9 +1,11 @@
 #!/bin/sh
-# Test linux/install.sh's install list and Alacritty hints configuration:
-# every helper in linux/bin is copied to ~/.local/share/reflex/bin, every bare
-# command the web Settings prints is linked into ~/.local/bin, and
-# --configure-alacritty-hints writes valid TOML into a temp alacritty.toml
-# (idempotent on rerun, skipped when hints already exist, version-gated).
+# Test linux/install.sh's install list: every helper in linux/bin is copied to
+# ~/.local/share/reflex/bin, and every bare command the web Settings prints is
+# linked into ~/.local/bin, so no Settings row can tell you to run something an
+# installed machine does not have; --configure-alacritty-hints writes valid
+# TOML into a temp alacritty.toml (idempotent on rerun, skipped when hints
+# already exist, version-gated); and install.sh's Ask-bar bind and Keys crib
+# run against stubbed hyprctl JSON in a temp directory.
 set -eu
 cd "$(dirname "$0")/../.."
 fail() {
@@ -244,5 +246,151 @@ printf '%s\n' "$out" | grep -qF "0.12" || fail "0.12.3 message missing 0.12"
 run_hints "alacritty 0.13.0" > /dev/null
 python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); assert len(d["hints"]["enabled"]) == 1' "$alac" ||
   fail "0.13.0 did not add hints"
+
+# The Ask bar's chord (SettingsView-1.4, Hotkey-1.1/1.2): wire-up in install.sh
+# and real execution of install.sh's own Ask-bar bind + crib functions against
+# stubbed hyprctl JSON in a temp XDG_CONFIG_HOME and $share.
+grep -qF "ln -sfn ../ask-key \"\$share/web/ask-key\"" linux/install.sh ||
+  fail "the recorded chord is not served beside the web UI"
+grep -qE '^[[:space:]]*bindAskBar$' linux/install.sh ||
+  fail "install.sh never calls bindAskBar"
+grep -qE '^[[:space:]]*printKeysCrib$' linux/install.sh ||
+  fail "install.sh never calls printKeysCrib"
+
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+
+sed -n '/^# ask-bar-functions-start$/,/^# ask-bar-functions-end$/p' linux/install.sh > "$d/ask.sh"
+[ -s "$d/ask.sh" ] || fail "could not extract Ask-bar functions from linux/install.sh"
+
+mkdir -p "$d/bin" "$d/share" "$d/cfg/hypr"
+cat > "$d/bin/hyprctl" <<'EOF'
+#!/bin/sh
+case "$*" in
+  'binds -j')
+    if [ -n "${HYPR_SILENT:-}" ]; then
+      exit 1
+    fi
+    cat "$HYPR_BINDS_JSON"
+    ;;
+  'reload')
+    echo reload >> "$HYPR_LOG"
+    ;;
+  *)
+    echo "unexpected hyprctl args: $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "$d/bin/hyprctl"
+
+binds=$d/cfg/hypr/bindings.lua
+askkey=$d/share/ask-key
+hypr_json=$d/binds.json
+hypr_log=$d/hypr.log
+
+run_ask() {
+  : > "$hypr_log"
+  XDG_CONFIG_HOME="$d/cfg" share="$d/share" \
+    HYPR_BINDS_JSON="$hypr_json" HYPR_LOG="$hypr_log" HYPR_SILENT="${1:-}" \
+    PATH="$d/bin:$PATH" \
+    sh -eu -c '. "$1"; bindAskBar; printKeysCrib' _ "$d/ask.sh" > "$d/out"
+}
+
+assert_key() {
+  got=$(cat "$askkey" 2> /dev/null || :)
+  [ "$got" = "$1" ] || fail "ask-key: expected '$1', got '$got' ($2)"
+}
+
+# 1. SUPER+R free -> binds SUPER+R, reloads Hyprland, echoes SUPER+R, crib names SUPER+R.
+printf '%s\n' '[]' > "$hypr_json"
+printf '%s\n' '-- user binds' > "$binds"
+run_ask
+assert_key "SUPER+R" "SUPER+R free"
+grep -qF 'o.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })' "$binds" ||
+  fail "SUPER+R free did not append o.bind line"
+[ "$(wc -l < "$hypr_log")" -eq 1 ] || fail "SUPER+R free did not reload Hyprland"
+grep -qxF 'Ask bar: SUPER+R' "$d/out" || fail "SUPER+R free did not echo bound chord"
+grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "SUPER+R free crib missing SUPER+R"
+
+# 2. SUPER+R taken by another app -> falls back to SUPER+ALT+R.
+printf '%s\n' '[{"modmask":64,"submap":"","key":"R","description":"Other App"}]' > "$hypr_json"
+printf '%s\n' '-- user binds' > "$binds"
+run_ask
+assert_key "SUPER+ALT+R" "SUPER+R taken"
+grep -qF 'o.bind("SUPER + ALT + R", "Reflex Ask", { ipc = "reflex.rail.ask" })' "$binds" ||
+  fail "SUPER+R taken did not append SUPER+ALT+R"
+[ "$(wc -l < "$hypr_log")" -eq 1 ] || fail "SUPER+ALT+R fallback did not reload Hyprland"
+grep -qxF 'Ask bar: SUPER+ALT+R' "$d/out" || fail "fallback did not echo SUPER+ALT+R"
+grep -q 'SUPER+ALT+R *the Ask bar' "$d/out" || fail "fallback crib missing SUPER+ALT+R"
+! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "fallback crib wrongly named SUPER+R"
+
+# 3. Both SUPER+R and SUPER+ALT+R taken -> records taken, binds nothing, crib never names SUPER+R.
+printf '%s\n' '[{"modmask":64,"submap":"","key":"R","description":"App1"},{"modmask":72,"submap":"","key":"R","description":"App2"}]' > "$hypr_json"
+printf '%s\n' '-- user binds' > "$binds"
+run_ask
+assert_key "taken" "both taken"
+! grep -q 'reflex\.rail\.ask' "$binds" || fail "both taken still wrote a bind line"
+[ ! -s "$hypr_log" ] || fail "both taken still reloaded Hyprland"
+! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "both taken crib wrongly named SUPER+R"
+grep -q 'omarchy-shell reflex\.rail ask.*the Ask bar' "$d/out" || fail "both taken crib missing unbound hint"
+
+# 4. Hyprland silent -> records unasked, binds nothing, crib never names SUPER+R.
+printf '%s\n' '-- user binds' > "$binds"
+run_ask 1
+assert_key "unasked" "Hyprland silent"
+! grep -q 'reflex\.rail\.ask' "$binds" || fail "Hyprland silent still wrote a bind line"
+! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "unasked crib wrongly named SUPER+R"
+grep -q 'omarchy-shell reflex\.rail ask.*the Ask bar' "$d/out" || fail "unasked crib missing unbound hint"
+
+# 5. Missing bindings.lua -> records missing, does not create file, crib never names SUPER+R.
+rm -f "$binds"
+run_ask
+assert_key "missing" "missing bindings.lua"
+[ ! -e "$binds" ] || fail "missing bindings.lua was created"
+! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "missing crib wrongly named SUPER+R"
+grep -q 'omarchy-shell reflex\.rail ask.*the Ask bar' "$d/out" || fail "missing crib missing unbound hint"
+
+# 6. Hotkey-1.2 recovery: bindings.lua lost the line while hyprctl still has Reflex Ask live.
+printf '%s\n' '[{"modmask":64,"submap":"","key":"R","description":"Reflex Ask"}]' > "$hypr_json"
+printf '%s\n' '-- rewritten bindings' > "$binds"
+run_ask
+assert_key "SUPER+R" "recovery with live Reflex Ask on SUPER+R"
+grep -qF 'o.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })' "$binds" ||
+  fail "recovery demoted SUPER+R despite Reflex Ask owning it"
+
+# 6b. Recovery when another app owns SUPER+R and Reflex Ask is live on SUPER+ALT+R.
+printf '%s\n' '[{"modmask":64,"submap":"","key":"R","description":"Other"},{"modmask":72,"submap":"","key":"R","description":"Reflex Ask"}]' > "$hypr_json"
+printf '%s\n' '-- rewritten bindings' > "$binds"
+run_ask
+assert_key "SUPER+ALT+R" "recovery with live Reflex Ask on SUPER+ALT+R"
+grep -qF 'o.bind("SUPER + ALT + R", "Reflex Ask", { ipc = "reflex.rail.ask" })' "$binds" ||
+  fail "recovery failed when Reflex Ask owned SUPER+ALT+R"
+
+# 6c. Non-root submap bind does not block SUPER+R.
+printf '%s\n' '[{"modmask":64,"submap":"resize","key":"R","description":"Reset"}]' > "$hypr_json"
+printf '%s\n' '-- user binds' > "$binds"
+run_ask
+assert_key "SUPER+R" "non-root submap ignored"
+
+# 7. Existing o.rebind line with a named key is preserved and echoed, not marked unread.
+printf '%s\n' '[]' > "$hypr_json"
+printf 'o.rebind("SUPER + SEMICOLON", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' > "$binds"
+run_ask
+assert_key "SUPER+SEMICOLON" "o.rebind named chord"
+[ "$(grep -c 'reflex\.rail\.ask' "$binds")" -eq 1 ] || fail "o.rebind line was duplicated"
+grep -qxF 'Ask bar: SUPER+SEMICOLON' "$d/out" || fail "o.rebind chord was not echoed"
+grep -q 'SUPER+SEMICOLON *the Ask bar' "$d/out" || fail "o.rebind crib missing SUPER+SEMICOLON"
+
+# 8. Unreadable existing line -> records unread, crib never names SUPER+R.
+printf 'custom_bind("reflex.rail.ask")\n' > "$binds"
+run_ask
+assert_key "unread" "unreadable bind line"
+! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "unread crib wrongly named SUPER+R"
+
+# 9. No ask-key file at all (no omarchy-shell) -> crib defaults to SUPER+R.
+rm -f "$askkey"
+share="$d/share" sh -eu -c '. "$1"; printKeysCrib' _ "$d/ask.sh" > "$d/out"
+grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "no ask-key crib did not default to SUPER+R"
 
 echo "ok: install"

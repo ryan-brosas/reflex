@@ -70,6 +70,8 @@ Item {
       "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
       "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
       "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderTitle",
+      "ask.noPicker", "ask.noFolderHelper", "ask.badFolder",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
       "ask.machineTest", "ask.machineAdd", "ask.machineTesting", "ask.machineAdding", "ask.machineTestHint",
       "ask.machineAddHint", "ask.machineAddFirst", "ask.machineReady", "ask.machineStep1", "ask.machineStep2",
@@ -78,7 +80,12 @@ Item {
       "ask.textPastes", "ask.copyingImage", "ask.copyingImages", "ask.imageNotConnected", "ask.imageNotCopied",
       "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack",
       "ask.move", "ask.moveRow", "ask.moveRowDetail", "ask.moveSelf", "ask.moveHereWhat", "ask.moveMachineWhat",
-      "move.here"]
+      "move.here",
+      "ask.placeholderResume", "ask.cmdResume", "ask.resumeGroup", "ask.resume", "ask.fork", "ask.forkInstead", "ask.attach",
+      "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
+      "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel",
+      "ask.tryRouting", "ask.dryRoute", "ask.dryAsk", "ask.dryNew", "ask.dryNone", "ask.dryNoMs",
+      "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -86,11 +93,17 @@ Item {
 
   readonly property string home: Quickshell.env("HOME") || ""
   // Tokens before the text (board 6): a machine (@vps), a harness
-  // (/claude), a new folder (/new). Picking one asks for the list again.
+  // (/claude), a new folder (/new), and one that looks back (/resume, which
+  // searches the earlier sessions). Picking one asks for the list again.
   property string tokMachine: ""
   property string tokHarness: ""
   property bool tokNew: false
-  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew })
+  // /resume: the words search earlier sessions, and nothing else comes up.
+  property bool tokResume: false
+  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume })
+  // Settings → Machines' default target, the @ token a fresh bar starts with
+  // (CommandBar.defaultMachine, CommandBar.swift:119, set on reset at :215).
+  readonly property string defaultMachine: service ? service.defaultMachine : ""
   // What new sessions start with: the /harness token, else your default.
   readonly property string kind: tokHarness !== "" ? tokHarness : (service ? service.harness : "pi")
   // Where a new folder goes (reflexd.env). Not "parent": Item's own.
@@ -128,9 +141,10 @@ Item {
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
-    mode: mode, request: request, sessions: listed, moveSessions: moveListed, folders: localFolders, answer: answer, answerText: answerText,
+    mode: mode, request: request, sessions: listed, moveSessions: moveListed, pasts: service ? service.pasts : [],
+    resumeOnly: tokResume, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
-    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi",
+    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
     machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
     verdict: service ? service.machineVerdict : null, busy: service ? service.machineBusy : ""
   }, words) : []
@@ -161,6 +175,11 @@ Item {
   property string armed: ""
   property string armedLabel: ""
   property string problem: ""
+  // A dry run's line (RoutingPane's Try routing, on DRY_KEY): where Enter
+  // would send the words, how long TypeSafe took, and that nothing went.
+  // Cleared when you type again.
+  property var dryData: null
+  readonly property string dry: dryData ? dryData.line : ""
   property int closing: 0
   // Sessions whose close is in flight: gone from the list at once, back only
   // if reflexd refuses (the Mac's optimistic Store.close).
@@ -178,6 +197,15 @@ Item {
   property var imageRestored: []
   property string imageProblem: ""
   property int hoverImage: -1
+
+  // Any folder, from the shell's dialog (the Mac's CommandBar.chooseFolder):
+  // while the dialog runs the bar is away, so what was in it is taken first
+  // and used after. picker is which dialog this shell has (zenity, kdialog,
+  // yad), "" until the probe answers; it is asked at shell start, not per
+  // press.
+  property string picker: ""
+  property bool choosing: false
+  property var choosePlan: null
   readonly property string imageBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-image"
   // Copying them to the machine whose agent gets them: its line in place of
   // the list while it runs, and what is left of the list.
@@ -200,6 +228,8 @@ Item {
   // Enter before TypeSafe read these words: send when it has, if it is sure.
   property bool sendWhenReady: false
   property bool waitOpen: false
+  // The same for a dry run: rank the words once TypeSafe has read them.
+  property bool dryWhenReady: false
   property int nudges: 0
 
   // Sending: typing, sending, sent (closes 0.7 s later), failed. A send that
@@ -220,7 +250,7 @@ Item {
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
     lastToken: Ask.lastToken(tokens), offline: offline, images: images.length, imagesBlocked: imageProblem,
-    restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
+    dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
   // The list scrolled past TypeSafe's pick: a button at its top says so.
@@ -290,9 +320,12 @@ Item {
     tokMachine = k.machine
     tokHarness = k.harness
     tokNew = k.newFolder
+    tokResume = !!k.resume
     field.text = rest
     field.cursorPosition = field.length
     userPicked = false
+    dryData = null
+    dryWhenReady = false
     schedule()
     settle()
     field.forceActiveFocus()
@@ -366,6 +399,7 @@ Item {
     queued = false
     thinking = false
     sendWhenReady = false
+    dryWhenReady = false
     pendingId = -1
     copyPlan = null
     copyLine = ""
@@ -379,10 +413,21 @@ Item {
   // pick waits for its row (onRowsChanged, above) instead of landing on
   // another one.
   property string pinTo: ""
+  property bool freshOpen: false
 
   function openFor(pane) {
     open()
     if (!opened) return "closed"
+    freshOpen = false
+    // A seeded default (or kept) @machine scopes listed() to that machine and
+    // would hide an agent on this desktop or another machine, leaving pinTo
+    // stuck. Drop a mismatched @machine so the chosen agent can land.
+    var paneMachine = Rail.machineOf(pane)
+    if (tokMachine !== "" && tokMachine !== paneMachine) {
+      tokMachine = ""
+      schedule()
+      settle()
+    }
     if (ids.indexOf("s:" + pane) >= 0) {
       choose("s:" + pane)
       return "ok"
@@ -403,12 +448,18 @@ Item {
     // The bar opens with what it was left holding (CommandBar.open): a
     // request waits until you send it or Esc lets it go, a lookup is worth
     // 90 s. What Esc let go is not in the field; ctrl+z brings that back.
-    if (!Ask.keepOnOpen({ text: field.text, tokens: tokens, images: images, leftAt: leftAt, now: Date.now() })) clearRequest()
+    var fresh = !Ask.keepOnOpen({
+      text: field.text, tokens: tokens, images: images,
+      defaultMachine: defaultMachine, leftAt: leftAt, now: Date.now()
+    })
+    if (fresh) clearRequest()
     arrowAt = ""
     selection = ""
     userPicked = false
     held = null
     problem = ""
+    dryData = null
+    dryWhenReady = false
     imageProblem = ""
     restoredNow = false
     hoverImage = -1
@@ -418,11 +469,31 @@ Item {
     answer = null
     answerText = ""
     localFolders = []
+    // The earlier sessions as reflexd has them now: /resume and a search
+    // over them open on a current list, not on one a tick old.
+    if (service) service.refreshPasts()
     disarm()
     front = service ? service.frontPane : ""
     opened = true
+    freshOpen = fresh
     schedule()
     settle()
+    // reflexd re-reads settings.json on every /api/config without restarting;
+    // refresh on a fresh open so a live `reflex settings machine` change lands
+    // even if settings.json was just created or atomically replaced, without
+    // touching the bar once the user (or openFor) has acted.
+    if (fresh && service && !offline) {
+      var gen = generation
+      var seeded = tokMachine
+      service.refreshMachines(function (ok) {
+        if (!ok || !root.opened || !root.freshOpen || root.generation !== gen) return
+        if (root.userPicked || root.pinTo !== "" || root.naming || field.text !== "" || root.tokHarness !== "" || root.tokNew || root.images.length > 0) return
+        if (root.tokMachine !== seeded || root.tokMachine === root.defaultMachine) return
+        root.tokMachine = root.defaultMachine
+        root.schedule()
+        root.settle()
+      })
+    }
     Qt.callLater(function () { field.forceActiveFocus() })
   }
 
@@ -433,19 +504,34 @@ Item {
     var was = opened
     if (was) keepDraft()
     opened = false
+    freshOpen = false
     hoverImage = -1
     pinTo = ""
     stopAll()
     disarm()
-    if (was && !keep) clearRequest()
+    if (!keep) clearRequest()
     if (keep) leftAt = Date.now()
   }
 
-  // Nothing in the bar: the words, the tokens and the images.
+  // Which folder dialog this shell has (zenity, kdialog, yad), asked once at
+  // shell start rather than on each press: the answer does not change under
+  // a running shell.
+  Component.onCompleted: {
+    pickerProbe.command = Ask.pathCheck(Ask.PICKERS)
+    pickerProbe.running = true
+  }
+
+  // Flush an open bar's unsent request on clean shell shutdown (ReflexApp.swift:174).
+  Component.onDestruction: if (opened) keepDraft()
+
+  // Nothing in the bar: the words, the tokens and the images. A fresh bar
+  // starts on the default target, not on this machine, so a new session goes
+  // there without typing "@".
   function clearRequest() {
-    tokMachine = ""
+    tokMachine = defaultMachine
     tokHarness = ""
     tokNew = false
+    tokResume = false
     images = []
     imageProblem = ""
     restoredNow = false
@@ -537,6 +623,8 @@ Item {
     held = null
     answer = null
     answerText = ""
+    dryData = null
+    dryWhenReady = false
     if (!opened || !service) return
     var gen = generation
     var words = request
@@ -599,6 +687,64 @@ Item {
     })
   }
 
+  // The dry run's result, for the words as they are and the answer they have.
+  function dryResult() {
+    return Ask.dryOf({
+      mode: mode, request: request, pick: rawPick, rows: rows,
+      answer: answer, answerText: answerText, newFolder: tokNew, machine: tokMachine
+    }, words)
+  }
+
+  // ctrl+shift+enter: rank the words and say where Enter would send them,
+  // with nothing sent (RoutingPane's Try routing). It never calls submit, so
+  // this cannot send; Enter still does.
+  function dryRoute() {
+    if (!opened) return "closed"
+    if (busy) return "busy"
+    // Naming a folder: the words are not going anywhere yet.
+    if (naming) return "naming"
+    sendWhenReady = false
+    problem = ""
+    disarm()
+    imageProblem = ""
+    restoredNow = false
+    if (phase === "failed") {
+      phase = "typing"
+      failure = ""
+    }
+    // reflexd runs the ranking: with it down there is nothing to ask.
+    if (!service || offline) {
+      dryWhenReady = false
+      problem = t("ask.offline")
+      nudge()
+      return "offline"
+    }
+    if (mode !== "ask" || request === "") {
+      // A lookup only ever opens a session: there is nothing to rank.
+      dryWhenReady = false
+      problem = t("ask.dryRequest")
+      nudge()
+      return "nothing"
+    }
+    catchUp()
+    if (tokNew && !tokMachine) {
+      dryWhenReady = false
+      askPause.stop()
+      dryData = dryResult()
+      return dry !== "" ? "dry" : "nothing"
+    }
+    if (!fresh) {
+      dryData = null
+      dryWhenReady = true
+      askPause.stop()
+      askNow()
+      return dryWhenReady ? "asking" : (dry !== "" ? "dry" : "nothing")
+    }
+    dryWhenReady = false
+    dryData = dryResult()
+    return dry !== "" ? "dry" : "nothing"
+  }
+
   function land(r, words) {
     thinking = false
     answer = r
@@ -606,18 +752,23 @@ Item {
     settle()
     if (sendWhenReady) {
       sendWhenReady = false
+      dryWhenReady = false
       if (sure) submit(waitOpen)
       else nudge()
+    } else if (dryWhenReady) {
+      dryWhenReady = false
+      dryData = dryResult()
     }
   }
 
-  // Enter (or ctrl+enter, open: send, then show its terminal).
-  function submit(openAfter) {
+  // Enter (or ctrl+enter, open: send, then show its terminal; on an earlier
+  // session in a lookup, ctrl+enter forks it instead).
+  function submit(openAfter, fork) {
     catchUp()
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent, offline: offline, images: images.length
+      parent: newParent, offline: offline, images: images.length, fork: !!fork
     })
     // A new try at it: the last image trouble is over.
     imageProblem = ""
@@ -627,15 +778,22 @@ Item {
       return "offline"
     }
     if (plan.act === "apply") {
-      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
+      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
       if (plan.apply.machine) {
         k.machine = plan.apply.machine
         k.newFolder = false
       }
       if (plan.apply.harness) k.harness = plan.apply.harness
       if (plan.apply.newFolder) k.newFolder = true
+      if (plan.apply.resume) k.resume = true
       applyTokens(k, "")
+      // /resume's list is read again as it is applied (CommandBar.swift:457).
+      if (plan.apply.resume && service) service.refreshPasts()
       return "applied"
+    }
+    if (plan.act === "choose") {
+      chooseFolder()
+      return "choosing"
     }
     if (plan.act === "machine") {
       // Test, then Add once it is ready: the helper says what it found.
@@ -664,6 +822,7 @@ Item {
       return "moving"
     }
     if (plan.act === "wait") {
+      dryWhenReady = false
       sendWhenReady = true
       waitOpen = !!openAfter
       if (askPause.running) {
@@ -680,6 +839,9 @@ Item {
       }
       return withImages(plan, plan.open || !!openAfter)
     }
+    // An earlier session: no images go with a resume's own folder, they go
+    // to the agent once it is there (withImages).
+    if (plan.act === "resume") return withImages(plan, plan.open || !!openAfter)
     return "nothing"
   }
 
@@ -689,8 +851,9 @@ Item {
   // Attachments.copy). A machine that isn't connected stops the send: a path
   // it can't read is worse than nothing.
   function withImages(plan, openAfter) {
+    dryWhenReady = false
     var paths = Ask.imagePaths(images)
-    var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : Ask.machineOfPath(plan.path)
+    var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : plan.act === "resume" ? Ask.machineOfPath(plan.cwd) : Ask.machineOfPath(plan.path)
     var going = plan.act === "send" ? "sending" : "starting"
     if (paths.length === 0 || machine === null) {
       runPlan(plan, openAfter, [])
@@ -715,6 +878,7 @@ Item {
   function runPlan(plan, openAfter, paths) {
     var text = Ask.promptWith(plan.text, paths)
     if (plan.act === "send") sendTo(plan.pane, text, plan.text, plan.label, !!openAfter)
+    else if (plan.act === "resume") resumeTo(plan, openAfter, text)
     else startIn(plan.path, text, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
   }
 
@@ -736,6 +900,8 @@ Item {
     imageProblem = ""
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
     nextCopy()
   }
 
@@ -864,6 +1030,8 @@ Item {
   function sendTo(pane, text, words, label, openAfter) {
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
     forgetDraft()
     remember("s:" + pane, words)
     var tk = ++ticket
@@ -882,30 +1050,161 @@ Item {
     })
   }
 
-  function startIn(path, text, words, openAfter, label, isNew) {
+  function startIn(path, text, words, openAfter, label, isNew, opts) {
+    var o = opts || {}
+    var k = o.kind !== undefined ? o.kind : kind
+    var manual = o.manual !== undefined ? !!o.manual : tokHarness !== ""
+    var reopenPlan = o.plan || null
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
     forgetDraft()
-    remember(isNew ? "new" : "f:" + path, words)
+    remember(isNew ? "new" : "f:" + path, words, o.pick, o.answerText, k)
+    if (!opened) clearRequest()
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
     failure = ""
     // kind is the token's spec when there is one; manual says so, and a
     // profile you chose goes with the start even on another machine.
-    service.startIn(path, kind, text, openAfter, tokHarness !== "", function (id, error) {
+    service.startIn(path, k, text, openAfter, manual, function (id, error) {
       if (tk !== root.ticket) return
-      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      if (id < 0) {
+        if (!root.opened && reopenPlan) root.reopenBar(reopenPlan)
+        return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      }
       if (isNew) root.service.reindexSoon()
+      if (!root.opened) root.clearRequest()
       root.done(Rail.fill(root.t("ask.starting"), { label: label }))
     })
+  }
+
+  // An earlier session, brought back (the Mac's CommandBar.resume →
+  // Sessions.resume): its folder, harness and profile go with its session id
+  // and how (resume, fork or attach), and your request when you typed one.
+  // Its terminal opens once its pane is there, as a start's does (the daemon
+  // waits on the same receipt).
+  function resumeTo(plan, openAfter, text) {
+    askPause.stop()
+    sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
+    forgetDraft()
+    remember("r:" + plan.session, plan.text)
+    var tk = ++ticket
+    phase = "sending"
+    phaseLabel = plan.label
+    failure = ""
+    service.resume({
+      cwd: plan.cwd, kind: plan.agent, session: plan.session, mode: plan.mode,
+      text: text, label: plan.label, profile: plan.profile || "", background: plan.past === "background"
+    }, !!openAfter, function (id, error) {
+      if (tk !== root.ticket) return
+      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      if (!root.opened) root.clearRequest()
+      var key = plan.mode === "fork" ? "ask.forkingLabel" : plan.mode === "attach" ? "ask.attachingLabel" : "ask.resumingLabel"
+      root.done(Rail.fill(root.t(key), { label: plan.label }))
+    })
+  }
+
+  // Any folder: the shell's dialog, then a session there, with your words
+  // when you typed any, its terminal open when you didn't (the Mac's
+  // chooseFolder, CommandBar.swift:1187). While the dialog runs the bar is
+  // away; cancelling brings it back with what it held.
+  function chooseFolder() {
+    if (!opened || busy || naming || folderPick.running) return "busy"
+    if (picker === "") {
+      problem = t("ask.noPicker")
+      nudge()
+      return "no picker"
+    }
+    choosePlan = {
+      words: request, images: Ask.imagePaths(images), kind: kind,
+      pick: rawPick, answerText: answerText,
+      tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
+    }
+    choosing = true
+    problem = ""
+    // Taken first, used after: the chooser takes focus and the bar goes
+    // behind it (the Mac's close, then reopen on cancel).
+    close(true)
+    folderPick.command = Ask.folderArgv(picker, newParent, t("ask.folderTitle"))
+    folderPick.running = true
+    return "choosing"
+  }
+
+  function picked(code, out) {
+    var plan = choosePlan
+    choosePlan = null
+    choosing = false
+    if (code !== 0 || !plan) {
+      reopenBar(plan)
+      return "cancelled"
+    }
+    var path = String(out === undefined || out === null ? "" : out).trim().split("\n")[0]
+    if (!Ask.validFolder(path)) {
+      reopenBar(plan)
+      problem = t("ask.badFolder")
+      nudge()
+      return "bad folder"
+    }
+    if (!service || !service.addFolder(path, function (ok) { root.added(ok, path, plan) })) {
+      reopenBar(plan)
+      problem = t("ask.noFolderHelper")
+      nudge()
+      return "refused"
+    }
+    return "choosing"
+  }
+
+  // The folder is remembered (or a root already covers it, which is just as
+  // good): the session starts there, with the words and images as they were.
+  function added(ok, path, plan) {
+    if (!ok) {
+      reopenBar(plan)
+      problem = t("ask.badFolder")
+      nudge()
+      return
+    }
+    var words = String(plan && plan.words || "")
+    var paths = Ask.imagePaths(plan && plan.images)
+    var asking = words !== "" || paths.length > 0
+    var k = String(plan && plan.kind || kind)
+    var manual = !!(plan && plan.tokens && plan.tokens.harness)
+    // The pick and harness as they were when the chooser opened: the bar is
+    // closed here, so rawPick would read "", and the correction Memory keeps
+    // (the Mac's chooseFolder, CommandBar.swift:1201) would be lost.
+    startIn(path, Ask.promptWith(words, paths), words, !asking, Ask.startLabel(k, path), false, {
+      kind: k, manual: manual,
+      pick: plan ? plan.pick : undefined,
+      answerText: plan ? plan.answerText : undefined,
+      plan: plan
+    })
+  }
+
+  // The bar as it was when the picker took it away (the Mac's reopen): the
+  // tokens opened it may have reseeded and the words come back.
+  function reopenBar(plan) {
+    if (opened) return
+    open()
+    if (!plan) return
+    applyTokens(plan.tokens, plan.words)
+    images = Ask.imagePaths(plan.images)
+    if (service && service.unsent) service.takeUnsent()
+    schedule()
+    settle()
   }
 
   // Routing memory (Memory.js): where this request went and, when that was
   // not TypeSafe's pick, the correction, so Jev reads them with the next
   // request. id is the row it goes to; the service knows the words for it.
-  function remember(id, text) {
-    if (service) service.remember(text, id, kind, rawPick, answerText)
+  // jevPick/jevText/chosenKind are passed when the bar is already closed (a
+  // chosen folder); otherwise the bar's own.
+  function remember(id, text, jevPick, jevText, chosenKind) {
+    if (service) service.remember(text, id, chosenKind === undefined ? kind : chosenKind,
+      jevPick === undefined ? rawPick : jevPick,
+      jevText === undefined ? answerText : jevText)
   }
 
   // A prompt runs at once: its receipt says it was typed, or why not.
@@ -982,6 +1281,21 @@ Item {
     id: sentClose
     interval: 700
     onTriggered: if (root.phase === "sent") root.close()
+  }
+
+  // The folder dialog, the one the probe found: its stdout is the chosen
+  // path, and a cancel is any exit but 0. The path never reaches a shell.
+  Process {
+    id: pickerProbe
+    stdout: StdioCollector {
+      onStreamFinished: root.picker = Ask.pickerOf(Ask.onPath(Ask.PICKERS, this.text))
+    }
+  }
+
+  Process {
+    id: folderPick
+    stdout: StdioCollector { id: folderPickOut }
+    onExited: function (code) { root.picked(code, folderPickOut.text) }
   }
 
   // reflex-image, one call at a time: the clipboard (an image becomes a chip,
@@ -1099,8 +1413,12 @@ Item {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
     if (name === "enter") return submit(false)
-    // Send, then open the terminal (in a lookup Enter already opens it).
-    if (name === "ctrl+enter") return submit(mode !== "search")
+    // A dry run: no send is armed, and nothing goes (RoutingPane's Try
+    // routing, reachable from the bar).
+    if (name === Ask.DRY_KEY) return dryRoute()
+    // Send, then open the terminal (in a lookup Enter already opens it); on
+    // an earlier session in a lookup, a fork instead (CommandBar.forkSelected).
+    if (name === "ctrl+enter") return mode === "search" ? submit(true, true) : submit(true)
     if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
     if (name === Ask.CLOSE_KEY) return closeSelected()
@@ -1169,9 +1487,13 @@ Item {
       nameFocused: !!(nameInput && nameInput.activeFocus),
       parent: newParent,
       problem: problem,
+      dry: dry,
       imageProblem: imageProblem,
       images: Ask.imagePaths(images),
       hoverImage: hoverImage,
+      picker: picker,
+      choosing: choosing,
+      folderAdds: service ? service.folderAdds : 0,
       copying: phase === "copying" ? copyLine : "",
       front: front,
       rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
@@ -1182,6 +1504,7 @@ Item {
       closing: closing,
       dropped: dropped.slice(),
       folders: localFolders.length,
+      pasts: service ? service.pasts.length : 0,
       thinking: thinking,
       asked: asked,
       reads: reads,
@@ -1486,14 +1809,15 @@ Item {
               }
             }
 
-            // The tokens, as on the board: @vps teal, /claude violet, /new green.
+            // The tokens, as on the board: @vps teal, /claude violet, /new green,
+            // /resume amber (working).
             Row {
               id: tokenRow
               x: chipRow.visible ? chipRow.width + 6 : 0
               anchors.verticalCenter: parent.verticalCenter
               height: 20
               spacing: 6
-              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew
+              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew || root.tokResume
 
               Repeater {
                 model: {
@@ -1501,6 +1825,7 @@ Item {
                   if (root.tokMachine !== "") out.push({ text: root.tokMachine === "." ? "@here" : "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
                   if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
+                  if (root.tokResume) out.push({ text: "/resume", tone: Rail.colour("working"), which: "resume" })
                   return out
                 }
 
@@ -1584,12 +1909,16 @@ Item {
                 root.applyTokens(tk.tokens, tk.rest)
                 return
               }
-              // "@": the machines as reflexd has them now.
-              if (text === "@" && root.service) root.service.readConfig()
+              // "@": the machines as reflexd has them now, so one added a
+              // moment ago is in the list (CommandBar.swift:405).
+              if (text === "@" && root.service) root.service.refreshMachines()
               if (root.naming) root.stopNaming()
               root.arrowAt = ""
               root.disarm()
               root.problem = ""
+              // A dry run is about the words that were there.
+              root.dryData = null
+              root.dryWhenReady = false
               root.imageProblem = ""
               root.restoredNow = false
               if (root.phase === "failed") root.phase = "typing"
@@ -1620,6 +1949,11 @@ Item {
               }
               // Alt and Super chords are shortcuts, never text.
               if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                event.accepted = true
+              } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                // A dry run: the words are ranked and the bar says where they
+                // would go; nothing is sent, so Enter still sends.
+                root.act(Ask.DRY_KEY)
                 event.accepted = true
               } else if (k === Qt.Key_Escape) {
                 root.act("esc")
@@ -1876,6 +2210,31 @@ Item {
                   font.pixelSize: 14
                 }
 
+                // Any folder: an ellipsis, as the Mac's ellipsis.circle.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "chooseFolder"
+                  textFormat: Text.PlainText
+                  // nf-fa-ellipsis-h
+                  text: "\uf141"
+                  color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+
+                // An earlier session: a clock with an arrow back, as the Mac's
+                // clock.arrow.circlepath, and a moon for a running one.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "resume"
+                  textFormat: Text.PlainText
+                  // nf-fa-moon-o / nf-fa-history
+                  text: entry.modelData.icon === "background" ? "\uf186" : "\uf1da"
+                  color: Rail.colour("working")
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+
                 // A new folder: a folder with a plus, green (board 7).
                 Item {
                   anchors.centerIn: parent
@@ -2023,6 +2382,11 @@ Item {
                         var shift = (event.modifiers & Qt.ShiftModifier) !== 0
                         var k = event.key
                         if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                          event.accepted = true
+                        } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                          // Never a send from here: a dry run only says where the
+                          // words would go, and naming has nothing to say yet.
+                          root.act(Ask.DRY_KEY)
                           event.accepted = true
                         } else if (k === Qt.Key_Escape) {
                           root.act("esc")
@@ -2352,6 +2716,7 @@ Item {
             id: left
             x: 16
             width: parent.width - 32 - (enterSide.visible ? enterSide.width + 12 : 0)
+            readonly property real statusMax: Math.max(0, width - (metaText.visible ? metaText.implicitWidth + spacing : 0))
             anchors.verticalCenter: parent.verticalCenter
             spacing: 12
             clip: true
@@ -2359,7 +2724,7 @@ Item {
             Row {
               visible: root.foot.status !== ""
               spacing: 6
-              width: Math.min(implicitWidth, left.width)
+              width: Math.min(implicitWidth, left.statusMax)
 
               Text {
                 id: statusIcon
@@ -2376,7 +2741,7 @@ Item {
               }
 
               Text {
-                width: Math.min(implicitWidth, left.width - (statusIcon.visible ? statusIcon.width + 6 : 0))
+                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : 0)))
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
@@ -2390,6 +2755,7 @@ Item {
 
             // "263 ms": how long TypeSafe took.
             Text {
+              id: metaText
               visible: root.foot.meta !== ""
               height: 16
               verticalAlignment: Text.AlignVCenter

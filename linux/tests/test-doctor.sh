@@ -391,6 +391,20 @@ printf 'o.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$b
 run
 grep -q "Ask bar *SUPER+R opens it" "$d/out" || fail "the bind line did not read as bound"
 
+# The chord the line names is the one reported (Hotkey-1.1): a machine on the
+# SUPER+ALT+R fallback must not be told SUPER+R works, and Omarchy's o.rebind
+# helper is read the same way as o.bind.
+grep -v 'reflex\.rail\.ask' "$binds" > "$d/binds.tmp" && mv "$d/binds.tmp" "$binds"
+printf 'o.bind("SUPER + ALT + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
+run
+grep -q "Ask bar *SUPER+ALT+R opens it" "$d/out" || fail "the fallback chord was not named"
+grep -v 'reflex\.rail\.ask' "$binds" > "$d/binds.tmp" && mv "$d/binds.tmp" "$binds"
+printf 'o.rebind("SUPER + SEMICOLON", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
+run
+grep -q "Ask bar *SUPER+SEMICOLON opens it" "$d/out" || fail "o.rebind named chord was not read"
+grep -v 'reflex\.rail\.ask' "$binds" > "$d/binds.tmp" && mv "$d/binds.tmp" "$binds"
+printf 'o.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
+
 # The Ask bar row needs no omarchy CLI: it only reads your bindings file, and
 # a bind you deleted is a warning, so --quiet and the count see it too.
 # Hide every omarchy CLI, the host's own in /usr/bin too, so this run never

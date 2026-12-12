@@ -41,6 +41,7 @@ holder() {
 
 pid=$(holder)
 mkdir -p "$state"
+chmod 700 "$state" 2> /dev/null || true
 
 # "activating" while systemd is still restarting it; "failed" once it has
 # given up on the burst.

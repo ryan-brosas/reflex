@@ -6,10 +6,12 @@
 # (agent, id, cwd, title, last prompt, age hours, state, profile), tabs in a
 # title become spaces, a Claude sidechain session is skipped, sessions live in
 # herdr (/api/state) are left out, `claude --bg` sessions get their state, a
-# profile that links to your own sessions is not read twice, the file takes
-# only the newest N rows, and reflexd is asked to reindex when the session
-# folders change — never twice for the same set, and never with the token in
-# curl's arguments.
+# profile that links to your own sessions is not read twice, another machine's
+# list pulled into machines/<machine>.sessions is merged in as the Mac's
+# remote-sessions.json (its cwd named with the machine, and it is not this
+# machine's folder to reindex), the file takes only the newest N rows, and
+# reflexd is asked to reindex when the session folders change — never twice
+# for the same set, and never with the token in curl's arguments.
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-index
@@ -244,6 +246,39 @@ cmp -s "$d/first.tsv" "$tsv" || fail "sessions.tsv changed with nothing new"
 # --- the newest N only ----------------------------------------------------
 REFLEX_SESSIONS_LIMIT=2 sh "$subject" || fail "limited run exited $?"
 [ "$(wc -l < "$tsv")" = 2 ] || fail "REFLEX_SESSIONS_LIMIT=2 wrote $(wc -l < "$tsv") rows"
+
+# --- other machines' sessions ----------------------------------------------
+# reflex-machines.sh pulls each machine's own sessions.tsv into
+# machines/<machine>.sessions; those rows are merged here (the Mac's
+# remote-sessions.json) with the machine's name on their cwd, an already-named
+# one keeps its name, a short line is dropped, and one live in herdr here is
+# left out. A machine's folder is not this machine's to reindex.
+mkdir -p "$REFLEX_DATA/machines"
+{
+  printf 'claude\tvv1\t/home/u/app\tRemote title\tremote last\t5\tpast\t\n'
+  printf 'pi\tvv2\tvps:/home/u/two\tAlready placed\t\t7\tpast\ttom\n'
+  printf 'claude\tvv3\tdesktop:/w/one\tEchoed from desktop\t\t2\tpast\t\n'
+  printf 'pi\t2222\tvps:/home/u/dup\tDuplicate id\t\t1\tpast\t\n'
+  printf 'claude\tvv4\tvps:/home/u/bg1\tRemote running\t\t1\trunning\t\n'
+  printf 'claude\tvv5\tvps:/home/u/bg2\tRemote stopped\t\t2\tbackground\t\n'
+  printf 'pi\t1111\t/home/u/live\tLived here\t\t1\tpast\t\n'
+  printf 'short\n'
+} > "$REFLEX_DATA/machines/vps.sessions"
+sh "$subject" || fail "a run with a machine's sessions exited $?"
+line=$(row vv1)
+[ -n "$line" ] || fail "no row for another machine's session"
+[ "$(field "$line" 3)" = "vps:/home/u/app" ] || fail "a remote session's cwd is not on its machine: $line"
+[ "$(field "$line" 4)" = "Remote title" ] || fail "a remote session's title: $line"
+line=$(row vv2)
+[ "$(field "$line" 3)" = "vps:/home/u/two" ] || fail "a placed remote cwd was named twice: $line"
+[ "$(field "$line" 8)" = tom ] || fail "a remote session's profile: $line"
+[ -z "$(row vv3)" ] || fail "a transitive row from another machine was kept in vps.sessions"
+[ -z "$(row vv4)" ] || fail "a remote running claude --bg row was kept"
+[ -z "$(row vv5)" ] || fail "a remote stopped claude --bg row was kept"
+[ "$(printf '%s\n' "$(row 2222)" | wc -l)" = 1 ] || fail "a session id duplicated across local and remote was not deduplicated"
+[ "$(field "$(row 2222)" 3)" = "/w/two" ] || fail "local session did not win over duplicate remote session id"
+[ -z "$(row 1111)" ] || fail "a remote row live in herdr was kept"
+grep -q '^vps:' "$REFLEX_DATA/sessions.folders" && fail "another machine's folder reached this index's reindex"
 
 # --- units and install ----------------------------------------------------
 if command -v systemd-analyze > /dev/null 2>&1; then

@@ -19,9 +19,11 @@ import "Inbox.js" as InboxModel
 // the rail does not poll for it. The one poll is GET /api/stopped every 3 s
 // while the link is up (the Mac's Client-2.0 beat), plus once as the stopped
 // card opens and after each resume or dismiss: the lost agents are not part
-// of the pushed state. The timers are that poll, the 30 s /api/config refresh
-// (which machine is connected: the rail fades an away machine's beads by it,
-// and holds only a connected machine's agents), the reconnect backoff, which
+// of the pushed state; and GET /api/sessions every 30 s for the earlier
+// sessions the bar's /resume lists. The timers are that poll, the 30 s
+// /api/config refresh (which machine is connected: the rail fades an away
+// machine's beads by it, and holds only a connected machine's agents), the
+// reconnect backoff, which
 // runs only while the link is down, the 15 s hold on the last beads, which
 // runs only after it went down, the 15 s Permission Guard push, which runs
 // only while the link is up, and the 3 s Dismiss arm. The WebSocket URL
@@ -121,6 +123,26 @@ Item {
   readonly property var behindTools: Rail.behind(updateRows)
   readonly property string updateTarget: Rail.updateTarget(updateRows)
   property int updateRuns: 0
+
+  // The chord install.sh bound for the Ask bar, as it recorded it in
+  // <data>/ask-key (one line: "SUPER+R", "SUPER+ALT+R", or "taken",
+  // "unasked", "missing", "unread": see Rail.askBound). The Ask glyph's
+  // tooltip names it, so no key that does nothing is offered, and web Settings
+  // prints the same line to add. There is no Accessibility permission on
+  // Linux: the bind either exists or it does not (Hotkey-1.1/1.2).
+  property string askKeyText: ""
+  readonly property var askBound: Rail.askBound(askKeyText)
+  readonly property string askChord: askBound.chord
+
+  FileView {
+    id: askKeyFile
+    path: root.dataDir + "/ask-key"
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.askKeyText = text().slice(0, 64)
+    onLoadFailed: root.askKeyText = ""
+    onFileChanged: reload()
+  }
 
   // The agents hc lost, as Rail.stoppedRows reads GET /api/stopped: they draw
   // as one folded ring after the live beads, and the card under it resumes or
@@ -518,11 +540,15 @@ Item {
   }
 
   // The last request the Ask bar let go unsent (ctrl+z brings it back), in
-  // $XDG_RUNTIME_DIR: yours alone (0700), kept across a shell restart, gone
-  // at logout. Without that directory it is kept in memory only.
+  // ~/.local/state/reflex, which is yours (0700) and outlives a logout and a
+  // reboot, as the Mac's Draft file does (CommandBar.swift:256, Draft.write
+  // under Application Support). The write is the same atomic one through
+  // draftFile as before; without that folder it is kept in memory only (an
+  // install makes the folder: linux/install.sh).
   // (Not "lost": that is the link's own function, below.)
   property var unsent: null
-  readonly property string draftPath: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") + "/reflex-ask-draft.json" : ""
+  readonly property string stateDir: Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") ? Quickshell.env("HOME") + "/.local/state" : "")
+  readonly property string draftPath: stateDir !== "" ? stateDir + "/reflex/ask-draft.json" : ""
 
   function keepUnsent(d) {
     unsent = d
@@ -596,6 +622,13 @@ Item {
       if (m === null) return ""
       return Memory.folderTarget(kind, path, m, home)
     }
+    // An earlier conversation: its harness, its title and its folder, as the
+    // Mac's CommandBar.describe words a resume (CommandBar.swift:971).
+    if (s.indexOf("r:") === 0) {
+      var past = Ask.pastById(pasts, s.slice(2))
+      if (!past) return ""
+      return Memory.pastTarget(past.spec, past.title, past.cwd, past.machine, home)
+    }
     return ""
   }
 
@@ -647,12 +680,69 @@ Item {
   property string harness: "pi"
 
   // The commands "/" lists: config's harnesses that are on PATH here (one
-  // check each time the choices change); the machines "@" lists; where a
-  // new folder goes (reflexd.env).
+  // check each time the choices change); the machines "@" lists and the one a
+  // fresh bar starts on (Settings → Machines' default target, validated
+  // against that list); where a new folder goes (reflexd.env).
   property var harnesses: []
   property var machineList: []
+  property string defaultMachine: ""
   property string newParent: ""
   property string checkedKinds: ""
+
+  // The machines as reflexd has them now, for a lone "@" typed in the bar
+  // (CommandBar.textChanged, CommandBar.swift:405: herdr-core's live list, so
+  // one added a moment ago is in it) and for a fresh bar open picking up a
+  // live `reflex settings machine` change. Lighter than readConfig: machines
+  // and the default target, nothing else.
+  function refreshMachines(done) {
+    getJson("/api/config", function (status, v) {
+      if (status !== 200 || !v) {
+        if (done) done(false)
+        return
+      }
+      applyMachines(v)
+      if (done) done(true)
+    })
+  }
+
+  // settings.json holds the default harness and default target machine
+  // (written by `reflex settings`, read by reflexd on every /api/config).
+  FileView {
+    id: settingsFile
+    path: root.dataDir + "/settings.json"
+    printErrors: false
+    watchChanges: true
+    onLoaded: if (root.connected) root.readConfig()
+    onLoadFailed: if (root.connected) root.readConfig()
+    onFileChanged: reload()
+  }
+
+  // A machine list from /api/config, from either read: the default target
+  // machine with it, and the hold of a machine that left the list or is no
+  // longer connected dropped.
+  function applyMachines(v) {
+    var next = Ask.machinesOf(v)
+    // A machine no longer in the list, or no longer connected, loses its
+    // hold: what it showed last is only for a machine still reached
+    // (MissingHold.forgetMachine).
+    var alive = Rail.connectedOf(next)
+    var tracked = root.missingHold && root.missingHold.lastOn ? Object.keys(root.missingHold.lastOn) : []
+    var droppedMachines = []
+    for (var i = 0; i < tracked.length; i++) {
+      if (alive.indexOf(tracked[i]) < 0) droppedMachines.push(tracked[i])
+    }
+    root.machineList = next
+    root.defaultMachine = Ask.defaultMachineOf(v, root.machineList)
+    if (droppedMachines.length > 0) {
+      root.holdTick()
+      for (var j = 0; j < droppedMachines.length; j++) {
+        var dm = droppedMachines[j]
+        if ((root.missingHold.lastOn && root.missingHold.lastOn[dm]) || (root.missingHold.since && root.missingHold.since[dm])) {
+          root.missingHold = Rail.holdForgetMachine(root.missingHold, dm)
+        }
+      }
+    }
+  }
 
   // machinesOnly: the rail's own 30 s refresh asks for the machine list alone,
   // which is what fades an away machine's beads and what a hold may keep. The
@@ -662,26 +752,7 @@ Item {
     getJson("/api/config", function (status, v) {
       if (status !== 200 || !v) return
       if (typeof v.harness === "string" && Ask.validSpec(v.harness)) root.harness = v.harness
-      var next = Ask.machinesOf(v)
-      // A machine no longer in the list, or no longer connected, loses its
-      // hold: what it showed last is only for a machine still reached
-      // (MissingHold.forgetMachine).
-      var alive = Rail.connectedOf(next)
-      var tracked = root.missingHold && root.missingHold.lastOn ? Object.keys(root.missingHold.lastOn) : []
-      var droppedMachines = []
-      for (var i = 0; i < tracked.length; i++) {
-        if (alive.indexOf(tracked[i]) < 0) droppedMachines.push(tracked[i])
-      }
-      root.machineList = next
-      if (droppedMachines.length > 0) {
-        root.holdTick()
-        for (var j = 0; j < droppedMachines.length; j++) {
-          var dm = droppedMachines[j]
-          if ((root.missingHold.lastOn && root.missingHold.lastOn[dm]) || (root.missingHold.since && root.missingHold.since[dm])) {
-            root.missingHold = Rail.holdForgetMachine(root.missingHold, dm)
-          }
-        }
-      }
+      applyMachines(v)
       if (machinesOnly === true) return
       root.readGatePath()
       var kinds = Ask.kindsOf(v)
@@ -1280,6 +1351,39 @@ Item {
     }
   }
 
+  // `claude respawn <id>`: restart a stopped background session, so a resume
+  // can attach to it (the Mac's Sessions.respawn). done(ok, why).
+  property int respawns: 0
+  property string respawnError: ""
+
+  function respawn(session, done) {
+    var id = String(session || "")
+    // The id becomes an argv word: a Claude id, never an option.
+    if (!/^[A-Za-z0-9.][A-Za-z0-9._-]{0,63}$/.test(id)) return done(false, "not a session id")
+    if (respawnProc.running) return done(false, "busy")
+    respawnProc.then = done
+    respawnProc.command = [root.claudeBgBin, "--respawn", id]
+    respawnProc.running = true
+    return true
+  }
+
+  Process {
+    id: respawnProc
+    property var then: null
+    stderr: StdioCollector { id: respawnErr }
+    onExited: function (code) {
+      var then = respawnProc.then
+      respawnProc.then = null
+      root.respawns++
+      if (code === 0) {
+        if (then) then(true, "")
+        return
+      }
+      root.respawnError = Rail.clip(Rail.redact(respawnErr.text.trim().split("\n")[0] || ("claude respawn exited " + code), root.token), 160)
+      if (then) then(false, root.respawnError)
+    }
+  }
+
   // A new folder is in a root: the index finds it on its next run (the
   // Mac asks 4 s after the start).
   Timer {
@@ -1316,11 +1420,70 @@ Item {
     reindexMachines()
   }
 
+  // A folder chosen in the Ask bar, remembered for the index: the helper
+  // appends it to folders.txt unless a root already covers it, and prints it
+  // when it did, which is when the scan has to look again (the Mac's
+  // Settings.addFolder, Settings.swift:174). One at a time.
+  readonly property string addFolderBin: dataDir + "/bin/reflex-add-folder"
+  property int folderAdds: 0
+
+  function addFolder(path, done) {
+    if (!Ask.validFolder(path) || addFolderProc.running) return false
+    addFolderProc.done = done
+    addFolderProc.command = [addFolderBin, String(path)]
+    addFolderProc.running = true
+    return true
+  }
+
+  Process {
+    id: addFolderProc
+    property var done: null
+    stdout: StdioCollector { id: addFolderOut }
+    onExited: function (code) {
+      var d = addFolderProc.done
+      addFolderProc.done = null
+      folderAdds++
+      // Printed: it was new to folders.txt, so the scan has to look again.
+      if (code === 0 && String(addFolderOut.text || "").trim() !== "") root.reindexSoon()
+      if (d) d(code === 0)
+    }
+  }
+
   // The index's folders for q: every machine's (machine ""), this one's
   // ("."), or one machine's. done(list) with Ask.folders' rows, or null.
   function folders(q, machine, done) {
     var path = "/api/folders?q=" + encodeURIComponent(String(q || "")) + (machine ? "&machine=" + encodeURIComponent(machine) : "")
     getJson(path, function (status, v) { done(status === 200 ? Ask.folders(v) : null) })
+  }
+
+  // The earlier sessions (the Mac's SessionArchive), as reflexd serves them
+  // from sessions.tsv: the Ask bar's /resume rows and its search. Read again
+  // every half minute while the link is up, and whenever the bar opens; a
+  // list that reads the same is kept, so the rows do not rebuild for nothing.
+  property var pasts: []
+  property bool pastsCalling: false
+  property int pastsReads: 0
+
+  function refreshPasts() {
+    if (pastsCalling || !root.connected) return
+    pastsCalling = true
+    getJson("/api/sessions", function (status, v) {
+      root.pastsCalling = false
+      root.pastsReads++
+      if (status !== 200 || !v) return
+      var next = Ask.pastsOf(v)
+      if (JSON.stringify(next) === JSON.stringify(root.pasts)) return
+      root.pasts = next
+    })
+  }
+
+  Timer {
+    id: pastsPoll
+    interval: 30000
+    repeat: true
+    triggeredOnStart: true
+    running: root.connected
+    onTriggered: root.refreshPasts()
   }
 
   // One TypeSafe call (paid): reflexd ranks where the request could go.
@@ -1962,15 +2125,74 @@ Item {
   }
 
   // The resumed session is watched like a start (Ask.startStep): its terminal
-  // opens as soon as its agent shows, so you land in it.
-  function watchResume(row, id) {
+  // opens as its agent shows, so you land in it (open false when the request
+  // was a send and you did not ask to watch it).
+  function watchResume(row, id, open) {
     var next = {}
     for (var k in starts) next[k] = starts[k]
     var before = {}
     var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
     for (var a = 0; a < agents.length; a++) if (agents[a] && Rail.validPane(agents[a].pane)) before[agents[a].pane] = true
-    next[id] = { open: true, at: Date.now(), cwd: Rail.stopPlace(row), kind: row.kind, before: before, pane: "", seen: false, shown: false, receiptAt: 0 }
+    next[id] = { open: open !== false, at: Date.now(), cwd: Rail.stopPlace(row), kind: row.kind, before: before, pane: "", seen: false, shown: false, receiptAt: 0 }
     starts = next
+  }
+
+  // Bring an earlier session back (the Mac's Sessions.resume, Client.resume):
+  // POST /api/resume carries its folder, harness, profile, session, how
+  // (resume, fork or attach) and the request to submit there. Its terminal
+  // opens once its agent shows, as a start's does.
+  // p: { cwd, kind, session, mode, text, label, profile, background }.
+  function resume(p, open, done) {
+    var body = resumeBody(p)
+    if (!body) return done(-1, "refused")
+    if (p && p.background === true && body.kind === "claude" && body.mode === "resume" && Ask.machineOfPath(body.cwd) === "") {
+      // A stopped `claude --bg` session here won't take --resume (Claude
+      // prints "Resume this session with…" and exits): restart it, then
+      // attach (Sessions.swift:66, Sessions.respawn). On another machine the
+      // action goes to that machine as it is; its own claude restarts it.
+      respawn(body.session, function (ok, why) {
+        if (!ok) return done(-1, why)
+        body.mode = "attach"
+        resumePost(body, open, done)
+      })
+      return true
+    }
+    return resumePost(body, open, done)
+  }
+
+  // The body /api/resume takes, from a resume's parts, or null when no
+  // session could be resumed there.
+  function resumeBody(p) {
+    var o = p || {}
+    var cwd = String(o.cwd || "")
+    var kind = String(o.kind || "")
+    if (!Ask.validPath(cwd) || !Ask.validSpec(kind)) return null
+    var session = String(o.session || "").replace(/[\u0000-\u001f]/g, "").slice(0, 1024)
+    var how = String(o.mode || "resume")
+    var body = {
+      cwd: cwd,
+      kind: kind,
+      session: session,
+      mode: how === "fork" || how === "attach" ? how : session !== "" ? "resume" : "continue",
+      text: String(o.text || ""),
+      label: Rail.clip(String(o.label || kind), 120)
+    }
+    var profile = String(o.profile || "")
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(profile)) body.profile = profile
+    return body
+  }
+
+  // The resume itself, and the watch on its dispatch. done(id, error) with
+  // reflexd's dispatch id (its receipt arrives in the state), or -1 and why.
+  function resumePost(body, open, done) {
+    post("/api/resume", body, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") {
+        watchResume({ cwd: body.cwd, machine: Ask.machineOfPath(body.cwd) || "", kind: body.kind }, v.id, !!open)
+        return done(v.id, "")
+      }
+      done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
+    })
+    return true
   }
 
   // Every 3 s while the link is up (the Mac's Client-2.0 beat); the card also

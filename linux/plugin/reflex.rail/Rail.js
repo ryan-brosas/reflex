@@ -1195,6 +1195,55 @@ function badgeTip(count, asks, posts, words) {
   return fill(t, { n: n, questions: countPart(a, w.questionOne, w.questionMany), posts: countPart(p, w.postOne, w.postMany) })
 }
 
+// The Ask bar's chord
+// -------------------
+// The Mac registers its hotkey in-process, so it works whatever another app
+// owns (Hotkey.swift:38); on Hyprland it is one o.bind line in
+// ~/.config/hypr/bindings.lua. install.sh binds SUPER+R, or SUPER+ALT+R while
+// SUPER+R is someone else's, and records what it did in <data>/ask-key, one
+// line: the chord it bound ("SUPER+R", "SUPER+ALT+R"), or "taken" (both are
+// in use), "unasked" (Hyprland never answered: a TTY, SSH), "missing" (there
+// is no bindings.lua), "unread" (the line is there but names no chord this
+// reads). The Ask glyph names the chord in its tooltip from this, so no key
+// that does nothing is offered. There is no Accessibility permission on
+// Linux: this is the bind state, never a trust prompt.
+
+var ASK_CHORD = /^(?:SUPER|ALT|CTRL|SHIFT)(?:\+(?:SUPER|ALT|CTRL|SHIFT))*\+[A-Z0-9][A-Z0-9_]*$/
+var ASK_STATES = { taken: true, unasked: true, missing: true, unread: true }
+
+// A chord this reads, or "".
+function askChordOf(v) {
+  var s = String(v === undefined || v === null ? "" : v).trim()
+  return ASK_CHORD.test(s) ? s : ""
+}
+
+// What install.sh recorded: { chord, state }. chord is "" unless one was
+// bound; state is "bound", one of ASK_STATES, or "" for an empty or half-read
+// file (nothing is claimed then).
+function askBound(text) {
+  var lines = String(text === undefined || text === null ? "" : text).split("\n")
+  var first = lines.length > 0 ? lines[0].trim() : ""
+  var chord = askChordOf(first)
+  if (chord !== "") return { chord: chord, state: "bound" }
+  return { chord: "", state: ASK_STATES[first] ? first : "" }
+}
+
+// The Ask glyph's tooltip: the chord, when one is bound, and the count when
+// something waits. words carries the two forms ("askTip" with {chord},
+// "askTip.none" without) so a language says it in its own words and no
+// fragment is glued here. Without a chord the tooltip is the plain one, not
+// a string with an empty gap or an unfilled {chord}.
+var ASK_TIP = "Ask Reflex \u00b7 {chord} \u00b7 right-click: the inbox"
+var ASK_TIP_NONE = "Ask Reflex \u00b7 right-click: the inbox"
+
+function askTip(words, chord, count) {
+  var w = words || {}
+  var c = askChordOf(chord)
+  var t = c !== "" ? fill(w.askTip || ASK_TIP, { chord: c }) : w["askTip.none"] || ASK_TIP_NONE
+  var n = String(count === undefined || count === null ? "" : count)
+  return n !== "" ? t + " \u00b7 " + n : t
+}
+
 // Waits
 // ---------------------
 // A wait is a pane's span of status "blocked" in reflexd's state, the same
@@ -2994,6 +3043,7 @@ if (typeof module !== "undefined") {
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
     postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
+    askBound: askBound, askChordOf: askChordOf, askTip: askTip,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf,
     updates: updates, behind: behind, updateTarget: updateTarget, updateTip: updateTip,
     gateVerdict: gateVerdict, gateBadge: gateBadge, gateColour: gateColour, gateLine: gateLine,

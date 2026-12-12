@@ -1,9 +1,11 @@
 #!/bin/sh
 # Test linux/bin/reflex-machines.sh with a fake hc and curl: which machines it
-# scans, the folder file it writes, when it tells reflexd, that a failed scan
-# keeps the last good list, and that the far scan gets this box's roots under
-# that machine's home. Machine "box" runs the real reflex-scan.sh here, under a
-# throwaway home holding one git repository.
+# scans, each machine's own session list as it comes back with the machine's
+# name on its cwd, the folder file it writes, when it tells reflexd, that a
+# failed scan keeps the last good list (and a failed session read too), and
+# that the far scan gets this box's roots under that machine's home. Machine
+# "box" runs the real reflex-scan.sh here, under a throwaway home holding one
+# git repository.
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-machines.sh
@@ -31,6 +33,18 @@ printf 'hc env session=%s term=%s sock=%s\n' "\${HC_SESSION:-<none>}" "\${HC_TER
 case "\$1 \$2" in
   "machine ls") [ -n "\${STUB_HC_DOWN:-}" ] && exit 1; echo '{"machines":[{"name":"vps","state":"connected"},{"name":"box","state":"connected"},{"name":"old","state":"disconnected"}]}' ;;
   "exec --on")
+    # Its own session list (reflex-machines pulls sessions.tsv too).
+    case "\$*" in
+      *sessions.tsv*)
+        [ -n "\${STUB_SESS_FAIL:-}" ] && exit 3
+        printf 'claude${TAB}vv1${TAB}/home/u/app${TAB}Remote title${TAB}remote last${TAB}5${TAB}past${TAB}\n'
+        printf 'pi${TAB}vv2${TAB}/home/u/two${TAB}Open elsewhere${TAB}${TAB}7${TAB}elsewhere${TAB}tom\n'
+        printf 'claude${TAB}vv3${TAB}desktop:/home/me/app${TAB}Echoed back${TAB}${TAB}2${TAB}past${TAB}\n'
+        printf 'claude${TAB}vv4${TAB}/home/u/bg1${TAB}Remote bg running${TAB}${TAB}1${TAB}running${TAB}\n'
+        printf 'claude${TAB}vv5${TAB}/home/u/bg2${TAB}Remote bg stopped${TAB}${TAB}3${TAB}background${TAB}\n'
+        printf 'short${TAB}line\n'
+        exit 0 ;;
+    esac
     if [ "\$3" = box ]; then shift 6; HOME="$d/box" exec "\$@"; fi
     cat > /dev/null
     [ -n "\${STUB_FAIL:-}" ] && exit 3
@@ -57,10 +71,19 @@ want=$(printf 'vps:/home/u/app\tapp\t2\tmain\t2\tAn app\tfix\nvps:/home/u/lib\tl
 [ "$(cat "$folders")" = "$want" ] || fail "vps.folders was:
 $(cat "$folders")"
 [ ! -e "$d/data/machines/old.folders" ] || fail "scanned a disconnected machine"
-[ "$(count 'hc exec --on vps')" = 1 ] || fail "expected one scan on vps"
+[ "$(count 'hc exec --on vps')" = 2 ] || fail "expected a session list and a scan on vps"
 [ "$(count 'hc exec --on old')" = 0 ] || fail "scanned old"
 [ "$(cut -f1 "$d/data/machines/box.folders")" = "box:$d/box/VCS/proj" ] || fail "box.folders (real scan) was:
 $(cat "$d/data/machines/box.folders")"
+
+# Each machine's own local non-background sessions come in with the machine's
+# name on their cwd; echoed/transitive remote rows, remote claude --bg rows
+# (running/background), and short lines are dropped.
+sess=$d/data/machines/vps.sessions
+[ -f "$sess" ] || fail "vps.sessions was not written"
+want_s=$(printf 'claude\tvv1\tvps:/home/u/app\tRemote title\tremote last\t5\tpast\t\npi\tvv2\tvps:/home/u/two\tOpen elsewhere\t\t7\telsewhere\ttom')
+[ "$(cat "$sess")" = "$want_s" ] || fail "vps.sessions was:
+$(cat "$sess")"
 
 # reflexd is told once, on its port, with the token on stdin, not in argv.
 [ "$(count '^curl')" = 1 ] || fail "expected one reindex call"
@@ -84,6 +107,24 @@ if STUB_FAIL=1 "$subject" 2>/dev/null; then fail "failed scan exited 0"; fi
 if STUB_HC_DOWN=1 "$subject" 2>/dev/null; then fail "hc down exited 0"; fi
 [ "$(cat "$folders")" = "$want" ] || fail "hc down changed vps.folders"
 [ "$(count '^curl')" = 1 ] || fail "reindexed with hc down"
+
+# A machine's session list that cannot be read keeps the last one: it is a
+# warning, not a failure of the run, whose folders are what it is for.
+if ! STUB_SESS_FAIL=1 "$subject" 2> "$d/err"; then fail "a failed sessions read exited nonzero"; fi
+[ "$(cat "$sess")" = "$want_s" ] || fail "a failed sessions read changed vps.sessions"
+grep -qx "reflex-machines: vps: sessions failed, keeping its last list" "$d/err" || fail "a failed sessions read said nothing:
+$(cat "$d/err")"
+[ "$(count '^curl')" = 1 ] || fail "reindexed after a failed sessions read"
+
+# A machine hc knows but cannot reach keeps its sessions (resuming one wakes
+# it); a machine hc no longer knows at all takes its sessions with it.
+printf 'claude\tzz1\t/home/u/old\tOld\t\t9\tpast\t\n' > "$d/data/machines/old.sessions"
+printf 'claude\tzz2\t/home/u/gone\tGone\t\t9\tpast\t\n' > "$d/data/machines/gone.sessions"
+: > "$LOG"
+"$subject" || fail "a run with a stale machine exited $?"
+[ -f "$d/data/machines/old.sessions" ] || fail "a machine hc knows lost its sessions while asleep"
+[ ! -e "$d/data/machines/gone.sessions" ] || fail "a machine hc removed kept its sessions"
+[ "$(count '^curl')" = 0 ] || fail "reindexed with nothing changed"
 
 # A fresh install has no usage.tsv yet: folders are still written.
 mkdir -p "$d/fresh"

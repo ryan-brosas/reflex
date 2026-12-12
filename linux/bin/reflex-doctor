@@ -389,7 +389,17 @@ fi
 # needs no omarchy CLI, and a bind you deleted is a warning, so --quiet and
 # the count see it.
 if grep -q 'reflex\.rail\.ask' "$binds" 2> /dev/null; then
-  info "Ask bar" "SUPER+R opens it"
+  # The chord that line binds, as install.sh writes it, so a machine on the
+  # SUPER+ALT+R fallback is not told SUPER+R works. SUPER+R when the line is
+  # written another way: the bind exists either way.
+  askChord=$(grep 'reflex\.rail\.ask' "$binds" |
+    sed -n 's/.*o\.rebind("\([^"]*\)".*/\1/p; t; s/.*o\.bind("\([^"]*\)".*/\1/p' |
+    head -n 1 | tr -d ' ')
+  case "$askChord" in
+    SUPER+*|ALT+*|CTRL+*|SHIFT+*) ;;
+    *) askChord=SUPER+R ;;
+  esac
+  info "Ask bar" "$askChord opens it"
 else
   warn "Ask bar" "not bound; run linux/install.sh inside Hyprland, or: omarchy-shell reflex.rail ask"
 fi
