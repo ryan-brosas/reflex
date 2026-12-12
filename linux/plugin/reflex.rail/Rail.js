@@ -30,14 +30,16 @@ function machineOf(pane) {
 
 // reflexd's status words (daemon/src/model.ts, hc's 7501 words) as marks.
 // "unknown" is an agent that has not reported a state (a plain shell, or
-// before its first report): idle, as the Mac's Rail.norm draws it. The
-// empty "stopped" ring is only for a pane that has gone (Peek's header).
+// before its first report): idle, as the Mac's Rail.norm draws it. "stopped"
+// is an agent hc lost (/api/stopped, below): the empty ring, which Peek also
+// draws for a pane that has gone.
 function markOf(status) {
   switch (status) {
   case "working": return "working"
   case "blocked": return "waiting"
   case "done":
   case "finished": return "done"
+  case "stopped": return "stopped"
   default: return "idle"
   }
 }
@@ -101,8 +103,8 @@ function order(previous, agents) {
   return kept.concat(fresh)
 }
 
-// The rail as drawn. Over MAX_BEADS, idle, done and stopped beads fold into
-// "+N"; working and waiting always show.
+// The rail as drawn. Over MAX_BEADS, idle and done beads fold into "+N";
+// working and waiting always show.
 //
 // held: the beads last drawn before reflexd went away ({beads, more}), kept
 // by Service.qml for up to 15 s. While nothing live replaces them, they
@@ -112,14 +114,18 @@ function order(previous, agents) {
 // starting: sessions started from the Ask bar with no agent yet
 // (Ask.starting: {id, kind, folder, machine}), drawn first as working
 // beads with no pane, starting: true, until their agent shows.
-function view(state, ord, connected, held, starting) {
-  var out = live(state, ord, connected, starting)
+//
+// stopped: the agents hc lost, as stoppedRows() reads them; they count as
+// content, so a rail of only lost agents never says "no agents" (the Mac's
+// MenuBar-1.4).
+function view(state, ord, connected, held, starting, stopped) {
+  var out = live(state, ord, connected, starting, stopped)
   if (out.beads.length > 0 || out.more > 0) return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return { beads: held.beads, more: held.more || 0, down: out.down, stale: true, inboxCount: out.inboxCount }
 }
 
-function live(state, ord, connected, starting) {
+function live(state, ord, connected, starting, stopped) {
   var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0 }
   if (!connected || !state || !Array.isArray(state.agents)) return out
 
@@ -170,6 +176,10 @@ function live(state, ord, connected, starting) {
   } else {
     out.beads = all
   }
+  // The lost agents are one folded ring after the live beads, and the live
+  // beads never move for it: it is not a bead per agent (board 7).
+  var ring = stoppedBead(stopped)
+  if (ring) out.beads = out.beads.concat([ring])
   return out
 }
 
@@ -417,12 +427,207 @@ function age(ms) {
   return Math.floor(s / 3600) + "h"
 }
 
+// Stopped (agents hc lost)
+// ------------------------
+// reflexd's GET /api/stopped lists the agents herdr-core lost (a restart, a
+// crash, a lost holder: daemon/src/hc.ts stoppedJson). They stay on the rail
+// as one empty ring with a count from two, and the card under it resumes one
+// or forgets it (Paper board 7; the Mac's EdgeStrip.dotRows/StoppedRow and
+// Sessions.resume/dismiss). Nothing here talks to reflexd: Service.qml reads
+// the list every 3 s and does what a key asks.
+
+var MAX_STOPPED = 50
+var MAX_STOPPED_ROWS = 9
+
+// "1 2 3": the keys that resume the card's first n rows, as its footer lists
+// them (nine at most; the rest wait their turn, and the count still says how
+// many were lost).
+function keyList(n) {
+  var k = Math.min(MAX_STOPPED_ROWS, Math.max(0, Math.floor(Number(n) || 0)))
+  var out = []
+  for (var i = 1; i <= k; i++) out.push(String(i))
+  return out.join(" ")
+}
+
+// The card's selection moved one row: Peek's arrow keys step it without
+// resuming the row, so every row can be reached and its Dismiss armed. It
+// stays on a drawn row (0 to count - 1), and an empty card selects nothing.
+function stepIndex(sel, delta, count) {
+  var n = Math.floor(Number(count) || 0)
+  if (n <= 0) return 0
+  var i = Math.floor(Number(sel))
+  if (!isFinite(i) || i < 0) i = 0
+  return Math.max(0, Math.min(n - 1, i + (delta < 0 ? -1 : 1)))
+}
+
+// GET /api/stopped's rows as the rail and the card need them. A row whose
+// pane could reach a command is dropped, as every pane id is checked: the
+// pane is the only part that ever goes to reflexd or hc.
+function stoppedRows(rows) {
+  var out = []
+  var list = Array.isArray(rows) ? rows : []
+  for (var i = 0; i < list.length && out.length < MAX_STOPPED; i++) {
+    var r = list[i]
+    if (!r || !validPane(r.pane)) continue
+    out.push({
+      pane: String(r.pane),
+      machine: machineOf(r.pane),
+      kind: clip(r.kind || "agent", 24),
+      folder: clip(folderOf(r.cwd), 48),
+      title: clip(stoppedTitle(r), 48),
+      // Why the core lost it ("stopped_by_restart", "signaled"…), or "restart"
+      // for a kept terminal it gave a new shell.
+      why: String(r.why || ""),
+      // When it ended, in ms since the epoch; 0 when the core doesn't say.
+      atMs: Number(r.at) > 0 ? Number(r.at) : 0,
+      cwd: String(r.cwd || ""),
+      session: String(r.session || ""),
+      profile: String(r.profile || "")
+    })
+  }
+  return out
+}
+
+// Its name: the core's title, or "pi · reflex" when it never had one
+// (Models.StoppedInfo.title_).
+function stoppedTitle(r) {
+  var t = String(r.title || "").trim()
+  if (t !== "") return t
+  var parts = [String(r.kind || "agent")]
+  var folder = folderOf(r.cwd)
+  if (folder) parts.push(folder)
+  return parts.join(" \u00b7 ")
+}
+
+// The one folded bead for the agents hc lost: an empty ring after the live
+// beads, with a count from two. why is the reason they share, "" when they
+// were lost in different ways.
+function stoppedBead(rows) {
+  var list = Array.isArray(rows) ? rows : []
+  if (!list.length) return null
+  var why = String(list[0].why || "")
+  for (var i = 1; i < list.length; i++) if (String(list[i].why || "") !== why) why = ""
+  return {
+    pane: "", key: "stopped", stopped: true, count: list.length, why: why,
+    machine: "", kind: "", folder: "", mark: "stopped", askId: null, waitedMs: null
+  }
+}
+
+// How it was lost, in the Mac's words (Models.StoppedInfo.line).
+function whyWord(why, words) {
+  var w = words || {}
+  switch (String(why || "")) {
+  case "signaled": return w.crashed || "crashed"
+  case "holder_lost": return w.holderLost || "lost with herdr-core"
+  case "host_shutdown": return w.shutdown || "lost at shutdown"
+  default: return w.restart || "lost in a restart"
+  }
+}
+
+// "14 min ago", "2 h ago", "2 d ago": when it ended, by the widget's clock
+// (atMs is reflexd's epoch ms, now is Date.now()).
+function agoText(atMs, now, words) {
+  var w = words || {}
+  var ms = Number(atMs) > 0 ? Number(now) - Number(atMs) : 0
+  var s = Math.max(0, Math.floor(ms / 1000) || 0)
+  if (s < 3600) return fill(w.minAgo || "{n} min ago", { n: Math.max(1, Math.floor(s / 60)) })
+  if (s < 86400) return fill(w.hAgo || "{n} h ago", { n: Math.floor(s / 3600) })
+  return fill(w.dAgo || "{n} d ago", { n: Math.floor(s / 86400) })
+}
+
+// How it was lost and when, as the card lists it.
+function stoppedTail(row, now, words) {
+  var tail = [whyWord(row ? row.why : "", words)]
+  if (Number(row && row.atMs) > 0) tail.push(agoText(row.atMs, now, words))
+  return tail
+}
+
+// "pi · reflex" and what followed: a subtitle of whole parts, the way the
+// Mac's StoppedRow.subtitle builds it.
+function subOf(row, tail) {
+  var parts = [clip(row ? row.kind : "agent", 24)]
+  if (row && row.folder) parts.push(clip(row.folder, 48))
+  var rest = Array.isArray(tail) ? tail : []
+  for (var i = 0; i < rest.length; i++) if (rest[i]) parts.push(rest[i])
+  return parts.join(" \u00b7 ")
+}
+
+// "pi · reflex · lost in a restart · 2 h ago".
+function stoppedSub(row, now, words) {
+  return subOf(row, stoppedTail(row, now, words))
+}
+
+// The card's rows: nine at most, each with the key that resumes it (the rest
+// wait their turn, and the ring's count still says how many). busy and failed
+// are {pane: true} maps from Service: a row on its way back says so, one that
+// could not resume says that instead.
+function stoppedCard(rows, now, words, busy, failed) {
+  var w = words || {}
+  var b = busy || {}
+  var f = failed || {}
+  var list = Array.isArray(rows) ? rows : []
+  var out = []
+  for (var i = 0; i < list.length && i < MAX_STOPPED_ROWS; i++) {
+    var r = list[i]
+    var state = b[r.pane] ? "busy" : f[r.pane] ? "failed" : ""
+    out.push({
+      key: String(i + 1),
+      pane: r.pane,
+      title: r.title,
+      machine: r.machine,
+      profile: r.profile,
+      state: state,
+      sub: state === "busy" ? subOf(r, [w.resuming || "resuming\u2026"])
+        : state === "failed" ? subOf(r, [w.couldNotResume || "couldn't resume it"])
+        : stoppedSub(r, now, w)
+    })
+  }
+  return { count: list.length, rows: out, more: Math.max(0, list.length - out.length) }
+}
+
+// Its folder as a resume takes it: "/abs/here" here, "vps:/abs/here" on
+// another machine, as the Mac's Place.on names it.
+function stopPlace(row) {
+  var path = String((row && row.cwd) || "")
+  var machine = String((row && row.machine) || "")
+  if (machine === "" || path === "") return path
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:\//.test(path) ? path : machine + ":" + path
+}
+
+// What Resume sends to /api/resume (the Mac's Client.resume and
+// Sessions.resume): its folder on its own machine, its harness in the profile
+// it ran in, its session — or the folder's latest when the core never knew its
+// id, mode continue — and a label.
+function resumeBody(row) {
+  var session = String((row && row.session) || "").replace(/[\u0000-\u001f]/g, "").slice(0, 1024)
+  var body = {
+    cwd: stopPlace(row),
+    kind: String((row && row.kind) || ""),
+    session: session,
+    mode: session !== "" ? "resume" : "continue",
+    text: "",
+    label: clip(subOf(row, []), 120)
+  }
+  var profile = String((row && row.profile) || "")
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(profile)) body.profile = profile
+  return body
+}
+
+// The ring's tooltip: "2 stopped · lost in a restart" over what a click does.
+function stoppedTip(bead, words) {
+  var w = words || {}
+  var parts = [fill(w.stoppedCount || "{n} stopped", { n: bead && bead.count ? bead.count : 0 })]
+  if (bead && bead.why) parts.push(whyWord(bead.why, w))
+  return parts.join(" \u00b7 ") + "\n" + (w.stoppedHint || "click to resume or dismiss")
+}
+
 // A bead's tooltip: "pi · herdr · vps · waiting 2m". words holds the
 // translated state words; sinceMs is the time since the state arrived. Plain
 // text: the bar's tooltip draws it as PlainText, and every part is clipped.
 function tooltip(bead, words, sinceMs) {
   if (!bead) return ""
   var w = words || {}
+  if (bead.stopped) return stoppedTip(bead, w)
   var parts = [clip(bead.kind, 24)]
   if (bead.folder) parts.push(clip(bead.folder, 48))
   if (bead.machine) parts.push(clip(bead.machine, 64))
@@ -475,6 +680,10 @@ if (typeof module !== "undefined") {
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
-    fill: fill, arrivals: arrivals, notice: notice
+    fill: fill, arrivals: arrivals, notice: notice,
+    stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, keyList: keyList,
+    stepIndex: stepIndex,
+    stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
+    subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody
   }
 }

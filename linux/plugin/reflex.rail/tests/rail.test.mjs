@@ -363,3 +363,152 @@ test("notice: agent text stays one plain argument", () => {
   expect(long.body.length).toBe(300)
   expect(long.title.startsWith("k".repeat(23) + "\u2026 is waiting")).toBe(true)
 })
+
+// Stopped (agents hc lost): GET /api/stopped's rows, the ring on the rail, the
+// card under it. A real row as daemon/src/hc.ts stoppedJson sends it.
+const stoppedRow = (extra) => ({
+  pane: "t9", name: "t9", kind: "pi", cwd: "/mnt/hdd2/projects/reflex", title: "Ask bar designs on Paper",
+  session: "abc", why: "stopped_by_restart", at: "1700000000000", ...extra
+})
+
+test("stopped rows: kept, clipped, and refused by pane", () => {
+  const rows = Rail.stoppedRows([
+    stoppedRow({}),
+    stoppedRow({ pane: "$(id)" }),
+    null,
+    stoppedRow({ pane: "vps/t4", kind: "claude", cwd: "/home/u/api", title: "", session: "", why: "signaled" }),
+  ])
+  expect(rows.map((r) => r.pane)).toEqual(["t9", "vps/t4"])
+  expect(rows[0]).toMatchObject({ machine: "", folder: "reflex", kind: "pi", why: "stopped_by_restart", atMs: 1700000000000 })
+  // No title: "claude · api"; its machine comes off the pane.
+  expect(rows[1]).toMatchObject({ machine: "vps", folder: "api", title: "claude \u00b7 api" })
+  expect(Rail.stoppedRows(null)).toEqual([])
+  expect(Rail.stoppedRows([stoppedRow({ title: "t".repeat(90) })])[0].title.length).toBe(48)
+  expect(Rail.stoppedRows([stoppedRow({ at: "" })])[0].atMs).toBe(0)
+})
+
+test("stopped: how it was lost, and how long ago", () => {
+  expect(["", "restart", "stopped_by_restart", "server_stop"].map((w) => Rail.whyWord(w, {})))
+    .toEqual(["lost in a restart", "lost in a restart", "lost in a restart", "lost in a restart"])
+  expect(Rail.whyWord("signaled", {})).toBe("crashed")
+  expect(Rail.whyWord("holder_lost", {})).toBe("lost with herdr-core")
+  expect(Rail.whyWord("host_shutdown", {})).toBe("lost at shutdown")
+  // Words come from i18n when the caller has them.
+  expect(Rail.whyWord("signaled", { crashed: "crashed!" })).toBe("crashed!")
+  const now = 1700000000000
+  expect(Rail.agoText(now - 30000, now, {})).toBe("1 min ago")
+  expect(Rail.agoText(now - 14 * 60 * 1000, now, {})).toBe("14 min ago")
+  expect(Rail.agoText(now - 2 * 3600 * 1000, now, {})).toBe("2 h ago")
+  expect(Rail.agoText(now - 50 * 3600 * 1000, now, {})).toBe("2 d ago")
+  expect(Rail.agoText(now - 2 * 3600 * 1000, now, { hAgo: "{n} hours ago" })).toBe("2 hours ago")
+})
+
+test("view: the agents hc lost are one folded ring after the live beads", () => {
+  const agents = [agent("t1", "working"), agent("t2", "idle")]
+  const lost = Rail.stoppedRows([stoppedRow({}), stoppedRow({ pane: "t5" })])
+  const v = plain(Rail.view({ agents, inbox: [] }, ["t1", "t2"], true, null, null, lost))
+  expect(v.beads.map((b) => b.pane + ":" + b.mark)).toEqual(["t1:working", "t2:idle", ":stopped"])
+  expect(v.beads[2]).toMatchObject({ stopped: true, count: 2, why: "stopped_by_restart", key: "stopped", askId: null })
+  // Only lost agents: the rail is never empty and says nothing about no agents
+  // (the Mac's MenuBar-1.4), and held beads do not stand in for them.
+  const only = plain(Rail.view({ agents: [], inbox: [] }, [], true, { beads: [{ pane: "t1", mark: "done" }], more: 0 }, null, lost))
+  expect(only.stale).toBe(false)
+  expect(only.beads.map((b) => b.mark)).toEqual(["stopped"])
+  // Lost in different ways: the ring says only how many.
+  const mixed = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, Rail.stoppedRows([stoppedRow({}), stoppedRow({ pane: "t5", why: "signaled" })])))
+  expect(mixed.beads[0].why).toBe("")
+  // Over MAX_BEADS the ring is still drawn, and never folds into "+N".
+  const many = Array.from({ length: 13 }, (_, i) => agent("t" + (i + 1), "idle"))
+  const folded = plain(Rail.view({ agents: many, inbox: [] }, Rail.order([], many), true, null, null, lost))
+  expect(folded.more).toBe(13)
+  expect(folded.beads.map((b) => b.mark)).toEqual(["stopped"])
+  // Down, or no state: no ring, as for every other bead.
+  expect(plain(Rail.view(null, [], false, null, null, lost)).beads).toEqual([])
+  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], true, null, null, [])).beads.length).toBe(1)
+})
+
+test("the ring's tooltip: how many, why, and what a click does", () => {
+  const words = { restart: "lost in a restart", crashed: "crashed", stoppedCount: "{n} stopped", stoppedHint: "click to resume or dismiss" }
+  const two = Rail.stoppedBead(Rail.stoppedRows([stoppedRow({}), stoppedRow({ pane: "t8" })]))
+  expect(Rail.tooltip(two, words, 0)).toBe("2 stopped \u00b7 lost in a restart\nclick to resume or dismiss")
+  // No words: the same in English, as every other default.
+  expect(Rail.tooltip(two, {}, 0)).toBe("2 stopped \u00b7 lost in a restart\nclick to resume or dismiss")
+  const one = Rail.stoppedBead(Rail.stoppedRows([stoppedRow({ why: "signaled" })]))
+  expect(Rail.tooltip(one, words, 0)).toBe("1 stopped \u00b7 crashed\nclick to resume or dismiss")
+  // Lost in different ways: only the count is true of them all.
+  const mixed = Rail.stoppedBead(Rail.stoppedRows([stoppedRow({}), stoppedRow({ pane: "t8", why: "signaled" })]))
+  expect(Rail.tooltip(mixed, words, 0).split("\n")[0]).toBe("2 stopped")
+  expect(Rail.stoppedBead([])).toBe(null)
+  expect(Rail.stoppedBead(null)).toBe(null)
+})
+
+test("the stopped card: rows, keys, and what each row is doing", () => {
+  const now = 1700000000000
+  const rows = Rail.stoppedRows([
+    stoppedRow({ at: String(now - 2 * 3600 * 1000) }),
+    stoppedRow({ pane: "vps/t8", kind: "claude", cwd: "/home/u/api", title: "Fix the login redirect", why: "signaled", at: String(now - 14 * 60 * 1000), profile: "work" }),
+  ])
+  const card = plain(Rail.stoppedCard(rows, now, {}, {}, {}))
+  expect(card.count).toBe(2)
+  expect(card.rows.map((r) => [r.key, r.pane, r.machine])).toEqual([["1", "t9", ""], ["2", "vps/t8", "vps"]])
+  expect(card.rows[0]).toMatchObject({ title: "Ask bar designs on Paper", state: "", sub: "pi \u00b7 reflex \u00b7 lost in a restart \u00b7 2 h ago" })
+  expect(card.rows[1]).toMatchObject({ title: "Fix the login redirect", profile: "work", sub: "claude \u00b7 api \u00b7 crashed \u00b7 14 min ago" })
+  // On its way back, and stuck: the subtitle says so instead.
+  const busy = plain(Rail.stoppedCard(rows, now, { resuming: "resuming\u2026" }, { t9: true }, {}))
+  expect(busy.rows[0]).toMatchObject({ state: "busy", sub: "pi \u00b7 reflex \u00b7 resuming\u2026" })
+  const failed = plain(Rail.stoppedCard(rows, now, { couldNotResume: "couldn't resume it" }, {}, { t9: true }))
+  expect(failed.rows[0]).toMatchObject({ state: "failed", sub: "pi \u00b7 reflex \u00b7 couldn't resume it" })
+  // Nine keys at most: the rest wait their turn, and the count still says how
+  // many were lost.
+  const many = Rail.stoppedRows(Array.from({ length: 12 }, (_, i) => stoppedRow({ pane: "t" + (100 + i) })))
+  const capped = plain(Rail.stoppedCard(many, now, {}, {}, {}))
+  expect(capped.rows.map((r) => r.key)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+  expect(capped.count).toBe(12)
+  expect(capped.more).toBe(3)
+  expect(plain(Rail.stoppedCard([], now, {}, {}, {}))).toEqual({ count: 0, rows: [], more: 0 })
+})
+
+test("resume: the body /api/resume takes, and where it resumes", () => {
+  const local = Rail.stoppedRows([stoppedRow({ session: "abc" })])[0]
+  expect(plain(Rail.resumeBody(local))).toEqual({
+    cwd: "/mnt/hdd2/projects/reflex", kind: "pi", session: "abc", mode: "resume", text: "", label: "pi \u00b7 reflex"
+  })
+  // Another machine's folder goes back named with its machine, and no session
+  // id means the folder's latest (mode continue), in the profile it ran in.
+  const remote = Rail.stoppedRows([stoppedRow({ pane: "vps/t8", cwd: "/home/u/api", kind: "claude", session: "", profile: "work" })])[0]
+  expect(plain(Rail.resumeBody(remote))).toMatchObject({ cwd: "vps:/home/u/api", kind: "claude", session: "", mode: "continue", profile: "work" })
+  // A profile that is not a bare name is left out; a session's control
+  // characters go; a folder already named with its machine stays as it is.
+  expect(Rail.resumeBody(Rail.stoppedRows([stoppedRow({ profile: "wo rk" })])[0]).profile).toBeUndefined()
+  expect(Rail.resumeBody(Rail.stoppedRows([stoppedRow({ session: "a\nb" })])[0]).session).toBe("ab")
+  expect(Rail.stopPlace(Rail.stoppedRows([stoppedRow({ pane: "vps/t8", cwd: "vps:/x" })])[0])).toBe("vps:/x")
+  expect(Rail.stopPlace(Rail.stoppedRows([stoppedRow({})])[0])).toBe("/mnt/hdd2/projects/reflex")
+})
+
+test("the card's footer keys: one per drawn row, nine at most", () => {
+  expect(Rail.keyList(0)).toBe("")
+  expect(Rail.keyList(1)).toBe("1")
+  expect(Rail.keyList(3)).toBe("1 2 3")
+  expect(Rail.keyList(12)).toBe("1 2 3 4 5 6 7 8 9")
+  expect(Rail.keyList(-2)).toBe("")
+  expect(Rail.keyList(undefined)).toBe("")
+})
+
+test("the stopped card's selection moves a row and stops at the ends", () => {
+  expect(Rail.stepIndex(0, 1, 3)).toBe(1)
+  expect(Rail.stepIndex(1, -1, 3)).toBe(0)
+  // The ends hold: a further press stays on the drawn row, it does not wrap.
+  expect(Rail.stepIndex(0, -1, 3)).toBe(0)
+  expect(Rail.stepIndex(2, 1, 3)).toBe(2)
+  expect(Rail.stepIndex(0, 1, 1)).toBe(0)
+  // No rows select nothing.
+  expect(Rail.stepIndex(0, 1, 0)).toBe(0)
+  // A card that shrank under the selection lands back on a drawn row.
+  expect(Rail.stepIndex(4, -1, 2)).toBe(1)
+  expect(Rail.stepIndex(-3, 1, 2)).toBe(1)
+})
+
+test("a stopped mark is its own, and takes the bar's own colour", () => {
+  expect(Rail.markOf("stopped")).toBe("stopped")
+  expect(Rail.colour("stopped")).toBe("")
+})

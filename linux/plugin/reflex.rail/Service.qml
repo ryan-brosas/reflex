@@ -14,11 +14,14 @@ import "Question.js" as Question
 // One per shell: the link to reflexd and the rail's model, shared by the bar
 // widget on every monitor (bar.shell.serviceFor("reflex.rail")).
 //
-// reflexd pushes its whole state over /ws/state when anything changes, so
-// nothing here polls. The timers are the reconnect backoff, which runs only
-// while the link is down, and the 15 s hold on the last beads, which
-// runs only after it went down. The WebSocket URL carries the token, so
-// it is never logged and errors are redacted before they are kept.
+// reflexd pushes its whole state over /ws/state when anything changes. The
+// one poll is GET /api/stopped every 3 s while the link is up (the Mac's
+// Client-2.0 beat), plus once as the stopped card opens and after each
+// resume or dismiss: the lost agents are not part of the pushed state. The
+// timers are that poll, the reconnect backoff, which runs only while the
+// link is down, the 15 s hold on the last beads, which runs only after it
+// went down, and the 3 s Dismiss arm. The WebSocket URL carries the token,
+// so it is never logged and errors are redacted before they are kept.
 Item {
   id: root
 
@@ -59,7 +62,26 @@ Item {
   // Bar copies that draw the rail: screen name -> beads drawn.
   property var screens: ({})
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts))
+  // The agents hc lost, as Rail.stoppedRows reads GET /api/stopped: they draw
+  // as one folded ring after the live beads, and the card under it resumes or
+  // dismisses them (Rail.js's Stopped section). Read every 3 s while the link
+  // is up, as the Mac's Client.stopped is, plus once on each reconnect.
+  property var stopped: []
+  // The stopped card: which monitor it is on, the selected row, the pane
+  // armed for Dismiss (3 s), and which rows are on their way back or stuck.
+  property bool stoppedOpen: false
+  property string stoppedScreen: ""
+  property int stoppedSel: 0
+  property string stoppedArm: ""
+  property var stoppedBusy: ({})
+  property var stoppedFailed: ({})
+  // Panes dropped here whose /api/close has not landed yet: a read must not
+  // put them back, or the row flashes in again 3 s later (the Mac's
+  // Store.leave/leaving, Client.swift). Cleared when a read no longer lists
+  // the pane, or after 10 s.
+  property var leaving: ({})
+
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped)
 
   // A bead's terminal: reflex-attach focuses the window showing
   // it, or opens one. An argv, never a shell; the pane is checked here and
@@ -414,6 +436,345 @@ Item {
     })
   }
 
+  // Stopped (agents hc lost)
+  // ------------------------
+  // reflexd lists the agents herdr-core lost (a restart, a crash, a lost
+  // holder): GET /api/stopped, daemon/src/hc.ts. They draw as one empty ring
+  // after the live beads, and the card under it brings one back in a new
+  // terminal (POST /api/resume, then /api/close on the lost pane, as the Mac's
+  // Sessions.resume does) or forgets it (POST /api/close: its conversation
+  // stays for search and /resume). Nothing reads while the link is down.
+  property int stoppedReads: 0
+  property int stoppedAt: 0
+  property bool stoppedCalling: false
+  // The panes already listed, so a newly lost one is announced once, and
+  // whether the first listing since the link came up is behind us: that one
+  // is quiet, as the first state's waits are, so a reconnect never announces
+  // them all again.
+  property var stoppedKnown: ({})
+  property bool stoppedSettled: false
+  property int stoppedAnnounced: 0
+  property int resumed: 0
+  property int dismissed: 0
+  property string stoppedError: ""
+
+  // The words the rail and the card fill in (i18n/en.json), a fresh object
+  // per call so nothing is kept stale. Empty before the translation object
+  // exists (this binding is evaluated before it, and the next read has it).
+  function stoppedWords() {
+    if (!strings) return {}
+    return {
+      restart: strings.t("stopped.lostRestart"),
+      crashed: strings.t("stopped.crashed"),
+      holderLost: strings.t("stopped.lostHolder"),
+      shutdown: strings.t("stopped.lostShutdown"),
+      stoppedCount: strings.t("stopped.count"),
+      stoppedHint: strings.t("stopped.hint"),
+      resuming: strings.t("stopped.resuming"),
+      couldNotResume: strings.t("stopped.couldNotResume"),
+      minAgo: strings.t("stopped.minAgo"),
+      hAgo: strings.t("stopped.hAgo"),
+      dAgo: strings.t("stopped.dAgo")
+    }
+  }
+
+  // The card's rows, ages and all. Only rebuilt when something in them
+  // changed, so the rows under the pointer are not thrown away every 3 s;
+  // their ages still move, since each read recomputes them.
+  property var stoppedCard: ({ count: 0, rows: [], more: 0 })
+  // Rows on their way back, and the rest of them (the card's header: "1 left
+  // · 1 resuming").
+  readonly property int stoppedOnWay: Object.keys(stoppedBusy).length
+  readonly property int stoppedLeft: Math.max(0, stopped.length - stoppedOnWay)
+  readonly property int stoppedFailedCount: Object.keys(stoppedFailed).length
+
+  function refreshStoppedCard() {
+    var next = Rail.stoppedCard(stopped, Date.now(), stoppedWords(), stoppedBusy, stoppedFailed)
+    if (JSON.stringify(next) === JSON.stringify(stoppedCard)) return
+    stoppedCard = next
+  }
+
+  onStoppedChanged: refreshStoppedCard()
+  onStoppedBusyChanged: refreshStoppedCard()
+  onStoppedFailedChanged: refreshStoppedCard()
+
+  function refreshStopped() {
+    if (!connected || stoppedCalling) return
+    stoppedCalling = true
+    stoppedAt = Date.now()
+    getJson("/api/stopped", function (status, v) {
+      stoppedCalling = false
+      stoppedReads++
+      // hc unreachable: reflexd answers {"ok":false,"stopped":[]}
+      // (daemon/src/hc.ts stoppedOf). Keep the last list, or an hc blip would
+      // close the card and, when hc came back, announce every lost agent again.
+      if (status !== 200 || !v || v.ok === false) return
+      applyStopped(v.stopped)
+    })
+  }
+
+  // A read landed: the rows now, and the ones that were lost since the last
+  // read (announced once). A resuming or failed row keeps its mark while it
+  // is still listed, and drops it with the row. A row dropped here (a
+  // dismiss, or a resume whose close landed) stays off while `leaving` holds
+  // it, so a read that races the close cannot flash it back.
+  function applyStopped(rows) {
+    var read = Rail.stoppedRows(rows)
+    var next = []
+    var known = {}
+    var left = {}
+    var fresh = []
+    var busy = {}
+    var failed = {}
+    var now = Date.now()
+    for (var i = 0; i < read.length; i++) {
+      var r = read[i]
+      if (leaving[r.pane] && now - leaving[r.pane] < 10000) {
+        left[r.pane] = leaving[r.pane]
+        continue
+      }
+      next.push(r)
+      known[r.pane] = true
+      if (stoppedSettled && !stoppedKnown[r.pane]) fresh.push(r)
+      if (stoppedBusy[r.pane]) busy[r.pane] = true
+      if (stoppedFailed[r.pane]) failed[r.pane] = true
+    }
+    leaving = left
+    stoppedKnown = known
+    stoppedBusy = busy
+    stoppedFailed = failed
+    // The first good read settles whatever it lists: those were already lost
+    // when the shell started or reconnected, so they stay quiet. Settling on
+    // an empty list too is the point: after a start with nothing lost, the
+    // next terminal that ends is announced (a state's first waits are quiet
+    // the same way).
+    stoppedSettled = true
+    if (stoppedSel >= next.length) stoppedSel = Math.max(0, next.length - 1)
+    // Only a real change reaches the rail: a new array every 3 s would rebuild
+    // every bead and restart its arc.
+    if (JSON.stringify(next) !== JSON.stringify(stopped)) stopped = next
+    if (stoppedOpen && next.length === 0) closeStopped()
+    refreshStoppedCard()
+    for (var j = 0; j < fresh.length; j++) announceStopped(fresh[j])
+  }
+
+  // A terminal that ended while you worked: one notification, "pi · reflex ·
+  // its terminal is gone" over how it was lost and that its conversation
+  // stays, offering Resume and Dismiss. Agent text is the headline and body
+  // only; the checked pane goes after --with, where the script keeps it.
+  function announceStopped(row) {
+    var title = Rail.argText(Rail.clip(row.kind + " \u00b7 " + (row.folder || row.kind) + " \u00b7 " + strings.t("stopped.gone"), 120))
+    var body = Rail.argText(Rail.clip(Rail.whyWord(row.why, stoppedWords()) + " \u00b7 " + strings.t("stopped.stays"), 300))
+    notices = notices.concat([[
+      "omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient",
+      title, body,
+      "--action", strings.t("stopped.resume"), "omarchy-shell", "reflex.rail", "stoppedResume",
+      "--action", strings.t("stopped.dismiss"), "omarchy-shell", "reflex.rail", "stoppedDismiss",
+      "--with", row.pane
+    ]])
+    stoppedAnnounced++
+    sendNotice()
+  }
+
+  function indexOfStopped(pane) {
+    for (var i = 0; i < stopped.length; i++) if (stopped[i].pane === pane) return i
+    return -1
+  }
+
+  // The list, on the monitor that clicked the ring ("" for the focused one).
+  function openStopped(screen) {
+    if (!stopped.length) return false
+    closePeek()
+    stoppedArm = ""
+    stoppedSel = 0
+    stoppedFailed = ({})
+    stoppedError = ""
+    stoppedOpen = true
+    stoppedScreen = String(screen || "")
+    refreshStoppedCard()
+    refreshStopped()
+    return true
+  }
+
+  function closeStopped() {
+    disarmStopped.stop()
+    stoppedArm = ""
+    stoppedOpen = false
+    stoppedScreen = ""
+  }
+
+  // The card's keys (board 7): 1-9 resume that row, arrows (or h j k l) move
+  // the selection without resuming, del (or x) arms Dismiss for 3 s on the
+  // selected row and the second press forgets that lost pane, enter resumes
+  // the selected one, esc closes. Peek.qml's PanelKeyCatcher comes here while
+  // the list is open, and so does `omarchy-shell reflex.rail stoppedKey`.
+  function stoppedKey(key) {
+    if (!stoppedOpen) return "closed"
+    if (key === "esc") {
+      closeStopped()
+      return "ok"
+    }
+    if (key === "del" || key === "x") return armDismiss(stoppedSel)
+    if (key === "enter") {
+      var sel = stopped[stoppedSel]
+      return sel && resumeStopped(sel.pane) ? "ok" : "refused"
+    }
+    // Down/Right and Up/Left move the selection and nothing else, so every
+    // row can be reached and its × pressed; the digits below resume at once.
+    if (key === "down" || key === "right" || key === "up" || key === "left") {
+      var step = Rail.stepIndex(stoppedSel, key === "up" || key === "left" ? -1 : 1, stopped.length)
+      if (step === stoppedSel) return "no such row"
+      stoppedSel = step
+      return "moved"
+    }
+    if (!/^[1-9]$/.test(key)) return "no such key"
+    var i = Number(key) - 1
+    var row = stopped[i]
+    if (!row) return "no such row"
+    stoppedSel = i
+    return resumeStopped(row.pane) ? "ok" : "refused"
+  }
+
+  function armDismiss(index) {
+    // Peek sets stoppedSel to the row it drew the red Dismiss on before it
+    // calls this, so the second press forgets that pane, not whatever is
+    // selected next.
+    var row = stopped[index]
+    if (!row) return "no such row"
+    if (stoppedArm === row.pane) {
+      dismissStopped(row.pane)
+      return "dismissed"
+    }
+    stoppedError = ""
+    stoppedArm = row.pane
+    stoppedSel = index
+    disarmStopped.restart()
+    return "armed"
+  }
+
+  // A pane kept off a read until its close lands, and back on when it failed.
+  function leave(pane, at) {
+    var next = {}
+    for (var k in leaving) next[k] = leaving[k]
+    next[pane] = at
+    leaving = next
+  }
+
+  function unleave(pane) {
+    if (!leaving[pane]) return
+    var next = {}
+    for (var k in leaving) if (k !== pane) next[k] = leaving[k]
+    leaving = next
+  }
+
+  // Forget a lost agent: off the card at once, then reflexd closes the kept
+  // terminal (the Mac's Sessions.dismiss). Its conversation stays.
+  function dismissStopped(pane) {
+    var i = indexOfStopped(pane)
+    if (i < 0) return false
+    stoppedArm = ""
+    disarmStopped.stop()
+    dismissed++
+    leave(pane, Date.now())
+    var next = stopped.slice(0, i).concat(stopped.slice(i + 1))
+    stopped = next
+    if (!next.length) closeStopped()
+    post("/api/close", { pane: pane }, function (status, v) {
+      if (status === 200 && v && v.ok === true) return
+      // It stayed: say why, let it back, and let the next read put it in.
+      unleave(pane)
+      stoppedError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 120)
+      refreshStopped()
+    })
+    return true
+  }
+
+  // Bring a lost agent back: its session (or, its id never known, the
+  // folder's latest) in a new terminal on its own machine, in the profile it
+  // ran in; its terminal opens once its agent shows (watchResume), and the
+  // lost pane is forgotten (the Mac's Sessions.resume).
+  function resumeStopped(pane) {
+    var i = indexOfStopped(pane)
+    if (i < 0 || stoppedBusy[pane]) return false
+    // A Dismiss armed on another row must not survive its successor's resume:
+    // otherwise the red button on a row forgets whatever is selected next.
+    disarmStopped.stop()
+    stoppedArm = ""
+    var row = stopped[i]
+    var body = Rail.resumeBody(row)
+    // Its folder or harness cannot be sent at all: say so on the row rather
+    // than taking the click and doing nothing (no amber, no subtitle).
+    if (!Ask.validPath(body.cwd) || !Ask.validSpec(body.kind)) {
+      var refused = {}
+      for (var r in stoppedFailed) refused[r] = stoppedFailed[r]
+      refused[pane] = true
+      stoppedFailed = refused
+      stoppedError = strings ? strings.t("stopped.couldNotResume") : "couldn't resume it"
+      return false
+    }
+    var busy = {}
+    for (var k in stoppedBusy) busy[k] = stoppedBusy[k]
+    busy[pane] = true
+    stoppedBusy = busy
+    var failed = {}
+    for (var j in stoppedFailed) if (j !== pane) failed[j] = stoppedFailed[j]
+    stoppedFailed = failed
+    stoppedError = ""
+    post("/api/resume", body, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") {
+        resumed++
+        watchResume(row, v.id)
+        post("/api/close", { pane: pane }, function (status, w) {
+          // The lost pane is forgotten once reflexd says so: keep it off the
+          // reads that race the close.
+          if (status === 200 && w && w.ok === true) leave(pane, Date.now())
+          refreshStopped()
+        })
+        return
+      }
+      var b = {}
+      for (var k in stoppedBusy) b[k] = stoppedBusy[k]
+      b[pane] = false
+      stoppedBusy = b
+      var f = {}
+      for (var j in stoppedFailed) f[j] = stoppedFailed[j]
+      f[pane] = true
+      stoppedFailed = f
+      stoppedError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160)
+    })
+    return true
+  }
+
+  // The resumed session is watched like a start (Ask.startStep): its terminal
+  // opens as soon as its agent shows, so you land in it.
+  function watchResume(row, id) {
+    var next = {}
+    for (var k in starts) next[k] = starts[k]
+    var before = {}
+    var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+    for (var a = 0; a < agents.length; a++) if (agents[a] && Rail.validPane(agents[a].pane)) before[agents[a].pane] = true
+    next[id] = { open: true, at: Date.now(), cwd: Rail.stopPlace(row), kind: row.kind, before: before, pane: "", seen: false, shown: false, receiptAt: 0 }
+    starts = next
+  }
+
+  // Every 3 s while the link is up (the Mac's Client-2.0 beat); the card also
+  // re-reads as it opens and after each resume or dismiss.
+  Timer {
+    id: stoppedPoll
+    interval: 3000
+    repeat: true
+    triggeredOnStart: true
+    running: root.connected
+    onTriggered: root.refreshStopped()
+  }
+
+  // Dismiss is armed for 3 s (board 7).
+  Timer {
+    id: disarmStopped
+    interval: 3000
+    onTriggered: root.stoppedArm = ""
+  }
+
   // Peek: one card at a time, drawn by the bar copy on
   // peekScreen. peekPhase: "" closed, "ask", "sending", "sent", "failed";
   // peekFailure: "moved" (the question went before the answer did) or
@@ -479,6 +840,7 @@ Item {
   function openPeek(pane, screen, from) {
     var v = Rail.peek(agentState, pane)
     if (!v || !connected) return false
+    if (stoppedOpen) closeStopped()
     if (peeked.hasOwnProperty(from)) {
       var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
       n[from]++
@@ -829,6 +1191,15 @@ Item {
     connected = false
     settled = false
     agentState = null
+    // The lost list is reflexd's: with the link down it is not known, and
+    // the next listing is quiet rather than news.
+    stoppedCalling = false
+    stoppedBusy = ({})
+    stoppedFailed = ({})
+    stoppedKnown = ({})
+    stoppedSettled = false
+    stopped = []
+    if (stoppedOpen) closeStopped()
     lastError = Rail.redact(reason, token)
     failures++
     retry.interval = Rail.backoff(failures)
@@ -889,6 +1260,19 @@ Item {
       machines: machineList,
       newParent: newParent,
       bumped: Object.keys(bumps),
+      stopped: stopped.map(function (r) { return r.pane + " " + r.why }),
+      stoppedReads: stoppedReads,
+      stoppedAt: stoppedAt,
+      stoppedOpen: stoppedOpen,
+      stoppedArm: stoppedArm,
+      stoppedSel: stoppedSel,
+      stoppedBusy: Object.keys(stoppedBusy),
+      stoppedFailed: Object.keys(stoppedFailed),
+      stoppedError: stoppedError,
+      stoppedAnnounced: stoppedAnnounced,
+      resumed: resumed,
+      dismissed: dismissed,
+      stoppedCard: stoppedCard,
       starting: Object.keys(starts).length,
       startOpens: startOpens,
       started: started,
@@ -965,6 +1349,14 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
+    // The stopped list (board 7): open it on a monitor, take a key on it, or
+    // resume / dismiss one by pane (a notification's actions, and the e2e).
+    function stoppedHere(screen: string): string {
+      return root.openStopped(screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "")) ? "ok" : "none"
+    }
+    function stoppedKey(key: string): string { return root.stoppedKey(key) }
+    function stoppedResume(pane: string): string { return root.resumeStopped(pane) ? "ok" : "refused" }
+    function stoppedDismiss(pane: string): string { return root.dismissStopped(pane) ? "ok" : "refused" }
     // A wait notification's Answer: Peek on the focused monitor; with no
     // question left to answer, the agent's terminal.
     function peekHere(pane: string): string {

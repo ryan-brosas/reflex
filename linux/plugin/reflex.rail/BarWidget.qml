@@ -25,6 +25,14 @@ BarWidget {
   readonly property string screenName: QsWindow.window && QsWindow.window.screen ? QsWindow.window.screen.name : ""
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
 
+  // The folded ring and how many agents hc lost (board 7): the ring is the
+  // last bead, its count sits just after it.
+  readonly property var stoppedBead: {
+    for (var i = 0; i < beads.length; i++) if (beads[i].stopped) return beads[i]
+    return null
+  }
+  readonly property int stoppedCount: stoppedBead ? stoppedBead.count : 0
+
   implicitWidth: row.implicitWidth
   implicitHeight: barSize
 
@@ -41,7 +49,15 @@ BarWidget {
       done: strings.t("done"),
       idle: strings.t("idle"),
       stopped: strings.t("stopped"),
-      starting: strings.t("starting")
+      starting: strings.t("starting"),
+      // The ring's tooltip (board 7): how many were lost, why, and what a
+      // click does.
+      restart: strings.t("stopped.lostRestart"),
+      crashed: strings.t("stopped.crashed"),
+      holderLost: strings.t("stopped.lostHolder"),
+      shutdown: strings.t("stopped.lostShutdown"),
+      stoppedCount: strings.t("stopped.count"),
+      stoppedHint: strings.t("stopped.hint")
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     var text = Rail.tooltip(bead, words, since)
@@ -49,9 +65,14 @@ BarWidget {
   }
 
   // A bead's click: a waiting one with a question opens Peek on this
-  // monitor; any other opens or focuses its terminal.
+  // monitor; the ring opens the agents hc lost; any other opens or focuses
+  // its terminal.
   function clicked(bead) {
     if (!rail || preview || !bead || bead.starting) return
+    if (bead.stopped) {
+      rail.openStopped(screenName)
+      return
+    }
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     rail.open(bead.pane)
   }
@@ -60,7 +81,9 @@ BarWidget {
   // opens, and so does a click outside the card.
   property bool popoutSwitchClosing: false
   function close() {
-    if (rail && rail.peekScreen === screenName) rail.closePeek()
+    if (!rail) return
+    if (rail.stoppedOpen && rail.stoppedScreen === screenName) rail.closeStopped()
+    else if (rail.peekScreen === screenName) rail.closePeek()
   }
   function closeForPopoutSwitch() {
     popoutSwitchClosing = true
@@ -69,9 +92,15 @@ BarWidget {
   }
 
   // Where Peek hangs: over its bead, found by pane, so it stays put while
-  // the beads are rebuilt on every state change.
+  // the beads are rebuilt on every state change. The stopped list hangs over
+  // the ring instead.
   readonly property int peekIndex: {
-    if (!rail || rail.peekPane === "") return -1
+    if (!rail) return -1
+    if (rail.stoppedOpen) {
+      for (var j = 0; j < beads.length; j++) if (beads[j].stopped) return j
+      return -1
+    }
+    if (rail.peekPane === "") return -1
     for (var i = 0; i < beads.length; i++) if (beads[i].pane === rail.peekPane) return i
     return -1
   }
@@ -116,7 +145,9 @@ BarWidget {
     rail: root.rail
     strings: strings
     fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-    open: !!root.rail && root.rail.peekPhase !== "" && root.rail.peekScreen === root.screenName && root.screenName !== ""
+    open: !!root.rail && root.screenName !== "" && (
+      (root.rail.peekPhase !== "" && root.rail.peekScreen === root.screenName) ||
+      (root.rail.stoppedOpen && root.rail.stoppedScreen === root.screenName))
   }
 
   Row {
@@ -166,6 +197,40 @@ BarWidget {
         }
       }
 
+      // From two, how many are stopped: 3 px after the ring (the row's 6 px
+      // less 3, board 7). Its tooltip is the ring's, and a click opens the
+      // list as the ring does.
+      Item {
+        id: stoppedCountBox
+        readonly property bool tooltipHovered: stoppedCountHover.containsMouse
+        anchors.verticalCenter: parent.verticalCenter
+        visible: root.stoppedCount > 1
+        width: stoppedCountText.implicitWidth
+        height: stoppedCountText.implicitHeight
+
+        Text {
+          id: stoppedCountText
+          x: -3
+          textFormat: Text.PlainText
+          text: String(root.stoppedCount)
+          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.7)
+          opacity: root.stale ? 0.4 : 1
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+        }
+
+        MouseArea {
+          id: stoppedCountHover
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.clicked(root.stoppedBead)
+          onEntered: if (root.bar && root.stoppedBead) root.bar.showTooltip(stoppedCountBox, root.tip(root.stoppedBead))
+          onExited: if (root.bar) root.bar.hideTooltip(stoppedCountBox)
+        }
+      }
+
       Text {
         id: moreLabel
         readonly property bool tooltipHovered: moreHover.containsMouse
@@ -187,7 +252,6 @@ BarWidget {
         }
       }
     }
-
     WidgetButton {
       id: ask
       anchors.verticalCenter: parent.verticalCenter
