@@ -2715,6 +2715,193 @@ button:disabled {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--hair);
 }
 
+/* ---------- Permission Guard (Settings › Routing, Linux only) ---------- */
+
+/* The header's pills, after RoutingPane's StatusPill row: Off, Active or
+   Shadow, then Present or Away with the idle time. */
+.gate-pills {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gate-pill {
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: var(--raise);
+  color: var(--ink2);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gate-pill.on {
+  color: var(--green);
+}
+
+.gate-pill.shadow {
+  color: var(--amber);
+}
+
+/* The three mode cards (GateModeCard): a title and its own line under it. */
+.gate-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.gate-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 11px;
+  border: 1px solid var(--hair);
+  background: var(--raise);
+  text-align: left;
+  align-items: stretch;
+}
+
+.gate-mode b {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.gate-mode span {
+  font-size: 11.5px;
+  color: var(--ink2);
+  white-space: normal;
+}
+
+.gate-mode[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--blue);
+}
+
+/* Recent decisions: the total, the Deferred only chip and Refresh on the
+   right of its row, then one expandable row per decision. */
+.gate-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gate-tools .gate-count {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--raise);
+  color: var(--ink2);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: var(--raise);
+  color: var(--ink2);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gate-chip[aria-pressed="true"] {
+  color: var(--blue);
+}
+
+.gate-more {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--blue);
+}
+
+.pref-row.gate-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.gate-stack .seg button {
+  height: auto;
+  min-height: 34px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  line-height: 1.25;
+  white-space: normal;
+  min-width: 0;
+}
+
+@media (max-width: 520px) {
+  .gate-stack .seg {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  }
+}
+
+.pref-row.gate-decision {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.gate-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  text-align: left;
+}
+
+.gate-decision .gate-open b {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.gate-open .gate-when {
+  margin-left: auto;
+  color: var(--ink3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.gate-open .gate-cmd {
+  font-family: var(--mono);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gate-detail {
+  flex-basis: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--raise);
+}
+
+.gate-detail code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.gate-decision .gate-detail span {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--ink2);
+}
+
 .themes {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

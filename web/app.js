@@ -184,6 +184,14 @@
   let gateLog = null
   let gateBusy = false
   let gateNote = ''
+  let gateNoteIsReadErr = false
+  // The decisions list's own state, after the Mac's deferredOnly,
+  // showAllDecisions and expandedDecisionID (RoutingPane.swift:741).
+  let gateDeferredOnly = false
+  let gateShowAll = false
+  let gateExpanded = ''
+  // The 4 s re-read, alive only while the guard is on and this tab is open.
+  let gateTimer = null
 
   // Harness logo assets served from /logos/<kind>.png (exact match to macOS HarnessLogo)
   const KNOWN_LOGOS = new Set(['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'amp', 'grok', 'opencode'])
@@ -2976,23 +2984,137 @@
     return {mode: k.mode, away: k.away, awayIdleSec: k.awayIdleSec, undoMs: k.undoMs, shadow: k.shadow}
   }
 
-  async function loadGate() {
-    try {
-      const [s, l] = await Promise.all([api('/api/gate/status'), api('/api/gate/log?limit=20')])
-      if (s && typeof s === 'object') gateStatus = s
-      if (l && Array.isArray(l.events)) gateLog = l
-    } catch (e) {
-      gateNote = e && e.message === 'token' ? 'Sign in again to read the Permission Guard.' : 'Could not reach the Permission Guard.'
-    }
-    if (activeTab === 'settings') render()
+  // The Mac's formatDuration (RoutingPane.swift:907), for the idle time beside
+  // Present or Away.
+  function gateIdle(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0))
+    if (s < 60) return `${s}s`
+    if (s < 3600) return `${Math.floor(s / 60)}m`
+    return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
   }
 
-  // A tile or a switch: reflexd applies it now, and the bar writes the same
-  // knobs into reflexd.env, so a restart comes back with what was picked here.
+  // The Mac's Memory.relative (Memory.swift:141), for how old a decision is.
+  function gateAgo(at) {
+    const t = Number(at)
+    if (!(t >= 1e12)) return ''
+    const s = Math.max(0, Math.floor((Date.now() - t) / 1000))
+    if (s < 60) return 'just now'
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+    return `${Math.floor(s / 86400)}d ago`
+  }
+
+  // A decision's stable key: reflexd's own id, or the same fallback the Mac's
+  // GateEventInfo.id builds, so an expanded row stays open across re-reads.
+  function gateKey(e) {
+    const id = String((e && e.id) || '')
+    if (id) return id
+    return `${String((e && e.at) || '')}-${String((e && e.pane) || '')}-${String((e && e.command) || '').slice(0, 24)}`
+  }
+
+  function gatePaneVisible() {
+    if (!authed || activeTab !== 'settings') return false
+    const rx = settingsRegistry()
+    if (!rx) return true
+    const pane = rx.paneById(settingsNav.pane) || rx.PANES[0]
+    return pane.id === 'routing'
+  }
+
+  function gateSnapshot() {
+    const st = gateStatus && typeof gateStatus === 'object' ? gateStatus : null
+    const k = gateKnobs(st)
+    const c = st && st.counts && typeof st.counts === 'object' ? st.counts : {}
+    const events = gateLog && Array.isArray(gateLog.events) ? gateLog.events.slice(0, 50) : []
+    return JSON.stringify({
+      hasStatus: Boolean(st),
+      mode: k.mode,
+      away: k.away,
+      awayIdleSec: k.awayIdleSec,
+      undoMs: k.undoMs,
+      shadow: k.shadow,
+      isAway: Boolean(st && st.isAway),
+      idle: st ? gateIdle(st.idleSec) : '',
+      counts: [
+        Number(c.total) || 0,
+        Number(c.approve) || 0,
+        Number(c.defer) || 0,
+        Number(c.reject_hard) || 0,
+        Number(c.ask) || 0,
+      ],
+      events: events.map((e) => [
+        gateKey(e),
+        String((e && e.rawVerdict) || (e && e.verdict) || 'ask'),
+        Boolean(e && e.shadow),
+        String((e && e.pane) || ''),
+        String((e && e.cwd) || ''),
+        String((e && e.harness) || ''),
+        String((e && e.command) || ''),
+        String((e && e.reason) || ''),
+        String((e && e.source) || ''),
+        Number(e && e.jevMs) || 0,
+        gateAgo(e && e.at),
+      ]),
+      note: gateNote,
+    })
+  }
+
+  // Status and the last 50 decisions in one pass. Deferred only is the log's
+  // own verdict filter (main.ts /api/gate/log), so it narrows the whole log and
+  // not just the rows already in hand.
+  async function loadGate(opts = {}) {
+    if (!authed) {
+      gateLoop()
+      return
+    }
+    const before = gateSnapshot()
+    if (opts.clearNote) {
+      gateNote = ''
+      gateNoteIsReadErr = false
+    }
+    const q = gateDeferredOnly ? '&verdict=defer,reject_hard' : ''
+    try {
+      const [s, l] = await Promise.all([api('/api/gate/status'), api(`/api/gate/log?limit=50${q}`)])
+      if (s && typeof s === 'object') gateStatus = s
+      if (l && Array.isArray(l.events)) gateLog = l
+      if (gateNoteIsReadErr) {
+        gateNote = ''
+        gateNoteIsReadErr = false
+      }
+    } catch (e) {
+      if (!gateNote || gateNoteIsReadErr) {
+        gateNote = e && e.message === 'token' ? 'Sign in again to read the Permission Guard.' : 'Could not reach the Permission Guard.'
+        gateNoteIsReadErr = true
+      }
+    }
+    if (gatePaneVisible() && gateSnapshot() !== before) render()
+    gateLoop()
+  }
+
+  // The Mac's Permission Guard pane re-reads reflexd every 4 s while the guard
+  // is on (RoutingPane.swift:171), and its header pills follow that read
+  // (RoutingPane.swift:741). The Mac's loop also re-pushes its own knobs and
+  // idle time each time; on Linux the idle clock is the rail's (the bar pushes
+  // it every 15 s) and reflexd.env is shared with the bar, so re-pushing this
+  // page's knobs would fight a change made there. A change is pushed at once by
+  // saveGate, and a tick here only re-reads.
+  function gateLoop() {
+    const want =
+      isLinuxHost && gatePaneVisible() && Boolean(gateStatus) && gateKnobs(gateStatus).mode !== 'off'
+    if (want && !gateTimer) gateTimer = setInterval(() => void loadGate(), 4000)
+    else if (!want && gateTimer) {
+      clearInterval(gateTimer)
+      gateTimer = null
+    }
+  }
+
+  // A card, a picker or a switch: reflexd applies it now, and the bar writes
+  // the same knobs into reflexd.env, so a restart comes back with what was
+  // picked here.
   async function saveGate(patch) {
     if (gateBusy) return
     gateBusy = true
     gateNote = ''
+    gateNoteIsReadErr = false
     try {
       const out = await api('/api/gate/config', gateConfigBody({...gateKnobs(gateStatus), ...patch}))
       if (out && typeof out === 'object') gateStatus = out
@@ -3003,7 +3125,7 @@
           : "Could not change the Permission Guard; the bar's Peek writes reflexd.env directly."
     }
     gateBusy = false
-    if (activeTab === 'settings') render()
+    if (gatePaneVisible()) render()
     void loadGate()
   }
 
@@ -3014,6 +3136,7 @@
     if (gateBusy || !GATE_PANE.test(p) || p.includes('..')) return
     gateBusy = true
     gateNote = ''
+    gateNoteIsReadErr = false
     try {
       await api('/api/gate/veto', {pane: p})
       gateNote = 'Vetoed: that command will not run when the turn settles.'
@@ -3021,69 +3144,128 @@
       gateNote = 'Could not veto that command.'
     }
     gateBusy = false
-    if (activeTab === 'settings') render()
+    if (gatePaneVisible()) render()
     void loadGate()
   }
 
+  // The Mac's Permission Guard section (RoutingPane.swift:558-800): three mode
+  // cards each with its own words, the When away picker with the presence it
+  // decided on, every TUI undo step, the shadow switch, and the decisions list
+  // with its total, its Deferred only filter, expandable rows and a refresh.
+  // reflexd answers all of it and this page writes no file.
   function renderGateSection() {
     const k = gateKnobs(gateStatus)
     const st = gateStatus || {}
     const counts = st.counts && typeof st.counts === 'object' ? st.counts : {}
     const n = (v) => Number(v) || 0
+    const deferredCount = n(counts.defer) + n(counts.reject_hard)
+    const total = n(counts.total) > 0 ? n(counts.total) : 0
     const off = gateBusy ? ' disabled' : ''
     const seg = (attr, current, items) =>
       `<div class="seg">${items
         .map(([v, l]) => `<button type="button" ${attr}="${esc(v)}" aria-pressed="${current === v}"${off}>${l}</button>`)
         .join('')}</div>`
-    const modeDetail =
-      k.mode === 'intent'
-        ? 'Approves safe progress and workflow actions; overrides cautious harness blocks.'
-        : k.mode === 'harmless'
-          ? 'Approves clearly safe checks and read commands.'
-          : 'Every permission prompt asks you directly.'
+
+    // The three cards, with the Mac's own words under each (GateModeInfo).
+    const cards = [
+      ['off', 'Off', 'Every permission prompt asks you directly.'],
+      ['harmless', 'Harmless', 'Approves clearly safe checks and read commands.'],
+      ['intent', 'Intent-aligned', 'Approves safe progress & workflow actions; overrides cautious harness blocks.'],
+    ]
+      .map(
+        ([v, title, detail]) =>
+          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"${off}><b>${title}</b><span>${detail}</span></button>`,
+      )
+      .join('')
+
+    // The header's pills (RoutingPane.swift:573, 987): Off, Active or Shadow,
+    // and Present or Away with the idle time that decided it.
+    const awayTip =
+      k.away === 'on'
+        ? 'Overnight mode forced on.'
+        : k.away === 'off'
+          ? 'Away steering disabled (Always active).'
+          : `Auto presence \u00b7 idle ${gateIdle(st.idleSec)} (away at ${Math.round(k.awayIdleSec / 60)}m)`
+    const presence =
+      k.mode === 'off' || !gateStatus
+        ? ''
+        : `<span class="gate-pill" title="${esc(awayTip)}">${st.isAway ? 'Away' : 'Present'} \u00b7 idle ${esc(gateIdle(st.idleSec))}</span>`
+    const pills =
+      k.mode === 'off'
+        ? '<span class="gate-pill">Off</span>'
+        : `${k.shadow ? '<span class="gate-pill shadow">Shadow</span>' : '<span class="gate-pill on">Active</span>'}${presence}`
+
+    // The Mac's awayDetail (RoutingPane.swift:660).
+    const awayDetail =
+      k.away === 'on'
+        ? 'Forced Away: catastrophic commands are auto-blocked (max 2\u00d7 per turn); safe progress runs uninterrupted.'
+        : k.away === 'off'
+          ? 'Always Present: unapproved commands always wait for you directly.'
+          : gateStatus
+            ? `Currently ${st.isAway ? 'Away' : 'Present'} (idle ${gateIdle(st.idleSec)}). Switches to Away after ${Math.round(k.awayIdleSec / 60)}m; only catastrophic commands are auto-blocked (max 2\u00d7 per turn).`
+            : `While you are away (after ${Math.round(k.awayIdleSec / 60)}m idle), only catastrophic commands are auto-blocked (max 2\u00d7 per turn); safe progress keeps running.`
+
     const words = {approve: 'Approved', defer: 'Deferred', reject_hard: 'Blocked', ask: 'Escalated'}
-    const events = gateLog && Array.isArray(gateLog.events) ? gateLog.events.slice(0, 8) : []
-    const rows = events
+    const events = gateLog && Array.isArray(gateLog.events) ? gateLog.events.slice(0, 50) : []
+    const shown = gateShowAll ? events : events.slice(0, 5)
+    const rows = shown
       .map((e) => {
         const raw = String((e && e.rawVerdict) || (e && e.verdict) || 'ask')
         const badge = `${e && e.shadow ? 'Shadow \u00b7 ' : ''}${words[raw] || 'Escalated'}`
         const pane = String((e && e.pane) || '')
         const folder = String((e && e.cwd) || '').split('/').filter(Boolean).pop() || ''
         const where = [String((e && e.harness) || ''), pane, folder].filter(Boolean).join(' \u00b7 ')
+        const key = gateKey(e)
+        const open = gateExpanded === key
+        const command = String((e && e.command) || '')
+        const reason = String((e && e.reason) || '')
+        const detail = command || reason
         const canVeto = (raw === 'defer' || raw === 'reject_hard') && GATE_PANE.test(pane) && !pane.includes('..')
-        const detail = String((e && (e.command || e.reason)) || '')
         const tail = canVeto
           ? `<button type="button" class="btn sm danger" data-gate-veto="${esc(pane)}"${off}>Veto</button>`
           : ''
-        const label = `<b>${esc(badge)}</b>${where ? `<span>${esc(where)}</span>` : ''}${
-          detail ? `<span>${esc(detail)}</span>` : ''
-        }`
-        return `<div class="pref-row"><div>${label}</div>${tail}</div>`
+        const meta = [String((e && e.source) || ''), Number(e && e.jevMs) ? `${Number(e.jevMs)}ms` : '', gateAgo(e && e.at)]
+          .filter(Boolean)
+          .join(' \u00b7 ')
+        return `<div class="pref-row gate-decision"><button type="button" class="gate-open" data-gate-expand="${esc(
+          key,
+        )}" aria-expanded="${open}"${off}><b>${esc(badge)}</b>${where ? `<span>${esc(where)}</span>` : ''}${
+          detail && !open ? `<span class="gate-cmd">${esc(detail)}</span>` : ''
+        }${meta ? `<span class="gate-when">${esc(meta)}</span>` : ''}</button>${
+          open && detail ? `<div class="gate-detail">${command ? `<code>${esc(command)}</code>` : ''}${reason ? `<span>${esc(reason)}</span>` : ''}</div>` : ''
+        }${tail}</div>`
       })
       .join('')
 
-    return `<div class="section"><div class="label">Permission Guard</div><div class="group">
-      <div class="pref-row">
-        <div><b>Mode</b><span>${modeDetail}</span></div>
-        ${seg('data-gate-mode', k.mode, [
-          ['off', 'Off'],
-          ['harmless', 'Harmless'],
-          ['intent', 'Intent-aligned'],
-        ])}
-      </div>
-      <div class="pref-row">
-        <div><b>When away</b><span>Approve on your behalf once the screen has been idle this long.</span></div>
+    const countsLine = gateDeferredOnly
+      ? `Showing deferred and blocked decisions only (${deferredCount}).`
+      : `${n(counts.approve)} approved \u00b7 ${n(counts.defer)} deferred \u00b7 ${n(counts.reject_hard)} blocked \u00b7 ${n(counts.ask)} escalated`
+    const empty = gateDeferredOnly
+      ? 'No deferred or blocked decisions in the recent log.'
+      : 'No permission prompts evaluated yet. Decisions appear here live and persist for running sessions (reflex gate log).'
+
+    return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group" data-gate>
+      <div class="gate-modes">${cards}</div>
+      ${
+        k.mode === 'off'
+          ? ''
+          : `<div class="pref-row gate-stack">
+        <div><b>When away</b><span>${esc(awayDetail)}</span></div>
         ${seg('data-gate-away', k.away, [
           ['auto', `Auto (after ${Math.round(k.awayIdleSec / 60)}m idle)`],
           ['on', 'Overnight (Away now)'],
           ['off', 'Always active'],
         ])}
       </div>
-      <div class="pref-row">
-        <div><b>TUI undo delay</b><span>How long an auto-approval waits before the terminal gets the key.</span></div>
+      <div class="pref-row gate-stack">
+        <div><b>TUI undo delay</b><span>Wait before pressing one-time Yes on terminal prompts (Codex and unhooked panes). Hooked harnesses answer immediately.</span></div>
         ${seg('data-gate-undo', String(k.undoMs), [
           ['0', 'Instant (0 s)'],
           ['500', '0.5 s'],
+          ['1000', '1 s'],
+          ['2000', '2 s'],
+          ['3000', '3 s'],
+          ['5000', '5 s'],
         ])}
       </div>
       <div class="pref-row">
@@ -3094,14 +3276,24 @@
         <div><b>Harness hooks</b><span>Installed per harness from the bar: Peek's chips, or <code class="md-code">reflex gate install</code>. reflexd does not report which hooks exist, so this page does not guess.</span></div>
       </div>
       <div class="pref-row">
-        <div><b>Recent decisions</b><span>${
-          k.mode === 'off'
-            ? 'The guard is off: nothing is being decided.'
-            : `${n(counts.approve)} approved \u00b7 ${n(counts.defer)} deferred \u00b7 ${n(counts.reject_hard)} blocked \u00b7 ${n(counts.ask)} escalated`
-        }</span></div>
+        <div><b>Recent decisions</b><span>${countsLine}</span></div>
+        <div class="gate-tools">
+          <span class="gate-count">${total || events.length}</span>
+          <button type="button" class="gate-chip" data-gate-filter="1" aria-pressed="${gateDeferredOnly}"${off}>${
+            gateDeferredOnly ? `Deferred (${deferredCount})` : 'Deferred only'
+          }</button>
+          <button type="button" class="btn sm" data-gate-refresh="1"${off}>Refresh</button>
+        </div>
       </div>
-      ${rows || '<div class="pref-row"><div><span>No permission prompts evaluated yet.</span></div></div>'}
+      ${rows || `<div class="pref-row"><div><span>${esc(empty)}</span></div></div>`}
+      ${
+        events.length > 5
+          ? `<div class="pref-row"><div><button type="button" class="gate-more" data-gate-showall="1"${off}>${gateShowAll ? 'Show fewer' : `Show all ${events.length}`}</button></div></div>`
+          : ''
+      }`
+      }
       ${gateNote ? `<div class="pref-row"><div><span>${esc(gateNote)}</span></div></div>` : ''}
+      <div class="prof-detail">Hard-blocked destructive commands (rm -rf /, force-push, DB drops, secret exfiltration) and open design questions always escalate to you.</div>
     </div></div>`
   }
 
@@ -5640,6 +5832,7 @@
     const shell = $('shell')
     if (!authed) {
       agentsMounted = false
+      gateLoop()
       teardownFeed()
       shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with Reflex'}</b>${
         pairError
@@ -5688,6 +5881,8 @@
     awakeTimer = null
     clearInterval(remoteTimer)
     remoteTimer = null
+    clearInterval(gateTimer)
+    gateTimer = null
     if (next === 'feed') {
       feedActiveReelId = feedActiveReelByTab[feedSubTab] || feedActiveReelId || ''
       feedNeedsScrollRestore = Boolean(feedActiveReelId)
@@ -7944,8 +8139,9 @@
       return
     }
 
-    // Permission Guard (Linux): a mode tile, When away, the TUI undo delay,
-    // Shadow mode, or a Veto on a deferred decision.
+    // Permission Guard (Linux): a mode card, When away, the TUI undo delay,
+    // Shadow mode, the Deferred only filter, a refresh, Show all, an expanded
+    // decision row, or a Veto on a deferred one.
     const gateMode = target.closest('[data-gate-mode]')
     if (gateMode) {
       void saveGate({mode: gateMode.dataset.gateMode})
@@ -7966,6 +8162,33 @@
       void saveGate({shadow: gateShadow.dataset.gateShadow === 'on'})
       return
     }
+    const gateFilter = target.closest('[data-gate-filter]')
+    if (gateFilter) {
+      gateDeferredOnly = !gateDeferredOnly
+      gateShowAll = false
+      gateExpanded = ''
+      render(true)
+      void loadGate()
+      return
+    }
+    const gateRefresh = target.closest('[data-gate-refresh]')
+    if (gateRefresh) {
+      void loadGate({clearNote: true})
+      return
+    }
+    const gateMore = target.closest('[data-gate-showall]')
+    if (gateMore) {
+      gateShowAll = !gateShowAll
+      render(true)
+      return
+    }
+    const gateExpand = target.closest('[data-gate-expand]')
+    if (gateExpand) {
+      const key = String(gateExpand.dataset.gateExpand || '')
+      gateExpanded = gateExpanded === key ? '' : key
+      render(true)
+      return
+    }
     const gateVeto = target.closest('[data-gate-veto]')
     if (gateVeto) {
       void vetoGateDecision(gateVeto.dataset.gateVeto)
@@ -7980,6 +8203,8 @@
       if (rx) {
         settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane)
         render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
         window.scrollTo?.(0, 0)
       }
       return
@@ -7990,6 +8215,8 @@
       if (rx && settingsNav.back.length) {
         settingsNav = rx.travel(settingsNav, 'back')
         render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
         window.scrollTo?.(0, 0)
       }
       return
@@ -8000,6 +8227,8 @@
       if (rx && settingsNav.forward.length) {
         settingsNav = rx.travel(settingsNav, 'forward')
         render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
         window.scrollTo?.(0, 0)
       }
       return
@@ -8151,6 +8380,7 @@
     if (target.closest('[data-signout]')) {
       token = ''
       authed = false
+      gateLoop()
       store.set('reflex.token', '')
       stateWs?.close()
       render()
@@ -8262,7 +8492,10 @@
       connectStateWs()
       if (activeTab === 'feed') void refreshFeed(true)
       if (activeTab === 'desktops') void refreshDesktops(true)
-      if (activeTab === 'settings') void refreshProfiles(true)
+      if (activeTab === 'settings') {
+        void refreshProfiles(true)
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
+      }
     }
   })
 

@@ -128,6 +128,30 @@ grep -qF 'if (isLinuxHost) h += renderGateSection()' web/app.js || fail "the Per
 # Opening Settings reads the Guard only on Linux (the settings branch also
 # reads rows every platform has, so the check sits on the call itself).
 grep -qF "if (isLinuxHost) void loadGate()" web/app.js || fail "the Permission Guard is read on every platform"
+# The guard's pane after the Mac's RoutingPane (2.1, 2.4, 2.5, 2.6, 3.1): the
+# three mode cards each with its own words, the Off/Active/Shadow and
+# Present/Away pills, every TUI undo step, and the decisions list with its
+# total, its Deferred only filter, a refresh, Show all and expandable rows.
+grep -qF 'class="gate-mode"' web/app.js || fail "the guard has no mode cards"
+grep -qF 'overrides cautious harness blocks' web/app.js || fail "the Intent-aligned card says no more than its name"
+! grep -qF "seg('data-gate-mode'" web/app.js || fail "the modes are a plain segmented control, not the Mac's cards"
+grep -qF 'gate-pills' web/app.js || fail "the guard header shows no Off/Active/Shadow pill"
+grep -qF "st.isAway ? 'Away' : 'Present'" web/app.js || fail "the guard header never says Away or Present"
+grep -qF 'Switches to Away after' web/app.js || fail "When away never says when it switches"
+grep -qF "['5000', '5 s']" web/app.js || fail "the TUI undo delay stops short of the Mac's five seconds"
+grep -qF '/api/gate/log?limit=50' web/app.js || fail "Recent decisions reads fewer than the last 50"
+grep -qF '&verdict=defer,reject_hard' web/app.js || fail "Deferred only does not use the log's verdict filter"
+for attr in data-gate-filter data-gate-refresh data-gate-showall data-gate-expand; do
+  grep -qF "$attr" web/app.js || fail "Recent decisions has no $attr"
+done
+grep -qF 'setInterval(() => void loadGate(), 4000)' web/app.js || fail "the guard is not re-read every 4 s while it is on"
+grep -qF 'isLinuxHost && gatePaneVisible()' web/app.js || fail "gateLoop is not gated on authed and the Routing pane"
+grep -qF 'if (gatePaneVisible() && gateSnapshot() !== before) render()' web/app.js || fail "loadGate re-renders unchanged state or other Settings panes"
+grep -qF 'class="pref-row gate-stack"' web/app.js || fail "When away and TUI undo delay do not stack on narrow panes"
+grep -qF '.pref-row.gate-stack {' web/styles.css || fail "web/styles.css lacks .pref-row.gate-stack"
+grep -qF '.pref-row.gate-decision {' web/styles.css || fail "web/styles.css lets .pref-row override .gate-decision"
+awk '/gateNote \? /{n=NR} /Hard-blocked destructive commands/{d=NR} END{exit !(n && d && d - n <= 2)}' web/app.js ||
+  fail "gateNote is hidden inside the k.mode === off branch"
 
 # Settings is a System Settings-style pane window (SettingsView-1.3): the
 # shared page loads the pane registry before app.js, and app.js draws the
