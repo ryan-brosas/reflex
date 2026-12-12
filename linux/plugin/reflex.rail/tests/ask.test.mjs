@@ -229,16 +229,16 @@ test("rows: ask lists sessions by TypeSafe's weight, then folders, its pick on t
   const local = Ask.folders(folderList)
   // Before TypeSafe answers: every session in recent order, the index's folders.
   const before = Ask.rows({ mode: "ask", request: words, sessions: s, folders: local, kind: "pi", home: "/home/me" }, en)
-  expect(before.map((r) => r.id)).toEqual(["s:t9", "s:t7", "s:vps/t3", "s:t5", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric"])
-  expect(before.map((r) => r.header)).toEqual(["Sessions", "", "", "", "", "Start in a folder", "", ""])
+  expect(before.map((r) => r.id)).toEqual(["s:t9", "s:t7", "s:vps/t3", "s:t5", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric", "choose"])
+  expect(before.map((r) => r.header)).toEqual(["Sessions", "", "", "", "", "Start in a folder", "", "", "Other"])
   // Its answer: weights, its folders first (once each), its pick on top.
   const o = { mode: "ask", request: words, sessions: s, folders: local, kind: "pi", home: "/home/me", answer: answer(), answerText: words }
   const pick = Ask.pickOf({ ...o, local, indexed: true })
   const after = Ask.rows({ ...o, pick, unsure: true }, en)
-  expect(after.map((r) => r.id)).toEqual(["s:t7", "s:t5", "s:t9", "s:vps/t3", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/home/me/herdr", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric"])
-  expect(after.map((r) => r.bp)).toEqual([9700, 100, null, null, null, 300, 200, null, null])
-  expect(after.map((r) => r.pick)).toEqual([true, false, false, false, false, false, false, false, false])
-  expect(after.map((r) => r.header)).toEqual(["TypeSafe\u2019s best guess", "Sessions", "", "", "", "Start in a folder", "", "", ""])
+  expect(after.map((r) => r.id)).toEqual(["s:t7", "s:t5", "s:t9", "s:vps/t3", "s:t2", "f:/mnt/hdd2/projects/reflex", "f:/home/me/herdr", "f:/mnt/hdd2/projects/streamvault", "f:vps:/home/u/jev-fabric", "choose"])
+  expect(after.map((r) => r.bp)).toEqual([9700, 100, null, null, null, 300, 200, null, null, null])
+  expect(after.map((r) => r.pick)).toEqual([true, false, false, false, false, false, false, false, false, false])
+  expect(after.map((r) => r.header)).toEqual(["TypeSafe\u2019s best guess", "Sessions", "", "", "", "Start in a folder", "", "", "", "Other"])
   expect(after[6]).toMatchObject({ title: "herdr", detail: "new pi \u00b7 ~/herdr" })
   expect(Ask.rows({ ...o, pick, unsure: false }, en)[0].header).toBe("TypeSafe\u2019s pick")
   // A folder pick comes up from below the sessions.
@@ -253,9 +253,11 @@ test("rows: ask lists sessions by TypeSafe's weight, then folders, its pick on t
   expect(np.some((r) => r.pick)).toBe(false)
   // A stale answer weighs nothing.
   expect(Ask.rows({ ...o, answerText: "fix" }, en).map((r) => r.bp).filter((b) => b !== null)).toEqual([])
-  // Eight folders at most.
+  // Eight folders at most, then the folder picker.
   const many = Array.from({ length: 12 }, (_, i) => ({ path: "/p/f" + i, name: "f" + i, short: "/p/f" + i, desc: "", machine: "" }))
-  expect(Ask.rows({ mode: "ask", request: words, sessions: [], folders: many }, en).length).toBe(8)
+  const crowded = Ask.rows({ mode: "ask", request: words, sessions: [], folders: many }, en)
+  expect(crowded.length).toBe(9)
+  expect(crowded[crowded.length - 1].id).toBe("choose")
 })
 
 test("rows: once you have chosen, an answer adds weights but moves nothing", () => {
@@ -762,8 +764,16 @@ test("new folder: a row after the folders; /new is the row alone, on top, yours"
   const local = Ask.folders(folderList)
   const o = { mode: "ask", request: "a status page for the vps", sessions: s, folders: local, kind: "pi", home: "/home/me", parent: "/mnt/hdd2/projects" }
   const rows = plain(Ask.rows(o, en))
+  // The new folder is after the folders, and the folder picker after it,
+  // sharing its "Other" section header (CommandBar.swift:1628-1635).
   const last = rows[rows.length - 1]
+  expect(last.id).toBe("choose")
   expect(last).toEqual({
+    id: "choose", kind: "chooseFolder", title: "Choose folder\u2026", detail: "start in any folder; added to your projects if it's new",
+    chip: "", mark: "", bp: null, pick: false, label: "Choose folder\u2026", header: ""
+  })
+  const newRow = rows[rows.length - 2]
+  expect(newRow).toEqual({
     id: "new", kind: "newFolder", name: "status-page-vps", path: "/mnt/hdd2/projects/status-page-vps",
     title: "New folder \u201cstatus-page-vps\u201d", detail: "new pi \u00b7 /mnt/hdd2/projects/status-page-vps", chip: "", mark: "",
     bp: null, pick: false, label: "pi in status-page-vps", header: "Other"
@@ -827,6 +837,59 @@ test("new folder: Enter names it, Enter again makes it and starts there with you
   expect(plan({ naming: true, name: "ok", parent: "" }).act).toBe("badName")
   // Sending: nothing.
   expect(plan({ phase: "sending", naming: true, name: "ok" }).act).toBe("none")
+})
+
+test("any folder: a picker row, Enter opens it, never TypeSafe's pick", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const local = Ask.folders(folderList)
+  const ask = { mode: "ask", request: words, sessions: s, folders: local, kind: "claude[tom]", harness: "claude[tom]", parent: "/mnt/hdd2/projects" }
+  const rows = plain(Ask.rows(ask, en))
+  const choose = rows.find((r) => r.id === "choose")
+  expect(choose).toEqual({
+    id: "choose", kind: "chooseFolder", title: "Choose folder\u2026", detail: "start in any folder; added to your projects if it's new",
+    chip: "", mark: "", bp: null, pick: false, label: "Choose folder\u2026", header: ""
+  })
+  // Last, after the new folder row (CommandBar.swift:788-793); alone in Other
+  // when there is no new-folder row, it carries the "Other" section header.
+  expect(rows.map((r) => r.id).slice(-2)).toEqual(["new", "choose"])
+  expect(Ask.rows({ ...ask, parent: "" }, en).find((r) => r.id === "choose").header).toBe("Other")
+  // Not TypeSafe's to pick, and not in a lookup or under a machine.
+  expect(rows.some((r) => r.pick)).toBe(false)
+  expect(Ask.rows({ ...ask, mode: "search" }, en).some((r) => r.id === "choose")).toBe(false)
+  expect(Ask.rows({ ...ask, machine: "vps" }, en).some((r) => r.id === "choose")).toBe(false)
+  // /new stays its row alone (board 7).
+  expect(Ask.rows({ ...ask, newFolder: true }, en).map((r) => r.id)).toEqual(["new"])
+  // Enter opens the picker, not a send; not while sending, and offline it waits.
+  const base = { phase: "typing", mode: "ask", request: words, selected: choose, userPicked: false, thinking: false, wants: false, kind: "pi", parent: "/mnt/hdd2/projects" }
+  expect(plain(Ask.enterPlan(base))).toEqual({ act: "choose" })
+  expect(Ask.enterPlan({ ...base, phase: "sending" }).act).toBe("none")
+  expect(Ask.enterPlan({ ...base, offline: true }).act).toBe("offline")
+  expect(Ask.enterPlan({ ...base, selected: null }).act).toBe("none")
+  // The footer offers it even with no words (CommandBar.swift:1643).
+  expect(Ask.footer({ mode: "ask", text: "", count: 1, selected: choose }, en).enter).toBe("Choose\u2026")
+  expect(Ask.footer({ mode: "ask", text: "", count: 1, selected: choose, naming: true }, en).enter).toBe("Choose\u2026")
+  expect(Ask.enterLabel("ask", choose, en)).toBe("Choose\u2026")
+  // The session it starts is labelled like a folder row.
+  expect(Ask.startLabel("claude[tom]", "/mnt/hdd2/projects/reflex")).toBe("claude[tom] in reflex")
+  expect(Ask.startLabel("", "/x" )).toBe("pi in x")
+  // The dialog's argv: one argument word, starting where new folders go.
+  expect(Ask.folderArgv("zenity", "/mnt/hdd2/projects/", "Start in a folder")).toEqual(["zenity", "--file-selection", "--directory", "--title", "Start in a folder", "--filename", "/mnt/hdd2/projects/"])
+  expect(Ask.folderArgv("kdialog", "/mnt/hdd2/projects", "x")).toEqual(["kdialog", "--getexistingdirectory", "/mnt/hdd2/projects"])
+  expect(Ask.folderArgv("yad", "", "")).toEqual(["yad", "--file-selection", "--directory", "--title", "Start in a folder"])
+  expect(Ask.folderArgv("nope", "/x", "x")).toEqual([])
+  expect(Ask.folderArgv("zenity", "relative", "x")).toEqual(["zenity", "--file-selection", "--directory", "--title", "x"])
+  // Which dialog this shell has: the first of zenity, kdialog, yad.
+  expect(Ask.pickerOf(["gimp", "yad", "zenity"])).toBe("zenity")
+  expect(Ask.pickerOf(["yad"])).toBe("yad")
+  expect(Ask.pickerOf([])).toBe("")
+  expect(Ask.pickerOf(null)).toBe("")
+  // A chosen folder is local, and not the filesystem root.
+  expect(Ask.validFolder("/mnt/hdd2/projects/reflex/" )).toBe(true)
+  expect(Ask.validFolder("/")).toBe(false)
+  expect(Ask.validFolder("//")).toBe(false)
+  expect(Ask.validFolder("///")).toBe(false)
+  expect(Ask.validFolder("vps:/home/u/app")).toBe(false)
+  expect(Ask.validFolder("relative")).toBe(false)
 })
 
 test("footer: commands, machines, naming and a token with nothing typed (board 6)", () => {

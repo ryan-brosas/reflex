@@ -1207,6 +1207,35 @@ Item {
     reindexMachines()
   }
 
+  // A folder chosen in the Ask bar, remembered for the index: the helper
+  // appends it to folders.txt unless a root already covers it, and prints it
+  // when it did, which is when the scan has to look again (the Mac's
+  // Settings.addFolder, Settings.swift:174). One at a time.
+  readonly property string addFolderBin: dataDir + "/bin/reflex-add-folder"
+  property int folderAdds: 0
+
+  function addFolder(path, done) {
+    if (!Ask.validFolder(path) || addFolderProc.running) return false
+    addFolderProc.done = done
+    addFolderProc.command = [addFolderBin, String(path)]
+    addFolderProc.running = true
+    return true
+  }
+
+  Process {
+    id: addFolderProc
+    property var done: null
+    stdout: StdioCollector { id: addFolderOut }
+    onExited: function (code) {
+      var d = addFolderProc.done
+      addFolderProc.done = null
+      folderAdds++
+      // Printed: it was new to folders.txt, so the scan has to look again.
+      if (code === 0 && String(addFolderOut.text || "").trim() !== "") root.reindexSoon()
+      if (d) d(code === 0)
+    }
+  }
+
   // The index's folders for q: every machine's (machine ""), this one's
   // ("."), or one machine's. done(list) with Ask.folders' rows, or null.
   function folders(q, machine, done) {

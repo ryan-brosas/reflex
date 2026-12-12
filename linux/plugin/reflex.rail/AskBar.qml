@@ -70,6 +70,8 @@ Item {
       "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
       "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
       "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderTitle",
+      "ask.noPicker", "ask.noFolderHelper", "ask.badFolder",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
       "ask.machineTest", "ask.machineAdd", "ask.machineTesting", "ask.machineAdding", "ask.machineTestHint",
       "ask.machineAddHint", "ask.machineAddFirst", "ask.machineReady", "ask.machineStep1", "ask.machineStep2",
@@ -176,6 +178,15 @@ Item {
   property var imageRestored: []
   property string imageProblem: ""
   property int hoverImage: -1
+
+  // Any folder, from the shell's dialog (the Mac's CommandBar.chooseFolder):
+  // while the dialog runs the bar is away, so what was in it is taken first
+  // and used after. picker is which dialog this shell has (zenity, kdialog,
+  // yad), "" until the probe answers; it is asked at shell start, not per
+  // press.
+  property string picker: ""
+  property bool choosing: false
+  property var choosePlan: null
   readonly property string imageBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-image"
   // Copying them to the machine whose agent gets them: its line in place of
   // the list while it runs, and what is left of the list.
@@ -468,8 +479,16 @@ Item {
     pinTo = ""
     stopAll()
     disarm()
-    if (was && !keep) clearRequest()
+    if (!keep) clearRequest()
     if (keep) leftAt = Date.now()
+  }
+
+  // Which folder dialog this shell has (zenity, kdialog, yad), asked once at
+  // shell start rather than on each press: the answer does not change under
+  // a running shell.
+  Component.onCompleted: {
+    pickerProbe.command = Ask.pathCheck(Ask.PICKERS)
+    pickerProbe.running = true
   }
 
   // Flush an open bar's unsent request on clean shell shutdown (ReflexApp.swift:174).
@@ -672,6 +691,10 @@ Item {
       if (plan.apply.newFolder) k.newFolder = true
       applyTokens(k, "")
       return "applied"
+    }
+    if (plan.act === "choose") {
+      chooseFolder()
+      return "choosing"
     }
     if (plan.act === "machine") {
       // Test, then Add once it is ready: the helper says what it found.
@@ -911,30 +934,131 @@ Item {
     })
   }
 
-  function startIn(path, text, words, openAfter, label, isNew) {
+  function startIn(path, text, words, openAfter, label, isNew, opts) {
+    var o = opts || {}
+    var k = o.kind !== undefined ? o.kind : kind
+    var manual = o.manual !== undefined ? !!o.manual : tokHarness !== ""
+    var reopenPlan = o.plan || null
     askPause.stop()
     sendWhenReady = false
     forgetDraft()
-    remember(isNew ? "new" : "f:" + path, words)
+    remember(isNew ? "new" : "f:" + path, words, o.pick, o.answerText, k)
+    if (!opened) clearRequest()
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
     failure = ""
     // kind is the token's spec when there is one; manual says so, and a
     // profile you chose goes with the start even on another machine.
-    service.startIn(path, kind, text, openAfter, tokHarness !== "", function (id, error) {
+    service.startIn(path, k, text, openAfter, manual, function (id, error) {
       if (tk !== root.ticket) return
-      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      if (id < 0) {
+        if (!root.opened && reopenPlan) root.reopenBar(reopenPlan)
+        return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      }
       if (isNew) root.service.reindexSoon()
+      if (!root.opened) root.clearRequest()
       root.done(Rail.fill(root.t("ask.starting"), { label: label }))
     })
+  }
+
+  // Any folder: the shell's dialog, then a session there, with your words
+  // when you typed any, its terminal open when you didn't (the Mac's
+  // chooseFolder, CommandBar.swift:1187). While the dialog runs the bar is
+  // away; cancelling brings it back with what it held.
+  function chooseFolder() {
+    if (!opened || busy || naming || folderPick.running) return "busy"
+    if (picker === "") {
+      problem = t("ask.noPicker")
+      nudge()
+      return "no picker"
+    }
+    choosePlan = {
+      words: request, images: Ask.imagePaths(images), kind: kind,
+      pick: rawPick, answerText: answerText,
+      tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
+    }
+    choosing = true
+    problem = ""
+    // Taken first, used after: the chooser takes focus and the bar goes
+    // behind it (the Mac's close, then reopen on cancel).
+    close(true)
+    folderPick.command = Ask.folderArgv(picker, newParent, t("ask.folderTitle"))
+    folderPick.running = true
+    return "choosing"
+  }
+
+  function picked(code, out) {
+    var plan = choosePlan
+    choosePlan = null
+    choosing = false
+    if (code !== 0 || !plan) {
+      reopenBar(plan)
+      return "cancelled"
+    }
+    var path = String(out === undefined || out === null ? "" : out).trim().split("\n")[0]
+    if (!Ask.validFolder(path)) {
+      reopenBar(plan)
+      problem = t("ask.badFolder")
+      nudge()
+      return "bad folder"
+    }
+    if (!service || !service.addFolder(path, function (ok) { root.added(ok, path, plan) })) {
+      reopenBar(plan)
+      problem = t("ask.noFolderHelper")
+      nudge()
+      return "refused"
+    }
+    return "choosing"
+  }
+
+  // The folder is remembered (or a root already covers it, which is just as
+  // good): the session starts there, with the words and images as they were.
+  function added(ok, path, plan) {
+    if (!ok) {
+      reopenBar(plan)
+      problem = t("ask.badFolder")
+      nudge()
+      return
+    }
+    var words = String(plan && plan.words || "")
+    var paths = Ask.imagePaths(plan && plan.images)
+    var asking = words !== "" || paths.length > 0
+    var k = String(plan && plan.kind || kind)
+    var manual = !!(plan && plan.tokens && plan.tokens.harness)
+    // The pick and harness as they were when the chooser opened: the bar is
+    // closed here, so rawPick would read "", and the correction Memory keeps
+    // (the Mac's chooseFolder, CommandBar.swift:1201) would be lost.
+    startIn(path, Ask.promptWith(words, paths), words, !asking, Ask.startLabel(k, path), false, {
+      kind: k, manual: manual,
+      pick: plan ? plan.pick : undefined,
+      answerText: plan ? plan.answerText : undefined,
+      plan: plan
+    })
+  }
+
+  // The bar as it was when the picker took it away (the Mac's reopen): the
+  // tokens opened it may have reseeded and the words come back.
+  function reopenBar(plan) {
+    if (opened) return
+    open()
+    if (!plan) return
+    applyTokens(plan.tokens, plan.words)
+    images = Ask.imagePaths(plan.images)
+    if (service && service.unsent) service.takeUnsent()
+    schedule()
+    settle()
   }
 
   // Routing memory (Memory.js): where this request went and, when that was
   // not TypeSafe's pick, the correction, so Jev reads them with the next
   // request. id is the row it goes to; the service knows the words for it.
-  function remember(id, text) {
-    if (service) service.remember(text, id, kind, rawPick, answerText)
+  // jevPick/jevText/chosenKind are passed when the bar is already closed (a
+  // chosen folder); otherwise the bar's own.
+  function remember(id, text, jevPick, jevText, chosenKind) {
+    if (service) service.remember(text, id, chosenKind === undefined ? kind : chosenKind,
+      jevPick === undefined ? rawPick : jevPick,
+      jevText === undefined ? answerText : jevText)
   }
 
   // A prompt runs at once: its receipt says it was typed, or why not.
@@ -1011,6 +1135,21 @@ Item {
     id: sentClose
     interval: 700
     onTriggered: if (root.phase === "sent") root.close()
+  }
+
+  // The folder dialog, the one the probe found: its stdout is the chosen
+  // path, and a cancel is any exit but 0. The path never reaches a shell.
+  Process {
+    id: pickerProbe
+    stdout: StdioCollector {
+      onStreamFinished: root.picker = Ask.pickerOf(Ask.onPath(Ask.PICKERS, this.text))
+    }
+  }
+
+  Process {
+    id: folderPick
+    stdout: StdioCollector { id: folderPickOut }
+    onExited: function (code) { root.picked(code, folderPickOut.text) }
   }
 
   // reflex-image, one call at a time: the clipboard (an image becomes a chip,
@@ -1201,6 +1340,9 @@ Item {
       imageProblem: imageProblem,
       images: Ask.imagePaths(images),
       hoverImage: hoverImage,
+      picker: picker,
+      choosing: choosing,
+      folderAdds: service ? service.folderAdds : 0,
       copying: phase === "copying" ? copyLine : "",
       front: front,
       rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
@@ -1900,6 +2042,18 @@ Item {
                   textFormat: Text.PlainText
                   // nf-fa-folder
                   text: "\uf07b"
+                  color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+
+                // Any folder: an ellipsis, as the Mac's ellipsis.circle.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "chooseFolder"
+                  textFormat: Text.PlainText
+                  // nf-fa-ellipsis-h
+                  text: "\uf141"
                   color: root.secondary
                   font.family: root.fontFamily
                   font.pixelSize: 14

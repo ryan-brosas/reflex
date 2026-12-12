@@ -668,6 +668,64 @@ function newRow(o, w) {
   }
 }
 
+// Any folder, from the shell's folder dialog (CommandBar.swift:793 and
+// chooseFolder at :1187): a folder the index may not list, and once you start
+// there it joins your projects if it is new. Here only: another machine's
+// folders come from its index. It is never TypeSafe's pick; the picker is
+// yours.
+function chooseRow(w) {
+  var words = w || {}
+  var title = words["ask.chooseFolder"] || ""
+  return {
+    id: "choose", kind: "chooseFolder", title: title, detail: words["ask.chooseFolderDetail"] || "",
+    chip: "", mark: "", bp: null, pick: false, label: title, header: ""
+  }
+}
+
+// A folder a session can start in here: an absolute local path, not the
+// filesystem root (the chooser is for projects, and a root is not one).
+function validFolder(path) {
+  var p = String(path === undefined || path === null ? "" : path)
+  return p.replace(/\/+$/, "") !== "" && validPath(p) && machineOfPath(p) === ""
+}
+
+// The session a chosen folder starts: "pi in status-page", the label a
+// folder row and a start's receipt carry.
+function startLabel(kind, path) {
+  return String(kind || "pi") + " in " + leaf(path)
+}
+
+// The folder dialog this shell has (zenity, or KDE's kdialog; yad speaks
+// zenity's arguments): the first of them on PATH, or "". `found` is what
+// Ask.onPath printed, or the names themselves.
+var PICKERS = ["zenity", "kdialog", "yad"]
+function pickerOf(found) {
+  var list = Array.isArray(found) ? found.map(function (x) { return String(x) }) : []
+  for (var i = 0; i < PICKERS.length; i++) if (list.indexOf(PICKERS[i]) >= 0) return PICKERS[i]
+  return ""
+}
+
+// The argv that opens it in `parent` (Settings.newFolderParent), so the
+// dialog starts where new folders go. The path is one argument word, never
+// shell source; a missing or odd parent just starts it at the dialog's own
+// place. Cancel exits 1 (zenity) or 1/2 (kdialog): no path, nothing done.
+function folderArgv(tool, parent, title) {
+  var t = String(tool === undefined || tool === null ? "" : tool)
+  if (PICKERS.indexOf(t) < 0) return []
+  var p = String(parent === undefined || parent === null ? "" : parent)
+  var ok = p.length > 1 && p.length <= 1024 && p.charAt(0) === "/" && !/[\n\0]/.test(p)
+  var words = String(title || "Start in a folder")
+  var argv
+  if (t === "kdialog") {
+    argv = ["kdialog", "--getexistingdirectory"]
+    if (ok) argv.push(p.replace(/\/+$/, ""))
+  } else {
+    argv = [t, "--file-selection", "--directory", "--title", words]
+    if (ok) argv = argv.concat(["--filename", p.replace(/\/+$/, "") + "/"])
+  }
+  return argv
+}
+
 // "claude[tom]" for a profile's session, as reflex names it.
 function spec(kind, profile) {
   return profile ? kind + "[" + profile + "]" : kind
@@ -1001,6 +1059,8 @@ function rows(o, words) {
     out = out.concat(fs.slice(0, MAX_ASK_FOLDERS))
     // A new folder, here only: another machine's folders come from its index.
     if (o.request && o.parent && !o.machine) out.push(newRow(o, w))
+    // Any folder, from the shell's folder dialog, after it (CommandBar.swift:793).
+    if (!o.machine) out.push(chooseRow(w))
   }
   if (Array.isArray(o.held)) {
     // Rows that were there keep their places; new ones follow.
@@ -1031,7 +1091,7 @@ function headers(list, mode, pickOnTop, unsure, w) {
   function group(k) {
     if (k === "session") return mode === "search" ? (w["ask.openSession"] || "") : (w["ask.sessions"] || "")
     if (k === "folder") return w["ask.startFolder"] || ""
-    if (k === "newFolder") return w["ask.other"] || ""
+    if (k === "newFolder" || k === "chooseFolder") return w["ask.other"] || ""
     if (k === "command") return mode === "machines" ? (w["ask.machines"] || "") : (w["ask.commands"] || "")
     return ""
   }
@@ -1082,9 +1142,10 @@ function remember(answers, key, r, now) {
 // What Enter does (CommandModel.submit). o: { phase, mode, request,
 // selected, userPicked, thinking, wants, answerText, kind, images (a count:
 // an image with no words is still something to send) }.
-// { act: "none" | "open" | "wait" | "send" | "start", pane, path, text,
-//   open, label }. "wait": TypeSafe has not answered these words yet; ask
-// at once, then send if it is sure, else show its pick to confirm.
+// { act: "none" | "open" | "wait" | "send" | "start" | "apply" |
+//   "machine" | "name" | "badName" | "offline" | "choose", pane, path,
+//   text, open, label }. "wait": TypeSafe has not answered these words yet;
+// ask at once, then send if it is sure, else show its pick to confirm.
 function enterPlan(o) {
   var r = o.selected
   // Copying images to a machine counts as on its way: Enter again would start
@@ -1099,6 +1160,9 @@ function enterPlan(o) {
   // reflexd down: a terminal opens (hc, not reflexd); a send or a start
   // waits for it, and your words stay.
   if (o.offline) return (o.mode === "search" || (!o.request && !o.images)) && r.kind === "session" ? { act: "open", pane: r.pane } : { act: "offline" }
+  // Any folder (CommandBar.submit, :884): the picker runs, the bar goes
+  // behind it, and the chosen folder starts a session with your words.
+  if (r.kind === "chooseFolder") return { act: "choose" }
   // With an image and no words, Enter sends the image: there is something to
   // do with it (board 9, state 1).
   if (o.mode === "search" || (!o.request && !o.images)) {
@@ -1169,6 +1233,7 @@ function enterLabel(mode, row, words, kind, naming) {
   if (row.action) return row.off ? "" : row.title
   if (row.kind === "command") return Rail.fill(words["ask.use"], { token: row.title })
   if (row.kind === "newFolder") return naming ? (words["ask.createStart"] || "") : (words["ask.nameFolder"] || "")
+  if (row.kind === "chooseFolder") return words["ask.chooseFolderAction"] || ""
   if (row.kind === "session") return mode === "search" ? (words["ask.openTerminal"] || "") : Rail.fill(words["ask.sendTo"], { kind: row.agent || "agent" })
   if (row.kind === "folder") return Rail.fill(words["ask.startIn"], { kind: row.start || kind || "pi", folder: row.title })
   return ""
@@ -1212,7 +1277,10 @@ function footer(o, words) {
   // A warning takes the whole footer: Enter is not what it is about.
   // Offline, Enter only opens a session.
   var opens = o.mode === "search" && o.selected && o.selected.kind === "session"
-  if (typing && (o.text || numberOf(o.images) > 0) && o.selected && !o.armed && !o.problem && !o.imagesBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  // Enter is on offer with a request, an image, or a row that needs no
+  // words: a command, or the folder picker (CommandBar.swift:1643).
+  var enterable = o.text || numberOf(o.images) > 0 || (o.selected && (o.selected.kind === "chooseFolder" || o.selected.kind === "command"))
+  if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
   // An image the machine can't take: the send stops, and the footer says why
   // (board 9, state 5).
@@ -1529,6 +1597,8 @@ if (typeof module !== "undefined") {
     numberOf: numberOf, isImageFile: isImageFile, imagePaths: imagePaths, uriPath: uriPath, clipPaths: clipPaths,
     chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, IMAGE_EXT: IMAGE_EXT,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
-    parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT
+    parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT,
+    chooseRow: chooseRow, validFolder: validFolder, startLabel: startLabel, pickerOf: pickerOf,
+    folderArgv: folderArgv, PICKERS: PICKERS
   }
 }
