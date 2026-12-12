@@ -95,6 +95,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-index" "$repo/linux/bin/reflex-session-remove" \
   "$repo/linux/bin/reflex-pair" \
   "$repo/linux/bin/reflex-route" \
+  "$repo/linux/bin/reflex-profiles" "$repo/linux/bin/reflex-settings" \
   "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
@@ -262,6 +263,13 @@ echo "Installed CLIs (newer releases are checked daily):"
 "$share/bin/reflex-updates" --versions || :
 
 echo "Add another machine for agents: reflex machine add <host>"
+
+# Settings › Profiles in the web UI reads $share/web/profiles.json, which only
+# this desktop's reflex-profiles writes (and which is the page's only sign that
+# this is a Linux box: a Mac shows no Profiles section at all). Written once
+# here, so the section has its empty state from the first time it is opened.
+REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-profiles" > /dev/null 2>&1 ||
+  echo "Profiles: not written yet; run: $share/bin/reflex-profiles" >&2
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.

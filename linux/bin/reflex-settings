@@ -1,0 +1,100 @@
+#!/bin/sh
+# reflex-settings: the few settings reflexd reads for new work, in
+# $REFLEX_DATA/settings.json.
+#
+# reflexd re-reads that file on every /api/config (readDaemonSettings,
+# daemon/src/main.ts:190), so a change here is live with no restart — the
+# Linux side of Settings.writeDaemonSettings (app/Sources/Reflex/Settings.swift).
+# It holds what the web Settings page offers:
+#
+#   reflex settings                        the settings in force
+#   reflex settings harness SPEC           new sessions start as SPEC
+#                                          (claude, claude[work], pi-fabric, …)
+#   reflex settings machine NAME|-          new sessions start on NAME
+#                                          ("-" is this desktop)
+#   reflex settings choices SPEC...         the harnesses offered, in order
+#                                          (none: reflexd works them out)
+set -u
+share=${REFLEX_DATA:-$HOME/.local/share/reflex}
+file=$share/settings.json
+harnesses="claude codex agy pi pi-fabric opencode amp grok"
+
+say() { echo "reflex-settings: $1" >&2; }
+die() {
+  say "$1"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+usage: reflex settings                    the settings in force
+       reflex settings harness SPEC       new sessions start as SPEC
+       reflex settings machine NAME|-     new sessions start on NAME ("-" this desktop)
+       reflex settings choices SPEC...    the harnesses offered, in order
+EOF
+}
+
+current() {
+  if [ -f "$file" ]; then
+    jq -c '.' "$file" 2>/dev/null || printf '{}\n'
+  else
+    printf '{}\n'
+  fi
+}
+
+save() { # save JSON: written whole, then moved into place
+  mkdir -p "$share" || die "no $share"
+  printf '%s\n' "$1" | jq '.' > "$file.new" || {
+    rm -f "$file.new"
+    die "couldn't write $file"
+  }
+  chmod 600 "$file.new"
+  mv "$file.new" "$file" || die "couldn't write $file"
+  jq '.' "$file"
+}
+
+harness_spec() { # harness_spec SPEC: "claude", "claude[work]"; fails on anything else
+  _s=$1
+  case $_s in *'['*']') ;; *'['* | *']'*) die "$_s: name it, claude[work] (or claude)" ;; esac
+  _k=${_s%%'['*}
+  _n=
+  case $_s in *'['*) _n=${_s#*'['}; _n=${_n%']'} ;; esac
+  case " $harnesses " in *" $_k "*) ;; *) die "$_k is not a harness Reflex starts ($harnesses)" ;; esac
+  case $_n in *[!A-Za-z0-9._-]*) die "$_s: no profile name in it" ;; esac
+}
+
+case ${1:-} in
+  -h | --help | help) usage ;;
+  '' | show) current ;;
+  harness)
+    [ $# -eq 2 ] || {
+      usage
+      exit 2
+    }
+    harness_spec "$2"
+    save "$(current | jq -c --arg h "$2" '.harness = $h')"
+    ;;
+  machine)
+    [ $# -eq 2 ] || {
+      usage
+      exit 2
+    }
+    if [ "$2" = - ]; then
+      save "$(current | jq -c '.defaultMachine = ""')"
+    else
+      case $2 in *[!A-Za-z0-9._-]*) die "machine: no machine named $2" ;; esac
+      save "$(current | jq -c --arg m "$2" '.defaultMachine = $m')"
+    fi
+    ;;
+  choices)
+    shift
+    if [ $# -eq 0 ]; then
+      save "$(current | jq -c 'del(.choices)')"
+      exit 0
+    fi
+    for s in "$@"; do harness_spec "$s"; done
+    arr=$(printf '%s\n' "$@" | jq -Rn '[inputs | select(length > 0)]') || die "choices: bad list"
+    save "$(current | jq -c --argjson c "$arr" '.choices = $c')"
+    ;;
+  *) usage ; exit 2 ;;
+esac

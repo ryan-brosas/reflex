@@ -413,6 +413,30 @@
   }
   let lastConfigRefreshAt = 0
 
+  // Settings › Profiles (the Mac's ProfilesPane): the harness profiles here and
+  // on the machines hc reaches, each machine's default, and which logins work.
+  // `reflex profiles` writes profiles.json into the web folder and the page
+  // reads it as /profiles.json, because a browser cannot run `reflex profile`
+  // itself: every change the page offers is one line to copy.
+  const HARNESS_ORDER = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
+  // A harness's tint, as HarnessLook.tint on the Mac.
+  const HARNESS_TINT = {
+    claude: '#d97857',
+    codex: '#6b73fa',
+    agy: '#4285f5',
+    pi: '#8c5cf5',
+    'pi-fabric': '#3d8fba',
+    opencode: '#ed9e29',
+    amp: '#f2543d',
+    grok: '#8c8c8c',
+  }
+  let profilesSnap = null
+  let profilesReadAt = 0
+  let profilesReading = false
+  let profilesDraft = ''
+  let profilesCopied = ''
+  let profilesCopiedTimer = null
+
   function splitHarnessSpec(specStr) {
     const s = String(specStr || '').trim()
     const open = s.indexOf('[')
@@ -431,7 +455,10 @@
   function effectiveHarnessChoices() {
     const base = serverConfig.choices.length ? serverConfig.choices : DEFAULT_HARNESS_CHOICES
     const dflt = effectiveDefaultHarness()
-    return base.includes(dflt) ? base : [dflt, ...base]
+    // A profile whose login is gone is never offered; a bare harness is your
+    // own login and stays.
+    const kept = base.filter((spec) => startableSpec(spec))
+    return kept.includes(dflt) ? kept : [dflt, ...kept]
   }
 
   function effectiveDefaultMachineScope() {
@@ -2535,6 +2562,359 @@
     paintRouteCard('')
   }
 
+  // ---------- Settings › Profiles ----------
+
+  async function refreshProfiles(force = false) {
+    if (profilesReading) return
+    if (!force && profilesSnap && Date.now() - profilesReadAt < 20_000) return
+    profilesReading = true
+    try {
+      const res = await fetch('profiles.json', {cache: 'no-store'})
+      if (res.ok) {
+        const snap = await res.json()
+        if (snap && typeof snap === 'object' && !Array.isArray(snap)) profilesSnap = snap
+      }
+    } catch {
+      // No snapshot yet: the section shows the line that writes one.
+    } finally {
+      profilesReading = false
+      profilesReadAt = Date.now()
+      if (activeTab === 'settings') render()
+    }
+  }
+
+  function profileLoginRows() {
+    const rows = profilesSnap && profilesSnap.logins ? profilesSnap.logins.rows : null
+    return Array.isArray(rows) ? rows.filter((r) => r && typeof r.profile === 'string') : []
+  }
+
+  function keysHere() {
+    return Boolean(profilesSnap && profilesSnap.keys && profilesSnap.keys.available)
+  }
+
+  // What reflex-keys says about one profile's login: true, false, or null
+  // while nothing is known (the Mac's ProfilesModel.signedIn).
+  function loginWorks(row) {
+    if (!row) return null
+    if (row.error) return false
+    // reflex-keys' four states (keys/src/ops.ts, Status.login): "usable" is a
+    // login this machine can start, and "placeholder" is a rotating login kept
+    // fresh on another machine, which every receiver has and which works here
+    // (no Linux box can be a holder). Only "none" and "unreadable" cannot
+    // start a session; the Mac hides it only when its login is "missing".
+    const state = String(row.login || '')
+    if (!state) return null
+    return state !== 'none' && state !== 'unreadable'
+  }
+
+  // One that is not known to work is never offered to start a session; one the
+  // status never mentioned, or a bare harness (your own login), stays.
+  function startableSpec(spec) {
+    const parts = splitHarnessSpec(spec)
+    if (!parts.profile) return true
+    const row = profileLoginRows().find((r) => r.profile === spec)
+    return loginWorks(row) !== false
+  }
+
+  function harnessRank(spec) {
+    const at = HARNESS_ORDER.indexOf(splitHarnessSpec(spec).kind)
+    return at < 0 ? HARNESS_ORDER.length : at
+  }
+
+  function specHtml(spec) {
+    const parts = splitHarnessSpec(spec)
+    if (!parts.profile) return esc(parts.kind)
+    const tint = HARNESS_TINT[parts.kind] || ''
+    const style = tint ? ' style="color:' + tint + '"' : ''
+    return esc(parts.kind) + '<span class="prof-name"' + style + '>[' + esc(parts.profile) + ']</span>'
+  }
+
+  function localProfileSpecs() {
+    const out = new Set()
+    for (const spec of serverConfig.choices || []) if (splitHarnessSpec(spec).profile) out.add(spec)
+    for (const r of profileLoginRows()) if (splitHarnessSpec(r.profile).profile) out.add(r.profile)
+    return [...out].sort((a, b) => harnessRank(a) - harnessRank(b) || a.localeCompare(b))
+  }
+
+  // What `reflex profiles` wrote for the machines hc reaches, by name.
+  function snapshotPlaces() {
+    const out = new Map()
+    const places = profilesSnap && Array.isArray(profilesSnap.places) ? profilesSnap.places : []
+    for (const p of places) if (p && typeof p.name === 'string' && p.name && !out.has(p.name)) out.set(p.name, p)
+    return out
+  }
+
+  // This desktop first, then every machine hc reaches; an away machine keeps
+  // its row and says so instead of dropping out (ProfilesModel.places).
+  function machinePlaces() {
+    const snap = snapshotPlaces()
+    const rows = [{name: '', title: 'This desktop', connected: true, read: true}]
+    for (const m of knownMachines()) rows.push(snap.get(m) || {name: m, title: m, connected: false, read: false})
+    for (const [name, p] of snap) if (!rows.some((r) => r.name === name)) rows.push(p)
+    return rows
+  }
+
+  // A machine's defaults: this desktop's come from /api/config (the daemon
+  // reads ~/.reflex/profiles/defaults), another machine's from hc.
+  function placeDefaults(place) {
+    const d = place.name ? place.defaults : serverConfig.defaults
+    return d && typeof d === 'object' ? d : {}
+  }
+
+  function placeNames(place, harness) {
+    const specs = place.name ? place.profiles : serverConfig.choices || []
+    return (Array.isArray(specs) ? specs : [])
+      .map((s) => splitHarnessSpec(s))
+      .filter((s) => s.kind === harness && s.profile)
+      .map((s) => s.profile)
+      .sort()
+  }
+
+  function tokenLeft(ms) {
+    const s = (ms - Date.now()) / 1000
+    if (s <= 0) return 'expired'
+    if (s < 3600) return Math.floor(s / 60) + 'm left'
+    if (s < 86400 * 2) return Math.floor(s / 3600) + 'h left'
+    return Math.floor(s / 86400) + 'd left'
+  }
+
+  function daysLeft(ms) {
+    const d = Math.floor((ms - Date.now()) / 86400000)
+    return d <= 0 ? 'under a day' : d === 1 ? '1 day' : d + ' days'
+  }
+
+  function profileCommandRow(cmd) {
+    return (
+      '<div class="prof-cmd"><code>' +
+      esc(cmd) +
+      '</code><button type="button" class="btn sm" data-prof-copy="' +
+      esc(cmd) +
+      '">' +
+      (profilesCopied === cmd ? 'Copied' : 'Copy') +
+      '</button></div>'
+    )
+  }
+
+  // A control's line: copied, and echoed below, because the page cannot run it
+  // (reflexd starts no commands; the settings file is written by the line).
+  function pickProfileCommand(cmd) {
+    if (!cmd) return
+    profilesDraft = cmd
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(cmd).catch(() => {})
+    profilesCopied = cmd
+    clearTimeout(profilesCopiedTimer)
+    profilesCopiedTimer = setTimeout(() => {
+      profilesCopied = ''
+      if (activeTab === 'settings') render()
+    }, 1600)
+    toast(`Copied: ${cmd}`)
+    if (activeTab === 'settings') render()
+  }
+
+  function profileCard(spec) {
+    const parts = splitHarnessSpec(spec)
+    const kind = parts.kind
+    const login = profileLoginRows().find((r) => r.profile === spec) || null
+    const works = loginWorks(login)
+    const isDefault = placeDefaults({name: ''})[kind] === parts.profile
+    const missing = works === false
+    const tone = works === false ? (login && login.error ? 'dead' : 'bad') : works === true ? 'ok' : 'off'
+    let line
+    if (login && login.error) {
+      line = String(login.error)
+    } else if (missing) {
+      line = 'Not signed in: it is never offered to start a session'
+    } else if (!login) {
+      line = keysHere() ? 'No login is kept here yet: sign it in again (below).' : 'Signed in'
+    } else {
+      // A rotating login is a placeholder on every machine but the holder: no
+      // token of its own here, refreshed by the machine that keeps it.
+      const placeholder = String(login.login || '') === 'placeholder'
+      const says = [placeholder ? `Kept fresh by ${login.holder || 'the machine that holds it'}` : 'Signed in']
+      if (isDefault) says.push(`a bare ${kind} here starts as ${spec}`)
+      if (login.holder && !placeholder) {
+        says.push(login.here === 'holder' ? 'kept fresh here' : `kept fresh by ${login.holder}`)
+      }
+      if (Number.isFinite(login.expires)) says.push(`token ${tokenLeft(login.expires)}`)
+      if (Number.isFinite(login.loginEnds)) says.push(`sign-in ends in ${daysLeft(login.loginEnds)}`)
+      line = says.join(' · ')
+    }
+    const warnings = login && Array.isArray(login.warnings) ? login.warnings : []
+    const behind = login && Array.isArray(login.behind) ? login.behind : []
+    // Nothing here acts: reflexd serves no endpoint that writes a profile
+    // (ENDPOINTS in daemon/src/main.ts) and a page cannot open a terminal, so
+    // each control copies the line that does it and its label says Copy.
+    // ProfilesPane-1.6's "applies at once, rolls back with an alert" and the
+    // board's armed Remove / busy Sign in need that writer; until one exists,
+    // a label promising the act would lie (the profile would still be there).
+    const acts = []
+    if (missing) {
+      acts.push(
+        `<button type="button" class="btn sm" data-prof-run="reflex profile login '${esc(spec)}'" title="Copy: reflex profile login '${esc(spec)}'">Copy · sign in</button>`,
+      )
+    } else if (!isDefault) {
+      // The chip above is this machine's default for a bare harness, which
+      // `reflex profile default` writes (~/.reflex/profiles/defaults, read back
+      // as /api/config defaults); `reflex settings harness` is a different
+      // setting (what new sessions start as, the tiles above).
+      acts.push(
+        `<button type="button" class="btn sm" data-prof-run="reflex profile default '${esc(spec)}'" title="Copy: reflex profile default '${esc(spec)}'">Copy · make default</button>`,
+      )
+    }
+    // `reflex profile rm` refuses a line without --yes, so the copy keeps it;
+    // its consequence is in the title, not in a red button that does nothing.
+    acts.push(
+      `<button type="button" class="btn sm" data-prof-run="reflex profile rm '${esc(spec)}' --yes" title="Copy: reflex profile rm '${esc(spec)}' --yes (its login and sessions here are deleted)">Copy · remove</button>`,
+    )
+    return (
+      '<div class="prof-card"><div class="prof-top"><span class="prof-spec">' +
+      specHtml(spec) +
+      '</span>' +
+      (isDefault ? '<span class="prof-chip">default here</span>' : '') +
+      '<span class="prof-acts">' +
+      acts.join('') +
+      '</span></div><div class="prof-line"><i class="prof-dot ' +
+      tone +
+      '"></i><span>' +
+      esc(line) +
+      '</span></div>' +
+      warnings.map((w) => `<div class="prof-warn">${esc(String(w))}</div>`).join('') +
+      (behind.length ? `<div class="prof-warn">Behind on ${esc(behind.join(', '))}</div>` : '') +
+      '</div>'
+    )
+  }
+
+  function machinePlaceRow(place) {
+    const here = !place.name
+    const title = here ? 'This desktop' : place.name
+    const detail = here
+      ? 'Connected'
+      : !place.connected
+        ? "Away: its defaults show once it's back"
+        : place.read
+          ? 'Connected · read over hc'
+          : 'Reading…'
+    const harnesses = HARNESS_ORDER.filter((h) => placeNames(place, h).length > 0)
+    const picks = harnesses
+      .map((h) => {
+        const current = placeDefaults(place)[h] || ''
+        const options = [''].concat(placeNames(place, h))
+        const tint = HARNESS_TINT[h] || ''
+        const opts = options
+          .map((n) => `<option value="${esc(n)}"${n === current ? ' selected' : ''}>${esc(n || 'your own')}</option>`)
+          .join('')
+        const box = tint ? ` style="border-color:${tint}66"` : ''
+        const head = tint ? ` style="color:${tint}"` : ''
+        const tip = `Copy the line that makes a bare ${h} on ${title} start as another profile`
+        return (
+          `<span class="prof-pick" title="${esc(tip)}"${box}>` +
+          `<span class="prof-pick-h"${head}>${esc(h)}</span>` +
+          `<select data-prof-pick="${esc(place.name)}|${esc(h)}">${opts}</select></span>`
+        )
+      })
+      .join('')
+    const blank = place.read && harnesses.length === 0 ? '<span class="prof-none">No profiles there yet</span>' : ''
+    return (
+      '<div class="prof-place' +
+      (place.connected ? '' : ' away') +
+      '"><span class="prof-place-main"><span class="prof-place-name">' +
+      esc(place.title || title) +
+      '</span><span class="prof-place-state"><i class="prof-dot ' +
+      (place.connected ? 'ok' : 'off') +
+      '"></i>' +
+      esc(detail) +
+      '</span></span><span class="prof-picks">' +
+      picks +
+      blank +
+      '</span></div>'
+    )
+  }
+
+  function renderProfilesSection() {
+    // The Mac ships this page too (scripts/build-app.sh copies web/ into the
+    // app) and has none of the commands it prints (reflex profile default,
+    // reflex settings …, reflex profiles): profiles.json is written only by
+    // this desktop's reflex-profiles, which install.sh runs once, so no
+    // snapshot means no section.
+    if (!profilesSnap) return ''
+    const choices = effectiveHarnessChoices()
+    const dflt = effectiveDefaultHarness()
+    const specs = localProfileSpecs()
+    const here = keysHere()
+
+    let h = '<div class="section"><div class="label">New sessions start as</div><div class="group">'
+    h +=
+      '<div class="prof-tiles">' +
+      (choices
+        .map((spec) => {
+          const on = spec === dflt
+          const cmd = `reflex settings harness '${spec}'`
+          const tip = (on ? `New sessions start as ${spec}. ` : '') + `Copy: ${cmd}`
+          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-run="${esc(cmd)}" aria-pressed="${on}" title="${esc(tip)}">${specHtml(spec)}</button>`
+        })
+        .join('') || '<span class="prof-none">No harness is offered yet.</span>') +
+      '</div>'
+    h +=
+      '<div class="prof-detail">A tile copies the line that changes this: run it in a terminal and open Settings again. It applies when routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks one for one session.</div></div></div>'
+
+    const cards = specs.map((spec) => profileCard(spec))
+    if (!specs.length) {
+      cards.push(
+        '<div class="prof-none">' +
+          (profilesReadAt ? 'No profile is kept here yet. Sign one in (below).' : 'Reading…') +
+          '</div>',
+      )
+    } else if (!here) {
+      cards.push(
+        '<div class="prof-none">Logins are not read here yet: run the line below once and they show with their state. Until then no profile is hidden.</div>',
+      )
+    }
+    h += '<div class="section"><div class="label">Accounts'
+    h +=
+      '<button type="button" class="prof-refresh" data-prof-run="reflex profiles" title="Copy: reflex profiles — writes the file this page reads; open Settings again to see it">Copy · refresh</button>'
+    h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div></div></div>'
+
+    h += '<div class="section"><div class="label">Default on each machine</div><div class="group">'
+    for (const place of machinePlaces()) h += machinePlaceRow(place)
+    h +=
+      '<div class="prof-detail">A picker copies the line that sets that machine’s default: run it in a terminal and open Settings again. A bare agent on that machine (claude, codex, agy…) starts in its default. A session stays in the profile it started in.</div></div></div>'
+
+    const signIn = "reflex profile login 'claude[work]'"
+    const seed = "reflex keys seed 'claude[work]'"
+    h += '<div class="section"><div class="label">Add a profile</div><div class="group">'
+    h += here
+      ? '<div class="prof-detail">In a terminal: sign it in, then hand it to this desktop to keep fresh and share.</div>'
+      : '<div class="prof-detail">In a terminal: sign it in. It is kept under ~/.reflex/profiles on this desktop; a Mac that keeps logins fresh hands it out (there: reflex keys seed).</div>'
+    h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
+    h += '</div></div>'
+
+    const current = effectiveDefaultMachineScope()
+    const spots = [{name: '', label: 'This desktop'}]
+    for (const m of knownMachines()) spots.push({name: m, label: machineOnlineState(m) === 'offline' ? `${m} (away)` : m})
+    h += '<div class="section"><div class="label">Start new sessions on</div><div class="group" style="padding:14px">'
+    h +=
+      '<div class="seg">' +
+      spots
+        .map((p) => {
+          const on = p.name === current
+          const cmd = p.name ? `reflex settings machine ${p.name}` : 'reflex settings machine -'
+          const tip = 'Copy: ' + cmd
+          return `<button type="button" data-prof-run="${esc(cmd)}" aria-pressed="${on}" title="${esc(tip)}">${esc(p.label)}</button>`
+        })
+        .join('') +
+      '</div>'
+    h +=
+      '<div class="prof-detail" style="padding:10px 0 0">A button copies the line that changes this: run it in a terminal and open Settings again. It applies when routing or the Ask bar starts a session and you named no machine; @vps in the Ask bar picks another for one session.</div>'
+    h += '</div></div>'
+
+    h += '<div class="section"><div class="label">In a terminal</div><div class="group">'
+    h +=
+      '<div class="prof-detail">Every control above says Copy and hands over one line: run it in a terminal and open Settings again. A page cannot run it: reflexd starts no commands and writes no profile, so what is on screen changes only when that line runs.</div>'
+    h += profileCommandRow(profilesDraft || 'reflex profiles')
+    h += '</div></div>'
+    return h
+  }
+
   function renderSettingsTab() {
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
@@ -2550,6 +2930,8 @@
         .map(([v, l]) => `<button type="button" data-set-appearance="${v}" aria-pressed="${appearance === v}">${l}</button>`)
         .join('')}</div>
     </div></div>`
+
+    h += renderProfilesSection()
 
     h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
       <div class="themes">${themeTile('Auto', autoTheme, 'Auto')}${Object.keys(THEMES)
@@ -4737,6 +5119,7 @@
       void refreshToolUpdates()
       // Settings › Routing retests the decision model each time it opens.
       void testRouting()
+      void refreshProfiles()
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()
@@ -6922,6 +7305,18 @@
       return
     }
 
+    // Settings › Profiles: every control hands over one line to run.
+    const profRun = target.closest('[data-prof-run]')
+    if (profRun) {
+      pickProfileCommand(profRun.dataset.profRun)
+      return
+    }
+    const profCopy = target.closest('[data-prof-copy]')
+    if (profCopy) {
+      pickProfileCommand(profCopy.dataset.profCopy)
+      return
+    }
+
     // Settings controls
     const setApp = target.closest('[data-set-appearance]')
     if (setApp) {
@@ -7074,6 +7469,16 @@
     }
   })
 
+  // Settings › Profiles: a machine's picker hands over the line that sets it
+  // (this desktop's is the shared command; another machine's goes through hc).
+  $('shell').addEventListener('change', (e) => {
+    const pick = e.target
+    if (!pick || !pick.dataset || !pick.dataset.profPick) return
+    const pair = String(pick.dataset.profPick).split('|')
+    const cmd = pair[0] ? `reflex profiles default --on ${pair[0]}` : 'reflex profile default'
+    pickProfileCommand(`${cmd} '${pair[1]}[${pick.value}]'`)
+  })
+
   // Hash routing (#feed, #foryou, #desktops, #desktop/<machine>)
   function handleHash() {
     if (!authed) return
@@ -7100,6 +7505,7 @@
       connectStateWs()
       if (activeTab === 'feed') void refreshFeed(true)
       if (activeTab === 'desktops') void refreshDesktops(true)
+      if (activeTab === 'settings') void refreshProfiles(true)
     }
   })
 
@@ -7130,6 +7536,7 @@
       void refreshToolUpdates()
       void refreshFeed(true)
       void refreshDesktops(true)
+      void refreshProfiles()
       handleHash()
     }
     // Gentle fallback poll when WS is down

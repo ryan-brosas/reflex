@@ -99,6 +99,11 @@ for f in \
 done
 
 step "linux shell unit tests"
+# install.sh ships these 755, and `linux/bin/reflex` only runs a sibling
+# (reflex-profiles, reflex-settings) it can execute, so the checkout has to
+# carry the bit. A tree materialised from a patch does not keep it, and no
+# test can restore it from inside, so set it here before running them.
+chmod +x linux/tests/test-*.sh linux/bin/*
 for t in linux/tests/test-*.sh; do
   "$t"
 done
