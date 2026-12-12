@@ -6433,6 +6433,176 @@ html.feed-mode #feedTop {
   white-space: nowrap;
 }
 
+/* ---------- Settings › Projects & Setup (Linux) ---------- */
+
+.setup-label-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setup-scan-act {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.setup-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink2);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.roots-add input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  color: var(--ink);
+  font: 12.5px var(--mono);
+  outline: none;
+}
+
+.roots-add input:focus {
+  border-color: var(--blue);
+}
+
+.setup-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+  padding: 14px 14px 8px;
+}
+
+.setup-tile {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink2);
+  background: var(--raise);
+  border: 1px solid var(--hair);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.setup-tile.on {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.setup-tile.off {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.setup-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.setup-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.setup-wordmark {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: var(--ink2);
+}
+
+.setup-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--raise);
+  border: 1px solid var(--hair);
+}
+
+.setup-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: block;
+}
+
+.setup-dot.working {
+  background: var(--blue);
+}
+
+.setup-dot.waiting {
+  background: var(--amber);
+}
+
+.setup-dot.done {
+  background: var(--green);
+}
+
+.setup-name {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.setup-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.setup-stat {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setup-stat b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.setup-stat span {
+  font-size: 11px;
+  color: var(--ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 480px) {
+  .setup-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

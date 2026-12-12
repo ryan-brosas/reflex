@@ -44,13 +44,15 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-roots"
   chmod +x "$tmp/.local/bin/reflexd" \
     "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
     "$tmp/.local/share/reflex/bin/reflex-machines-ui" \
     "$tmp/.local/share/reflex/bin/reflex-index" \
     "$tmp/.local/share/reflex/bin/reflex-updates" \
     "$tmp/.local/share/reflex/bin/reflex-bus" \
-    "$tmp/.local/share/reflex/bin/reflex"
+    "$tmp/.local/share/reflex/bin/reflex" \
+    "$tmp/.local/share/reflex/bin/reflex-roots"
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$tmp/run" HOME="$tmp" \
     systemd-analyze --user verify \
     linux/systemd/reflexd.service \
@@ -117,7 +119,7 @@ step "linux shell unit tests"
 # test can restore it from inside, so set it here before running them.
 chmod +x linux/tests/test-*.sh linux/bin/*
 for t in linux/tests/test-*.sh; do
-  "$t"
+  "$t" < /dev/null
 done
 sh scripts/test-session-folders.sh
 
@@ -126,6 +128,9 @@ bun test linux/plugin/reflex.rail/tests
 
 step "web settings pane unit tests"
 bun test linux/tests/web-settings-panes.test.mjs
+
+step "web setup settings unit tests"
+bun test linux/tests/web-setup-settings.test.mjs
 
 if [ "$linux_only" = 0 ]; then
   step "daemon typecheck & tests"

@@ -88,7 +88,10 @@ BarWidget {
       holderLost: strings.t("stopped.lostHolder"),
       shutdown: strings.t("stopped.lostShutdown"),
       stoppedCount: strings.t("stopped.count"),
-      stoppedHint: strings.t("stopped.hint")
+      stoppedHint: strings.t("stopped.hint"),
+      statusReports: strings.t("status.reports"),
+      statusReportsOne: strings.t("status.reportsOne"),
+      statusReportsMany: strings.t("status.reportsMany")
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     // A waiting bead with a question opens Peek on a click (clicked, below),
@@ -99,7 +102,7 @@ BarWidget {
         ? strings.t("tip.peek")
         : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() })
     }
-    var text = Rail.tooltip(bead, words, since, hint)
+    var text = Rail.tooltip(bead, words, since, hint, rail ? rail.harnesses : [])
     return stale ? text + " \u00b7 " + strings.t("reconnecting") : text
   }
 

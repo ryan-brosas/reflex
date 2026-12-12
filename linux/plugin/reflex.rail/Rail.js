@@ -170,7 +170,7 @@ function live(state, ord, connected, starting, stopped) {
     var ag = byPane[o[j]]
     if (!ag) continue
     var ask = asks[ag.pane]
-    all.push({
+    var bead = {
       pane: ag.pane,
       machine: machineOf(ag.pane),
       kind: clip(ag.kind || "agent", 24),
@@ -180,7 +180,9 @@ function live(state, ord, connected, starting, stopped) {
       // How long it has waited on you, by reflexd's clock (now and the ask's
       // at are both its milliseconds); the widget adds the time since.
       waitedMs: ask && typeof ask.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - ask.at) : null
-    })
+    }
+    if (ag.status === "unknown") bead.status = "unknown"
+    all.push(bead)
   }
 
   if (all.length > MAX_BEADS) {
@@ -955,12 +957,44 @@ function stoppedTip(bead, words) {
   return parts.join(" \u00b7 ") + "\n" + (w.stoppedHint || "click to resume or dismiss")
 }
 
+// Agents that report their own working/done/question status to herdr-core
+// (daemon/src/hc.ts:348, Onboarding.swift:999-1001).
+var REPORTING_HARNESSES = ["claude", "pi", "pi-fabric"]
+
+function statusDetail(harnesses, words) {
+  var w = words || {}
+  var list = Array.isArray(harnesses) ? harnesses : []
+  var seen = Object.create(null)
+  var quiet = []
+  for (var i = 0; i < list.length; i++) {
+    var raw = typeof list[i] === "string" ? list[i] : ""
+    var kind = raw.split("[")[0].trim()
+    if (!kind || REPORTING_HARNESSES.indexOf(kind) >= 0 || seen[kind]) continue
+    seen[kind] = true
+    quiet.push(kind)
+  }
+  quiet.sort()
+  if (quiet.length === 0) {
+    return w.statusReports || "Claude Code, pi and pi-fabric report working, done and questions themselves."
+  }
+  if (quiet.length === 1) {
+    return fill(
+      w.statusReportsOne || "Claude Code, pi and pi-fabric report working, done and questions themselves; {quiet} doesn\u2019t yet, so it shows without a status.",
+      { quiet: clip(quiet[0], 32) }
+    )
+  }
+  return fill(
+    w.statusReportsMany || "Claude Code, pi and pi-fabric report working, done and questions themselves; {quiet} don\u2019t yet, so they show without a status.",
+    { quiet: clip(quiet.join(", "), 96) }
+  )
+}
+
 // A bead's tooltip: "pi · herdr · vps · waiting 2m". words holds the
 // translated state words; sinceMs is the time since the state arrived; hint is
 // the line a click's place earns ("click: open Files · right-click: more").
 // Plain text: the bar's tooltip draws it as PlainText, and every part is
 // clipped.
-function tooltip(bead, words, sinceMs, hint) {
+function tooltip(bead, words, sinceMs, hint, harnesses) {
   if (!bead) return ""
   var w = words || {}
   if (bead.stopped) return stoppedTip(bead, w)
@@ -972,7 +1006,13 @@ function tooltip(bead, words, sinceMs, hint) {
   parts.push(st)
   var h = clip(hint, 96)
   if (h) parts.push(h)
-  return parts.join(" \u00b7 ")
+  var line = parts.join(" \u00b7 ")
+  if (!bead.starting && bead.status === "unknown") {
+    var hs = Array.isArray(harnesses) ? harnesses.slice() : []
+    if (bead.kind) hs.push(bead.kind)
+    line += "\n" + statusDetail(hs, w)
+  }
+  return line
 }
 
 // A /ws/state message: the whole state, or null for anything else (pong,
@@ -1803,6 +1843,7 @@ if (typeof module !== "undefined") {
     OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
     CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
     busRequests: busRequests, busView: busView, busNote: busNote, busWhat: busWhat, busFrom: busFrom,
-    busPane: busPane, busRunNote: busRunNote
+    busPane: busPane, busRunNote: busRunNote,
+    REPORTING_HARNESSES: REPORTING_HARNESSES, statusDetail: statusDetail
   }
 }

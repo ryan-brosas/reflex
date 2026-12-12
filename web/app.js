@@ -886,6 +886,8 @@
     stateWs = ws
     ws.addEventListener('open', () => {
       offline = false
+      void refreshConfig()
+      if (activeTab === 'settings' && linuxHubHere()) void refreshSetup()
     })
     ws.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string') return
@@ -941,6 +943,8 @@
     try {
       const res = await api('/api/config')
       if (res && res.ok) {
+        const prevHarness = serverConfig.harness
+        const prevChoices = (serverConfig.choices || []).join(',')
         lastConfigRefreshAt = Date.now()
         serverConfig = {
           harness: typeof res.harness === 'string' && res.harness.trim() ? res.harness.trim() : serverConfig.harness,
@@ -966,6 +970,12 @@
         const typingInNewSheet =
           activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl.closest?.('#newSheet')
         if (!$('newSheet').hidden && !typingInNewSheet) renderNewSheet()
+        if (
+          activeTab === 'settings' &&
+          (serverConfig.harness !== prevHarness || (serverConfig.choices || []).join(',') !== prevChoices)
+        ) {
+          render()
+        }
       }
     } catch {}
   }
@@ -2535,9 +2545,18 @@
     return 'reflexd is not answering yet.'
   }
 
+  function setupLatencyLabel() {
+    if (!routePing) return 'untested'
+    if (routePing.state === 'testing') return 'asking…'
+    if (routePing.state === 'ok') return `${routePing.ms} ms`
+    return 'not answering'
+  }
+
   function paintRouteTest() {
     const el = $('routeTest')
     if (el) el.textContent = routeTestLine()
+    const lat = $('setupLatency')
+    if (lat) lat.textContent = setupLatencyLabel()
   }
 
   // One tiny typed call through reflexd, to prove the credentials and read
@@ -3512,6 +3531,202 @@
     document.documentElement.dataset.hubOs = os
   }
 
+  // Linux setup snapshot (linux/bin/reflex-roots -> setup.json): account name,
+  // roots, installed harnesses on PATH, default harness, and decision provider.
+  // Gated strictly on linuxHubHere(), never browser UA.
+  const SETUP_BIN = 'reflex-roots'
+  const SETUP_HARNESSES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
+  const REPORTING_HARNESSES = ['claude', 'pi', 'pi-fabric']
+  const SETUP_PROVIDERS = {
+    typesafe: 'TypeSafe Jev',
+    gemini: 'Gemini Decision',
+    openai: 'OpenAI Decisions',
+    subq: 'SubQ Snap',
+    openrouter: 'OpenRouter',
+    vercel: 'Vercel',
+  }
+  let setupState = null
+  let rootsAddPath = ''
+  let renderedSetupKey = ''
+
+  function parseSetup(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const harnesses = Array.isArray(raw.harnesses)
+      ? raw.harnesses.filter((x) => typeof x === 'string' && x.trim())
+      : []
+    const installed = Array.isArray(raw.installed)
+      ? raw.installed.filter((x) => typeof x === 'string' && x.trim())
+      : []
+    const roots = Array.isArray(raw.roots)
+      ? raw.roots.filter((x) => typeof x === 'string' && /^(\/|~)/.test(x.trim()))
+      : []
+    const provider = typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : 'typesafe'
+    return {
+      user: typeof raw.user === 'string' ? raw.user.trim() : '',
+      rootsMode: raw.rootsMode === 'explicit' ? 'explicit' : 'auto',
+      rootsRaw: typeof raw.rootsRaw === 'string' ? raw.rootsRaw.trim() : 'auto',
+      roots,
+      harness: typeof raw.harness === 'string' && raw.harness.trim() ? raw.harness.trim() : 'pi',
+      harnesses: harnesses.length ? harnesses : SETUP_HARNESSES,
+      installed,
+      provider,
+      providerName:
+        typeof raw.providerName === 'string' && raw.providerName.trim()
+          ? raw.providerName.trim()
+          : SETUP_PROVIDERS[provider] || provider,
+    }
+  }
+
+  function setupSignature(s) {
+    if (!s) return ''
+    return [
+      s.user,
+      s.rootsMode,
+      s.rootsRaw,
+      s.roots.join(','),
+      s.harness,
+      s.harnesses.join(','),
+      s.installed.join(','),
+      s.provider,
+      s.providerName,
+    ].join('|')
+  }
+
+  async function refreshSetup() {
+    if (!linuxHubHere()) return
+    let next = null
+    try {
+      const r = await fetch('setup.json', {cache: 'no-store'})
+      if (r.ok) next = parseSetup(await r.json())
+    } catch {
+      return
+    }
+    const before = setupSignature(setupState)
+    setupState = next
+    const sig = setupSignature(setupState)
+    const changed = sig !== before
+    const renderKey = setupRenderKey()
+    if ((changed || renderKey !== renderedSetupKey) && activeTab === 'settings') render()
+    const setupSpecReachable =
+      !serverConfig.choices.length ||
+      serverConfig.choices.includes(setupState?.harness) ||
+      (!setupState?.harness?.includes('[') &&
+        serverConfig.choices.some((c) => splitHarnessSpec(c).kind === setupState.harness))
+    const setupHarnessMismatch =
+      setupSpecReachable &&
+      Boolean(setupState?.harness && serverConfig.harness) &&
+      (setupState.harness.includes('[')
+        ? setupState.harness !== serverConfig.harness
+        : splitHarnessSpec(setupState.harness).kind !== splitHarnessSpec(serverConfig.harness).kind)
+    if (changed || setupHarnessMismatch) {
+      await refreshConfig()
+    }
+  }
+
+  function indexedFolderCount() {
+    return typeof state?.folders === 'number' && Number.isFinite(state.folders)
+      ? Math.max(0, Math.floor(state.folders))
+      : null
+  }
+
+  function repoCountText(n) {
+    if (n === null) return ''
+    if (n === 0) return 'indexing…'
+    return n === 1 ? '1 repository' : `${n} repositories`
+  }
+
+  function effectiveSetupHarness() {
+    return String(serverConfig?.harness || setupState?.harness || 'pi')
+  }
+
+  function setupHarnessChoices() {
+    const raw =
+      Array.isArray(serverConfig.choices) && serverConfig.choices.length
+        ? serverConfig.choices
+        : setupState?.harnesses?.length
+          ? setupState.harnesses
+          : SETUP_HARNESSES
+    const out = []
+    const seen = new Set()
+    for (const item of raw) {
+      const s = String(item || '').trim()
+      if (!s || seen.has(s)) continue
+      seen.add(s)
+      out.push(s)
+    }
+    return out.length ? out : SETUP_HARNESSES
+  }
+
+  function setupRenderKey() {
+    return `${setupSignature(setupState)}|${effectiveSetupHarness()}|${setupHarnessChoices().join(',')}`
+  }
+
+  function setupStatusDetail(installed) {
+    const list = Array.isArray(installed) ? installed : []
+    const seen = new Set()
+    const quiet = []
+    for (const raw of list) {
+      const kind = String(raw || '').split('[')[0].trim()
+      if (!kind || REPORTING_HARNESSES.includes(kind) || seen.has(kind)) continue
+      seen.add(kind)
+      quiet.push(kind)
+    }
+    quiet.sort()
+    if (!quiet.length) return 'Claude Code, pi and pi-fabric report working, done and questions themselves.'
+    const few = quiet.length === 1
+    return `Claude Code, pi and pi-fabric report working, done and questions themselves; ${quiet.join(', ')} ${
+      few ? "doesn't" : "don't"
+    } yet, so ${few ? 'it shows' : 'they show'} without a status.`
+  }
+
+  function shQuote(s) {
+    return `'${String(s).replace(/'/g, "'\\''")}'`
+  }
+
+  function isValidRootInput(raw) {
+    const t = String(raw || '').trim()
+    if (!t || !/^(\/|~($|\/))/.test(t)) return false
+    if (/[\\:'"\u0000-\u001f\u007f]/.test(t)) return false
+    return true
+  }
+
+  function rootsAddCommand(raw) {
+    const t = String(raw || '').trim()
+    return t ? `${SETUP_BIN} add ${shQuote(t)}` : `${SETUP_BIN} add /path/to/folder`
+  }
+
+  function copyRootsAdd(btn) {
+    const t = String(rootsAddPath || '').trim()
+    if (!isValidRootInput(t)) {
+      toast('Enter an absolute path starting with / or ~ (no colons, quotes, or backslashes)', {bad: true})
+      return
+    }
+    const cmd = rootsAddCommand(t)
+    const say = (label) => {
+      if (!btn) return
+      const was = btn.dataset.copyLabel || btn.textContent
+      btn.textContent = label
+      setTimeout(() => {
+        if (btn.isConnected) btn.textContent = was
+      }, 1200)
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(cmd).then(
+        () => {
+          say('Copied')
+          toast(`Copied: ${cmd}`)
+        },
+        () => {
+          say('Copy failed')
+          toast(`Run in a terminal: ${cmd}`, {bad: true})
+        },
+      )
+    } else {
+      say('Clipboard unavailable')
+      toast(`Run in a terminal: ${cmd}`, {bad: true})
+    }
+  }
+
   // ---------- Settings: a pane window ----------
   // SettingsView.swift (6-145) lays Settings out like System Settings: a
   // searchable sidebar of ten panes and a detail pane, with back and forward.
@@ -3975,18 +4190,66 @@
   }
 
   // Projects: the folders new sessions can start in. Search lives in the New
-  // Session sheet; Scan now triggers reflexd's /api/reindex, and the roots are
-  // an env line on Linux read by reflexd on restart (ADR 0002).
+  // Session sheet; Scan now triggers reflexd's /api/reindex, and on Linux
+  // reflex-roots manages REFLEX_ROOTS and REFLEX_HARNESS in reflexd.env.
   function renderProjectsSection() {
     const linux = linuxHubHere()
-    const restart = 'systemctl --user restart reflexd'
+    const count = indexedFolderCount()
+    const countText = repoCountText(count)
     let h = '<div class="section"><div class="label">Folders</div><div class="group">'
     h += `<div class="pref-row"><div><b>Pick a folder</b><span>New Session (+) and the Ask bar search the folders ${
       linux ? 'this desktop has indexed' : 'this machine has indexed'
     }; any path you type is used as it is.</span></div></div>`
-    h += '<div class="pref-row"><div><b>Scan now</b><span>Re-indexes your folders in reflexd so newly added folders appear in New Session (+) and the Ask bar.</span></div><button type="button" class="btn sm" data-reindex>Scan now</button></div>'
-    if (linux) {
-      h += `<div class="pref-row"><div><b>Roots</b><span>REFLEX_ROOTS in ~/.local/share/reflex/reflexd.env: auto scans your home and mounted drives, or name folders separated by colons. Restart reflexd to apply edits.</span><code class="route-cmd">${esc(restart)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(restart)}">Copy</button></div>`
+    h += `<div class="pref-row"><div><b>Scan now</b><span>Re-indexes your folders in reflexd so newly added folders appear in New Session (+) and the Ask bar.</span></div><div class="setup-scan-act">${
+      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
+    }<button type="button" class="btn sm" data-reindex>Scan now</button></div></div>`
+    h += '</div></div>'
+    if (!linux) return h
+
+    const refreshBtn = `<button type="button" class="prof-refresh" data-copy-cmd="${esc(`${SETUP_BIN} --refresh`)}" data-copy-label="Copy · refresh" title="Copy: ${esc(`${SETUP_BIN} --refresh`)}">Copy · refresh</button>`
+    const roots = setupState && setupState.rootsMode === 'explicit' ? setupState.roots : []
+    h += `<div class="section" data-roots><div class="label setup-label-row"><span>Roots</span>${
+      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
+    }${refreshBtn}</div><div class="group">`
+    if (roots.length > 0) {
+      for (const r of roots) {
+        const rmCmd = `${SETUP_BIN} remove ${shQuote(r)}`
+        h += `<div class="pref-row"><div><b>${esc(r)}</b><span>Indexed root in reflexd.env</span></div><button type="button" class="btn sm" data-copy-cmd="${esc(rmCmd)}" data-copy-label="Copy Remove" title="Copy: ${esc(rmCmd)}">Copy Remove</button></div>`
+      }
+      h += `<div class="pref-row"><div><b>Use Auto</b><span>Switch back to REFLEX_ROOTS=auto (home and mounted drives).</span><code class="route-cmd">${esc(`${SETUP_BIN} auto`)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(`${SETUP_BIN} auto`)}" data-copy-label="Copy Use Auto">Copy Use Auto</button></div>`
+    } else {
+      h += '<div class="pref-row"><div><b>Auto</b><span>REFLEX_ROOTS=auto scans your home folder and mounted drives under /mnt, /media and /run/media.</span></div></div>'
+    }
+    h += `<div class="pref-row roots-add"><div><b>Add folder</b><span>Adds a folder to REFLEX_ROOTS in reflexd.env (mode 0600) and restarts reflexd.</span><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" /><code id="rootsAddCmd" class="route-cmd">${esc(rootsAddCommand(rootsAddPath))}</code></div><button type="button" class="btn sm primary" data-roots-add data-copy-label="Copy Add">Copy Add</button></div>`
+    h += '</div></div>'
+
+    const activeSpec = effectiveSetupHarness()
+    const harnessChoices = setupHarnessChoices()
+    const hasExactActive = harnessChoices.includes(activeSpec)
+    h += `<div class="section" data-setup-harness><div class="label setup-label-row"><span>New sessions start with</span>${refreshBtn}</div><div class="group">`
+    if (setupState) {
+      const inst = new Set(setupState.installed)
+      h +=
+        '<div class="setup-tiles">' +
+        harnessChoices
+          .map((spec) => {
+            const kind = splitHarnessSpec(spec).kind
+            const have = inst.has(kind)
+            const on = hasExactActive
+              ? activeSpec === spec
+              : !spec.includes('[') && splitHarnessSpec(activeSpec).kind === kind
+            if (!have) {
+              return `<button type="button" class="setup-tile off" disabled aria-disabled="true" title="${esc(`${kind} is not installed`)}">${esc(spec)}</button>`
+            }
+            const arg = /^[A-Za-z0-9._-]+$/.test(spec) ? spec : shQuote(spec)
+            const cmd = `${SETUP_BIN} harness ${arg}`
+            return `<button type="button" class="setup-tile${on ? ' on' : ''}" data-copy-cmd="${esc(cmd)}" data-copy-label="${esc(spec)}" aria-pressed="${on}" title="${esc(`Copy: ${cmd}`)}">${esc(spec)}</button>`
+          })
+          .join('') +
+        '</div>'
+      h += `<div class="prof-detail">A tile copies <code>${esc(`${SETUP_BIN} harness <agent>`)}</code>: writes REFLEX_HARNESS in reflexd.env (mode 0600) and restarts reflexd. Kinds not installed on PATH are greyed out.</div>`
+    } else {
+      h += `<div class="pref-row"><div><b>Default harness: ${esc(activeSpec)}</b><span>Run <code>${esc(`${SETUP_BIN} --refresh`)}</code> to list installed kinds on PATH.</span></div><button type="button" class="btn sm" data-copy-cmd="${esc(`${SETUP_BIN} --refresh`)}" data-copy-label="Copy">Copy</button></div>`
     }
     return h + '</div></div>'
   }
@@ -3996,6 +4259,31 @@
   // Tool updates section comes from; never show Linux CLI details on a Mac.
   function renderSetupSection(hasToolUpdates) {
     const linux = linuxHubHere()
+    let h = ''
+    if (linux) {
+      const count = indexedFolderCount()
+      const reposVal = count === null ? '—' : String(count)
+      const reposLabel = count === 1 ? 'repo' : 'repos'
+      const agentsCount = state && Array.isArray(state.agents) ? state.agents.length : null
+      const agentsVal = agentsCount === null ? '—' : String(agentsCount)
+      const agentsLabel = agentsCount === 1 ? 'agent' : 'agents'
+      const harnessVal = effectiveSetupHarness()
+      const providerName = setupState?.providerName || SETUP_PROVIDERS[setupState?.provider || 'typesafe'] || 'TypeSafe Jev'
+      const userLabel = setupState?.user || 'This desktop'
+      h += `<div class="section" data-your-setup><div class="label">Your setup</div><div class="group"><div class="setup-card">
+        <div class="setup-card-head"><span class="setup-wordmark">REFLEX</span><span class="setup-dots" aria-hidden="true"><i class="setup-dot working"></i><i class="setup-dot waiting"></i><i class="setup-dot done"></i></span></div>
+        <div class="setup-name">${esc(userLabel)}</div>
+        <div class="setup-stats">
+          <div class="setup-stat"><b>${esc(reposVal)}</b><span>${esc(reposLabel)}</span></div>
+          <div class="setup-stat"><b>${esc(agentsVal)}</b><span>${esc(agentsLabel)}</span></div>
+          <div class="setup-stat"><b>${esc(harnessVal)}</b><span>starts new</span></div>
+          <div class="setup-stat"><b id="setupLatency">${esc(setupLatencyLabel())}</b><span>${esc(providerName)}</span></div>
+        </div>
+      </div></div></div>`
+      h += `<div class="section" data-agent-status><div class="label">Agent status</div><div class="group">
+        <div class="pref-row"><div><b>Status reporting</b><span>${esc(setupStatusDetail(setupState?.installed))}</span></div></div>
+      </div></div>`
+    }
     const doctor = '~/.local/share/reflex/bin/reflex-doctor'
     const title = linux ? 'Check this machine' : 'Where the checks are'
     const note = linux
@@ -4007,7 +4295,7 @@
       linux && !hasToolUpdates
         ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
         : ''
-    return `<div class="section"><div class="label">Checks</div><div class="group">
+    return `${h}<div class="section"><div class="label">Checks</div><div class="group">
       <div class="pref-row"><div><b>${esc(title)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
       ${versions}
     </div></div>`
@@ -5983,9 +6271,13 @@
       teardownFeed()
       // A routing test keeps its words and its result while state pushes
       // re-render the page, as the desktops settings do; the settings search
-      // keeps its place and its focus for the same reason.
-      if (!force && document.activeElement?.closest?.('[data-route], [data-set-search]')) return
+      // and Roots path input keep their focus while actively editing, without
+      // blocking refreshes after clicking a Roots button or switching windows.
+      const activeEl = document.activeElement
+      const editingRoots = activeEl?.id === 'rootsAddPath' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      if (!force && (editingRoots || activeEl?.closest?.('[data-route], [data-set-search]'))) return
       shell.innerHTML = renderSettingsTab()
+      renderedSetupKey = setupRenderKey()
     }
   }
 
@@ -6020,13 +6312,16 @@
       void refreshDesktops()
       desktopListTimer = setInterval(() => void refreshDesktops(true), 4000)
     } else if (next === 'settings') {
+      void refreshConfig()
       void refreshAwake()
       void refreshTailscale()
       void refreshMachines()
+      if (linuxHubHere()) void refreshSetup()
       awakeTimer = setInterval(() => {
         void refreshAwake()
         void refreshTailscale()
         void refreshMachines()
+        if (linuxHubHere()) void refreshSetup()
       }, 5000)
       void refreshToolUpdates()
       // Settings › Routing retests the decision model each time it opens.
@@ -8337,6 +8632,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
       }
       window.scrollTo?.(0, 0)
       return
@@ -8352,6 +8648,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         window.scrollTo?.(0, 0)
       }
       return
@@ -8364,6 +8661,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         window.scrollTo?.(0, 0)
       }
       return
@@ -8376,6 +8674,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         window.scrollTo?.(0, 0)
       }
       return
@@ -8510,6 +8809,11 @@
       )
       return
     }
+    const rootsAddBtn = target.closest('[data-roots-add]')
+    if (rootsAddBtn) {
+      copyRootsAdd(rootsAddBtn)
+      return
+    }
     const copyCmd = target.closest('[data-copy-cmd]')
     if (copyCmd) {
       const text = copyCmd.dataset.copyCmd || ''
@@ -8566,7 +8870,11 @@
     const el = e.target
     if (!el) return
     if (el.id === 'routeText') routeProbeText = el.value
-    else if (el.id === 'setSearch') {
+    else if (el.id === 'rootsAddPath') {
+      rootsAddPath = el.value
+      const preview = $('rootsAddCmd')
+      if (preview) preview.textContent = rootsAddCommand(rootsAddPath)
+    } else if (el.id === 'setSearch') {
       settingsQuery = el.value
       filterSettingsRows()
     }
@@ -8582,6 +8890,11 @@
         el.value = ''
         filterSettingsRows()
       }
+      return
+    }
+    if (e.key === 'Enter' && el && el.id === 'rootsAddPath') {
+      e.preventDefault()
+      copyRootsAdd($('shell')?.querySelector('[data-roots-add]'))
       return
     }
     if (e.key !== 'Enter' || !el || el.id !== 'routeText') return
@@ -8649,6 +8962,7 @@
       if (activeTab === 'desktops') void refreshDesktops(true)
       if (activeTab === 'settings') {
         void refreshProfiles(true)
+        if (linuxHubHere()) void refreshSetup()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
       }
     }
@@ -8684,6 +8998,7 @@
       void refreshDesktops(true)
       void refreshProfiles()
       void refreshTailscale()
+      if (linuxHubHere()) void refreshSetup()
       handleHash()
     }
     // Gentle fallback poll when WS is down
