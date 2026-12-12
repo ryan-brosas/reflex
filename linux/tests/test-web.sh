@@ -129,6 +129,12 @@ grep -qF 'if (isLinuxHost) h += renderGateSection()' web/app.js || fail "the Per
 # reads rows every platform has, so the check sits on the call itself).
 grep -qF "if (isLinuxHost) void loadGate()" web/app.js || fail "the Permission Guard is read on every platform"
 
+# The For You feed's keys are the Mac InboxView's (G-feed-keys): run the
+# sandboxed web/app.js behavioral suite covering Enter, 1-9, e, Escape unwind
+# (reply focus -> comments -> HUD -> exit, plus fullscreen grace), modifier
+# guards, open overlays, and in-place data-pane reconciliation.
+node linux/tests/feed-keys.test.mjs || fail "feed keyboard shortcuts"
+
 echo "ok: reflex-web"
 
 # reflex-tailscale: the tailnet is read from tailscaled (never guessed from an

@@ -1233,6 +1233,16 @@
     }
   }
 
+  // A live prompt leaves the feed the same way whether you click Skip or press
+  // `e` (Mac InboxView .e → store.dismiss([item.id])).
+  async function dismissLivePrompt(id) {
+    if (!Number.isFinite(id)) return
+    if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
+    render()
+    await api('/api/dismiss', {item: id}).catch(() => {})
+    void refreshState()
+  }
+
   // ---------- Media Lightbox (Pinch-to-Zoom, Double-Tap Zoom, Pan & Wheel Zoom) ----------
   const lbZoom = {
     scale: 1,
@@ -4039,7 +4049,7 @@
 
     const railBtns = []
     if (post.authorPane) {
-      railBtns.push(`<button type="button" class="reel-rbtn avatar" data-open="${esc(post.authorPane)}" title="Open terminal" aria-label="Open terminal">
+      railBtns.push(`<button type="button" class="reel-rbtn avatar" data-open="${esc(post.authorPane)}" title="Open terminal (⏎)" aria-label="Open terminal">
         <span class="reel-ricon">${authorLogo || `<span class="reel-av-char">${esc(authorName.slice(0, 1).toUpperCase())}</span>`}<span class="reel-open-pip">${REEL_ICONS.open}</span></span>
         <span class="reel-rlabel">Open</span>
       </button>`)
@@ -4273,7 +4283,7 @@
     const isCinema = activeKind === 'image' || activeKind === 'video'
     const isOpen = post.status === 'open'
     const commentsOpen = feedRepliesOpen.has(post.id)
-    return `<article class="reel${hasVisuals ? ' has-media' : ' text-only'}${isCinema ? ' cinema' : ' adaptive'}${visuals.length > 1 ? ' has-stories' : ''}${commentsOpen ? ' comments-open' : ''} kind-${km.cls}${urgent && isOpen ? ' urgent' : ''}" data-reel-id="${esc(post.id)}" data-post-id="${esc(post.id)}" data-post-machine="${esc(post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : ''))}" data-media-sig="${esc(postMediaSig(post))}" data-meta-sig="${esc(postMetaSig(post))}">
+    return `<article class="reel${hasVisuals ? ' has-media' : ' text-only'}${isCinema ? ' cinema' : ' adaptive'}${visuals.length > 1 ? ' has-stories' : ''}${commentsOpen ? ' comments-open' : ''} kind-${km.cls}${urgent && isOpen ? ' urgent' : ''}" data-reel-id="${esc(post.id)}" data-post-id="${esc(post.id)}" data-pane="${esc(post.authorPane || '')}" data-post-machine="${esc(post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : ''))}" data-media-sig="${esc(postMediaSig(post))}" data-meta-sig="${esc(postMetaSig(post))}">
       <div class="reel-media">${renderReelMediaHtml(post)}</div>
       <div class="reel-chrome">${renderReelChromeHtml(post)}</div>
     </article>`
@@ -4285,14 +4295,14 @@
     const ag = s.agents.find((a) => a.pane === item.pane)
     const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((item.agent || '').split(' · ')[0], true)
     const cls = item.kind === 'route' ? 'handoff' : 'decision'
-    const sig = JSON.stringify({id: item.id, title: item.title, body: g, pend: pend?.label || '', opts: item.options})
-    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent" data-reel-id="live_${item.id}" data-media-sig="live" data-meta-sig="${esc(sig)}">
+    const sig = JSON.stringify({id: item.id, pane: item.pane || '', title: item.title, body: g, pend: pend?.label || '', opts: item.options})
+    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent" data-reel-id="live_${item.id}" data-pane="${esc(item.pane || '')}" data-media-sig="live" data-meta-sig="${esc(sig)}">
       <div class="reel-media"><div class="reel-backdrop kind-${cls}" aria-hidden="true"></div></div>
       <div class="reel-chrome">
         <div class="reel-rail" aria-label="Prompt actions">
           ${
             item.pane
-              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open terminal" aria-label="Open terminal">
+              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open terminal (⏎)" aria-label="Open terminal">
                   <span class="reel-ricon">${hLogo}<span class="reel-open-pip">${REEL_ICONS.open}</span></span>
                   <span class="reel-rlabel">Open</span>
                 </button>`
@@ -5364,6 +5374,7 @@
           topologyChanged = true
         } else if (el.dataset.metaSig !== freshEl.dataset.metaSig) {
           el.dataset.metaSig = freshEl.dataset.metaSig
+          el.dataset.pane = freshEl.dataset.pane || ''
           const chrome = el.querySelector('.reel-chrome')
           const nextChrome = freshEl.querySelector('.reel-chrome')
           if (chrome && nextChrome) chrome.innerHTML = nextChrome.innerHTML
@@ -5387,6 +5398,7 @@
           // Media is untouched! Only patch .reel-chrome if metadata changed and user isn't typing in this post.
           if (el.dataset.metaSig !== metaSig && (force || focusedPostId !== post.id)) {
             el.dataset.metaSig = metaSig
+            el.dataset.pane = post.authorPane || ''
             const chrome = el.querySelector('.reel-chrome')
             el.classList?.toggle('comments-open', feedRepliesOpen.has(post.id))
             if (chrome) {
@@ -7141,17 +7153,36 @@
   })
 
   document.addEventListener('keydown', (e) => {
+    const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
     if (e.key === 'Escape' && docReaderOpen) {
       closeDocReader()
       return
     }
-    if (e.key === 'Escape' && !$('mediaLightbox').hidden) {
+    if (e.key === 'Escape' && lightboxOpen) {
       closeMediaLightbox()
       return
     }
+    // While the document reader or media lightbox is open, the obscured feed
+    // behind it does not steal keyboard shortcuts.
+    if (docReaderOpen || lightboxOpen) return
     const target = e.target
     const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-    if (authed && activeTab === 'feed' && !openPane && !typing) {
+    const modified = Boolean(e.metaKey || e.ctrlKey || e.altKey)
+    // Mac InboxView: Escape unwinds reply focus first (even while typing in the
+    // composer or comments sheet input), then comments, HUD, and leaving the feed.
+    if (authed && activeTab === 'feed' && !openPane && !modified && e.key === 'Escape') {
+      const replyEl = target?.closest?.('[data-feed-reply-form]')
+        ? target
+        : document.activeElement?.closest?.('[data-feed-reply-form]')
+          ? document.activeElement
+          : null
+      if (replyEl) {
+        e.preventDefault()
+        replyEl.blur?.()
+        return
+      }
+    }
+    if (authed && activeTab === 'feed' && !openPane && !typing && !modified) {
       if (e.key === 'Escape' && feedRepliesOpen.size > 0) {
         e.preventDefault()
         feedRepliesOpen.clear()
@@ -7162,6 +7193,14 @@
         e.preventDefault()
         feedHudHidden = false
         syncFeedHudClass()
+        return
+      }
+      // Mac InboxView: after the comments sheet and the HUD are closed, Escape
+      // leaves the feed for the tab you came from. The fullscreen grace window
+      // keeps a video's own Escape from also leaving the feed.
+      if (e.key === 'Escape' && !isFeedVideoFullscreen()) {
+        e.preventDefault()
+        exitFeedToLastTab()
         return
       }
       if (e.key === 'c' || e.key === 'C') {
@@ -7248,6 +7287,58 @@
             }
             med.play?.()?.catch?.(() => {})
           } else med.pause?.()
+          return
+        }
+      }
+      // In a video fullscreen or modal overlay the feed does not own the keys.
+      const feedKeysFree = !isActiveFeedVideoFullscreen() && !docReaderOpen && $('mediaLightbox')?.hidden !== false
+      // Mac InboxView: ⏎ on the reel you are looking at opens that agent's
+      // terminal. A reel carries its pane (data-pane) for both a live prompt
+      // and a feed post; the avatar button is the same target.
+      if (e.key === 'Enter' && feedKeysFree) {
+        const interactive =
+          target?.closest?.('button, a, select, summary') ||
+          /^(BUTTON|A|SELECT|SUMMARY)$/.test(target?.tagName || '')
+        if (!interactive && !typing) {
+          const reel = activeFeedReel()
+          const pane = reel?.dataset?.pane || reel?.querySelector?.('[data-open]')?.dataset?.open || ''
+          if (pane) {
+            e.preventDefault()
+            openSession(pane)
+            return
+          }
+        }
+      }
+      // Mac InboxView: `e` skips the reel you are looking at, through the same
+      // handlers its Skip buttons use: dismiss a live prompt, dismiss an open
+      // post (a closed post renders no Skip button, so it stays put).
+      if ((e.key === 'e' || e.key === 'E') && feedKeysFree) {
+        const reel = activeFeedReel()
+        const liveBtn = reel?.querySelector?.('[data-dismiss]')
+        const postBtn = reel?.querySelector?.('[data-feed-dismiss]')
+        if (liveBtn?.dataset?.dismiss) {
+          e.preventDefault()
+          void dismissLivePrompt(Number(liveBtn.dataset.dismiss))
+          return
+        }
+        if (postBtn?.dataset?.feedDismiss) {
+          e.preventDefault()
+          void dismissFeedPost(postBtn.dataset.feedDismiss, false)
+          return
+        }
+      }
+      // Mac InboxView: 1-9 answers the live prompt, or picks the feed post's
+      // option with that key. Both are already buttons on the reel, so this
+      // clicks the one the digits name rather than a second code path.
+      if (/^[1-9]$/.test(e.key) && feedKeysFree) {
+        const reel = activeFeedReel()
+        const opt =
+          reel?.querySelector?.(`[data-item][data-key="${e.key}"]`) ||
+          reel?.querySelector?.(`[data-feed-choice][data-choice-key="${e.key}"]`) ||
+          null
+        if (opt && !opt.disabled) {
+          e.preventDefault()
+          opt.click?.()
           return
         }
       }
@@ -7886,11 +7977,7 @@
     if (!act) return
     if (act.dataset.dismiss) {
       e.stopPropagation()
-      const id = Number(act.dataset.dismiss)
-      if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
-      render()
-      await api('/api/dismiss', {item: id}).catch(() => {})
-      void refreshState()
+      await dismissLivePrompt(Number(act.dataset.dismiss))
     } else if (act.dataset.item) {
       await api('/api/answer', {item: Number(act.dataset.item), key: act.dataset.key, pane: act.dataset.pane || ''}).catch(() => {})
       void refreshState()
