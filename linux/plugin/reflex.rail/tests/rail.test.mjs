@@ -1576,3 +1576,213 @@ test("bus: one notification and note per request, an agent waiting on you", () =
   expect(move.body).toBe("/a\n/b\n\nMove or Not Now in Peek.")
   expect(Rail.busNote(null, {})).toBe(null)
 })
+
+// A move (D7-move): the agent has to be one Reflex resumes by id, reflexd has
+// to know its session, and it has to be between turns (HerdrMove.readiness).
+test("move: what a move would do with this agent", () => {
+  const a = (o) => agent("t1", "idle", { kind: "claude", session: "s-1", ...o })
+  expect(Rail.moveReadiness(a(), {}).state).toBe("ready")
+  expect(Rail.moveReadiness(a({ status: "done" }), {}).state).toBe("ready")
+  expect(Rail.moveReadiness(a({ status: "finished" }), {}).state).toBe("ready")
+  const busy = Rail.moveReadiness(a({ status: "working" }), {})
+  expect(busy.state).toBe("busy")
+  expect(busy.why).toBe("It moves once this turn ends")
+  expect(Rail.moveReadiness(a({ status: "blocked" }), {}).state).toBe("busy")
+  // The Mac's two refusals, in its words (MoveButton-1.6).
+  const kind = Rail.moveReadiness(a({ kind: "hermes" }), {})
+  expect(kind.state).toBe("kind")
+  expect(kind.why).toBe("Reflex resumes claude, pi, pi-fabric and codex, not hermes")
+  const noId = Rail.moveReadiness(a({ session: "" }), {})
+  expect(noId.state).toBe("noSession")
+  expect(noId.why).toBe("Reflex doesn't know this session's id yet")
+  expect(Rail.moveReadiness(null, {}).state).toBe("gone")
+  // A locale's words are used when it has them.
+  expect(Rail.moveReadiness(a({ status: "working" }), { "move.busy": "Erst nach der Runde" }).why).toBe("Erst nach der Runde")
+})
+
+test("move: where an agent can go", () => {
+  const machines = [
+    { name: "vps", state: "connected" },
+    { name: "far", state: "disconnected" },
+    { name: "lane-x", state: "connected" },
+  ]
+  // Here: every connected machine but this one, never the one it is on.
+  expect(Rail.movePlaces(machines, "", {}).map((p) => p.name)).toEqual(["vps", "lane-x"])
+  // On another machine: this machine first, then the rest.
+  const from = Rail.movePlaces(machines, "vps", {})
+  expect(from.map((p) => p.name)).toEqual([".", "lane-x"])
+  expect(from[0].label).toBe("this machine")
+  expect(Rail.movePlaces(machines, "vps", { "move.here": "hier" })[0].label).toBe("hier")
+  expect(plain(Rail.movePlaces(null, "", {}))).toEqual([])
+  expect(plain(Rail.movePlaces([null, { name: "" }, { name: 7 }], "", {}))).toEqual([])
+})
+
+test("move: the helper's notes, one per pane", () => {
+  const text = JSON.stringify({
+    t1: { pane: "t1", to: "vps", phase: "copying", note: "Copying ~/proj to vps\u2026", at: 1700000000 },
+    "vps/t2": { pane: "vps/t2", to: ".", phase: "failed", note: "didn't move", at: 1700000010 },
+    "$(id)": { pane: "$(id)", note: "never" },
+    "../etc": { pane: "../etc", note: "never" },
+    t3: null,
+    t4: { note: 7 },
+    t5: { note: "x".repeat(400) },
+  })
+  const notes = Rail.moveNotes(text)
+  expect(Object.keys(notes).sort()).toEqual(["t1", "t4", "t5", "vps/t2"])
+  expect(notes.t1.to).toBe("vps")
+  expect(notes.t1.phase).toBe("copying")
+  expect(Rail.moveNote(notes, "t1")).toBe("Copying ~/proj to vps\u2026")
+  expect(Rail.moveNote(notes, "vps/t2")).toBe("didn't move")
+  expect(Rail.moveNote(notes, "t4")).toBe("")
+  expect(Rail.moveNote(notes, "t5").length).toBe(Rail.MAX_MOVE_NOTE)
+  expect(Rail.moveNote(notes, "$(id)")).toBe("")
+  expect(Rail.moveNote(notes, "t9")).toBe("")
+  // Nothing yet, not JSON, or a list: nothing to draw.
+  for (const bad of ["", null, undefined, "not json", "[]", "null", "\"t1\""]) expect(plain(Rail.moveNotes(bad))).toEqual({})
+  expect(Rail.moveNote(null, "t1")).toBe("")
+})
+
+test("move: queue stepping, file adoption, exit handling, active check, and move Peek", () => {
+  const a = (pane, status, o = {}) => agent(pane, status, { kind: "claude", session: "s-" + pane, cwd: "/w/proj", ...o })
+  // Multiple ready panes: starts one when !running and keeps the rest queued.
+  const s1 = plain(Rail.moveStep({ t1: "vps", t2: "far", t3: "vps" }, [a("t1", "idle"), a("t2", "done"), a("t3", "working")], false, {}))
+  expect(s1).toEqual({ queue: { t2: "far", t3: "vps" }, start: { pane: "t1", machine: "vps" }, dropped: [] })
+  // While a move is already running, ready panes stay queued instead of being dropped.
+  const s2 = plain(Rail.moveStep({ t2: "far", t3: "vps" }, [a("t2", "done"), a("t3", "working")], true, {}))
+  expect(s2).toEqual({ queue: { t2: "far", t3: "vps" }, start: null, dropped: [] })
+  // Once moveRun finishes, the next ready pane runs and gone/unmovable panes return in dropped.
+  const s3 = plain(Rail.moveStep({ t2: "far", t9: "vps", t8: "vps" }, [a("t2", "idle"), a("t8", "idle", { kind: "hermes" })], false, {}))
+  expect(s3).toEqual({ queue: {}, start: { pane: "t2", machine: "far" }, dropped: ["t9", "t8"] })
+
+  // Adopting queued entries written by CLI `reflex-move --machine` into moveQueue.
+  const cliNotes = Rail.moveNotes(JSON.stringify({
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "Moves to vps once this turn ends", at: 1 },
+    t2: { pane: "t2", to: "vps", phase: "copying", note: "Copying /w to vps\u2026", at: 2 },
+    t3: { pane: "t3", to: "far", phase: "queued", note: "Moves to far once this turn ends", at: 3 },
+  }))
+  expect(plain(Rail.adoptMoveQueue({}, cliNotes, { t3: true }))).toEqual({ t1: "vps" })
+  // Skip active moveRun.pane even if disk still shows stale queued, and drop
+  // entries whose disk phase transitioned to failed/moved unless a new queue
+  // write is in flight.
+  expect(plain(Rail.adoptMoveQueue({ t1: "vps", t2: "vps", t4: "vps" }, {
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "q", at: 1 },
+    t2: { pane: "t2", to: "vps", phase: "failed", note: "didn't move", at: 2 },
+    t4: { pane: "t4", to: "vps", phase: "failed", note: "old", at: 2 },
+  }, {}, "t1", { t4: true }))).toEqual({ t4: "vps" })
+  expect(Rail.hasActiveMove(cliNotes)).toBe(true)
+  expect(Rail.hasActiveMove({ t1: cliNotes.t1 })).toBe(false)
+
+  // Merging in-memory queued moves so the note shows before move.json reloads.
+  const merged = plain(Rail.mergeMoveNotes({}, { t1: "vps", t2: "." }, {}, {}))
+  expect(merged.t1.note).toBe("Moves to vps once this turn ends")
+  expect(merged.t2.note).toBe("Moves to this machine once this turn ends")
+  expect(plain(Rail.mergeMoveNotes(cliNotes, { t1: "vps" }, { t1: true }, {})).t1).toBeUndefined()
+  // Pending queue write overrides a stale failed note on disk until flushed.
+  const requeued = plain(Rail.mergeMoveNotes({
+    t1: { pane: "t1", to: "vps", phase: "failed", note: "old failure", at: 1 }
+  }, { t1: "vps" }, {}, {}, { t1: true }))
+  expect(requeued.t1.phase).toBe("queued")
+
+  // Serialized state-writer queue: queue -> dismiss cancels pending queue and
+  // tracks multiple concurrent dismisses without stranding either pane.
+  let ops = []
+  ops = Rail.moveStateEnqueue(ops, { op: "queue", pane: "t1", machine: "vps" })
+  ops = Rail.moveStateEnqueue(ops, { op: "queue", pane: "t2", machine: "far" })
+  ops = Rail.moveStateEnqueue(ops, { op: "dismiss", pane: "t1" })
+  expect(plain(ops)).toEqual([{ op: "queue", pane: "t2", machine: "far" }, { op: "dismiss", pane: "t1" }])
+  expect(plain(Rail.moveStatePending(ops, { op: "dismiss", pane: "t0" }, "dismiss"))).toEqual({ t0: true, t1: true })
+  expect(plain(Rail.moveStatePending(ops, null, "queue"))).toEqual({ t2: true })
+  ops = Rail.moveStateEnqueue(ops, { op: "queue", pane: "t1", machine: "vps" })
+  expect(plain(Rail.moveStatePending(ops, null, "dismiss"))).toEqual({})
+  expect(plain(Rail.moveStateDropPane(ops, "t2"))).toEqual([{ op: "queue", pane: "t1", machine: "vps" }])
+
+  // Exit plan: queued re-queues without firing moved notification; only "moved" fires moved;
+  // recovered-pane marker on stderr redirects /api/note to the recovered live pane.
+  expect(plain(Rail.moveExitPlan(0, "queued\n", "", "t1", "vps", {}))).toEqual({ outcome: "queued", pane: "t1", machine: "vps", why: "" })
+  expect(plain(Rail.moveExitPlan(0, "moved\n", "", "t1", "vps", {}))).toEqual({ outcome: "moved", pane: "t1", machine: "vps", why: "" })
+  expect(plain(Rail.moveExitPlan(0, "it is already here: nothing to move\n", "", "t1", "vps", {}))).toEqual({ outcome: "noop", pane: "t1", machine: "vps", why: "it is already here: nothing to move" })
+  expect(plain(Rail.moveExitPlan(1, "didn't close\n", "", "t1", "vps", {}))).toEqual({ outcome: "failed", pane: "t1", machine: "vps", why: "didn't close" })
+  expect(plain(Rail.moveExitPlan(1, "didn't come up\n", "reflex-move: recovered-pane=newS-1\nreflex-move: claude is back\n", "t1", "vps", {})))
+    .toEqual({ outcome: "failed", pane: "newS-1", machine: "vps", why: "didn't come up" })
+  expect(plain(Rail.moveExitPlan(1, "", "reflex-move: recovered-pane=none\nreflex-move: t1 did not come back\n", "t1", "vps", {})))
+    .toEqual({ outcome: "failed", pane: "", machine: "vps", why: "reflex-move: t1 did not come back" })
+  expect(plain(Rail.moveExitPlan(143, "cancelled\n", "", "t1", "vps", {})))
+    .toEqual({ outcome: "noop", pane: "t1", machine: "vps", why: "" })
+
+  // Cancellable phase gate, local place label, and human agent label for move notices.
+  expect(Rail.moveCancellablePhase("")).toBe(true)
+  expect(Rail.moveCancellablePhase("queued")).toBe(true)
+  expect(Rail.moveCancellablePhase("copying")).toBe(true)
+  expect(Rail.moveCancellablePhase("closing")).toBe(false)
+  expect(Rail.moveCancellablePhase("starting")).toBe(false)
+  expect(Rail.moveCancellablePhase("failed")).toBe(false)
+  expect(Rail.movePlaceLabel("", {})).toBe("this machine")
+  expect(Rail.movePlaceLabel(".", { "move.here": "hier" })).toBe("hier")
+  expect(Rail.moveAgentLabel(a("t1", "idle", { kind: "claude", cwd: "/w/proj" }), "t1")).toBe("claude in proj")
+  expect(Rail.moveAgentLabel(null, "t1")).toBe("t1")
+
+  // Move Peek card: reachable for idle/working panes with a move note or queued move.
+  const st = { agents: [a("t1", "working"), a("vps/t2", "idle")] }
+  expect(Rail.hasMoveStatus(cliNotes, {}, "t1")).toBe(true)
+  expect(Rail.hasMoveStatus({}, { "vps/t2": "." }, "vps/t2")).toBe(true)
+  expect(Rail.hasMoveStatus({}, {}, "t1")).toBe(false)
+  const pm = plain(Rail.peekMove(st, "t1", cliNotes, {}))
+  expect(pm).toMatchObject({ pane: "t1", via: "move", kind: "claude", head: "claude \u00b7 proj", mark: "working", options: [] })
+  expect(Rail.peekMove(st, "t9", {}, {})).toBe(null)
+
+  // Guarded moveStepForState: preserves queued moves on startup, disconnect, and
+  // held empty-agent pushes after reflexd restart, and runs once live.
+  expect(plain(Rail.moveStepForState({ t1: "vps" }, false, null, null, false, {}))).toEqual({ queue: { t1: "vps" }, start: null, dropped: [] })
+  expect(plain(Rail.moveStepForState({ t1: "vps" }, false, null, { beads: [], more: 0 }, false, {}))).toEqual({ queue: { t1: "vps" }, start: null, dropped: [] })
+  expect(plain(Rail.moveStepForState({ t1: "vps" }, true, { agents: [] }, { beads: [{ pane: "t1" }], more: 0 }, false, {}))).toEqual({ queue: { t1: "vps" }, start: null, dropped: [] })
+  expect(plain(Rail.moveStepForState({ t1: "vps", t2: "far", t9: "vps" }, true, { agents: [a("t1", "idle"), a("t2", "working")] }, null, false, {})))
+    .toEqual({ queue: { t2: "far" }, start: { pane: "t1", machine: "vps" }, dropped: ["t9"] })
+
+  // mergeMoveNotes derives queued wording from live agent status when available,
+  // and preserves disk --waiting wording when live agents are absent.
+  const waitingLive = plain(Rail.mergeMoveNotes({
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "Moves to vps once this turn ends", at: 5 }
+  }, { t1: "vps", t2: "far" }, {}, {}, {}, [a("t1", "idle"), a("t2", "working")]))
+  expect(waitingLive.t1.note).toBe("Waiting to move to vps\u2026")
+  expect(waitingLive.t2.note).toBe("Moves to far once this turn ends")
+  const waitingDisk = plain(Rail.mergeMoveNotes({
+    t1: { pane: "t1", to: "vps", phase: "queued", note: "Waiting to move to vps\u2026", at: 5 }
+  }, { t1: "vps" }, {}, {}, {}, null))
+  expect(waitingDisk.t1.note).toBe("Waiting to move to vps\u2026")
+
+  // QML & i18n wiring checks: move Peek sync, dropped persistence, cancellable dismiss,
+  // distinct moved title/body, stop waiting only during copying, machineList reactive dep.
+  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
+  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const serviceQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const i18nEn = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
+  expect(peekQml).toContain('panel.phase !== "ask" && panel.phase !== "failed" && panel.phase !== "move"')
+  expect(peekQml).toContain('panel.movePhase === "copying" ? panel.t("move.stopWaiting")')
+  expect(peekQml).toContain('id: moveNoteRule')
+  expect(peekQml).toContain('Rail.colour("machine")')
+  const headIdx = peekQml.indexOf('id: headBox')
+  const noteIdx = peekQml.indexOf('id: moveNoteRow')
+  const qIdx = peekQml.indexOf('id: question')
+  expect(headIdx).toBeGreaterThan(-1)
+  expect(noteIdx).toBeGreaterThan(headIdx)
+  expect(qIdx).toBeGreaterThan(noteIdx)
+  expect(barQml).toContain('glyph: "\\uf187"')
+  expect(barQml).toContain('rail.machineList && moveReady')
+  expect(serviceQml).toContain('if (moveRun.running && moveRun.pane === pane) return "moving"')
+  expect(serviceQml).toContain('pane: plan.pane, agent: "reflex"')
+  expect(serviceQml).toContain('syncMovePeek()')
+  expect(serviceQml).toContain('step.dropped')
+  expect(serviceQml).toContain('Rail.moveCancellablePhase')
+  expect(serviceQml).toContain('moveRun.signal(15)')
+  expect(serviceQml).not.toContain('moveRun.terminate(')
+  expect(serviceQml).toContain('if (!connected || !agentState || held) return')
+  expect(serviceQml).toContain('connected && agentState && !held && Object.keys(moveQueue).length > 0')
+  expect(serviceQml).toContain('Rail.moveStepForState(')
+  expect(serviceQml).toContain('"--waiting"')
+  expect(serviceQml).toContain('r.state === "gone"')
+  expect(serviceQml).toContain('strings.t("notice.movedBody")')
+  expect(i18nEn["menu.moveNone"]).not.toMatch(/boat|instabox/i)
+  expect(i18nEn["notice.moved"]).toContain("{agent}")
+  expect(i18nEn["notice.movedBody"]).toContain("{from}")
+})
+

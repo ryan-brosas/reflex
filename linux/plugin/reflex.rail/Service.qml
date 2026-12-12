@@ -1203,6 +1203,20 @@ Item {
     })
   }
 
+  // The Mac's window Move button on Linux (Boat-1.1, Boat.movePrompt): the
+  // agent is told, in the Mac's words, to work out what its work needs itself
+  // and run `reflex move self --to M`, because only it knows them. Its move is
+  // then the bus's: Reflex accepts it and it waits for your Move in Peek.
+  function moveTell(pane, machine, prompt) {
+    if (!Rail.validPane(pane) || !machine) return false
+    if (typeof prompt !== "string" || prompt === "") return false
+    var label = Rail.fill(strings.t("ask.moving"), { machine: machine === "." ? strings.t("bus.here") : machine })
+    sendPrompt(pane, prompt, label, function (id, error) {
+      if (id < 0) root.notify(strings.t("notice.moveFailed"), Rail.redact(error, token))
+    })
+    return true
+  }
+
   // A new session in a folder, with the request or none. Starting takes a
   // few seconds; a failure lands in the inbox. Until its agent shows, the
   // rail draws it as a starting bead. Its terminal opens when you asked
@@ -1885,7 +1899,8 @@ Item {
 
   function openPeek(pane, screen, from) {
     var v = Rail.peek(agentState, pane)
-    if (!v || !connected) return false
+    var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
+    if ((!v && !mv) || !connected) return false
     if (inboxScreen !== "") closeInbox()
     if (stoppedOpen) closeStopped()
     if (peeked.hasOwnProperty(from)) {
@@ -1904,13 +1919,18 @@ Item {
     peekSent = null
     peekDispatch = -1
     busShown = ""
-    peekShown = peekLive || Question.view(v, "")
-    peekPhase = "ask"
-    // The card's guard line and its hook chips, read as it opens: a mode
-    // changed in reflexd.env or a hook installed in a terminal since the link
-    // came up is what you see.
-    root.readGate()
-    root.refreshHooks()
+    if (v) {
+      peekShown = peekLive || Question.view(v, "")
+      peekPhase = "ask"
+      // The card's guard line and its hook chips, read as it opens: a mode
+      // changed in reflexd.env or a hook installed in a terminal since the link
+      // came up is what you see.
+      root.readGate()
+      root.refreshHooks()
+    } else {
+      peekShown = mv
+      peekPhase = "move"
+    }
     return true
   }
 
@@ -2065,6 +2085,9 @@ Item {
     if (agentState) dismissing = Rail.pendingOf(agentState.inbox, dismissing || {})
     checkReceipt()
     checkStarts()
+    moveFile.reload()
+    checkMoves()
+    syncMovePeek()
     // Whatever arrives for the session whose terminal has the keys, you have
     // seen (Client.swift:511): a reply, a note or a new ask that lands while
     // you sit there is dismissed on this refresh, not when you look away.
@@ -2256,6 +2279,11 @@ Item {
   // being asked here, nothing is approved. A machine request is not
   // reflexd's to clear, so it is refused.
   function dismissPeek() {
+    if (peekPhase === "move" && peekShown && peekShown.pane) {
+      dismissMove(peekShown.pane)
+      closePeek()
+      return "ok"
+    }
     if (peekPhase !== "ask" || !peekShown) return "closed"
     if (peekShown.via === "bus") return "refused"
     var id = peekShown.itemId
@@ -2936,6 +2964,331 @@ Item {
     onExited: function (code) {
       if (code === 0) root.sentPeek()
       else root.failPeek("send", busAnswerErr.text.trim().split("\n")[0] || ("reflex-bus exited " + code))
+    }
+  }
+
+  // Moving an agent to another machine (D7-move, HerdrMove.swift): the helper
+  // linux/bin/reflex-move copies its project, what its work needs, your logins
+  // (to a machine Reflex made) and its conversation, then closes it here and
+  // starts it there; a turn it is mid-way through is queued instead
+  // (moveQueue) and run when that turn ends (MoveButton-1.4). The helper's own
+  // notes are what Peek draws beside the bead and what its × drops
+  // (MoveButton-1.5), and a move that stops is a notification and an inbox
+  // note in the Mac's words ("didn't move", HerdrMove-1.3). Nothing here
+  // closes, copies or resumes anything: the helper does, once.
+  readonly property string moveBin: root.dataDir + "/bin/reflex-move"
+  readonly property string moveStatePath: root.dataDir + "/move.json"
+  // pane -> { pane, to, phase, note, at }, as Rail.moveNotes reads the file.
+  property var moveNotes: ({})
+  // pane -> machine, for agents that were mid-turn when their move was asked
+  // for: run when reflexd next reports them idle or done.
+  property var moveQueue: ({})
+  // Panes currently being dismissed so an in-flight move.json reload does not
+  // re-adopt them before `reflex-move dismiss` finishes.
+  property var moveDismissing: ({})
+  // Panes dismissed while a pre-close move was active so intermediate reloads
+  // never resurrect them while the cancelled process winds down.
+  property var moveSuppressed: ({})
+  // Serialized state-writer ops (`queue` and `dismiss`) for move.json so
+  // concurrent queue/dismiss requests never race or resurrect cancelled moves.
+  property var moveStateOps: []
+  property int moveStarted: 0
+  property int moveQueued: 0
+  property int moveFailures: 0
+  property string moveError: ""
+
+  function moveWords() {
+    return {
+      "move.kind": strings.t("move.kind"), "move.noSession": strings.t("move.noSession"),
+      "move.busy": strings.t("menu.moveQueued"), "move.here": strings.t("move.here"),
+      "move.queuedNote": strings.t("move.queuedNote"), "move.waitingNote": strings.t("move.waitingNote"),
+      "notice.moveFailed": strings.t("notice.moveFailed")
+    }
+  }
+
+  // The agent reflexd reports for PANE, or null.
+  function agentFor(pane) {
+    var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+    for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) return agents[i]
+    return null
+  }
+
+  // What a move would do with it: ready, busy, or why never (Rail.moveReadiness).
+  function moveReadiness(pane) {
+    return Rail.moveReadiness(agentFor(pane), moveWords())
+  }
+
+  // Where this agent can go: this machine for one that runs elsewhere, then
+  // every connected machine it is not on.
+  function movePlacesFor(pane) {
+    var a = agentFor(pane)
+    return Rail.movePlaces(machineList, a ? Rail.machineOf(a.pane) : "", moveWords())
+  }
+
+  // The line Peek draws for PANE (""), from the helper's notes.
+  function moveNoteFor(pane) {
+    return Rail.moveNote(moveNotes, pane)
+  }
+
+  // Whether PANE has a move note or queued move to show in Peek or its tooltip.
+  function hasMoveNote(pane) {
+    return Rail.hasMoveStatus(moveNotes, moveQueue, pane)
+  }
+
+  function activeMovePane() {
+    return (moveRun && moveRun.running && moveRun.pane) ? moveRun.pane : ""
+  }
+
+  function currentMoveStateOp() {
+    return (moveStateProc && moveStateProc.running) ? moveStateProc.currentOp : null
+  }
+
+  function syncMovePending() {
+    moveDismissing = Rail.moveStatePending(moveStateOps, currentMoveStateOp(), "dismiss")
+  }
+
+  function effectiveMoveDismissing(dismissing) {
+    var out = {}
+    if (dismissing) for (var k in dismissing) if (dismissing[k]) out[k] = true
+    if (moveSuppressed) for (var s in moveSuppressed) if (moveSuppressed[s]) out[s] = true
+    return out
+  }
+
+  function syncMovePeek() {
+    if (peekPhase === "move" && peekPane !== "" && !Rail.hasMoveStatus(moveNotes, moveQueue, peekPane)) {
+      closePeek()
+    }
+  }
+
+  function loadMoveNotes(text) {
+    var fileNotes = Rail.moveNotes(text)
+    var runningOp = currentMoveStateOp()
+    var dismissing = Rail.moveStatePending(moveStateOps, runningOp, "dismiss")
+    var pendingQueues = Rail.moveStatePending(moveStateOps, runningOp, "queue")
+    moveDismissing = dismissing
+    var hidden = effectiveMoveDismissing(dismissing)
+    var adopted = Rail.adoptMoveQueue(moveQueue, fileNotes, hidden, activeMovePane(), pendingQueues)
+    moveQueue = adopted
+    moveNotes = Rail.mergeMoveNotes(fileNotes, moveQueue, hidden, moveWords(), pendingQueues, agentState ? agentState.agents : null)
+    syncMovePeek()
+    // (The file may load while this component is still being built, before
+    // moveRun exists: the deferred step then runs once it is up.)
+    if (connected && agentState && !held && Object.keys(moveQueue).length > 0 && !(moveRun && moveRun.running)) Qt.callLater(checkMoves)
+  }
+
+  function flushMoveStateOps() {
+    if (!moveStateProc || moveStateProc.running || moveStateOps.length === 0) return
+    var next = moveStateOps[0]
+    moveStateOps = moveStateOps.slice(1)
+    moveStateProc.currentOp = next
+    if (next.op === "dismiss") {
+      moveStateProc.command = [moveBin, "dismiss", next.pane]
+    } else if (next.waiting === true) {
+      moveStateProc.command = [moveBin, "queue", next.pane, "--to", next.machine, "--waiting"]
+    } else {
+      moveStateProc.command = [moveBin, "queue", next.pane, "--to", next.machine]
+    }
+    syncMovePending()
+    moveStateProc.running = true
+  }
+
+  function queueMove(pane, machine, waiting) {
+    moveStateOps = Rail.moveStateEnqueue(moveStateOps, { op: "queue", pane: pane, machine: machine, waiting: waiting === true })
+    syncMovePending()
+    var next = {}
+    for (var k in moveQueue) next[k] = moveQueue[k]
+    next[pane] = machine
+    moveQueue = next
+    var notes = {}
+    for (var n in moveNotes) notes[n] = moveNotes[n]
+    notes[pane] = Rail.moveQueuedEntry(pane, machine, waiting, moveWords())
+    moveNotes = notes
+    flushMoveStateOps()
+  }
+
+  // The bead menu's Move row: queue it for the end of its turn (or while
+  // another move is already running), or start it now.
+  function moveAgent(pane, machine) {
+    if (!Rail.validPane(pane) || !machine) return "refused"
+    if (moveRun.running && moveRun.pane === pane) return "moving"
+    var r = Rail.moveReadiness(agentFor(pane), moveWords())
+    if (r.state === "gone" || r.state === "kind" || r.state === "noSession") return "refused"
+    if (r.state === "busy") {
+      queueMove(pane, machine, false)
+      moveQueued++
+      return "queued"
+    }
+    if (moveRun.running) {
+      queueMove(pane, machine, true)
+      moveQueued++
+      return "queued"
+    }
+    return runMove(pane, machine)
+  }
+
+  // One move at a time (the Mac keeps one running across calls too).
+  function runMove(pane, machine) {
+    if (!Rail.validPane(pane)) return "refused"
+    if (moveRun.running) return "busy"
+    moveStateOps = Rail.moveStateDropPane(moveStateOps, pane)
+    syncMovePending()
+    if (moveSuppressed[pane]) {
+      var sup = {}
+      for (var s in moveSuppressed) if (s !== pane) sup[s] = moveSuppressed[s]
+      moveSuppressed = sup
+    }
+    var next = {}
+    for (var k in moveQueue) if (k !== pane) next[k] = moveQueue[k]
+    moveQueue = next
+    moveRun.pane = pane
+    moveRun.machine = machine
+    moveRun.dismissed = false
+    moveRun.agentLabel = Rail.moveAgentLabel(agentFor(pane), pane)
+    moveRun.fromMachine = Rail.machineOf(pane)
+    moveRun.command = [moveBin, pane, "--to", machine]
+    moveRun.running = true
+    moveStarted++
+    return "moving"
+  }
+
+  // Each state push (and moveRun exit): run at most one ready queued move
+  // while keeping remaining ready panes and busy panes queued, and drop
+  // unreachable/unmovable queued panes from both memory and move.json.
+  function checkMoves() {
+    if (!connected || !agentState || held) return
+    if (Object.keys(moveQueue).length === 0) return
+    var step = Rail.moveStepForState(moveQueue, connected, agentState, held, moveRun.running, moveWords())
+    moveQueue = step.queue
+    var dropped = Array.isArray(step.dropped) ? step.dropped : []
+    if (dropped.length > 0) {
+      var notes = {}
+      for (var k in moveNotes) notes[k] = moveNotes[k]
+      for (var i = 0; i < dropped.length; i++) {
+        var dp = dropped[i]
+        delete notes[dp]
+        moveStateOps = Rail.moveStateEnqueue(moveStateOps, { op: "dismiss", pane: dp })
+      }
+      moveNotes = notes
+      syncMovePending()
+      flushMoveStateOps()
+      syncMovePeek()
+    }
+    if (step.start) runMove(step.start.pane, step.start.machine)
+  }
+
+  // × on its note, or a queued move cancelled: the note and the queue entry
+  // go, any pre-close active copy is cancelled, and move.json drops the note.
+  function dismissMove(pane) {
+    if (!Rail.validPane(pane)) return
+    var ph = moveNotes[pane] ? String(moveNotes[pane].phase) : ""
+    if (moveRun.running && moveRun.pane === pane && Rail.moveCancellablePhase(ph)) {
+      moveRun.dismissed = true
+      var sup = {}
+      for (var s in moveSuppressed) sup[s] = moveSuppressed[s]
+      sup[pane] = true
+      moveSuppressed = sup
+      moveRun.signal(15)
+    }
+    moveStateOps = Rail.moveStateEnqueue(moveStateOps, { op: "dismiss", pane: pane })
+    syncMovePending()
+    var notes = {}
+    for (var k in moveNotes) if (k !== pane) notes[k] = moveNotes[k]
+    moveNotes = notes
+    var queue = {}
+    for (var j in moveQueue) if (j !== pane) queue[j] = moveQueue[j]
+    moveQueue = queue
+    if (peekPhase === "move" && peekPane === pane) closePeek()
+    flushMoveStateOps()
+  }
+
+  // The helper rewrites the file by rename, which a path watcher can lose
+  // track of: watch it, reload on state pushes and move exit, and poll only
+  // while a move is actively running.
+  FileView {
+    id: moveFile
+    path: root.moveStatePath
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.loadMoveNotes(text())
+    onLoadFailed: root.loadMoveNotes("")
+    onFileChanged: reload()
+  }
+
+  Timer {
+    id: moveTick
+    interval: 2000
+    repeat: true
+    running: root.connected && (moveRun.running || Rail.hasActiveMove(root.moveNotes))
+    onTriggered: moveFile.reload()
+  }
+
+  Process {
+    id: moveRun
+    property string pane: ""
+    property string machine: ""
+    property bool dismissed: false
+    property string agentLabel: ""
+    property string fromMachine: ""
+    stdout: StdioCollector { id: moveRunOut }
+    stderr: StdioCollector { id: moveRunErr }
+    onExited: function (code) {
+      var pane = moveRun.pane
+      var machine = moveRun.machine
+      var wasDismissed = moveRun.dismissed
+      var agentLabel = moveRun.agentLabel
+      var fromMachine = moveRun.fromMachine
+      moveRun.pane = ""
+      moveRun.machine = ""
+      moveRun.dismissed = false
+      moveRun.agentLabel = ""
+      moveRun.fromMachine = ""
+      if (pane !== "" && root.moveSuppressed[pane]) {
+        var sup = {}
+        for (var s in root.moveSuppressed) if (s !== pane) sup[s] = root.moveSuppressed[s]
+        root.moveSuppressed = sup
+      }
+      if (wasDismissed) {
+        moveFile.reload()
+        root.syncMovePeek()
+        Qt.callLater(root.checkMoves)
+        return
+      }
+      var plan = Rail.moveExitPlan(code, moveRunOut.text, moveRunErr.text, pane, machine, root.moveWords())
+      var place = Rail.movePlaceLabel(machine, root.moveWords())
+      if (plan.outcome === "failed") {
+        root.moveFailures++
+        root.moveError = plan.why
+        // The Mac's words: "didn't move", then why — a notification, and the
+        // same in the web inbox (on the live recovered pane when one came back).
+        root.notify(strings.t("notice.moveFailed"), Rail.redact(plan.why, token))
+        root.post("/api/note", { pane: plan.pane, agent: "reflex", title: strings.t("notice.moveFailed"), body: Rail.redact(plan.why, token) }, function () {})
+      } else if (plan.outcome === "queued") {
+        root.queueMove(pane, machine, false)
+      } else if (plan.outcome === "moved") {
+        var fromPlace = Rail.movePlaceLabel(fromMachine, root.moveWords())
+        var title = Rail.fill(strings.t("notice.moved"), { agent: agentLabel !== "" ? agentLabel : pane, machine: place })
+        var body = Rail.fill(strings.t("notice.movedBody"), { from: fromPlace })
+        root.notify(title, body)
+        if (root.moveNotes[pane]) {
+          var nextNotes = {}
+          for (var k in root.moveNotes) if (k !== pane) nextNotes[k] = root.moveNotes[k]
+          root.moveNotes = nextNotes
+        }
+      }
+      moveFile.reload()
+      root.syncMovePeek()
+      Qt.callLater(root.checkMoves)
+    }
+  }
+
+  Process {
+    id: moveStateProc
+    property var currentOp: null
+    onExited: function () {
+      moveStateProc.currentOp = null
+      root.syncMovePending()
+      moveFile.reload()
+      Qt.callLater(root.flushMoveStateOps)
     }
   }
 

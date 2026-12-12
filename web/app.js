@@ -153,6 +153,8 @@
   let routeProbeBusy = false
   let routeProbeResult = null
   let routeProbeError = ''
+  let moveFromMachine = '.'
+  let moveToMachine = ''
 
   const mq = matchMedia('(prefers-color-scheme: dark)')
   const isDark = () => appearance === 'dark' || (appearance === 'system' && mq.matches)
@@ -3456,18 +3458,9 @@
 
     // Machines (Linux): the machines hc dials, and the one command that adds
     // another. Adding one is a command here, not a daemon feature (ADR 0002).
-    if (isLinuxClient()) h += renderMachinesSection()
+    if (linuxHubHere() || linuxHub) h += renderMachinesSection()
 
     return h
-  }
-
-  // Linux only: this section is about `reflex machine add`, which Linux has
-  // and the Mac does not (its Settings → Machines adds one in the app). The
-  // Mac app ships this same file, so it stays hidden there, and in a phone's
-  // browser, whose machine is the far one anyway.
-  function isLinuxClient() {
-    const ua = typeof navigator === 'object' && navigator ? String(navigator.userAgent || '') : ''
-    return /Linux/.test(ua) && !/Android/.test(ua)
   }
 
   // The machines reflexd knows (/api/config) with what each is doing and the
@@ -3492,8 +3485,33 @@
           )
           .join('')
       : `<div class="pref-row"><div><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div></div>`
+    // Settings → Machines → Sessions (SettingsView-2.2): every session on one
+    // machine moves to another, each with its project and conversation, a busy
+    // one going when its turn ends. It is a command, not a click here (the
+    // Linux end answers no daemon endpoint of its own, ADR 0002).
+    const moveTargets = [...new Set((serverConfig.machines || []).filter(
+      (m) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m) && serverConfig.machineStates?.[m] === 'connected',
+    ))]
+    const validMoveOpts = ['.', ...moveTargets]
+    const fromVal = validMoveOpts.includes(moveFromMachine) ? moveFromMachine : '.'
+    const toVal = validMoveOpts.includes(moveToMachine) && moveToMachine !== fromVal
+      ? moveToMachine
+      : validMoveOpts.find((m) => m !== fromVal) || ''
+    moveFromMachine = fromVal
+    moveToMachine = toVal
+    const moveRow = moveTargets.length
+      ? `<div class="pref-row" data-move-settings>
+        <div><b>Move a machine’s sessions</b><span>Every session on one machine to another, each with its project and conversation; a busy one goes when its turn ends. Nothing here runs it: this copies the command.</span></div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <select id="moveFrom" title="Move sessions from"><option value="."${fromVal === '.' ? ' selected' : ''}>This machine</option>${moveTargets.map((m) => `<option value="${esc(m)}"${fromVal === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <select id="moveTo" title="Move sessions to">${moveTargets.map((m) => `<option value="${esc(m)}"${toVal === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}<option value="."${toVal === '.' ? ' selected' : ''}>This machine</option></select>
+          <button type="button" class="btn sm" data-move-command="1">Copy Command</button>
+        </div>
+      </div>`
+      : ''
     return `<div class="section"><div class="label">Machines</div><div class="group">
       ${rows}
+      ${moveRow}
       <div class="pref-row">
         <div><b>Add a machine</b><span>On it, turn sshd on (<span style="${mono}">sudo systemctl enable --now sshd</span>), then here, once, install this machine’s key (<span style="${mono}">ssh-copy-id &lt;host&gt;</span>). Then add it: <span style="${mono}">reflex machine add &lt;host&gt;</span> — it checks the ssh route first and says in plain words what stands in the way. hc keeps a tunnel to it from then on.</span></div>
       </div>
@@ -5451,9 +5469,9 @@
       shell.innerHTML = renderDesktopsTab()
     } else {
       teardownFeed()
-      // A routing test keeps its words and its result while state pushes
-      // re-render the page, as the desktops settings do.
-      if (!force && document.activeElement?.closest?.('[data-route]')) return
+      // A routing test and the machine move pickers keep their words/picks
+      // while state pushes re-render the page, as the desktops settings do.
+      if (!force && document.activeElement?.closest?.('[data-route],[data-move-settings]')) return
       shell.innerHTML = renderSettingsTab()
     }
   }
@@ -7858,6 +7876,29 @@
       render()
       return
     }
+    // Settings → Machines → Sessions: the command for the two machines picked,
+    // copied like every other command row.
+    const moveBtn = target.closest('[data-move-command]')
+    if (moveBtn) {
+      const from = document.getElementById('moveFrom')?.value || '.'
+      const to = document.getElementById('moveTo')?.value || ''
+      const okName = (v) => v === '.' || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
+      const say = (label) => {
+        moveBtn.textContent = label
+        setTimeout(() => {
+          if (moveBtn.isConnected) moveBtn.textContent = 'Copy Command'
+        }, 1200)
+      }
+      if (!okName(from) || !okName(to)) return
+      if (from === to) {
+        say('Pick two machines')
+        return
+      }
+      const text = `~/.local/share/reflex/bin/reflex-move --machine ${from} --to ${to}`
+      if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
+      else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
+      return
+    }
     const copyCmd = target.closest('[data-copy-cmd]')
     if (copyCmd) {
       const text = copyCmd.dataset.copyCmd || ''
@@ -7941,6 +7982,28 @@
     const pair = String(pick.dataset.profPick).split('|')
     const cmd = pair[0] ? `reflex profiles default --on ${pair[0]}` : 'reflex profile default'
     pickProfileCommand(`${cmd} '${pair[1]}[${pick.value}]'`)
+  })
+
+  $('shell').addEventListener('change', (e) => {
+    const el = e.target
+    if (!el) return
+    if (el.id === 'moveFrom') {
+      moveFromMachine = el.value
+      if (moveToMachine === moveFromMachine) {
+        const toEl = document.getElementById('moveTo')
+        const next = toEl ? [...toEl.options].find((o) => o.value !== moveFromMachine)?.value || '' : ''
+        moveToMachine = next
+        if (toEl && next) toEl.value = next
+      }
+    } else if (el.id === 'moveTo') {
+      moveToMachine = el.value
+      if (moveFromMachine === moveToMachine) {
+        const fromEl = document.getElementById('moveFrom')
+        const next = fromEl ? [...fromEl.options].find((o) => o.value !== moveToMachine)?.value || '' : ''
+        moveFromMachine = next
+        if (fromEl && next) fromEl.value = next
+      }
+    }
   })
 
   // Hash routing (#feed, #foryou, #desktops, #desktop/<machine>)

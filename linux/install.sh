@@ -115,7 +115,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \
-  "$repo/linux/bin/reflex-bus" "$share/bin.new/"
+  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-move" "$share/bin.new/"
 # The skill a moved session follows (`reflex skill install` looks for it next
 # to scripts/reflex.sh): without it a session Reflex moves here arrives with no
 # `reflex home`, and the install only fails in a line nobody sees.
