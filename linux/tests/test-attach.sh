@@ -30,13 +30,13 @@ export PATH="$d/bin:$PATH"
 cat > "$d/bin/hyprctl" <<'EOF'
 #!/bin/sh
 if [ "$1" = clients ]; then cat "$CLIENTS"; exit 0; fi
-echo "hyprctl $*" >> "$LOG"
+printf '%s\n' "hyprctl $*" >> "$LOG"
 EOF
 # A terminal that logs its argv, then shows a window of its app id after
 # STUB_DELAY seconds, unless STUB_NOWINDOW.
 cat > "$d/bin/xdg-terminal-exec" <<'EOF'
 #!/bin/sh
-echo "term $*" >> "$LOG"
+printf '%s\n' "term $*" >> "$LOG"
 [ -n "${STUB_NOWINDOW:-}" ] && exit 0
 sleep "${STUB_DELAY:-0}"
 id=$(printf '%s' "$1" | sed 's/^--app-id=//')
@@ -49,7 +49,7 @@ exit 0
 EOF
 cat > "$d/bin/hc" <<'EOF'
 #!/bin/sh
-echo "hc $*" >> "$LOG"
+printf '%s\n' "hc $*" >> "$LOG"
 # The screen of a pane is terminal.read (hc read), the only call that answers
 # with text; hc get never carries it.
 if [ "$1" = read ]; then
@@ -105,7 +105,7 @@ case ${1:-} in
     ;;
   *) exit 2 ;;
 esac
-echo "web $*" >> "$LOG"
+printf '%s\n' "web $*" >> "$LOG"
 if [ -n "${STUB_WEB_BG:-}" ]; then
   sleep 5 >/dev/null 2>&1 &
   printf '%s\n' "$!" > "$STUB_WEB_BG"
