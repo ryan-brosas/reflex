@@ -640,7 +640,7 @@ test("postNotice: posted · For You, its own words, Open and Inbox", () => {
     kind: "post", pane: "",
     title: "hermes posted · For You",
     body: "3 plugins, a doctor run",
-    actions: [{ label: "Open", ipc: "web" }, { label: "Inbox", ipc: "web" }],
+    actions: [{ label: "Open", ipc: "web" }, { label: "Inbox", ipc: "inbox" }],
   })
   // No body: its title. No kind: the agent word. Markup stays text.
   expect(plain(Rail.postNotice({ id: "f_a_0003", title: "Review", body: "" }, words)))

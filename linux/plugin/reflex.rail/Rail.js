@@ -650,8 +650,8 @@ function itemNotice(state, item, words) {
 }
 
 // The notification for a post to your For You feed (board 10): "hermes posted
-// · For You" over what it said, with the web app's feed and inbox as its two
-// buttons, as board 10 draws them. words: {posted, open, inbox}. The post's own
+// · For You" over what it said, with board 10's two buttons: Open, the web
+// app's feed, and Inbox, the rail's own Inbox popup (board 11). words: {posted, open, inbox}. The post's own
 // text, never its id or a path: nothing here is a command.
 function postNotice(post, words) {
   if (!post || typeof post.id !== "string" || post.id === "") return null
@@ -665,7 +665,7 @@ function postNotice(post, words) {
     body: argText(said(post.body) || clip(post.title || "", 300)),
     actions: [
       { label: String(w.open || "Open"), ipc: "web" },
-      { label: String(w.inbox || "Inbox"), ipc: "web" }
+      { label: String(w.inbox || "Inbox"), ipc: "inbox" }
     ]
   }
 }
@@ -799,6 +799,7 @@ if (typeof module !== "undefined") {
     parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact, awake: awake,
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
+    LINE_KEYS: LINE_KEYS,
     fill: fill, arrivals: arrivals, notice: notice,
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
     postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,

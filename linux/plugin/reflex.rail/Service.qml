@@ -10,6 +10,7 @@ import "Rail.js" as Rail
 import "Ask.js" as Ask
 import "Memory.js" as Memory
 import "Question.js" as Question
+import "Inbox.js" as InboxModel
 
 // One per shell: the link to reflexd and the rail's model, shared by the bar
 // widget on every monitor (bar.shell.serviceFor("reflex.rail")).
@@ -79,10 +80,9 @@ Item {
     return true
   }
 
-  // The click on the count (board 10): the first agent waiting on you, its
-  // Peek on this monitor, as the Mac's "N questions" chip jumps to the
-  // question panel (EdgeStrip.swift:1361). False when nothing waits with a
-  // question in reach, so the caller can offer the web app's inbox instead.
+  // The first agent waiting on you, its Peek on this monitor, as the Mac's
+  // "N questions" chip jumps to the question panel (EdgeStrip.swift:1361).
+  // False when nothing waits with a question in reach.
   function openFirstWait(screen) {
     if (!connected || view.stale) return false
     for (var i = 0; i < view.beads.length; i++) {
@@ -662,6 +662,7 @@ Item {
   function openPeek(pane, screen, from) {
     var v = Rail.peek(agentState, pane)
     if (!v || !connected) return false
+    if (inboxScreen !== "") closeInbox()
     if (peeked.hasOwnProperty(from)) {
       var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
       n[from]++
@@ -712,6 +713,21 @@ Item {
     afterSent.restart()
   }
 
+  // One `hc keys` at a time, whoever asks for it (Peek's card, the inbox's
+  // question card): another press still going on a slow machine would be
+  // taken for this one's, and this one never sent. Both callers test
+  // press.running before starting; `then` is the caller's own receipt, since
+  // the inbox has no peekPhase to read (Peek passes null and its phase
+  // handles the exit).
+  function pressKeys(pane, keys, then) {
+    if (press.running) return false
+    press.then = then || null
+    press.command = ["hc", "keys", pane].concat(keys)
+    press.running = true
+    pressWait.restart()
+    return true
+  }
+
   // 1-9 or ⇥ on the card. reflexd's choices go to POST /api/answer and count
   // as sent once its receipt says the key was pressed; pi's arrow lists go
   // straight to hc as up/down/enter (Rail.choice allows nothing else).
@@ -719,15 +735,14 @@ Item {
     if (peekPhase !== "ask" || !peekShown) return "closed"
     var o = Rail.choice(peekShown, key)
     if (!o) return "no such choice"
-    // One hc keys at a time: another answer's keys still going (a slow
-    // machine) would be taken for this one's, and this one never sent.
     if (peekShown.via === "keys" && press.running) return "busy"
     peekSent = { key: o.key, label: o.label }
     peekPhase = "sending"
     if (peekShown.via === "keys") {
-      press.command = ["hc", "keys", peekShown.pane].concat(o.keys)
-      press.running = true
-      pressWait.restart()
+      if (!pressKeys(peekShown.pane, o.keys, null)) {
+        peekPhase = "ask"
+        return "busy"
+      }
       return "ok"
     }
     post("/api/answer", { item: peekShown.itemId, key: o.key, pane: peekShown.pane }, function (status, v) {
@@ -849,12 +864,21 @@ Item {
 
   Process {
     id: press
+    // The caller's receipt for a press that is not Peek's (see pressKeys).
+    property var then: null
     stderr: StdioCollector { id: pressErr }
     onExited: function (code) {
       pressWait.stop()
+      var detail = pressErr.text.trim().split("\n")[0] || ("hc keys exited " + code)
+      var then = press.then
+      press.then = null
+      if (then) {
+        then(code === 0, detail)
+        return
+      }
       if (root.peekPhase !== "sending") return
       if (code === 0) root.sentPeek()
-      else root.failPeek("send", pressErr.text.trim().split("\n")[0] || ("hc keys exited " + code))
+      else root.failPeek("send", detail)
     }
   }
 
@@ -866,6 +890,12 @@ Item {
     onTriggered: {
       if (!press.running) return
       press.running = false
+      var then = press.then
+      press.then = null
+      if (then) {
+        then(false, "hc keys did not answer in 15 s")
+        return
+      }
       if (root.peekPhase === "sending") root.failPeek("send", "hc keys did not answer in 15 s")
     }
   }
@@ -902,6 +932,257 @@ Item {
     return /^[1-9]$/.test(key) ? answer(key) : "no such key"
   }
 
+  // Inbox (board 11)
+  // -----------------
+  // The quick view under the Ask glyph's count: the question waiting on you,
+  // the open For You posts (/api/feed, read when the popup opens and when its
+  // rev moves), the replies and notes reflexd's inbox holds, and every agent,
+  // filterable. The full feed (comments, media, resolved posts) stays in the
+  // web app (ADR 0001, amended by 0003). Tab, cursor and filter live here so
+  // the card only draws them and IPC can drive it, as Peek's do.
+  property string inboxScreen: ""
+  property string inboxTab: "forYou"
+  property int inboxQuestion: 0
+  property int inboxCursor: -1
+  property string inboxFilter: ""
+  property bool inboxFocused: false
+  property int inboxOpened: 0
+  property int inboxAnswered: 0
+  property int inboxCleared: 0
+  // The last answer that did not land, shown on the card itself: a press
+  // that reflexd or hc refused is never swallowed.
+  property string inboxFailure: ""
+  property int feedReads: 0
+  property string feedRev: ""
+  property var feedPosts: []
+
+  readonly property string webBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"
+
+  // The words Inbox.js glues into a row (its head line). A catalog that ships
+  // no entry still reads as the English fallback in Inbox.js, never as a gap.
+  readonly property var inboxWords: ({
+    finished: strings.t("inbox.finished"),
+    finishedBare: strings.t("inbox.finishedBare"),
+    posted: strings.t("inbox.posted"),
+    postedBare: strings.t("inbox.postedBare"),
+    note: strings.t("inbox.note"),
+    needsYou: strings.t("inbox.needsYou"),
+    doneUnread: strings.t("inbox.doneUnread"),
+    working: strings.t("working"),
+    done: strings.t("done"),
+    idle: strings.t("idle")
+  })
+
+  readonly property var inboxQuestions: InboxModel.questions(agentState)
+  readonly property var inboxCounts: InboxModel.counts(agentState, feedPosts)
+  readonly property var inboxRows: InboxModel.rows({ tab: inboxTab, state: agentState, posts: feedPosts, filter: inboxFilter, ord: order, words: inboxWords })
+  // The question the card shows: the index is clamped, so a question answered
+  // or gone never leaves the card pointing past the list.
+  readonly property int inboxQuestionAt: inboxQuestions.length ? Math.min(inboxQuestion, inboxQuestions.length - 1) : -1
+  readonly property var inboxQuestionShown: inboxQuestionAt >= 0 ? inboxQuestions[inboxQuestionAt] : null
+
+  function openInbox(screen) {
+    var name = String(screen || "")
+    if (name === "") return false
+    // One card at a time: Peek and the inbox never stack, and the Ask bar
+    // steps aside (keeping what was typed) rather than fight for the keys.
+    if (peekPhase !== "") closePeek()
+    if (askBar.opened) askBar.close(true)
+    inboxScreen = name
+    inboxTab = "forYou"
+    inboxQuestion = 0
+    inboxCursor = -1
+    inboxFilter = ""
+    inboxFailure = ""
+    inboxOpened++
+    readFeed()
+    return true
+  }
+
+  function closeInbox() {
+    if (inboxScreen === "") return
+    inboxScreen = ""
+    inboxCursor = -1
+    inboxFilter = ""
+    inboxFailure = ""
+  }
+
+  // "web ↗": the full feed in the web app, through the single-use grant.
+  function openWeb() {
+    Util.execArgv([webBin])
+    return true
+  }
+
+  function inboxWeb() {
+    closeInbox()
+    return openWeb() ? "ok" : "refused"
+  }
+
+  function inboxSetTab(tab) {
+    var t = String(tab || "")
+    if (InboxModel.TABS.indexOf(t) < 0) return false
+    inboxTab = t
+    // All agents opens with its first row picked, so Enter works at once.
+    inboxCursor = t === "agents" ? 0 : -1
+    inboxQuestion = 0
+    inboxFailure = ""
+    return true
+  }
+
+  function inboxSelect(i) {
+    var c = Math.floor(Number(i))
+    if (!(c >= 0 && c < inboxRows.length)) return false
+    inboxCursor = c
+    return true
+  }
+
+  function inboxMove(dy) {
+    var n = inboxRows.length
+    if (n === 0) return "empty"
+    var c = inboxCursor < 0 ? (dy > 0 ? 0 : n - 1) : inboxCursor + dy
+    if (c < 0) c = 0
+    if (c > n - 1) c = n - 1
+    inboxCursor = c
+    return "ok"
+  }
+
+  // Tab: the next question on For You (board 11's "tab next question"), past
+  // the last one the next tab; Backtab always the previous tab.
+  function inboxForward() {
+    var qs = inboxQuestions
+    if (inboxTab === "forYou" && qs.length > 1 && inboxQuestion < qs.length - 1) {
+      inboxQuestion++
+      return "ok"
+    }
+    inboxTab = InboxModel.nextTab(inboxTab, 1)
+    inboxCursor = inboxTab === "agents" ? 0 : -1
+    inboxQuestion = 0
+    inboxFailure = ""
+    return "ok"
+  }
+
+  function inboxBack() {
+    inboxTab = InboxModel.nextTab(inboxTab, -1)
+    inboxCursor = inboxTab === "agents" ? 0 : -1
+    inboxQuestion = 0
+    inboxFailure = ""
+    return "ok"
+  }
+
+  // Enter on a row: a post opens the web feed, an agent's or reply's terminal
+  // opens (and opening it is reading it: its items are dismissed), a note
+  // opens the web app's inbox, where it lives.
+  function inboxOpenRow() {
+    var rows = inboxRows
+    var r = inboxCursor >= 0 && inboxCursor < rows.length ? rows[inboxCursor] : null
+    if (!r) return "nothing"
+    if (r.type === "post") {
+      inboxWeb()
+      return "web"
+    }
+    if (typeof r.pane === "string" && r.pane !== "" && Rail.validPane(r.pane)) {
+      closeInbox()
+      return open(r.pane) ? "ok" : "refused"
+    }
+    if (r.type === "note" && typeof r.itemId === "number") {
+      // A note has no terminal of its own: it opens where it lives, the web
+      // app's inbox; Del is what clears it.
+      inboxWeb()
+      return "web"
+    }
+    return "nothing"
+  }
+
+  // Del on a note: clear it through reflexd, never touching its agent.
+  function clearItem(item) {
+    if (!(typeof item === "number" && item > 0)) return false
+    post("/api/dismiss", { item: item }, function (status, v) {
+      if (status === 200 && v && v.ok !== false) inboxCleared++
+    })
+    return true
+  }
+
+  // 1-9 on the card: answer the question it shows, on the channel that
+  // question arrives on, which is the same call Peek's numbered choices make.
+  // reflexd's own choices go to POST /api/answer; a pi → list has no options
+  // in reflexd (daemon/src/core.ts isArrowMarker excludes →), so its keys are
+  // pressed over hc. Either way a failure is shown on the card.
+  function inboxAnswer(key) {
+    var q = inboxQuestionShown
+    if (!q || !Rail.validPane(q.pane)) return "nothing"
+    var pick = Rail.choice(q, key)
+    if (!pick) return "no such choice"
+    inboxFailure = ""
+    if (q.via === "keys") {
+      // The same guard Peek has: one hc keys at a time.
+      if (press.running) return "busy"
+      pressKeys(q.pane, pick.keys, function (ok, detail) {
+        if (ok) {
+          root.answered++
+          root.inboxAnswered++
+          return
+        }
+        root.inboxFailure = Rail.clip(Rail.redact(detail, token), 160)
+      })
+      return "ok"
+    }
+    post("/api/answer", { item: q.itemId, key: String(key), pane: q.pane }, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") {
+        answered++
+        inboxAnswered++
+        return
+      }
+      var why = (v && v.error) || (status === 0 ? "reflexd did not answer" : "HTTP " + status)
+      inboxFailure = Rail.clip(Rail.redact(String(why), token), 160)
+    })
+    return "ok"
+  }
+
+  // The down state's Enter: a terminal, so you can start reflexd with the
+  // command the card shows.
+  function inboxOpenTerminal() {
+    closeInbox()
+    Util.execArgv(["xdg-terminal-exec"])
+    return "ok"
+  }
+
+  // What a key on the card does. The card and `omarchy-shell reflex.rail
+  // inboxKey` both come here, as Peek's keys do.
+  function inboxKey(key) {
+    if (inboxScreen === "") return "closed"
+    var k = String(key || "")
+    if (k === "esc") {
+      closeInbox()
+      return "ok"
+    }
+    if (k === "enter" && !connected) return inboxOpenTerminal()
+    if (k === "tab") return inboxForward()
+    if (k === "backtab") return inboxBack()
+    if (k === "up") return inboxMove(-1)
+    if (k === "down") return inboxMove(1)
+    if (k === "enter") return inboxOpenRow()
+    if (k === "delete") {
+      if (inboxTab !== "notes") return "nothing"
+      var rows = inboxRows
+      var r = inboxCursor >= 0 && inboxCursor < rows.length ? rows[inboxCursor] : (rows.length ? rows[0] : null)
+      return r && typeof r.itemId === "number" ? (clearItem(r.itemId) ? "cleared" : "nothing") : "nothing"
+    }
+    if (/^[1-9]$/.test(k)) return inboxTab === "forYou" ? inboxAnswer(k) : "nothing"
+    return "no such key"
+  }
+
+  // For You's open posts, from reflexd's own snapshot (the feed's rev is in
+  // every state, so the card reads again only when the feed changed).
+  function readFeed() {
+    if (!connected) return
+    feedReads++
+    getJson("/api/feed?limit=20", function (status, v) {
+      if (status !== 200 || !v || v.ok !== true) return
+      feedPosts = InboxModel.posts(v.forYou)
+      feedRev = typeof v.rev === "number" ? String(v.rev) : ""
+    })
+  }
+
   // Waits: a new one bumps its bead once and sends one
   // Omarchy notification, "pi is waiting · herdr" over its question, whose
   // Answer opens Peek. Nothing takes focus. A wait on the pane whose terminal
@@ -927,7 +1208,11 @@ Item {
   // over IPC (ask, askType, askKey).
   AskBar { id: askBar; strings: strings; service: root }
 
-  function toggleAsk() { return askBar.toggle() }
+  function toggleAsk() {
+    var out = askBar.toggle()
+    if (askBar.opened) closeInbox()
+    return out
+  }
 
   function arrive(s) {
     // The first listing since the link came up is quiet for every kind of
@@ -1115,6 +1400,9 @@ Item {
     if (!s) return
     messages++
     receivedAt = Date.now()
+    // The feed's rev moves when a post arrives, is read or resolved: the open
+    // inbox reads the new snapshot, and nothing reads while it is closed.
+    if (inboxScreen !== "" && s.feed && typeof s.feed.rev === "number" && String(s.feed.rev) !== feedRev) readFeed()
     // A reflexd still starting lists no agents: keep the held beads and
     // their order until it lists some.
     if (held && s.agents.length === 0) {
@@ -1221,6 +1509,23 @@ Item {
         reads: peekReads,
         files: peekFiles
       },
+      inbox: inboxScreen === "" ? null : {
+        screen: inboxScreen,
+        tab: inboxTab,
+        question: inboxQuestionAt,
+        questions: inboxQuestions.length,
+        cursor: inboxCursor,
+        filter: inboxFilter,
+        focused: inboxFocused,
+        opened: inboxOpened,
+        answered: inboxAnswered,
+        cleared: inboxCleared,
+        feed: feedPosts.length,
+        feedRev: feedRev,
+        feedReads: feedReads,
+        counts: inboxCounts,
+        rows: inboxRows.map(function (r) { return r.type + " " + (r.head !== "" ? r.head : r.title) })
+      },
       inboxCount: view.inboxCount,
       inboxAsks: view.asks,
       feedOpen: view.posts,
@@ -1320,12 +1625,19 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
-    // A post's Open and Inbox (board 10): the web app, where the For You feed
+    // A post's Open (board 10): the web app, where the For You feed
     // and the inbox are read and answered (reflex-web, ADR 0001).
     function web(): string {
       Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
       return "ok"
     }
+    // The inbox (board 11): on the focused monitor, a key on its card, and a
+    // row by index for the e2e, so a click never lands on another row.
+    function inbox(): string {
+      return root.openInbox(Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "") ? "ok" : "refused"
+    }
+    function inboxKey(key: string): string { return root.inboxKey(key) }
+    function inboxSelectAt(i: int): string { return root.inboxSelect(i) ? "ok" : "refused" }
     // A wait notification's Answer: Peek on the focused monitor; with no
     // question left to answer, the agent's terminal.
     function peekHere(pane: string): string {
@@ -1335,7 +1647,7 @@ Item {
     // The Ask bar: SUPER+R toggles it on the focused monitor. askType and
     // askKey stand in for typing in the e2e, as peekKey does for Peek:
     // typed keys would land in your windows if focus moved.
-    function ask(): string { return askBar.toggle() }
+    function ask(): string { return root.toggleAsk() }
     function askClose(): string { askBar.close(); return "closed" }
     function askType(text: string): string { return askBar.typeIn(text) }
     function askKey(key: string): string { return askBar.key(key) }

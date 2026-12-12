@@ -4,6 +4,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Rail.js" as Rail
+import "Inbox.js" as InboxModel
 
 // The rail: one bead per agent, "+N" for folded ones, then Ask. Every
 // monitor's bar builds its own copy; they all draw what the one service
@@ -63,15 +64,27 @@ BarWidget {
     rail.open(bead.pane)
   }
 
-  // The count's own click: the question it counts, or the web app's inbox
-  // (For You, replies, notes, settings) when only posts wait.
+  // The count's own click: the inbox popup (board 11), where the questions
+  // it counts are answered and the posts it counts are listed.
   function clickedCount() {
     if (!rail || preview) return
-    if (rail.openFirstWait(screenName)) return
-    openWeb()
+    rail.openInbox(screenName)
+  }
+
+  // A click on the glyph when something waits opens Peek on the newest wait,
+  // as the Mac's panel opens on the question (MenuBar.swift:53); with nothing
+  // waiting it is still the Ask bar. False when Peek cannot open (no ask any
+  // more, the link down), so the Ask bar comes up instead.
+  function openWait() {
+    var pane = InboxModel.newestWait(root.beads)
+    return pane !== "" && root.rail.openPeek(pane, screenName, "click")
   }
 
   function openWeb() {
+    if (root.rail && !root.preview) {
+      root.rail.openWeb()
+      return
+    }
     Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
   }
 
@@ -94,7 +107,9 @@ BarWidget {
   // opens, and so does a click outside the card.
   property bool popoutSwitchClosing: false
   function close() {
-    if (rail && rail.peekScreen === screenName) rail.closePeek()
+    if (!rail) return
+    if (rail.peekScreen === screenName) rail.closePeek()
+    if (rail.inboxScreen === screenName) rail.closeInbox()
   }
   function closeForPopoutSwitch() {
     popoutSwitchClosing = true
@@ -151,6 +166,27 @@ BarWidget {
     strings: strings
     fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
     open: !!root.rail && root.rail.peekPhase !== "" && root.rail.peekScreen === root.screenName && root.screenName !== ""
+  }
+
+  // The Inbox card hangs centered under the Ask glyph and its count (board
+  // 11): two px wide, on the glyph line, so the card lines up with what the
+  // click opened.
+  Item {
+    id: inboxAnchor
+    x: row.x + (ask.x + (root.countLabel !== "" ? countBadge.x + countBadge.width : ask.x + ask.width)) / 2 - 1
+    y: (root.height - height) / 2
+    width: 2
+    height: 12
+  }
+
+  Inbox {
+    anchorItem: inboxAnchor
+    bar: root.bar
+    owner: root
+    rail: root.rail
+    strings: strings
+    fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+    open: !!root.rail && root.rail.inboxScreen === root.screenName && root.screenName !== ""
   }
 
   Row {
@@ -229,10 +265,19 @@ BarWidget {
       text: "\uf08e"
       dimmed: root.down
       tooltipText: root.down ? strings.t("down") : (root.countTip !== "" ? strings.t("askTip") + " \u00b7 " + root.countTip : strings.t("askTip"))
-      // The Ask bar; a right click, the web app (inbox, feed, settings).
+      // The Ask bar; a right click, the inbox popup (board 11). A click with
+      // a question waiting opens that question first (MenuBar-1.1).
       onPressed: function (mouseButton) {
-        if (mouseButton === Qt.RightButton || !root.rail || root.preview) root.openWeb()
-        else root.rail.toggleAsk()
+        if (!root.rail || root.preview) {
+          root.openWeb()
+          return
+        }
+        if (mouseButton === Qt.RightButton) {
+          root.rail.openInbox(root.screenName)
+          return
+        }
+        if (root.openWait()) return
+        root.rail.toggleAsk()
       }
     }
 
