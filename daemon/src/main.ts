@@ -15,6 +15,7 @@ import type {Socket} from 'node:net'
 import {tmpdir} from 'node:os'
 import {dirname, extname, join} from 'node:path'
 import {gunzipSync, gzipSync} from 'node:zlib'
+import {enqueueAction, readActionStatus} from './action-queue.ts'
 import {CameraRelay, type CamRole} from './cam-relay.ts'
 import * as Core from './core.ts'
 import {CoreChannel, CoreStreamClient} from './core-stream.ts'
@@ -1573,6 +1574,33 @@ export class Daemon {
         }
         return ok(JSON.stringify(res))
       }
+      case '/api/action': {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          try {
+            const res = readActionStatus(c.data, Http.query(req, 'id'))
+            if (!res.ok) return Http.json(res.status, JSON.stringify({ok: false, error: res.error}))
+            return ok(JSON.stringify(res))
+          } catch {
+            return Http.json(500, '{"ok":false,"error":"could not read action"}')
+          }
+        }
+        if (req.method !== 'POST') {
+          return Http.json(405, '{"ok":false,"error":"method not allowed"}')
+        }
+        let payload: unknown
+        try {
+          payload = JSON.parse(req.body) as unknown
+        } catch {
+          return Http.json(400, '{"ok":false,"error":"invalid JSON body"}')
+        }
+        try {
+          const res = enqueueAction(c.data, payload, local)
+          if (!res.ok) return Http.json(res.forbidden ? 403 : 400, JSON.stringify({ok: false, error: res.error}))
+          return ok(JSON.stringify(res))
+        } catch {
+          return Http.json(500, '{"ok":false,"error":"could not queue action"}')
+        }
+      }
       case '/api/route': {
         const clientCfg = this.getClientConfig()
         const reqSpec = R.splitSpec(t('harness'))
@@ -2289,6 +2317,7 @@ const ENDPOINTS = new Set([
   '/api/state',
   '/api/config',
   '/api/settings',
+  '/api/action',
   '/api/route',
   '/api/candidates',
   '/api/explain',

@@ -62,7 +62,10 @@ exit 0
 EOF
 cat > "$d/bin/curl" <<'EOF'
 #!/bin/sh
-echo "curl $* | $(cat)" >> "$LOG"
+# Real curl reads stdin only for an @- argument, so the fake does too: one
+# that always read it would wait on the terminal when the test runs there.
+case " $* " in *" @- "*) in=$(cat) ;; *) in= ;; esac
+echo "curl $* | $in" >> "$LOG"
 # A ready machine's answers, each one a plain single-quoted string set here
 # rather than in an exported variable: no quotes inside ${...} for a shell to
 # lose on the way, and nothing to re-quote on the way out. A test that wants a
@@ -390,12 +393,29 @@ grep -q "Ask bar *SUPER+R opens it" "$d/out" || fail "the bind line did not read
 
 # The Ask bar row needs no omarchy CLI: it only reads your bindings file, and
 # a bind you deleted is a warning, so --quiet and the count see it too.
-mv "$d/bin/omarchy" "$d/omarchy.bak"
-mv "$d/bin/omarchy-shell" "$d/omarchy-shell.bak"
+# Hide every omarchy CLI, the host's own in /usr/bin too, so this run never
+# asks the real desktop: each PATH dir holding one is swapped for a dir of
+# links to everything else in it.
+hidden=
+old_ifs=$IFS
+IFS=:
+for p in $PATH; do
+  if [ -e "$p/omarchy" ] || [ -e "$p/omarchy-shell" ]; then
+    farm=$d/hide$(printf '%s' "$p" | tr / _)
+    mkdir -p "$farm"
+    cp -s "$p"/* "$farm"/ 2> /dev/null || :
+    rm -f "$farm/omarchy" "$farm/omarchy-shell"
+    p=$farm
+  fi
+  hidden=${hidden:+$hidden:}$p
+done
+IFS=$old_ifs
+saved_path=$PATH
 grep -v 'reflex.rail.ask' "$binds" > "$d/binds.tmp" && mv "$d/binds.tmp" "$binds"
+PATH=$hidden
 run
-mv "$d/omarchy.bak" "$d/bin/omarchy"
-mv "$d/omarchy-shell.bak" "$d/bin/omarchy-shell"
+PATH=$saved_path
+! grep -qE '^(warn: )?rail ' "$d/out" || fail "an omarchy CLI answered a run that hides them"
 [ "$code" = 0 ] || fail "a missing Ask bar bind is a warning, not a failure"
 grep -q "warn: Ask bar *not bound" "$d/out" || fail "no Ask bar row without omarchy"
 grep -q "ready, with 1 to look at above" "$d/out" || fail "a missing bind did not count"

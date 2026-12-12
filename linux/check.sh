@@ -112,7 +112,7 @@ step "linux shell unit tests"
 # test can restore it from inside, so set it here before running them.
 chmod +x linux/tests/test-*.sh linux/bin/*
 for t in linux/tests/test-*.sh; do
-  "$t"
+  "$t" < /dev/null
 done
 sh scripts/test-session-folders.sh
 
