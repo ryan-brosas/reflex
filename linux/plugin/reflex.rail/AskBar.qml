@@ -67,8 +67,8 @@ Item {
       "ask.choose", "ask.openTerminal", "ask.noMatch", "ask.closeAgain", "ask.startFolder", "ask.pick", "ask.bestGuess",
       "ask.sendTo", "ask.startIn", "ask.reading", "ask.indexing", "ask.typesafe", "ask.notSure", "ask.notAnswering",
       "ask.noKey", "ask.noJev", "ask.tooLong",
-      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
-      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
+      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness", "ask.placeholderProfile",
+      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdProfile", "ask.cmdNew",
       "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
       "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderTitle",
       "ask.noPicker", "ask.noFolderHelper", "ask.badFolder",
@@ -1823,7 +1823,7 @@ Item {
                 model: {
                   var out = []
                   if (root.tokMachine !== "") out.push({ text: root.tokMachine === "." ? "@here" : "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
-                  if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
+                  if (root.tokHarness !== "") out.push({ text: "/" + Ask.tokenLabel(root.tokHarness), tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
                   if (root.tokResume) out.push({ text: "/resume", tone: Rail.colour("working"), which: "resume" })
                   return out
@@ -2559,6 +2559,21 @@ Item {
               }
             }
           }
+        }
+
+        // Scroll thumb when the list overflows (Board 18.1 state 1: 2 x 40
+        // #EFEFEF4D, 2 px in from the right edge inside the list padding).
+        Rectangle {
+          id: scrollThumb
+          readonly property real range: 1 - list.visibleArea.heightRatio
+          readonly property real progress: range > 0 ? Math.max(0, Math.min(1, list.visibleArea.yPosition / range)) : 0
+          visible: list.visible && list.interactive
+          x: list.x + list.width - width - 2
+          y: list.y + list.topMargin + progress * Math.max(0, list.height - list.topMargin - list.bottomMargin - height)
+          z: 2
+          width: 2
+          height: 40
+          color: root.fade(root.foreground, 0.3)
         }
 
         // TypeSafe's pick is above the rows on screen (the Mac's pickAbove):

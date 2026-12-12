@@ -422,13 +422,135 @@ function spawnBody(cwd, kind, dflt, text, manual) {
   return body
 }
 
+// With no profiles at all, Onboarding's order puts agy last instead of
+// daemon R.HARNESSES order (Onboarding.harnesses, Profiles.swift:62).
+var ONBOARDING_ORDER = ["claude", "codex", "pi", "pi-fabric", "grok", "opencode", "amp", "agy"]
+// Every harness kind Reflex shows, in the Mac's order (ProfilesModel.harnesses,
+// ProfilesPane.swift:176). Another machine keeps its own profiles and its own
+// sign-ins, so its bare list is this one, not what is installed or signed in
+// here (CommandBar.swift:75, all(remote:)).
+var HARNESS_ORDER = ["claude", "codex", "agy", "pi", "pi-fabric", "opencode", "amp", "grok"]
+var BARE_ALLOWED = ["pi", "pi-fabric", "opencode"]
+var MAX_TOKEN_PROFILE = 16
+
 // /api/config's harness choices as specs, the default among them.
 function kindsOf(v) {
   var list = v && Array.isArray(v.choices) ? v.choices : []
   var out = []
   for (var i = 0; i < list.length && out.length < 16; i++) if (typeof list[i] === "string" && SPEC.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
   if (v && typeof v.harness === "string" && SPEC.test(v.harness) && out.indexOf(v.harness) < 0) out.unshift(v.harness)
+  var hasProfile = false
+  for (var j = 0; j < out.length; j++) if (out[j].indexOf("[") >= 0) { hasProfile = true; break }
+  if (!hasProfile && out.length > 1) {
+    out = out.map(function (k, idx) {
+      var ord = ONBOARDING_ORDER.indexOf(k)
+      return { k: k, ord: ord < 0 ? ONBOARDING_ORDER.length : ord, idx: idx }
+    }).sort(function (a, b) {
+      return a.ord !== b.ord ? a.ord - b.ord : a.idx - b.idx
+    }).map(function (e) { return e.k })
+  }
   return out
+}
+
+// Login status rows from $REFLEX_DATA/web/profiles.json (logins.rows).
+function profileLogins(text) {
+  var v = null
+  try { v = JSON.parse(String(text || "")) } catch (e) { return [] }
+  var rows = v && v.logins && Array.isArray(v.logins.rows) ? v.logins.rows : []
+  return rows.filter(function (r) { return r && typeof r.profile === "string" && r.profile !== "" })
+}
+
+// What reflex-keys says about one profile's login: true, false, or null
+// when nothing is known (same rule as web/app.js loginWorks).
+function loginWorks(row) {
+  if (!row) return null
+  if (row.error) return false
+  var state = String(row.login || "")
+  if (state === "") return null
+  return state !== "none" && state !== "unreadable"
+}
+
+// The bare kinds to offer when every profile is signed out, in Onboarding's
+// order and only those on PATH (Profiles.swift:62, Onboarding.swift:98).
+function starterFallback(pathKinds, specs) {
+  var list = Array.isArray(pathKinds) ? pathKinds : (Array.isArray(specs) ? specs : [])
+  var kinds = []
+  for (var i = 0; i < list.length; i++) {
+    var k = splitSpec(list[i]).kind
+    if (k !== "" && kinds.indexOf(k) < 0) kinds.push(k)
+  }
+  return kinds.map(function (k, idx) {
+    var ord = ONBOARDING_ORDER.indexOf(k)
+    return { k: k, ord: ord < 0 ? ONBOARDING_ORDER.length : ord, idx: idx }
+  }).sort(function (a, b) {
+    return a.ord !== b.ord ? a.ord - b.ord : a.idx - b.idx
+  }).map(function (e) { return e.k })
+}
+
+// Profiles whose login is signed in, plus unknown ones and bare harnesses
+// (Profiles.choices signedIn filter, Profiles.swift:61). With every profile
+// signed out, the list falls back to the bare kinds on PATH (pathKinds) in
+// Onboarding's order, as Profiles.choices does at :62.
+function startable(specs, rows, pathKinds) {
+  var list = Array.isArray(specs) ? specs : []
+  var byProfile = Object.create(null)
+  var rs = Array.isArray(rows) ? rows : []
+  for (var i = 0; i < rs.length; i++) {
+    var r = rs[i]
+    if (r && typeof r.profile === "string" && r.profile !== "" && !Object.prototype.hasOwnProperty.call(byProfile, r.profile)) {
+      byProfile[r.profile] = r
+    }
+  }
+  var kept = list.filter(function (s) {
+    if (splitSpec(s).profile === "") return true
+    return loginWorks(byProfile[s]) !== false
+  })
+  // A profile that was offered and then dropped every one of them: no profile
+  // is left to start in, so the bare kinds on PATH stand in for it. If some
+  // profiles remain, restore any bare-allowed kind (pi, pi-fabric, opencode)
+  // whose profile(s) were all dropped, as Profiles.swift:63 does.
+  if (!hasProfile(list)) return kept
+  if (!hasProfile(kept)) return starterFallback(pathKinds, list)
+  var hasKindInList = Object.create(null)
+  var hasKindInKept = Object.create(null)
+  for (var j = 0; j < list.length; j++) {
+    var lk = splitSpec(list[j]).kind
+    if (lk) hasKindInList[lk] = true
+  }
+  for (var m = 0; m < kept.length; m++) {
+    var kk = splitSpec(kept[m]).kind
+    if (kk) hasKindInKept[kk] = true
+  }
+  var restored = []
+  for (var b = 0; b < BARE_ALLOWED.length; b++) {
+    var bk = BARE_ALLOWED[b]
+    if (hasKindInList[bk] && !hasKindInKept[bk] && (!Array.isArray(pathKinds) || pathKinds.indexOf(bk) >= 0)) {
+      restored.push(bk)
+    }
+  }
+  if (restored.length === 0) return kept
+  return kept.concat(restored).map(function (s, idx) {
+    var ord = HARNESS_ORDER.indexOf(splitSpec(s).kind)
+    return { s: s, ord: ord < 0 ? HARNESS_ORDER.length : ord, idx: idx }
+  }).sort(function (a, b) {
+    return a.ord !== b.ord ? a.ord - b.ord : a.idx - b.idx
+  }).map(function (e) { return e.s })
+}
+
+// Whether one of these specs starts in a profile.
+function hasProfile(specs) {
+  var list = Array.isArray(specs) ? specs : []
+  for (var i = 0; i < list.length; i++) if (splitSpec(list[i]).profile !== "") return true
+  return false
+}
+
+// Cut long profile names inside a token to 15 chars plus an ellipsis before
+// ']', 16 in all: '/claude[a-very-long-pro...]' (boards-spec-18.md:203).
+function tokenLabel(s) {
+  var raw = String(s === undefined || s === null ? "" : s)
+  var sp = splitSpec(raw)
+  if (sp.profile.length <= MAX_TOKEN_PROFILE) return raw
+  return sp.kind + "[" + sp.profile.slice(0, MAX_TOKEN_PROFILE - 1) + "\u2026]"
 }
 
 // The one command that finds which kinds are on PATH: the names go as
@@ -438,6 +560,19 @@ function pathCheck(kinds) {
   var ks = (Array.isArray(kinds) ? kinds : []).filter(function (k) { return validSpec(k) })
     .map(function (k) { return splitSpec(k).kind })
   return ["sh", "-c", "for h do command -v \"$h\" >/dev/null 2>&1 && printf '%s\\n' \"$h\"; done", "sh"].concat(ks)
+}
+
+// What the PATH check is asked about: the specs' kinds, then every kind
+// Reflex knows, bare. A box with no profile left offers those bare kinds
+// (Profiles.swift:62), and the check has to have looked for them.
+function probeKinds(specs) {
+  var list = (Array.isArray(specs) ? specs : []).concat(HARNESS_ORDER)
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var k = splitSpec(list[i]).kind
+    if (k !== "" && validSpec(k) && out.indexOf(k) < 0) out.push(k)
+  }
+  return out
 }
 
 // The specs whose kind the check printed, in their order: a profile rides
@@ -464,8 +599,23 @@ function machineNamed(machines, word) {
 // sessions reflexd serves (the Mac's SlashCommand.all, CommandBar.swift:76).
 // o: { harnesses, harness (the default), machine }.
 function commands(o) {
-  var dflt = o.harness || "pi"
-  var hs = Array.isArray(o.harnesses) ? o.harnesses : []
+  var remote = !!(o.machine && o.machine !== ".")
+  var dflt = remote ? splitSpec(o.harness || "pi").kind : (o.harness || "pi")
+  var raw = Array.isArray(o.harnesses) ? o.harnesses : []
+  var hs
+  if (remote) {
+    // The full known list, in the Mac's harness order: the other machine's own
+    // profiles and sign-ins decide what works there, so a kind is not dropped
+    // for being absent or signed out here. A kind this desktop knows and the
+    // Mac's list does not goes after them, in config order.
+    hs = HARNESS_ORDER.slice()
+    for (var i = 0; i < raw.length; i++) {
+      var k = splitSpec(raw[i]).kind
+      if (k !== "" && hs.indexOf(k) < 0) hs.push(k)
+    }
+  } else {
+    hs = raw
+  }
   var order = hs.indexOf(dflt) >= 0 ? [dflt].concat(hs.filter(function (h) { return h !== dflt })) : hs.slice()
   var out = [{ token: "/resume", apply: { resume: true } }]
   out = out.concat(order.map(function (h) { return { token: "/" + h, apply: { harness: h } } }))
@@ -475,9 +625,15 @@ function commands(o) {
 
 function commandRow(c, o, w) {
   var a = c.apply
-  var dflt = o.harness || "pi"
+  var remote = !!(o.machine && o.machine !== ".")
+  var dflt = remote ? splitSpec(o.harness || "pi").kind : (o.harness || "pi")
   var mLabel = a.machine === "." ? (w["move.here"] || "this machine") : a.machine
-  var detail = a.harness ? (a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness }) : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt }))
+  var sp = a.harness ? splitSpec(a.harness) : null
+  var detail = a.harness ? (
+      a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness })
+      : sp.profile !== "" ? Rail.fill(w["ask.cmdProfile"], { kind: sp.kind, profile: sp.profile })
+      : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt })
+    )
     : a.newFolder ? (w["ask.cmdNew"] || "")
     : a.resume ? (w["ask.cmdResume"] || "")
     : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (c.state && c.state !== "connected" ? " \u00b7 " + c.state : "")
@@ -519,6 +675,28 @@ function tokenOf(text, o) {
     if (cs[i].apply.resume) k.resume = true
     return { tokens: k, rest: "" }
   }
+  if (k.machine && k.machine !== ".") {
+    var sp = splitSpec(sl[1])
+    var kind = sp.kind.toLowerCase()
+    // A profile is a name reflex.sh accepts ([A-Za-z0-9._-]): anything else,
+    // an empty [] too, is no token here, rather than a start that fails with
+    // no reason.
+    var typedProfile = sl[1].indexOf("[") >= 0
+    var okay = !typedProfile || (sp.profile !== "" && PROFILE.test(sp.profile))
+    var hs = Array.isArray(o.harnesses) ? o.harnesses : []
+    var known = HARNESS_ORDER.indexOf(kind) >= 0 || ONBOARDING_ORDER.indexOf(kind) >= 0
+    if (!known) {
+      for (var j = 0; j < hs.length; j++) if (splitSpec(hs[j]).kind === kind) { known = true; break }
+    }
+    var full = sp.profile !== "" ? kind + "[" + sp.profile + "]" : kind
+    // A bare kind is a token under a machine too, because '/' lists bare
+    // harnesses there; a fully typed /kind[profile] is yours there as on the
+    // Mac (CommandBar.swift:432-436).
+    if (okay && known && validSpec(full)) {
+      k.harness = full
+      return { tokens: k, rest: "" }
+    }
+  }
   return null
 }
 
@@ -544,7 +722,11 @@ function placeholder(tokens, w, images) {
   if (numberOf(images) === 1) return w["ask.placeholderImage"] || ""
   if (k.newFolder) return w["ask.placeholderNew"] || ""
   if (k.resume) return w["ask.placeholderResume"] || ""
-  if (k.harness) return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
+  if (k.harness) {
+    var sp = splitSpec(k.harness)
+    if (sp.profile !== "") return Rail.fill(w["ask.placeholderProfile"], { kind: sp.kind, profile: sp.profile })
+    return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
+  }
   if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine === "." ? (w["move.here"] || "this machine") : k.machine })
   return w["ask.placeholder"] || ""
 }
@@ -1255,7 +1437,7 @@ function sessionRow(s, words, bp) {
     id: "s:" + s.pane,
     kind: "session",
     pane: s.pane,
-    agent: s.kind,
+    agent: s.spec || s.kind,
     title: s.title !== "" ? s.title : s.spec + " \u00b7 " + s.folder,
     detail: s.spec + " \u00b7 " + s.folder + " \u00b7 " + (words[s.mark] || s.mark),
     chip: s.machine,
@@ -1730,11 +1912,20 @@ function footer(o, words) {
     out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
     out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   } else if (!o.text && o.lastToken) {
-    // A token and nothing typed (board 6): backspace takes it off.
-    if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
-    if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
-    out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    // A token and nothing typed (board 6 / board 18.1): backspace takes it off.
+    var isHarnessToken = typeof o.lastToken === "string" && o.lastToken.charAt(0) === "/" &&
+      o.lastToken !== "/new" && o.lastToken !== "/resume" && o.lastToken !== "/try" && o.lastToken !== "/folder" &&
+      validSpec(o.lastToken.slice(1))
+    if (isHarnessToken) {
+      out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
+      out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+      out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: "/" + tokenLabel(o.lastToken.slice(1)) }) })
+    } else {
+      if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+      if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
+      out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
+      out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    }
   } else if (o.mode === "search") {
     out.hints.push({ key: "enter", what: w["ask.open"] || "" })
     if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
@@ -1996,6 +2187,8 @@ if (typeof module !== "undefined") {
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
     lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,
     startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, defaultMachineOf: defaultMachineOf, kindsOf: kindsOf, onPath: onPath,
+    ONBOARDING_ORDER: ONBOARDING_ORDER, HARNESS_ORDER: HARNESS_ORDER, profileLogins: profileLogins, startable: startable, tokenLabel: tokenLabel,
+    starterFallback: starterFallback, hasProfile: hasProfile, probeKinds: probeKinds,
     splitSpec: splitSpec, validSpec: validSpec, spawnSpec: spawnSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     moveCandidates: moveCandidates, moveRows: moveRows, movePrompt: movePrompt, MAX_MOVE_ROWS: MAX_MOVE_ROWS,
