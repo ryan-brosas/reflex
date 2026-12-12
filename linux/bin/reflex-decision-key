@@ -12,6 +12,10 @@
 #
 #   reflex-decision-key           enter or replace the key, then check it
 #   reflex-decision-key --check   only check the stored key
+#
+# The check prints reflex-doctor's jev-fabric rows first when that script is
+# installed beside this one, so an old or missing jev-fabric says so instead
+# of looking like a rejected key (Onboarding-2.3, SettingsView-4.3).
 set -u
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 envfile=$data/reflexd.env
@@ -61,6 +65,22 @@ if [ "${1:-}" != --check ]; then
     exit 1
   fi
   unset key
+fi
+
+# A missing or old jev-fabric fails exactly like a rejected key, so ask the
+# doctor for its jev-fabric rows first and print them: "This is 0.9.0.
+# TypeSafe needs 0.10.0 or later" says which one it is, where reflexd's own
+# answer cannot (Onboarding-2.3, SettingsView-4.3). The doctor owns that
+# check, so both surfaces print the same line. Absent (a checkout without
+# install.sh run yet), skip it and let the live check speak.
+doctor=$data/bin/reflex-doctor
+if [ -x "$doctor" ]; then
+  if jevout=$(REFLEX_DATA="$data" "$doctor" --jev 2>&1); then jevrc=0; else jevrc=$?; fi
+  if [ -n "$jevout" ]; then printf '%s\n' "$jevout"; fi
+  if [ "$jevrc" != 0 ]; then
+    echo "The decision model cannot answer until jev-fabric is fixed above."
+    exit 1
+  fi
 fi
 
 # The token goes to curl on stdin, never in its arguments.
