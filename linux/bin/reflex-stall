@@ -1,0 +1,122 @@
+#!/bin/sh
+# reflex-stall: notice when the Omarchy shell -- the shell the rail lives in --
+# stops answering, and keep a sample of what it was doing.
+#
+# Run every 5 s by reflex-stall.timer. The Linux side of the Mac's StallWatch
+# (app/Sources/Reflex/Stalls.swift): there the main thread is asked every
+# 50 ms, a stall past 250 ms is logged, and one still stuck at 300 ms is
+# sampled (macOS's `sample`, at most once a minute) to a file under the log
+# folder, keeping only the newest 20. Here the thread that can stall is the
+# Omarchy shell's, so the ask is its own IPC: `omarchy-shell reflex.rail dump`,
+# the call reflex-rail-sync's live() makes. A dump that comes back in
+# milliseconds is a shell that answers; one that takes longer is the bar
+# freezing, and the dump itself is the wait.
+#
+# Everything a stall needs lands in $XDG_STATE_HOME/reflex/stall-<time>.txt:
+# the pid, how long it took, a stack sample (gdb, as this machine's `sample`,
+# else py-spy when that is what is installed) and the shell's proc state. Only
+# the newest 20 stall files are kept, and at most one every minute, because a
+# bar frozen for half a minute would otherwise write the same sample forty
+# times.
+#
+# REFLEX_STALL_TIMEOUT: seconds the dump may take before it counts as no
+# answer at all (5).
+set -u
+state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
+wait_s=${REFLEX_STALL_TIMEOUT:-5}
+# The Mac's two thresholds: logged past 250 ms, sampled at 300 ms.
+slow=250
+stuck=300
+gap=60
+
+command -v omarchy-shell > /dev/null 2>&1 || exit 0
+# The dump is bounded by timeout(1): without it a wedged shell would hang this
+# unit as well, instead of being written down.
+command -v timeout > /dev/null 2>&1 || exit 0
+# The shell's pid, to say who stalled (and to sample it).
+command -v pgrep > /dev/null 2>&1 || exit 0
+
+# Who to time and sample: the shell process. omarchy-shell is the IPC client;
+# Quickshell is the process the rail's QML runs in. No such process means no
+# bar, and nothing to say.
+shell_pid() {
+  for name in quickshell omarchy-shell; do
+    p=$(pgrep -x "$name" 2> /dev/null | head -n 1)
+    if [ -n "$p" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+pid=$(shell_pid) || pid=
+[ -n "$pid" ] || exit 0
+
+start=$(date +%s%N 2> /dev/null) || exit 0
+case $start in '' | *[!0-9]*) exit 0 ;; esac
+rc=0
+dump=$(timeout "$wait_s" omarchy-shell reflex.rail dump 2> /dev/null) || rc=$?
+end=$(date +%s%N 2> /dev/null) || exit 0
+case $end in '' | *[!0-9]*) exit 0 ;; esac
+ms=$(( (end - start) / 1000000 ))
+# Killed by the deadline: it did not answer in $wait_s, which is a stall of at
+# least that long by any measure.
+[ "$rc" -eq 124 ] && ms=$((wait_s * 1000))
+
+[ "$ms" -ge "$slow" ] || exit 0
+
+mkdir -p "$state" || exit 0
+
+# Past 250 ms but under 300: logged, as the Mac's NSLog does, and nothing more.
+if [ "$ms" -lt "$stuck" ]; then
+  printf 'reflex-stall: the Omarchy shell took %s ms to answer reflex.rail dump\n' "$ms" >&2
+  exit 0
+fi
+
+# At most one sample a minute, while a stall can last much longer.
+now=$(date +%s)
+last=$(sed 's/^0*//' "$state/stall-sampled-at" 2> /dev/null | tail -n 1)
+case $last in '' | *[!0-9]*) last=0 ;; esac
+[ $((now - last)) -ge "$gap" ] || exit 0
+
+# The newest 20 only: the names sort by their UTC stamp, so the oldest is the
+# one at the end.
+find "$state" -maxdepth 1 -name 'stall-*.txt' | sort -r |
+  tail -n +20 | while IFS= read -r old; do rm -f "$old"; done
+
+file=$state/stall-$(date -u +%Y%m%dT%H%M%SZ).txt
+{
+  printf 'the Omarchy shell stalled: %s ms to answer reflex.rail dump\n' "$ms"
+  printf 'at %s (shell pid %s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${pid:-unknown}"
+  [ "$rc" -eq 124 ] && printf 'the dump did not answer within %s s\n' "$wait_s"
+  if [ -n "$pid" ]; then
+    printf -- '--- process\n'
+    ps -o pid,stat,etimes,wchan:24,comm -p "$pid" 2> /dev/null
+    # A stack sample, the way the Mac's `sample` does it. gdb stops the shell
+    # while it reads: the bar is already frozen, and it is the one way to see
+    # where. A gdb that cannot attach (ptrace_scope) leaves the section empty,
+    # so py-spy is asked next; a machine with neither still gets the ms and
+    # the pid.
+    bt=
+    if command -v gdb > /dev/null 2>&1; then
+      bt=$(timeout 10 gdb -batch -nx -ex 'thread apply all bt' -p "$pid" 2> /dev/null | head -n 600)
+      [ -n "$bt" ] && { printf -- '--- backtrace (gdb)\n'; printf '%s\n' "$bt"; }
+    fi
+    sp=
+    if [ -z "$bt" ] && command -v py-spy > /dev/null 2>&1; then
+      sp=$(timeout 10 py-spy dump --pid "$pid" 2> /dev/null | head -n 600)
+      [ -n "$sp" ] && { printf -- '--- sample (py-spy)\n'; printf '%s\n' "$sp"; }
+    fi
+    if [ -z "$bt$sp" ]; then
+      printf -- '--- no sample: gdb and py-spy are missing or cannot attach\n'
+    fi
+  fi
+  if [ -n "$dump" ]; then
+    printf -- '--- reflex.rail dump (first 2000 bytes)\n'
+    printf '%s\n' "$dump" | head -c 2000
+    printf '\n'
+  fi
+} > "$file" || true
+
+printf '%s\n' "$now" > "$state/stall-sampled-at"
+printf 'reflex-stall: the shell stalled %s ms; sampled it to %s\n' "$ms" "$file" >&2

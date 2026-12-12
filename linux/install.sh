@@ -102,7 +102,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
   "$repo/linux/bin/reflex-bg-watch" "$repo/linux/bin/reflex-claude-bg" \
   "$repo/linux/bin/reflex-core-up" "$repo/linux/bin/reflex-core-socket" \
-  "$repo/linux/bin/reflexd-watch" \
+  "$repo/linux/bin/reflexd-watch" "$repo/linux/bin/reflex-stall" \
   "$repo/linux/bin/reflexd-crash-notify" "$repo/linux/bin/reflex-updates" \
   "$repo/linux/bin/reflex-doctor" \
   "$repo/linux/bin/reflex-index" "$repo/linux/bin/reflex-session-remove" \
@@ -301,7 +301,8 @@ mv "$tmp" "$envfile"
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
-  reflexd-crash-notify.service reflex-updates.service reflex-updates.timer \
+  reflexd-crash-notify.service reflex-stall.service reflex-stall.timer \
+  reflex-updates.service reflex-updates.timer \
   reflex-sessions.service reflex-sessions.timer \
   reflex-bg-watch.service reflex-bg-watch.timer \
   reflex-bus.service reflex-mesh.service reflex-mesh.timer; do
@@ -311,11 +312,11 @@ systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-bus.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
-  reflex-bus.service reflex-mesh.timer
+  reflex-stall.timer reflex-bus.service reflex-mesh.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
