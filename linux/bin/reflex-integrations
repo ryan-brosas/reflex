@@ -1,0 +1,218 @@
+#!/bin/sh
+# reflex-integrations: what lets each agent tell Reflex what it is doing, said
+# once at the end of install.sh.
+#
+#   reflex-integrations          report, copy pi's extension, install the skill
+#   reflex-integrations --yes    also run `herdr integration install <agent>`,
+#                                when a legacy herdr is here to read the hooks
+#
+# herdr-core takes an agent's status from the program itself (OSC 7501), so a
+# Linux install needs no hooks: claude and pi report working, waiting and done
+# themselves, and codex, opencode and grok report nothing yet, so they show
+# without a status (daemon/src/hc.ts:5-11, site/docs/install). The Mac says the
+# same in its herdr-core step (Onboarding.swift:1386, statusDetail:998-1001).
+# Only a legacy `herdr`, which this stack does not install, reads the hook files
+# below; where one is on PATH, `herdr integration install <agent>` is the fix
+# (Onboarding.integrationFiles and integrationCommand, its legacy step). pi's
+# extension is its piShellsPath, and the skill is Boat.skillTargets. A Mac does
+# all three at launch, so here install.sh does. Nothing here is fatal: install.sh
+# prints what it found and carries on. Everything is idempotent, so a rerun is
+# safe.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+
+yes=0
+for arg in "$@"; do
+  case $arg in
+    --yes) yes=1 ;;
+    -h | --help)
+      echo "usage: reflex-integrations [--yes]"
+      exit 0
+      ;;
+    *)
+      echo "reflex-integrations: unknown $arg (--yes)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# A token inherited here must not reach herdr: what herdr starts keeps the
+# environment (the same reason reflex-machines.sh unsets it before hc).
+unset REFLEX_TOKEN
+
+# Where `herdr integration install <agent>` puts that agent's hook (the Mac's
+# integrationFiles; amp and agy have none to install). Only a legacy herdr reads
+# these; herdr-core needs none of them.
+hook_file() {
+  case $1 in
+    claude) echo .claude/hooks/herdr-agent-state.sh ;;
+    pi) echo .pi/agent/extensions/herdr-agent-state.ts ;;
+    codex) echo .codex/herdr-agent-state.sh ;;
+    opencode) echo .config/opencode/plugins/herdr-agent-state.js ;;
+    grok) echo .grok/hooks/herdr-agent-state.sh ;;
+  esac
+}
+
+# What the Mac calls a harness in the words you read: Claude Code, else the name.
+agent_name() {
+  case $1 in
+    claude) echo "Claude Code" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# On PATH, as the Mac checks: pi-fabric reports through pi's extension.
+have() {
+  command -v "$1" > /dev/null 2>&1 && return 0
+  [ "$1" = pi ] && command -v pi-fabric > /dev/null 2>&1
+}
+
+# "a, b and c" from "a|b|c|".
+joined() {
+  awk '{ n[NR] = $0 } END {
+    s = ""
+    for (i = 1; i <= NR; i++) s = s (i == 1 ? "" : i == NR ? " and " : ", ") n[i]
+    print s
+  }'
+}
+names() { # names A|B| -> "A and B"
+  printf '%s' "$1" | tr '|' '\n' | sed '/^$/d' | joined
+}
+count() { # count A|B| -> 2
+  printf '%s' "$1" | tr '|' '\n' | sed '/^$/d' | awk 'NF { n++ } END { print n + 0 }'
+}
+
+# What the agents that report themselves do, and what the rest do (singular or
+# plural, as the Mac's statusDetail words it).
+self_report() { # self_report A|B|
+  if [ "$(count "$1")" = 1 ]; then
+    echo "reports working, waiting and done itself"
+  else
+    echo "report working, waiting and done themselves"
+  fi
+}
+no_status() { # no_status A|B|
+  if [ "$(count "$1")" = 1 ]; then
+    echo "shows without a status until it reports OSC 7501"
+  else
+    echo "show without a status until they report OSC 7501"
+  fi
+}
+
+# A legacy herdr is the only thing that reads the hooks above, so the Mac's
+# missing-hook row is true only where one is on PATH. Linux installs herdr-core
+# and no herdr (linux/docs/design/MAP.md D18).
+legacy=0
+if command -v herdr > /dev/null 2>&1; then legacy=1; fi
+
+# The agents on this machine: the ones that report their own status, the ones
+# that do not yet, and which of the hook files are missing.
+missing=
+missing_names=
+present=
+reporters=
+reporter_names=
+quiet=
+quiet_names=
+for a in claude pi codex opencode grok; do
+  have "$a" || continue
+  present="$present $a"
+  case $a in
+    codex | opencode | grok)
+      quiet="$quiet $a"
+      quiet_names="$quiet_names$(agent_name "$a")|"
+      ;;
+    *)
+      reporters="$reporters $a"
+      reporter_names="$reporter_names$(agent_name "$a")|"
+      ;;
+  esac
+  if [ "$legacy" = 1 ] && [ ! -f "$HOME/$(hook_file "$a")" ]; then
+    missing="$missing $a"
+    missing_names="$missing_names$(agent_name "$a")|"
+  fi
+done
+
+# The herdr-core row, and it is the usual one here: status is what the program
+# reports itself, so only the agents that keep quiet are named as such.
+core_row() {
+  if [ -z "$quiet" ]; then
+    echo "Agents: $(names "$reporter_names") $(self_report "$reporter_names")"
+  elif [ -z "$reporters" ]; then
+    echo "Agents: $(names "$quiet_names") $(no_status "$quiet_names")"
+  else
+    echo "Agents: $(names "$reporter_names") $(self_report "$reporter_names"); $(names "$quiet_names") $(no_status "$quiet_names")"
+  fi
+}
+
+if [ "$legacy" = 1 ] && [ -n "$missing" ]; then
+  # The Mac's own words for this row: "herdr can't follow pi without it".
+  echo "Agents: herdr can't follow $(names "$missing_names") without it; the fix is:"
+  for a in claude pi codex opencode grok; do
+    case " $missing " in
+      *" $a "*) ;;
+      *) continue ;;
+    esac
+    printf '  herdr integration install %s\n' "$a"
+    [ "$yes" = 1 ] || continue
+    if herdr integration install "$a" > /dev/null 2>&1; then
+      echo "  installed"
+    else
+      echo "  failed; run that one by hand" >&2
+    fi
+  done
+elif [ -n "$present" ]; then
+  core_row
+else
+  echo "Agents: no agent on PATH yet (claude, codex, pi, opencode, grok); herdr-core shows an agent once it reports working, waiting and done itself"
+fi
+
+# pi's extension: while a background shell it started still runs, the session
+# keeps counting as working instead of looking done (Onboarding.piShellsPath).
+# An extension you already have is yours: it is left alone.
+shells=
+# Next to the installed copy ($share/integrations), and in a checkout
+# ($repo/integrations/pi), where this script lives in $repo/linux/bin.
+for s in "$here/../integrations/reflex-shells.ts" \
+  "$here/../../integrations/pi/reflex-shells.ts"; do
+  [ -f "$s" ] && {
+    shells=$s
+    break
+  }
+done
+
+extension=$HOME/.pi/agent/extensions/reflex-shells.ts
+if [ -e "$extension" ]; then
+  echo "pi extension: ~/.pi/agent/extensions/reflex-shells.ts was already there; left it alone"
+elif [ -z "$shells" ]; then
+  echo "pi extension: reflex-shells.ts is not next to this script; skipped" >&2
+elif [ -d "$HOME/.pi" ] || have pi; then
+  mkdir -p "$HOME/.pi/agent/extensions"
+  cp "$shells" "$extension"
+  echo "pi extension: ~/.pi/agent/extensions/reflex-shells.ts (a background shell keeps its session working; a new pi session loads it)"
+else
+  echo "pi extension: no pi here; run this again once pi is installed"
+fi
+
+# The reflex skill, in every harness you have (Boat.skillTargets): it is how an
+# agent learns the reflex commands.
+reflex=
+if [ -n "${REFLEX_INTEGRATIONS_REFLEX:-}" ]; then
+  reflex=$REFLEX_INTEGRATIONS_REFLEX
+elif [ -x "$here/reflex" ]; then
+  reflex=$here/reflex
+elif command -v reflex > /dev/null 2>&1; then
+  reflex=$(command -v reflex)
+fi
+if [ -z "$reflex" ]; then
+  echo "reflex skill: no reflex command here yet; run it once install.sh has linked ~/.local/bin/reflex"
+elif out=$("$reflex" skill install 2>&1); then
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  else
+    echo "reflex skill: no harness here yet (claude, codex, pi, agy)"
+  fi
+else
+  echo "reflex skill: install failed (${out:-no output}); run: $reflex skill install" >&2
+fi

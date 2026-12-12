@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Reflex on Omarchy (and other systemd Linux): reflexd as a user
 # service, its web UI and scripts, the `reflex` command, an hourly index of the folders on your
-# other hc machines, "Reflex" in the app launcher for the web UI, and on
+# other hc machines, the reflex skill and pi's extension, "Reflex" in the app launcher for the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 #
@@ -45,17 +45,25 @@ mv "$bin/reflexd.new" "$bin/reflexd"
 
 # The web UI and scripts, copied so a branch switch in the checkout cannot
 # change the running app.
-for d in web scripts bin; do rm -rf "${share:?}/$d.new"; done
+for d in web scripts bin integrations; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
 mkdir -p "$share/scripts.new" "$share/bin.new"
+# The reflex skill goes beside the scripts, where `reflex skill install` looks
+# for it ($share/integrations/skills/reflex/SKILL.md), and pi's extension with
+# it, so that command and reflex-integrations use the copies here and not a
+# checkout you might switch.
+mkdir -p "$share/integrations.new"
+cp -R "$repo/integrations/skills" "$share/integrations.new/skills"
+install -m 644 "$repo/integrations/pi/reflex-shells.ts" "$share/integrations.new/"
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
+  "$repo/linux/bin/reflex-integrations" \
   "$share/bin.new/"
-for d in web scripts bin; do
+for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
@@ -173,6 +181,14 @@ if command -v omarchy-shell > /dev/null 2>&1; then
       echo "Ask bar: SUPER+R"
     fi
   fi
+fi
+
+# pi's extension, the reflex skill, and — only where a legacy `herdr` is on
+# PATH — that herdr's per-agent hooks. herdr-core, which is what this installs,
+# needs no hook: claude and pi report working, waiting and done themselves, so
+# the rail draws a bead as the agent says it is. Never fails the install.
+if ! "$share/bin/reflex-integrations"; then
+  echo "install: $share/bin/reflex-integrations failed; run it again by hand" >&2
 fi
 
 if ! command -v secret-tool > /dev/null 2>&1 ||
