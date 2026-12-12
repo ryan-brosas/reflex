@@ -1,0 +1,956 @@
+#!/bin/sh
+# reflex-bus: the Linux end of Reflex's machine bus, so `reflex home ...`,
+# `reflex on MACHINE ...` and `reflex move self --to MACHINE` from a session
+# this machine moved get an answer here instead of waiting out their deadline
+# (the asking half is scripts/reflex.sh's ask_home; the answering half on a
+# Mac is app/Sources/Reflex/Mesh.swift).
+#
+# It keeps a `reflex bus listen` waiting on this machine and on every machine
+# reflexd lists as connected, the way a Mac's Bus keeps one at the far end of
+# each herdr-core line and one here (app/Sources/Reflex/Mesh.swift); a request
+# is claimed on the machine it was found on, before it is answered (two
+# Reflexes never answer one), and the answer goes back to that machine's
+# ~/.reflex/bus/in/<id>.json through `reflex bus reply`. The requests that
+# wait for you are claimed and put where you see them (Peek, `reflex-bus
+# pending`) before the ones this machine answers itself, so nothing of yours
+# waits behind a command another one takes a minute over:
+#
+#   machines   this machine first ("here (<name>, where Reflex runs)"), then
+#              every machine reflexd lists as connected (GET /api/config),
+#              each marked as a Mac marks what Reflex made: "(instabox lane)"
+#              for a lane, "(sandbox)" for another one it made, bare for a
+#              machine another tool made and shared
+#   gate_log   the permission log, read-only; --mine becomes the asking pane
+#              as reflexd here knows it ("<machine>/<pane>", the one a Mac
+#              rewrites it to first, Mesh.swift:76)
+#   lane       new|ls|fetch|rm through instabox here, `new` from the machine
+#              that asked unless it named another (never --force: only a Mac
+#              may lose work), capped by reflex.sh's own REFLEX_LANE_MAX
+#   feed       post|feed through this machine's feed socket; a post names its
+#              author pane and, from another machine, the machine it asked
+#              from (Mesh.swift:174-176)
+#   move       accepted at once, then yours to approve (Move / Not Now in
+#              Peek): the project and what the agent named copied from the
+#              machine it was found on to the target (`reflex sync`, `reflex
+#              bring`), its conversation with them (`reflex session`), then
+#              the session closed and resumed there through reflexd, the
+#              conversation copied again for what it wrote meanwhile. A
+#              `--to here` from a session on another machine moves it here
+#              (HerdrMove.swift:225). A resume that does not go brings it back
+#              where it was. A turn that started while the files went is
+#              waited out: nothing is closed mid-turn.
+#   run, ls, fetch
+#              yours to approve (Run / Show / Send, or Not Now, in Peek): the
+#              command runs there (`reflex run-at`), the folder is listed
+#              there (`reflex list`), each file copied to the same ~ path on
+#              the machine that asked, where its session waits (`reflex
+#              copy`: a Mac copies to r.machine, the bus the request was read
+#              from, Mesh.swift:289). The machine the request names (`on`,
+#              from `reflex on MACHINE ...`) is where they happen; one
+#              reflexd does not list is answered here, in a Mac's words.
+#   anything else  refused in one plain line, at once
+#
+# A request whose asker stopped waiting (its heartbeat gone, `reflex bus
+# alive`) is answered in a Mac's words and not served: there is nobody to send
+# it to, and a command would run for no one (Mesh.swift:250). A move's asker
+# has already ended its turn by then, so moves are not checked.
+#
+# Run by reflex-bus.service, so answers arrive with the Omarchy shell down,
+# and by the rail while the shell is up (linux/plugin/reflex.rail/Service.qml):
+# the claim decides which of them answers one request. Nothing here reads,
+# prints or passes the token except to curl on stdin (-H @-): never in argv,
+# a URL, a unit file or a log.
+#
+#   reflex-bus              answer requests, for as long as it runs
+#   reflex-bus pending      the requests waiting for you, one JSON line each
+#   reflex-bus approve ID   do that request and answer it
+#   reflex-bus decline ID   answer "the user didn't ..." and drop it
+# jq binds $ok, $k, $pane and the rest in these filters: they are not the
+# shell's, which is what SC2016 asks about.
+# shellcheck disable=SC2016
+set -u
+
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+bus=$HOME/.reflex/bus
+held=$data/bus-held
+envfile=$data/reflexd.env
+host=$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo this)
+# The machine a request was found on (whose bus/out it waited in): its answer
+# goes there. "." is this machine.
+bus_machine=.
+
+# This machine's own reflex (the command the shell and agents run), or the
+# copy install.sh lays down when PATH has none yet.
+reflex_bin=${REFLEX_REFLEX:-}
+if [ -z "$reflex_bin" ]; then
+  if command -v reflex > /dev/null 2>&1; then reflex_bin=reflex; else reflex_bin=$data/bin/reflex; fi
+fi
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+token=$(setting REFLEX_TOKEN)
+port=$(setting REFLEX_PORT)
+port=${port:-47823}
+
+say() { echo "reflex-bus: $*" >&2; }
+die() {
+  say "$*"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+reflex-bus            answer requests for as long as it runs
+reflex-bus pending    the requests waiting for you, one JSON line each
+reflex-bus approve ID do that request and answer it
+reflex-bus decline ID answer "the user didn't ..." and drop it
+EOF
+}
+
+# reflexd, the token on stdin (-H @-): never in argv, a URL or a log.
+api() { # api PATH
+  [ -n "$token" ] || return 1
+  printf 'X-Reflex-Token: %s\n' "$token" | curl -fsS -m 10 -H @- "http://127.0.0.1:$port$1"
+}
+
+api_post() { # api_post PATH JSON
+  [ -n "$token" ] || return 1
+  printf 'X-Reflex-Token: %s\nContent-Type: application/json\n' "$token" |
+    curl -fsS -m 120 -H @- -d "$2" "http://127.0.0.1:$port$1"
+}
+
+# A value out of a request, as text ("" when it is not there).
+field() { # field JSON KEY
+  printf '%s' "$1" | jq -r --arg k "$2" '.[$k] // "" | tostring' 2>/dev/null
+}
+
+# Item N of a request's paths, as text ("" when it is not there).
+path_at() { # path_at JSON N
+  printf '%s' "$1" | jq -r --argjson i "$2" '(.paths // [])[$i] // ""' 2>/dev/null
+}
+
+paths_len() { # paths_len JSON
+  n=$(printf '%s' "$1" | jq -r '(.paths // []) | if type == "array" then length else 0 end' 2>/dev/null)
+  num "$n" 0
+}
+
+# Whether one of these arguments is $1 (`--pane`, `--machine`).
+has_arg() { # has_arg WANT [ARG...]
+  _want=$1
+  shift
+  for _a in "$@"; do
+    [ "$_a" = "$_want" ] && return 0
+  done
+  return 1
+}
+
+# An id as a filename: no dot-only name, no slash, nothing odd. Never eval'd.
+valid_id() { # valid_id ID
+  [ $# -eq 1 ] || return 1
+  case $1 in "" | .* | *..*) return 1 ;; esac
+  case $1 in *[!A-Za-z0-9._:-]*) return 1 ;; esac
+  return 0
+}
+
+# A whole number, or DEFAULT when it is not one.
+num() { # num VALUE DEFAULT
+  case ${1:-} in "" | *[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
+}
+
+# The machines reflexd has, connected ones only (what the rail's Ask.machinesOf
+# reads).
+machines() {
+  api /api/config 2>/dev/null |
+    jq -r '(.machineStates // {}) as $s
+      | (.machines // []) | if type == "array" then . else [] end
+      | map(select(type == "string"))
+      | map(select(($s[.] // "connected") == "connected")) | .[]' 2>/dev/null
+}
+
+# The machines Reflex here made, or another of your machines' Reflexes made
+# and shared with this one: a record each, as scripts/reflex.sh keeps them
+# (its `record`) and a Mac's CoreMachines.madeByReflex reads them
+# (HerdrCore.swift:283). What herdr-core calls short-lived but no Reflex made
+# is another tool's sandbox, and stays bare, as a Mac leaves it (Mesh.swift:125).
+made_here() { # made_here NAME
+  [ -n "$1" ] || return 1
+  [ -f "$data/boat/machines/$1" ] || [ -f "$data/boat/shared/$1" ]
+}
+
+# The machine list as the answer to `machines` has it: each name marked the
+# way a Mac marks what Reflex made (Mesh.swift:127): a lane is an instabox
+# lane, another one Reflex made a sandbox, and one you added stays bare.
+machine_list() {
+  machines | while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    if made_here "$m"; then
+      case $m in
+        lane-*) printf '%s (instabox lane)\n' "$m" ;;
+        *) printf '%s (sandbox)\n' "$m" ;;
+      esac
+    else
+      printf '%s\n' "$m"
+    fi
+  done
+}
+
+# This machine, or a machine reflexd lists as connected.
+known_machine() { # known_machine NAME
+  case $1 in here | home | . | "this mac") return 0 ;; esac
+  [ -n "$1" ] || return 1
+  machines | grep -qxF -- "$1"
+}
+
+# "here" and the words for it are this machine; anything else has to be one
+# reflexd knows. Prints the machine's name ("." for this one).
+resolve_machine() { # resolve_machine NAME
+  lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case $lower in here | home | . | "this mac") printf '.\n' ;;
+  *)
+    known_machine "$1" || return 1
+    printf '%s\n' "$1"
+    ;;
+  esac
+}
+
+# Anything but this machine: its name, or 1 when reflexd does not list it.
+# When the request names the machine (`on`), that is the only answer: the
+# caller reports an unknown one in a Mac's words, so it never falls back to
+# running something here.
+elsewhere() { # elsewhere JSON: the machine a request's files are on
+  on=$(field "$1" on)
+  if [ -n "$on" ]; then
+    r=$(resolve_machine "$on") || return 1
+    printf '%s\n' "$r"
+    return 0
+  fi
+  o=$(field "$1" origin)
+  [ -n "$o" ] || o=.
+  resolve_machine "$o" 2>/dev/null || printf '%s\n' "$o"
+}
+
+# The end of a long output, as a Mac sends it (Mesh.swift:278), cut on a
+# character boundary: half of one is invalid UTF-8, which jq refuses, and the
+# answer would never go.
+output_tail() { # output_tail TEXT
+  if command -v perl > /dev/null 2>&1; then
+    perl -e 'local $/; my $s = <STDIN>; $s = "" unless defined $s;
+      if (length($s) > 200000) { $s = substr($s, -200000); $s =~ s/\A[\x80-\xBF]+//; }
+      print $s'
+  else
+    tail -c 200000
+  fi
+}
+
+# The answer, through `reflex bus reply`, where the request was found
+# ($bus_machine: the machine whose bus/out held it). Its output is the end of
+# a long one, and it goes on stdin: an argument over MAX_ARG_STRLEN (128 KiB)
+# would make execve fail, so the answer would never arrive and the agent would
+# wait out its deadline.
+replied="" # "" not tried, 0 it failed, 1 it landed
+reply() { # reply ID OK MESSAGE [OUTPUT] [CODE]
+  ok=$2
+  [ "$ok" = 1 ] || ok=0
+  tf=$(mktemp "${TMPDIR:-/tmp}/reflex-bus.XXXXXX" 2> /dev/null) || {
+    replied=0
+    return 1
+  }
+  printf '%s' "${4:-}" | output_tail > "$tf"
+  body=$(jq -nc --argjson ok "$ok" --arg message "${3:-}" --rawfile output "$tf" --argjson code "${5:-null}" \
+    '{ok: $ok, message: $message, output: $output} + (if $code == null then {} else {code: $code} end)' 2> /dev/null)
+  jqcode=$?
+  rm -f "$tf"
+  if [ "$jqcode" != 0 ] || ! printf '%s\n' "$body" | "$reflex_bin" bus reply "$bus_machine" "$1" > /dev/null 2>&1; then
+    replied=0
+    return 1
+  fi
+  replied=1
+  return 0
+}
+
+# Whether the session that asked still waits for its answer (its heartbeat
+# fresh, `reflex bus alive`). A Mac checks before it serves a request
+# (Mesh.swift:250): one whose asker has gone is nobody's, and a command run
+# then runs for no one.
+asking() { # asking MACHINE ID
+  "$reflex_bin" bus alive "$1" "$2" > /dev/null 2>&1
+}
+
+# The Mac's words for a request whose session stopped waiting.
+stopped() { # stopped ID [OP]
+  if [ "${2:-}" = run ]; then
+    reply "$1" 0 "The session stopped waiting for this; nothing was run."
+  else
+    reply "$1" 0 "The session stopped waiting for this; nothing was sent."
+  fi
+}
+
+# The words the Mac puts on a machine it does not have here.
+no_machine() { # no_machine ID NAME
+  reply "$1" 0 "No machine called $2 here (reflex home machines lists them; \"here\" is where Reflex runs)."
+}
+
+# Requests whose deadline passed go, unanswered: nobody is waiting for them
+# any more (an asker that went before its deadline is caught by `asking` when
+# you answer it).
+prune() {
+  [ -d "$held" ] || return 0
+  now=$(date +%s)
+  for f in "$held"/*.json; do
+    [ -f "$f" ] || continue
+    ends=$(jq -r '.until // 0' "$f" 2>/dev/null || echo 0)
+    ends=$(num "$ends" 0)
+    [ "$ends" -gt 0 ] || continue
+    [ "$now" -gt "$ends" ] && rm -f "$f"
+  done
+  return 0
+}
+
+# Held for you, until you answer it: the request, the machine it was found on
+# (that is where its answer goes, whether or not it is this one), and its pane
+# as reflexd here knows it.
+keep() { # keep MACHINE ID JSON PANE
+  mkdir -p "$held" || return 1
+  json=$(printf '%s' "$3" | jq -c --arg m "$1" --arg p "${4:-}" '. + {machine: $m, pane: $p}' 2>/dev/null) || return 1
+  [ -n "$json" ] || return 1
+  printf '%s\n' "$json" > "$held/$2.json.tmp" && mv "$held/$2.json.tmp" "$held/$2.json"
+}
+
+# A machine's name as one word, for a filename (never a shell word).
+machine_key() { # machine_key MACHINE
+  case $1 in
+    .) printf 'here' ;;
+    *) printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' ;;
+  esac
+}
+
+# The machines to keep a `bus listen` waiting on: this machine, then every one
+# reflexd lists as connected (a Mac's Bus keeps the same set).
+listen_for() {
+  printf '.\n'
+  machines
+}
+
+# One machine's line, for as long as this runs: bus_listen leaves each request
+# in that machine's bus/out, so a request is claimed where it was found and
+# answered there. The claim is what stops two listeners (this one, the rail's,
+# reflex-bus.service's) from both answering one request.
+listener() { # listener MACHINE
+  while :; do
+    # (The helper that started this one has gone: so has its reason to run.)
+    kill -0 $$ 2>/dev/null || return 0
+    prune
+    if ! out=$("$reflex_bin" bus listen "$1" 60 2>/dev/null); then
+      # (A machine that is not answering just now: again in a while.)
+      sleep 15
+      continue
+    fi
+    if [ -z "$out" ]; then
+      sleep 1
+      continue
+    fi
+    batch "$1" "$out"
+  done
+}
+
+# The bus, watched for as long as this runs: one listener per machine, started
+# from the machine list as it is read (again every 30 s, so a machine that
+# turns up later gets one). They are this process's children and go with it.
+listen_loop() {
+  mkdir -p "$bus/out" "$bus/in" "$held" 2>/dev/null || true
+  run=$data/bus-listen.$$
+  # (A helper killed outright leaves its own dir behind: away with it.)
+  for old in "$data"/bus-listen.*; do
+    [ -d "$old" ] || continue
+    kill -0 "${old##*.}" 2>/dev/null || rm -rf "$old"
+  done
+  rm -rf "$run"
+  mkdir -p "$run" || die "cannot write $run"
+  trap 'for p in "$run"/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done; rm -rf "$run"' EXIT
+  while :; do
+    listen_for > "$run/machines" 2>/dev/null || : > "$run/machines"
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      key=$(machine_key "$m")
+      # (Started already, in this process: one listener per machine.)
+      [ -f "$run/$key.pid" ] && continue
+      # (Its own stdin: the machine list above is this loop's to read.)
+      listener "$m" < /dev/null &
+      echo $! > "$run/$key.pid"
+    done < "$run/machines"
+    sleep 30
+  done
+}
+
+# One request out of a batch: claimed where it was found (never twice, so two
+# listeners never answer one), then answered. Its own stdin: the batch's lines
+# are the caller's to read.
+take() { # take MACHINE REQUEST_JSON
+  id=$(field "$2" id)
+  valid_id "$id" || return 0
+  "$reflex_bin" bus claim "$1" "$id" > /dev/null 2>&1 || return 0
+  answer "$1" "$2" < /dev/null
+}
+
+# A batch of requests from one machine, the ones that wait for you first: what
+# you answer is in Peek and `reflex-bus pending` before this machine spends a
+# minute on a command another one asked for, so a move or a run of yours never
+# waits behind it. Each request is claimed once, in its own pass.
+batch() { # batch MACHINE REQUESTS
+  printf '%s\n' "$2" | while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case $(field "$line" op) in
+      run | ls | fetch | move) take "$1" "$line" ;;
+    esac
+  done
+  printf '%s\n' "$2" | while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case $(field "$line" op) in
+      run | ls | fetch | move) ;;
+      *) take "$1" "$line" ;;
+    esac
+  done
+}
+
+answer() { # answer MACHINE REQUEST_JSON
+  # (Found on that machine's bus: its answer goes there.)
+  bus_machine=$1
+  set -- "$2"
+  id=$(field "$1" id)
+  op=$(field "$1" op)
+  valid_id "$id" || return 0
+  # (A request found on another machine carries that machine's own pane id:
+  # reflexd here knows it as "<machine>/<pane>", and a Mac rewrites it the
+  # same way before anything reads it, Mesh.swift:76. Everything below reads
+  # the pane this box knows; nothing prefixes it again.)
+  pane=$(field "$1" pane)
+  if [ -n "$pane" ] && [ "$bus_machine" != . ]; then pane="$bus_machine/$pane"; fi
+  # (Served now, these, so only while their session still waits: the Mac drops
+  # a request whose asker's heartbeat has gone (Mesh.swift:250). The ones that
+  # wait for you are checked again when you answer them.)
+  case $op in
+    machines | gate_log | lane | feed)
+      if ! asking "$bus_machine" "$id"; then
+        stopped "$id" "$op"
+        return 0
+      fi
+      ;;
+  esac
+  case $op in
+    machines)
+      reply "$id" 1 "Machines Reflex reaches:" "here ($host, where Reflex runs)
+$(machine_list)"
+      ;;
+    gate_log) gate_log "$1" "$pane" ;;
+    lane) lane "$1" ;;
+    feed) feed "$1" "$pane" ;;
+    move) move_request "$1" "$pane" ;;
+    run | ls | fetch)
+      # A machine reflexd does not list is answered now, in a Mac's words,
+      # instead of held for you to approve what can never run there.
+      on=$(field "$1" on)
+      if [ -n "$on" ] && ! resolve_machine "$on" > /dev/null 2>&1; then
+        no_machine "$id" "$on"
+        return 0
+      fi
+      keep "$bus_machine" "$id" "$1" "$pane" || say "could not keep $id for you"
+      ;;
+    *) reply "$id" 0 "Reflex doesn't know $op" ;;
+  esac
+  return 0
+}
+
+# `reflex gate log|list|deferred|state` here, read-only: --mine is the pane
+# that asked, not ours.
+gate_log() { # gate_log JSON PANE
+  id=$(field "$1" id)
+  pane=${2:-}
+  sub=$(path_at "$1" 0)
+  case $sub in
+    log | list | deferred | state) ;;
+    *)
+      reply "$id" 0 "reflex gate log|deferred|state"
+      return 0
+      ;;
+  esac
+  n=$(paths_len "$1")
+  # (The request, kept: `set --` below rebuilds this command's own args.)
+  req=$1
+  mine=""
+  set --
+  i=1
+  while [ "$i" -lt "$n" ]; do
+    a=$(path_at "$req" "$i")
+    case $a in
+      "") ;;
+      --mine)
+        # (The pane that asked, when there is one. With none, --mine stays as
+        # it is: it means this machine's own, as Mesh.swift:159 leaves it.)
+        if [ -n "$pane" ]; then mine=$pane; else set -- "$@" "$a"; fi
+        ;;
+      *) set -- "$@" "$a" ;;
+    esac
+    i=$((i + 1))
+  done
+  [ -n "$mine" ] && set -- "$@" --pane "$mine"
+  out=$("$reflex_bin" gate "$sub" "$@" 2>&1)
+  code=$?
+  if [ "$code" = 0 ]; then
+    reply "$id" 1 "" "$out"
+  else
+    reply "$id" 0 "$(printf '%s' "$out" | head -n 1)"
+  fi
+  return 0
+}
+
+# `reflex lane ...` here: new|ls|fetch|rm, never --force, and `new` from the
+# machine the request was found on unless it named another (a box with no
+# instabox login of its own is asking, as on a Mac: Mesh.swift:113). The cap
+# is reflex.sh's REFLEX_LANE_MAX.
+lane() { # lane JSON
+  id=$(field "$1" id)
+  sub=$(path_at "$1" 0)
+  case $sub in
+    new | ls | fetch | rm) ;;
+    *)
+      reply "$id" 0 "reflex lane new|ls|fetch|rm (rm --force only from a Mac)"
+      return 0
+      ;;
+  esac
+  n=$(paths_len "$1")
+  req=$1
+  named_from=""
+  set --
+  i=1
+  while [ "$i" -lt "$n" ]; do
+    a=$(path_at "$req" "$i")
+    case $a in
+      "") ;;
+      --force)
+        reply "$id" 0 "reflex lane new|ls|fetch|rm (rm --force only from a Mac)"
+        return 0
+        ;;
+      --from) named_from=1 ;;
+    esac
+    # (--from and the machine after it stay: `reflex lane new` reads them.)
+    [ -n "$a" ] && set -- "$@" "$a"
+    i=$((i + 1))
+  done
+  if ! command -v instabox > /dev/null 2>&1; then
+    reply "$id" 0 "No instabox login here, so lanes are made where instabox is (a Mac, or this machine once it has one)."
+    return 0
+  fi
+  # (The machine that asked, not this one: its own ~ paths are what `lane new`
+  # reads there. "--from ." would `cd` here, to a folder only that box has.)
+  [ "$sub" = new ] && [ -z "$named_from" ] && set -- "$@" --from "$bus_machine"
+  out=$("$reflex_bin" lane "$sub" "$@" 2>&1)
+  code=$?
+  if [ "$code" = 0 ]; then
+    reply "$id" 1 "" "$out"
+  else
+    reply "$id" 0 "$(printf '%s' "$out" | head -n 1)"
+  fi
+  return 0
+}
+
+# `reflex post ...` / `reflex feed` through this machine's own feed socket.
+feed() { # feed JSON PANE
+  id=$(field "$1" id)
+  sub=$(path_at "$1" 0)
+  pane=${2:-}
+  case $sub in
+    post | feed) ;;
+    *)
+      reply "$id" 0 "reflex post|feed ..."
+      return 0
+      ;;
+  esac
+  if [ ! -S "${REFLEX_FEED_SOCKET:-$data/feed.sock}" ]; then
+    reply "$id" 0 "No feed here: reflexd's feed socket is off (systemctl --user start reflexd)."
+    return 0
+  fi
+  n=$(paths_len "$1")
+  req=$1
+  set --
+  i=1
+  while [ "$i" -lt "$n" ]; do
+    a=$(path_at "$req" "$i")
+    [ -n "$a" ] && set -- "$@" "$a"
+    i=$((i + 1))
+  done
+  # (Its author: the pane that asked, as reflexd knows it, and the machine it
+  # asked from, as a Mac appends them (Mesh.swift:174-176).
+  # scripts/reflex-feed.sh reads both.)
+  if [ -n "$pane" ] && ! has_arg --pane "$@"; then set -- "$@" --pane "$pane"; fi
+  if [ "$sub" = post ] && [ "$bus_machine" != . ] && ! has_arg --machine "$@"; then
+    set -- "$@" --machine "$bus_machine"
+  fi
+  out=$("$reflex_bin" "$sub" "$@" 2>&1)
+  code=$?
+  if [ "$code" = 0 ]; then
+    reply "$id" 1 "" "$out"
+  else
+    reply "$id" 0 "$(printf '%s' "$out" | head -n 1)"
+  fi
+  return 0
+}
+
+# A move is accepted at once, in the Mac's words (the agent ends its turn
+# now), and waits for your Move in Peek.
+move_request() { # move_request JSON PANE
+  id=$(field "$1" id)
+  to=$(field "$1" to)
+  if ! resolve_machine "$to" > /dev/null; then
+    no_machine "$id" "$to"
+    return 0
+  fi
+  keep "$bus_machine" "$id" "$1" "${2:-}" || say "could not keep $id for you"
+  reply "$id" 1 "Reflex has it: the user approves the move, and it happens once this turn ends. End your turn now."
+}
+
+# ---------------------
+# Yours to approve
+# ---------------------
+
+approve() { # approve ID
+  valid_id "$1" || die "no request $1"
+  f=$held/$1.json
+  [ -f "$f" ] || die "no request $1"
+  json=$(cat "$f")
+  # (Where it was found: a request from another machine is answered there.)
+  bus_machine=$(field "$json" machine)
+  [ -n "$bus_machine" ] || bus_machine=.
+  op=$(field "$json" op)
+  case $op in
+    run | ls | fetch | move) ;;
+    *) die "nothing to approve in $1" ;;
+  esac
+  # (A request that waits for you is served only while its session still
+  # waits: if it has gone (interrupted, closed, timed out) there is nobody to
+  # answer, and a command would run for no one. The Mac checks the same
+  # heartbeat before it serves one (Mesh.swift:250). A move is not checked:
+  # its asker is told at once that the move waits for you and ends its turn,
+  # so the request outlives it.)
+  if [ "$op" != move ] && ! asking "$bus_machine" "$1"; then
+    rm -f "$f"
+    stopped "$1" "$op"
+    if [ "$op" = run ]; then
+      die "$1: the session stopped waiting for this; nothing was run"
+    fi
+    die "$1: the session stopped waiting for this; nothing was sent"
+  fi
+  replied=""
+  case $op in
+    run) do_run "$json" ;;
+    ls) do_ls "$json" ;;
+    fetch) do_fetch "$json" ;;
+    move) do_move "$json" ;;
+  esac
+  status=$?
+  # (The answer never reached the machine that asked: say so, instead of
+  # "sent", and keep the request, so it can be answered again.)
+  if [ "$replied" = 0 ]; then
+    die "$1: the answer never reached $bus_machine: reflex bus reply failed"
+  fi
+  # (A move that did not happen keeps the request, and the card says why
+  # instead of "sent": the reason is the line the helper said first.)
+  if [ "$status" != 0 ] && [ "$op" = move ]; then
+    die "$1: it didn't move; the request is still yours"
+  fi
+  [ "$status" = 0 ] && rm -f "$f"
+  return 0
+}
+
+decline() { # decline ID
+  valid_id "$1" || die "no request $1"
+  f=$held/$1.json
+  [ -f "$f" ] || die "no request $1"
+  json=$(cat "$f")
+  bus_machine=$(field "$json" machine)
+  [ -n "$bus_machine" ] || bus_machine=.
+  op=$(field "$json" op)
+  if [ "$op" = move ]; then
+    reply "$1" 0 "The user didn't move it."
+  else
+    reply "$1" 0 "The user didn't send it."
+  fi
+  rm -f "$f"
+}
+
+# The command as this machine may run it (`reflex run-at`): its output and
+# exit code back to the agent.
+do_run() { # do_run JSON
+  id=$(field "$1" id)
+  cmd=$(field "$1" command)
+  dir=$(field "$1" dir)
+  if [ -z "$cmd" ]; then
+    reply "$id" 0 "Nothing to run."
+    return 1
+  fi
+  if ! origin=$(elsewhere "$1"); then
+    no_machine "$id" "$(field "$1" on)"
+    return 1
+  fi
+  [ -n "$dir" ] || dir='~'
+  secs=$(num "$(field "$1" timeout)" 120)
+  out=$("$reflex_bin" run-at --from "$origin" --cwd "$dir" --timeout "$secs" -- "$cmd" 2>&1)
+  code=$?
+  where=$(if [ "$origin" = . ]; then echo "this machine"; else echo "$origin"; fi)
+  reply "$id" 1 "Ran on $where (exit $code):" "$out" "$code"
+}
+
+# What is in the folder there (`reflex list`).
+do_ls() { # do_ls JSON
+  id=$(field "$1" id)
+  if ! origin=$(elsewhere "$1"); then
+    no_machine "$id" "$(field "$1" on)"
+    return 1
+  fi
+  p=$(path_at "$1" 0)
+  [ -n "$p" ] || p='~'
+  if ! out=$("$reflex_bin" list "$p" --from "$origin" 2>&1); then
+    reply "$id" 0 "$(printf '%s' "$out" | head -n 1)"
+    return 0
+  fi
+  where=$(if [ "$origin" = . ]; then echo "this machine"; else echo "$origin"; fi)
+  reply "$id" 1 "$p on $where:" "$out"
+  return 0
+}
+
+# Each file from where it is to the same ~ path on the machine that asked,
+# where its session waits (the Mac's copy: `Boat.copy(r.machine, …)`, and
+# r.machine is the bus the request was read from, i.e. the asker, Mesh.swift:289).
+do_fetch() { # do_fetch JSON
+  id=$(field "$1" id)
+  if ! origin=$(elsewhere "$1"); then
+    no_machine "$id" "$(field "$1" on)"
+    return 1
+  fi
+  n=$(paths_len "$1")
+  if [ "$n" = 0 ]; then
+    reply "$id" 0 "Nothing named to fetch."
+    return 1
+  fi
+  out=""
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    p=$(path_at "$1" "$i")
+    if [ -z "$p" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    # ~ is the home of the machine the file is on, as `reflex copy` and `ls`
+    # read it: the same ~ path there is the same file (copy expands it on both
+    # sides, and only this machine's home can be checked here).
+    here=$p
+    case $here in
+      \~) here=$HOME ;;
+      \~/*) here=$HOME/${here#\~/} ;;
+    esac
+    already=0
+    if [ "$origin" = . ] && [ "$bus_machine" = . ]; then
+      # Already here: the same ~ path is the same file.
+      if [ ! -e "$here" ]; then
+        reply "$id" 0 "Reflex couldn't send it: no $here here"
+        return 1
+      fi
+      got=$here
+      already=1
+    fi
+    if [ "$already" = 0 ]; then
+      # (From here, the file has to be here: ~ is this machine's home. From
+      # another machine, `reflex copy` checks it there and says so.)
+      if [ "$origin" = . ] && [ ! -e "$here" ]; then
+        reply "$id" 0 "Reflex couldn't send it: no $here here"
+        return 1
+      fi
+      # (Its paths only: `reflex copy` says "Copying …" on stderr as it goes,
+      # which is no answer to give the agent. It goes to the machine that
+      # asked, not to this one, even when the files are here: a session this
+      # machine moved to another machine asks for them from there.)
+      errf=$data/copy.$$.err
+      if ! got=$("$reflex_bin" copy "$bus_machine" "$p" --from "$origin" 2> "$errf"); then
+        why=$(head -n 1 "$errf" 2> /dev/null)
+        rm -f "$errf"
+        reply "$id" 0 "Reflex couldn't send it: $why"
+        return 1
+      fi
+      rm -f "$errf"
+    fi
+    out="$out$got
+"
+    i=$((i + 1))
+  done
+  where=$(if [ "$origin" = . ]; then echo "this machine"; else echo "$origin"; fi)
+  reply "$id" 1 "Copied from $where, each to the same path here:" "$out"
+  return 0
+}
+
+# The agent reflexd here knows as PANE ("<machine>/<pane>" for one on another
+# machine), as JSON, or nothing.
+agent_of() { # agent_of PANE
+  api /api/state 2>/dev/null |
+    jq -c --arg p "$1" '(.agents // []) | map(select(.pane == $p)) | .[0] // empty' 2>/dev/null
+}
+
+# Its conversation, and the folder it is read in there (a Mac's Boat.session).
+# Run twice: before the close, while it is still here, and after it, for the
+# lines it wrote since.
+session_copy() { # session_copy MACHINE KIND SESSION CWD PROFILE
+  if [ -n "${5:-}" ]; then
+    "$reflex_bin" session "$1" "$2" "$3" "$4" --from "$bus_machine" --profile "$5" 2>&1
+  else
+    "$reflex_bin" session "$1" "$2" "$3" "$4" --from "$bus_machine" 2>&1
+  fi
+}
+
+# The Mac's move (HerdrMove.swift): the project and what the agent named
+# copied from where they are to the target, its conversation with them, then
+# the session closed and resumed there, its conversation copied again for what
+# it wrote meanwhile. A resume that does not go brings it back where it was. A
+# request found on another machine's bus already carries its pane as reflexd
+# here knows it ("<machine>/<pane>", `answer`): the project, what the agent
+# named and the conversation are read from there, and `--to here` from there
+# moves it here (HerdrMove.swift:225-275).
+do_move() { # do_move JSON
+  id=$(field "$1" id)
+  pane=$(field "$1" pane)
+  to=$(field "$1" to)
+  if ! m=$(resolve_machine "$to"); then
+    no_machine "$id" "$to"
+    return 1
+  fi
+  # (Only one that is really here has nothing to do: `reflex home machines`
+  # puts "here (<name>, where Reflex runs)" first, so "here" is what an agent
+  # on another machine names when it comes back.)
+  if [ "$m" = . ] && [ "$bus_machine" = . ]; then
+    say "$id: $pane is already here"
+    reply "$id" 1 "It is already here: nothing to move."
+    return 0
+  fi
+  place=$(if [ "$m" = . ]; then echo "this machine"; else echo "$m"; fi)
+  agent=$(agent_of "$pane")
+  if [ -z "$agent" ]; then
+    say "$id: no agent $pane to move any more"
+    return 1
+  fi
+  kind=$(field "$agent" kind)
+  cwd=$(field "$agent" cwd)
+  sess=$(field "$agent" session)
+  profile=$(field "$agent" profile)
+  if [ -z "$cwd" ] || [ -z "$sess" ]; then
+    say "$id: no folder or session for $pane: not moving it"
+    return 1
+  fi
+  # (Every way it can stop says why first: when the request is still yours,
+  # Peek's card shows the helper's first line, not "sent".)
+  if ! "$reflex_bin" sync "$m" "$cwd" --from "$bus_machine" > /dev/null 2>&1; then
+    say "$id: copying $cwd to $place failed: not moving $pane"
+    return 1
+  fi
+  n=$(paths_len "$1")
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    p=$(path_at "$1" "$i")
+    if [ -n "$p" ]; then
+      "$reflex_bin" bring "$m" "$p" --from "$bus_machine" > /dev/null 2>&1 ||
+        say "$id: copying $p to $place failed; it goes without it"
+    fi
+    i=$((i + 1))
+  done
+  # Its conversation, and the folder it is read in there.
+  if ! there=$(session_copy "$m" "$kind" "$sess" "$cwd" "$profile"); then
+    say "$id: copying the conversation to $place failed: not moving $pane"
+    return 1
+  fi
+  # (A turn may have started while the files went: the Mac waits for it to
+  # end and closes nothing it did not see finished (HerdrMove.swift:249), and
+  # what it wrote meanwhile is copied after the close.)
+  now=$(agent_of "$pane")
+  if [ -z "$now" ]; then
+    say "$id: no agent $pane to move any more"
+    return 1
+  fi
+  case $(field "$now" status) in
+    idle | finished | done) ;;
+    *)
+      say "$id: $pane started working: move it once it's done."
+      return 1
+      ;;
+  esac
+  if ! api_post /api/close "$(jq -nc --arg pane "$pane" '{pane: $pane}')" > /dev/null 2>&1; then
+    say "$id: reflexd did not close $pane: not moving it"
+    return 1
+  fi
+  # (The lines it wrote since: copied again after the close, as a Mac does
+  # (HerdrMove.swift:261-263).)
+  moved=0
+  if there=$(session_copy "$m" "$kind" "$sess" "$cwd" "$profile"); then
+    rcwd=$(printf '%s' "$there" | cut -f 1)
+    rsess=$(printf '%s' "$there" | cut -f 2)
+    # (On this machine it is its own folder, not "<machine>:<folder>": the Mac
+    # resumes with there.cwd when m is here, HerdrMove.swift:270.)
+    if [ "$m" = . ]; then target=$rcwd; else target=$m:$rcwd; fi
+    body=$(jq -nc --arg cwd "$target" --arg kind "$kind" --arg session "$rsess" --arg profile "$profile" \
+      --arg label "move $kind" \
+      '{cwd: $cwd, kind: $kind, session: $session, label: $label}
+        + (if $profile == "" then {} else {profile: $profile} end)')
+    api_post /api/resume "$body" > /dev/null 2>&1 && moved=1
+  fi
+  if [ "$moved" = 1 ]; then
+    # The skill it follows there, kept current (as a new sandbox's is).
+    # (Not for a move here: this machine has it already.)
+    done_note=""
+    if [ "$m" != . ] && ! "$reflex_bin" skill install --on "$m" > /dev/null 2>&1; then
+      # (It moved all the same: say what is missing where you and the agent can
+      # see it. linux/install.sh is what puts the file where `reflex skill
+      # install` reads it.)
+      done_note=" The reflex skill isn't installed on $m: reflex skill install --on $m, or run linux/install.sh there."
+      say "$id: the reflex skill isn't on $m: reflex skill install --on $m"
+    fi
+    reply "$id" 1 "Moved $kind to $place.$done_note"
+    return 0
+  fi
+  # Not there: it comes back here, where it was.
+  say "$id: $place did not start it; starting it here again"
+  body=$(jq -nc --arg cwd "$cwd" --arg kind "$kind" --arg session "$sess" --arg profile "$profile" \
+    --arg label "resume $kind" \
+    '{cwd: $cwd, kind: $kind, session: $session, label: $label}
+      + (if $profile == "" then {} else {profile: $profile} end)')
+  if api_post /api/resume "$body" > /dev/null 2>&1; then
+    reply "$id" 0 "$place did not start it: $pane is back where it was."
+    return 1
+  fi
+  say "$id: $pane did not come back: resume it from Recent sessions"
+  reply "$id" 0 "$pane did not come back: resume it from Recent sessions."
+  return 1
+}
+
+pending() {
+  [ -d "$held" ] || return 0
+  prune
+  for f in "$held"/*.json; do
+    [ -f "$f" ] || continue
+    jq -c '.' "$f" 2>/dev/null || true
+  done
+  return 0
+}
+
+case ${1:-listen} in
+  listen) listen_loop ;;
+  pending) pending ;;
+  approve)
+    shift
+    [ $# -ge 1 ] || die "approve needs an id"
+    approve "$1"
+    ;;
+  decline)
+    shift
+    [ $# -ge 1 ] || die "decline needs an id"
+    decline "$1"
+    ;;
+  -h | --help | help) usage ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac

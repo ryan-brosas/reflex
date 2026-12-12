@@ -19,6 +19,9 @@ KeyboardPanel {
 
   readonly property var v: rail ? rail.peekShown : null
   readonly property string phase: rail ? rail.peekPhase : ""
+  // A request from another machine (Run / Show / Send / Move, or Not Now):
+  // there is no terminal here to open, so the card says so.
+  readonly property bool onBus: !!v && v.via === "bus"
   readonly property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.75)
   // The command or file, three lines until you ask for all (the Mac's codeBlock).
   property bool codeOpen: false
@@ -377,6 +380,7 @@ KeyboardPanel {
           anchors.left: parent.left
           anchors.bottom: parent.bottom
           spacing: 6
+          visible: !panel.onBus
           Text { textFormat: Text.PlainText; text: "enter"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
           Text { textFormat: Text.PlainText; text: panel.t("peek.openTerminal"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
         }

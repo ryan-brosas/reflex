@@ -513,6 +513,7 @@ Item {
     peekShown = null
     peekSent = null
     peekDispatch = -1
+    busShown = ""
   }
 
   function failPeek(failure, detail) {
@@ -536,6 +537,15 @@ Item {
     if (peekPhase !== "ask" || !peekShown) return "closed"
     var o = Rail.choice(peekShown, key)
     if (!o) return "no such choice"
+    // A request from another machine: the helper does it and answers the
+    // agent (approve), or says you didn't (decline).
+    if (peekShown.via === "bus") {
+      peekSent = { key: o.key, label: o.label }
+      peekPhase = "sending"
+      busAnswer.command = [busBin, o.key === "1" ? "approve" : "decline", peekShown.itemId]
+      busAnswer.running = true
+      return "ok"
+    }
     // One hc keys at a time: another answer's keys still going (a slow
     // machine) would be taken for this one's, and this one never sent.
     if (peekShown.via === "keys" && press.running) return "busy"
@@ -703,6 +713,8 @@ Item {
       return "ok"
     }
     if (key === "enter") {
+      // A machine request has no terminal here to open.
+      if (peekShown && peekShown.via === "bus") return "refused"
       var pane = peekPane
       closePeek()
       return open(pane) ? "ok" : "refused"
@@ -777,6 +789,156 @@ Item {
       if (code === 0) root.announced++
       else root.noticeError = Rail.clip(notifierErr.text.trim().split("\n")[0] || ("exited " + code), 160)
       Qt.callLater(root.sendNotice)
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // The mesh bus: what another machine asks this one (`reflex home ...`,
+  // `reflex move self --to M`), which linux/bin/reflex-bus claims and holds
+  // until you answer it. The service runs the helper while the shell is up so
+  // the answer comes at once; reflex-bus.service runs the same helper when
+  // the shell is down, and the claim decides which of them answers one
+  // request. The ones that are yours (run, ls, fetch, move) are Peek's card:
+  // Run / Show / Send / Move, or Not Now. The rest the helper answers itself,
+  // and only while the session that asked still waits (the Mac's `reflex bus
+  // alive` guard, Mesh.swift:250): answering one whose asker has gone does
+  // nothing for anyone, so Peek says that instead of "sent". A move is not
+  // checked: its asker ends its turn as soon as Reflex accepts it.
+  //
+  // Every machine request is asked here: the Mac's Settings pre-approval
+  // (`runApproval` / `fileApproval`, Mesh.swift:225-233) has no Linux
+  // counterpart yet, so nothing is run, listed or sent from another machine
+  // without your click. A deliberate deferral, not a silent gap
+  // (MoveButton-1.3).
+  readonly property string busBin: root.dataDir + "/bin/reflex-bus"
+  // The requests waiting for you, as Rail.busRequests reads them.
+  property var busPending: []
+  // Ids already announced (one notification and one inbox note each).
+  property var busSeen: ({})
+  property int busNoticed: 0
+  property string busError: ""
+  // The request Peek is showing, if it is one of these ("" otherwise).
+  property string busShown: ""
+
+  function busWords() {
+    return {
+      run: strings.t("bus.run"), runAsk: strings.t("bus.runAsk"),
+      ls: strings.t("bus.ls"), lsAsk: strings.t("bus.lsAsk"),
+      fetch: strings.t("bus.fetch"), fetchAsk: strings.t("bus.fetchAsk"),
+      move: strings.t("bus.move"), moveWith: strings.t("bus.moveWith"), moveAsk: strings.t("bus.moveAsk"),
+      runButton: strings.t("bus.runButton"), showButton: strings.t("bus.showButton"),
+      sendButton: strings.t("bus.sendButton"), moveButton: strings.t("bus.moveButton"),
+      notNow: strings.t("bus.notNow"), inPeek: strings.t("bus.inPeek"), here: strings.t("bus.here")
+    }
+  }
+
+  // The requests the helper holds: Peek's list, and a notification and an
+  // inbox note for each one that is new (the Mac's MachineNotes). The
+  // notification's Answer opens Peek on it; nothing takes your focus.
+  function readBus(text) {
+    var list = Rail.busRequests(text)
+    var words = busWords()
+    var seen = {}
+    var fresh = []
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i]
+      seen[r.id] = true
+      if (busSeen[r.id]) continue
+      fresh.push(r)
+    }
+    busSeen = seen
+    busPending = list
+    for (var j = 0; j < fresh.length; j++) {
+      var n = Rail.busNote(fresh[j], words)
+      if (!n) continue
+      busNoticed++
+      notices = notices.concat([[
+        "omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient",
+        n.title, n.body,
+        "--action", strings.t("notice.answer"), "omarchy-shell", "reflex.rail", "bus", "--with", fresh[j].id
+      ]])
+      // The same in the web inbox, as the Mac posts it. (A request a session
+      // on another machine made belongs to that machine's pane: reflexd here
+      // knows it as "<machine>/<pane>", as the Mac posts it.)
+      root.post("/api/note", { pane: Rail.busPane(fresh[j]), agent: "reflex", title: n.title, body: n.body }, function () {})
+    }
+    sendNotice()
+  }
+
+  // Peek on a request from another machine, on SCREEN ("" focuses none).
+  function openBus(id, screen) {
+    for (var i = 0; i < busPending.length; i++) {
+      var r = busPending[i]
+      if (r.id !== id) continue
+      var v = Rail.busView(r, busWords())
+      if (!v) return false
+      afterSent.stop()
+      receiptWait.stop()
+      peekPhase = ""
+      peekPane = v.pane
+      peekScreen = String(screen || "")
+      peekFailure = ""
+      peekDetail = ""
+      peekSent = null
+      peekDispatch = -1
+      busShown = r.id
+      peekShown = v
+      peekPhase = "ask"
+      return true
+    }
+    return false
+  }
+
+  // The bus answered while the shell is up. It runs until it fails; a
+  // helper that exits (an update, an error) starts again in a few seconds.
+  function startBus() {
+    if (!busListen.running) busListen.running = true
+    if (!busPoll.running) busPoll.start()
+  }
+
+  Component.onCompleted: root.startBus()
+
+  Process {
+    id: busListen
+    command: [root.busBin]
+    stderr: StdioCollector { id: busListenErr }
+    onExited: function (code) {
+      root.busError = Rail.clip(busListenErr.text.trim().split("\n")[0] || ("exited " + code), 160)
+      busListenRetry.restart()
+    }
+  }
+
+  Timer {
+    id: busListenRetry
+    interval: 5000
+    onTriggered: if (!busListen.running) busListen.running = true
+  }
+
+  Timer {
+    id: busPoll
+    interval: 3000
+    repeat: true
+    onTriggered: if (!busPendingProc.running) busPendingProc.running = true
+  }
+
+  Process {
+    id: busPendingProc
+    command: [root.busBin, "pending"]
+    stdout: StdioCollector { id: busPendingOut }
+    onExited: function (code) {
+      if (code !== 0) return
+      root.readBus(busPendingOut.text)
+    }
+  }
+
+  // Approve or decline one request: the helper does it (and answers the
+  // agent), so nothing here holds a command or a path of its own.
+  Process {
+    id: busAnswer
+    stderr: StdioCollector { id: busAnswerErr }
+    onExited: function (code) {
+      if (code === 0) root.sentPeek()
+      else root.failPeek("send", busAnswerErr.text.trim().split("\n")[0] || ("reflex-bus exited " + code))
     }
   }
 
@@ -889,6 +1051,12 @@ Item {
       machines: machineList,
       newParent: newParent,
       bumped: Object.keys(bumps),
+      bus: {
+        pending: busPending.map(function (r) { return r.id + " " + r.op }),
+        noticed: busNoticed,
+        error: busError,
+        shown: busShown
+      },
       starting: Object.keys(starts).length,
       startOpens: startOpens,
       started: started,
@@ -965,6 +1133,10 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
+    // A machine request's Answer: Peek on it, on the focused monitor.
+    function bus(id: string): string {
+      return root.openBus(id, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "") ? "ok" : "gone"
+    }
     // A wait notification's Answer: Peek on the focused monitor; with no
     // question left to answer, the agent's terminal.
     function peekHere(pane: string): string {

@@ -47,16 +47,24 @@ grep -qx "data=$d/home/.local/share/reflex" "$d/out" || fail "profile home not m
 REFLEX_DATA=/elsewhere HOME="$d/home" "$d/local/reflex" id > "$d/out"
 grep -qx "data=/elsewhere" "$d/out" || fail "REFLEX_DATA overridden"
 
-# home, move and on ask the Reflex that moved the session, which nothing on
-# Linux answers (on is the same ask aimed at one machine: reflex.sh dispatches
-# it to `home --on`): they fail at once and say so, instead of waiting.
-for v in home move on; do
-  if env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" "$v" self > "$d/out" 2>&1; then
-    fail "reflex $v exited 0"
-  fi
-  grep -q 'not available on Linux yet' "$d/out" || fail "reflex $v did not say it is not here yet"
-  ! grep -q '^data=\|^arg=' "$d/out" || fail "reflex $v reached scripts/reflex.sh"
-done
+# home, move and on are the shared script's again: they ask this machine's
+# Reflex over its bus (ask_home), which linux/bin/reflex-bus answers (see
+# test-bus.sh). So each reaches scripts/reflex.sh with its words intact.
+env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" home machines > "$d/out"
+grep -qx "data=$d/home/.local/share/reflex" "$d/out" || fail "reflex home did not reach scripts/reflex.sh"
+grep -qx "arg=home" "$d/out" || fail "reflex home lost its verb"
+grep -qx "arg=machines" "$d/out" || fail "reflex home lost its argument"
+
+env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" move self --to vps with "two words" > "$d/out"
+grep -qx "arg=move" "$d/out" || fail "reflex move lost its verb"
+grep -qx "arg=--to" "$d/out" || fail "reflex move lost --to"
+grep -qx "arg=vps" "$d/out" || fail "reflex move lost the machine"
+grep -qx "arg=two words" "$d/out" || fail "reflex move split an argument"
+
+env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" on vps fetch /tmp/x > "$d/out"
+grep -qx "arg=on" "$d/out" || fail "reflex on lost its verb"
+grep -qx "arg=vps" "$d/out" || fail "reflex on lost the machine"
+grep -qx "arg=/tmp/x" "$d/out" || fail "reflex on lost the path"
 
 # The shared scripts, called the way an agent's shell or a harness hook calls
 # them (no REFLEX_DATA at all), find reflexd on Linux: ~/.local/share/reflex,

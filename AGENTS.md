@@ -22,10 +22,11 @@ Before changing architecture or terminology, read:
   - `reflex-web` — opens/focuses the web UI using a single-use auth grant (no token in URLs or `.desktop` launchers).
   - `reflex-decision-key` — stores and tests the TypeSafe Jev key in the desktop keyring (`secret-tool`).
   - `reflex-attach` — opens/focuses one terminal per `hc` pane after validating the pane ID.
+  - `reflex-bus` — answers other machines' bus requests (`reflex home ...`, `reflex on MACHINE ...`, `reflex move self --to M`): `reflex bus listen`/`claim`/`reply` for the verbs it can answer, and `pending`/`approve`/`decline` for the ones that are yours (Run / Show / Send / Move, or Not Now, in Peek). It keeps one `bus listen` per machine (this one and every machine reflexd lists as connected) and answers where the request was found. Run by `reflex-bus.service` and by the rail while the shell is up.
   - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match; a build that fails to load is replaced by the previous one, so the rail stays on the bar.
-- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`.
+- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`, `reflex-bus.service` (the bus responder, for when the shell is down), `reflex-mesh.service`, `reflex-mesh.timer` (`reflex mesh sync` every 60 s).
 - `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
-- `linux/tests/` — hermetic shell tests (`test-*.sh`) and live stack E2E (`e2e/rail.sh`).
+- `linux/tests/` — hermetic shell tests (`test-*.sh`, including `test-bus.sh` for the responder) and live stack E2E (`e2e/rail.sh`).
 - `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal or zero unless fixing an upstream bug.
 - `web/` — shared browser UI served by `reflexd` (inbox, feed, settings, New Session folder picker).
 - `scripts/` — shared POSIX scripts (`reflex-scan.sh`, `reflex.sh`, `reflex-feed.sh`, `reflex-gate.sh`).

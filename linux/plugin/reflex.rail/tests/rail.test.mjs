@@ -363,3 +363,107 @@ test("notice: agent text stays one plain argument", () => {
   expect(long.body.length).toBe(300)
   expect(long.title.startsWith("k".repeat(23) + "\u2026 is waiting")).toBe(true)
 })
+
+// The mesh bus: what another machine asks this one (linux/bin/reflex-bus
+// holds it, Peek shows it).
+test("bus: the requests the helper holds", () => {
+  const line = (o) => JSON.stringify(o)
+  const text = [
+    line({ op: "run", id: "1700000000-42", pane: "t1", command: "echo hi", dir: "~", until: 1 }),
+    "",
+    "not json",
+    line({ op: "nonsense", id: "2-1" }),
+    line({ op: "fetch", id: "../etc/passwd" }),
+    line({ op: "fetch", id: "3-3", paths: ["~/a", 7, "~/b"] }),
+    line({ op: "fetch", id: "3-3", paths: ["~/c"] }),
+    line({ op: "move", id: "4-4", to: "vps", paths: ["/x/y"] }),
+  ].join("\n")
+  const list = plain(Rail.busRequests(text))
+  expect(list.map((r) => r.id)).toEqual(["1700000000-42", "3-3", "4-4"])
+  expect(list[0].command).toBe("echo hi")
+  expect(list[1].paths).toEqual(["~/a", "~/b"])
+  expect(list[2].to).toBe("vps")
+  expect(list[0].machine).toBe("")
+  expect(plain(Rail.busRequests(""))).toEqual([])
+  expect(plain(Rail.busRequests(null))).toEqual([])
+  expect(plain(Rail.busRequests("x".repeat(70000)))).toEqual([])
+})
+
+// A request a session on another machine made: its pane is that machine's own
+// id, and reflexd here knows it as "<machine>/<pane>" (Mesh.swift:76).
+test("bus: a request held from another machine is that machine's pane", () => {
+  const held = Rail.busRequests(JSON.stringify({ op: "ls", id: "1-1", pane: "t1", machine: "vps", paths: ["~"] }))[0]
+  expect(held.machine).toBe("vps")
+  expect(Rail.busPane(held)).toBe("vps/t1")
+  expect(Rail.busView(held, {}).pane).toBe("vps/t1")
+  // One here keeps the pane it has, and one already named by its machine is
+  // never prefixed twice.
+  expect(Rail.busPane(Rail.busRequests(JSON.stringify({ op: "ls", id: "2-2", pane: "t1", machine: "." }))[0])).toBe("t1")
+  expect(Rail.busPane({ pane: "vps/t1", machine: "vps" })).toBe("vps/t1")
+  expect(Rail.busPane({ pane: "", machine: "vps" })).toBe("")
+  expect(Rail.busPane(null)).toBe("")
+})
+
+test("bus: what a request is about", () => {
+  expect(Rail.busWhat({ paths: [] })).toBe("")
+  expect(Rail.busWhat({ paths: ["/a/b/app"] })).toBe("app")
+  expect(Rail.busWhat({ paths: ["~/x/", "/y/z"] })).toBe("2 items")
+  expect(Rail.busFrom({ origin: "." }, {})).toBe("this machine")
+  expect(Rail.busFrom({ on: "vps" }, {})).toBe("vps")
+  expect(Rail.busFrom({ origin: "vps" }, { here: "hier" })).toBe("vps")
+  expect(Rail.busFrom({ origin: "." }, { here: "hier" })).toBe("hier")
+})
+
+test("bus: one request as Peek's card, in the Mac's words", () => {
+  const r = (o) => Rail.busRequests(JSON.stringify(o))[0]
+  const run = Rail.busView(r({ op: "run", id: "1-1", pane: "t1", command: "echo hi", dir: "~/proj", until: 1 }), {})
+  expect(run.via).toBe("bus")
+  expect(run.header).toBe("Run")
+  expect(run.question).toBe("Run it on this machine?")
+  expect(run.code).toBe("echo hi")
+  expect(run.note).toBe("~/proj")
+  expect(run.mark).toBe("waiting")
+  // A run's note names the folder and how long it may take (the Mac's tooltip
+  // does both, MoveButton-1.1); the asker sends the timeout as text.
+  const timed = Rail.busRequests(JSON.stringify({ op: "run", id: "7-7", command: "make", dir: "~/proj", timeout: "300" }))[0]
+  expect(timed.timeout).toBe(300)
+  expect(Rail.busView(timed, {}).note).toBe("~/proj \u00b7 300 s")
+  expect(Rail.busView(r({ op: "run", id: "8-8", command: "make", timeout: 7 }), {}).note).toBe("7 s")
+  expect(Rail.busRequests(JSON.stringify({ op: "run", id: "9-9", command: "x", timeout: "soon" }))[0].timeout).toBe(0)
+  expect(r({ op: "run", id: "a-a", command: "x", timeout: -5 }).timeout).toBe(0)
+  expect(run.options.map((o) => o.key + " " + o.label)).toEqual(["1 Run", "2 Not Now"])
+  expect(run.head).toBe("asks to run a command on this machine")
+  const send = Rail.busView(r({ op: "fetch", id: "2-2", origin: "vps", paths: ["~/VCS/app/src/main.ts"], until: 1 }), {})
+  expect(send.header).toBe("Send")
+  expect(send.question).toBe("Send main.ts from this machine?")
+  expect(send.head).toBe("asks for main.ts from vps")
+  const show = Rail.busView(r({ op: "ls", id: "3-3", paths: ["~"], until: 1 }), {})
+  expect(show.header).toBe("Show")
+  expect(show.question).toBe("Show what\u2019s in ~?")
+  const move = Rail.busView(r({ op: "move", id: "4-4", to: "vps", paths: ["/a", "/b"], until: 1 }), {})
+  expect(move.header).toBe("Move")
+  expect(move.question).toBe("Move to vps with 1 more?")
+  expect(move.head).toBe("asks to move to vps")
+  expect(Rail.busView(r({ op: "move", id: "5-5", to: ".", until: 1 }), {}).question).toBe("Move to this machine?")
+  // The two keys are the card's: 1 does it, 2 does not.
+  expect(Rail.choice(run, "1").label).toBe("Run")
+  expect(Rail.choice(run, "2").label).toBe("Not Now")
+  expect(Rail.choice(run, "3")).toBe(null)
+  expect(Rail.busView(null, {})).toBe(null)
+  // A locale's words.
+  expect(Rail.busView(r({ op: "run", id: "6-6", command: "x" }), { run: "Hier ausf\u00fchren?", notNow: "Jetzt nicht" }).question).toBe("Hier ausf\u00fchren?")
+})
+
+test("bus: one notification and note per request, an agent waiting on you", () => {
+  const r = Rail.busRequests(JSON.stringify({ op: "run", id: "1-1", pane: "t1", command: "rm -rf /tmp/x", until: 1 }))[0]
+  const n = Rail.busNote(r, {})
+  expect(n.id).toBe("1-1")
+  expect(n.title).toBe("asks to run a command on this machine")
+  expect(n.body).toBe("rm -rf /tmp/x\n\nRun or Not Now in Peek.")
+  expect(n.body.toLowerCase().indexOf("needs you")).toBe(-1)
+  expect(Rail.busNote(r, { runAsk: "fragt, ob {machine}" }).title).toBe("fragt, ob this machine")
+  const move = Rail.busNote(Rail.busRequests(JSON.stringify({ op: "move", id: "2-2", to: "vps", paths: ["/a", "/b"] }))[0], {})
+  expect(move.title).toBe("asks to move to vps")
+  expect(move.body).toBe("/a\n/b\n\nMove or Not Now in Peek.")
+  expect(Rail.busNote(null, {})).toBe(null)
+})

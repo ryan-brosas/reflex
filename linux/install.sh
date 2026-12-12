@@ -1,7 +1,9 @@
 #!/bin/sh
 # Install Reflex on Omarchy (and other systemd Linux): reflexd as a user
-# service, its web UI and scripts, the `reflex` command, an hourly index of the folders on your
-# other hc machines, "Reflex" in the app launcher for the web UI, and on
+# service, its web UI, scripts and the skill a moved session follows, the
+# `reflex` command, an hourly index of the folders on your
+# other hc machines, the answers other machines' `reflex home` asks get
+# (reflex-bus.service) and their 60 s mesh sync, "Reflex" in the app launcher for the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 #
@@ -45,15 +47,20 @@ mv "$bin/reflexd.new" "$bin/reflexd"
 
 # The web UI and scripts, copied so a branch switch in the checkout cannot
 # change the running app.
-for d in web scripts bin; do rm -rf "${share:?}/$d.new"; done
+for d in web scripts bin skills; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
-mkdir -p "$share/scripts.new" "$share/bin.new"
+mkdir -p "$share/scripts.new" "$share/bin.new" "$share/skills.new/reflex"
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
-for d in web scripts bin; do
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflex-bus" "$share/bin.new/"
+# The skill a moved session follows (`reflex skill install` looks for it next
+# to scripts/reflex.sh): without it a session Reflex moves here arrives with no
+# `reflex home`, and the install only fails in a line nobody sees.
+install -m 644 "$repo/integrations/skills/reflex/SKILL.md" "$share/skills.new/reflex/SKILL.md"
+for d in web scripts bin skills; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
@@ -86,12 +93,13 @@ if [ ! -f "$envfile" ]; then
 fi
 chmod 600 "$envfile"
 
-for u in reflexd.service reflex-machines.service reflex-machines.timer; do
+for u in reflexd.service reflex-machines.service reflex-machines.timer \
+  reflex-bus.service reflex-mesh.service reflex-mesh.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer
-systemctl --user restart reflexd.service reflex-machines.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-bus.service reflex-mesh.timer
+systemctl --user restart reflexd.service reflex-machines.timer reflex-bus.service reflex-mesh.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
