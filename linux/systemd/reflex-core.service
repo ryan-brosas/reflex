@@ -1,0 +1,24 @@
+# Start herdr-core again when it has stopped answering (see
+# linux/bin/reflex-core-up, the Linux side of HerdrCore.swift:213). Run by
+# reflex-core.timer every 20 s. A core that answers is never touched: its
+# terminals and your agents live there. The one-time start at login stays in
+# reflexd.service's ExecStartPre, so a cold boot has a core before reflexd.
+[Unit]
+Description=Reflex: keep herdr-core running
+
+[Service]
+Type=oneshot
+# The same PATH as reflexd.service: hc and herdr-core live where your shell
+# finds them, not in systemd's own PATH.
+Environment=PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:%h/.npm-global/bin:%h/.ascii/bin:%h/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+# The session reflexd watches; reflexd.env can name another, as it does for
+# the daemon.
+Environment=HC_SESSION=default
+# Start herdr-core at all: 0 turns this supervisor off (the Mac's startCore
+# switch), for when you run the core yourself.
+Environment=REFLEX_START_CORE=1
+EnvironmentFile=-%h/.local/share/reflex/reflexd.env
+# A hung hc must not pile up: killed and tried again on the next tick.
+TimeoutStartSec=60
+ExecStart=%h/.local/share/reflex/bin/reflex-core-up

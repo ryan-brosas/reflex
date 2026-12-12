@@ -83,8 +83,30 @@ test("view: over 12, idle and done fold into +N; working and waiting stay", () =
 })
 
 test("view: down or empty state draws nothing", () => {
-  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0 })
-  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0 })
+  // herdr true is "not known to be down": reflexd never said, so no warning.
+  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, herdr: true })
+  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, herdr: true })
+})
+
+test("herdr: a core that stopped answering reaches the rail, a healthy or older one does not", () => {
+  const agents = [agent("t1", "working")]
+  const ord = Rail.order([], agents)
+  // reflexd up, hc down: beads still draw, and the rail warns (Models-1.3).
+  const dead = plain(Rail.view({ agents, herdr: false }, ord, true))
+  expect(dead.down).toBe(false)
+  expect(dead.herdr).toBe(false)
+  expect(dead.beads.map((b) => b.pane)).toEqual(["t1"])
+  // Healthy, and a reflexd too old to send the field: no warning either way.
+  expect(plain(Rail.view({ agents, herdr: true }, ord, true)).herdr).toBe(true)
+  expect(plain(Rail.view({ agents }, ord, true)).herdr).toBe(true)
+  // reflexd down: down, and no second warning on top of it.
+  expect(plain(Rail.view({ agents, herdr: false }, ord, false)).down).toBe(true)
+  // Held beads keep the core's word: reflexd back, still no core.
+  const held = { beads: dead.beads, more: 0 }
+  const h = plain(Rail.view({ agents: [], herdr: false }, [], true, held))
+  expect(h.stale).toBe(true)
+  expect(h.herdr).toBe(false)
+  expect(plain(Rail.view({ agents: [] }, [], true, { beads: dead.beads, more: 0 })).herdr).toBe(true)
 })
 
 test("starting sessions draw first, as working beads with no pane, and never fold", () => {

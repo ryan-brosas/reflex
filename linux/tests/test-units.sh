@@ -1,10 +1,12 @@
 #!/bin/sh
 # The systemd units: reflexd.service's ExecStartPre starts herdr-core
 # without reflexd's token, so no agent terminal the core starts gets it, for
-# the session reflexd watches (HC_SESSION). Also: the PATH the unit gives
-# reflexd holds the places hc, agent CLIs and jev-fabric are installed, as the
-# Mac's daemon gets your login PATH. Runs the unit's own command line with a
-# fake hc that records what it saw.
+# the session reflexd watches (HC_SESSION), and its start switch (startCore)
+# can turn that off. Also: the PATH the unit gives reflexd holds the places hc,
+# agent CLIs and jev-fabric are installed, as the Mac's daemon gets your login
+# PATH, and reflex-core.service + .timer keep the core up after that (the
+# Mac's CoreServer). Runs the unit's own command line with a fake hc that
+# records what it saw.
 set -eu
 cd "$(dirname "$0")/../.."
 d=$(mktemp -d)
@@ -42,6 +44,23 @@ grep -q '^hc server start$' "$d/log" || fail "ExecStartPre did not run hc server
 grep -qx "hc saw HC_SESSION=$session" "$d/log" || fail "hc server start did not get HC_SESSION=$session"
 ! grep -q 'hc saw REFLEX_TOKEN' "$d/log" || fail "hc server start got REFLEX_TOKEN: the core would hand it to every agent"
 
+# The start switch (the Mac's startCore, HerdrServer.swift:10): 0 stops the
+# cold start, and reflex-core.timer with it, for when you run the core
+# yourself. Unset keeps it on, so an older reflexd.env still starts a core.
+: > "$d/log"
+HC_SESSION=$session REFLEX_TOKEN=tok123 REFLEX_START_CORE=0 PATH="$d/bin:$PATH" /bin/sh -c "$body"
+! grep -q 'hc server start' "$d/log" || fail "ExecStartPre started herdr-core with REFLEX_START_CORE=0"
+
+# herdr-core supervision, the Mac's CoreServer.ensure (HerdrCore.swift:213):
+# reflex-core.timer checks the core every 20 s and reflex-core.service runs
+# reflex-core-up, so a core that dies while reflexd runs comes back.
+grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-core-up' linux/systemd/reflex-core.service ||
+  fail "reflex-core.service does not run reflex-core-up"
+grep -qx 'EnvironmentFile=-%h/.local/share/reflex/reflexd.env' linux/systemd/reflex-core.service ||
+  fail "reflex-core.service cannot read REFLEX_START_CORE from reflexd.env"
+grep -qx 'OnUnitActiveSec=20s' linux/systemd/reflex-core.timer || fail "reflex-core.timer is not every 20 s"
+grep -qx 'WantedBy=timers.target' linux/systemd/reflex-core.timer || fail "reflex-core.timer is not wanted by timers.target"
+
 # The PATH reflexd runs with: the places the tools land, since a user unit
 # starts with systemd's own PATH and does not read your shell profile.
 path=$(sed -n 's/^Environment=PATH=//p' linux/systemd/reflexd.service)
@@ -54,5 +73,15 @@ for dir in \
     *) fail "reflexd.service PATH lacks $dir: a tool installed there is invisible to the service" ;;
   esac
 done
+
+if command -v systemd-analyze > /dev/null 2>&1; then
+  u=$d/unit
+  mkdir -p "$u/run" "$u/.local/share/reflex/bin"
+  printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-core-up"
+  chmod +x "$u/.local/share/reflex/bin/reflex-core-up"
+  env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$u/run" HOME="$u" \
+    systemd-analyze --user verify \
+    linux/systemd/reflex-core.service linux/systemd/reflex-core.timer > /dev/null
+fi
 
 echo "ok: units"

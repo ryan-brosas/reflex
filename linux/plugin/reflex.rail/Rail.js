@@ -109,6 +109,12 @@ function order(previous, agents) {
 // draw dimmed (stale) instead of the rail flashing empty: reflexd down, or
 // back but listing no agents yet (it takes 3 to 8 s after a restart).
 //
+// herdr: whether hc (herdr-core) answers, as reflexd reports it
+// (daemon/src/core.ts onPolled, the Mac's Models.swift herdrOK). False while
+// reflexd is up means new sessions and resume will fail, so the rail warns
+// (BarWidget's coreDown). No state yet is not a warning: the field only
+// means something once reflexd has said it.
+//
 // starting: sessions started from the Ask bar with no agent yet
 // (Ask.starting: {id, kind, folder, machine}), drawn first as working
 // beads with no pane, starting: true, until their agent shows.
@@ -116,12 +122,14 @@ function view(state, ord, connected, held, starting) {
   var out = live(state, ord, connected, starting)
   if (out.beads.length > 0 || out.more > 0) return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
-  return { beads: held.beads, more: held.more || 0, down: out.down, stale: true, inboxCount: out.inboxCount }
+  return { beads: held.beads, more: held.more || 0, down: out.down, stale: true, inboxCount: out.inboxCount, herdr: out.herdr }
 }
 
 function live(state, ord, connected, starting) {
-  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0 }
+  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, herdr: true }
   if (!connected || !state || !Array.isArray(state.agents)) return out
+  // Only a state reflexd sent that says the core is down is a warning.
+  out.herdr = state.herdr !== false
 
   var byPane = Object.create(null)
   for (var i = 0; i < state.agents.length; i++) {
