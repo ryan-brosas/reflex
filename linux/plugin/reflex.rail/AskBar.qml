@@ -69,7 +69,7 @@ Item {
       "ask.noKey", "ask.noJev", "ask.tooLong",
       "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness", "ask.placeholderProfile",
       "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdProfile", "ask.cmdNew",
-      "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.cmdMachine", "ask.away", "ask.defaultHint", "ask.defaultAway", "ask.machinesReading", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
       "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderTitle",
       "ask.noPicker", "ask.noFolderHelper", "ask.badFolder",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
@@ -104,6 +104,17 @@ Item {
   // Settings → Machines' default target, the @ token a fresh bar starts with
   // (CommandBar.defaultMachine, CommandBar.swift:119, set on reset at :215).
   readonly property string defaultMachine: service ? service.defaultMachine : ""
+  readonly property bool machineAway: !!(service && Ask.machineAway(service.machineList, tokMachine))
+  // Machine row ids already known before "@" refreshed hc, so newly arriving
+  // machines fade in over 160 ms without flickering existing rows.
+  property var seenMachines: ({})
+
+  function markSeenMachines() {
+    var seen = {}
+    var list = service && Array.isArray(service.machineList) ? service.machineList : []
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].name) seen["c:@" + list[i].name] = true
+    seenMachines = seen
+  }
   // What new sessions start with: the /harness token, else your default.
   readonly property string kind: tokHarness !== "" ? tokHarness : (service ? service.harness : "pi")
   // Where a new folder goes (reflexd.env). Not "parent": Item's own.
@@ -249,7 +260,9 @@ Item {
     phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
-    lastToken: Ask.lastToken(tokens), offline: offline, images: images.length, imagesBlocked: imageProblem,
+    lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
+    machinesReading: !!(service && service.machinesReading),
+    offline: offline, images: images.length, imagesBlocked: imageProblem,
     dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
@@ -474,6 +487,7 @@ Item {
     if (service) service.refreshPasts()
     disarm()
     front = service ? service.frontPane : ""
+    markSeenMachines()
     opened = true
     freshOpen = fresh
     schedule()
@@ -555,7 +569,7 @@ Item {
   function restore() {
     if (!opened || busy || naming || field.text !== "" || !service || !service.unsent) return false
     var d = service.takeUnsent()
-    applyTokens({ machine: d.machine || tokMachine, harness: d.harness || tokHarness, newFolder: d.newFolder || tokNew }, d.text)
+    applyTokens(Ask.restoreTokens(d, service.machineList, service.harnesses), d.text)
     restoreImages(d.images)
     // After the text went in: that alone counts as typing.
     restoredNow = true
@@ -768,7 +782,7 @@ Item {
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent, offline: offline, images: images.length, fork: !!fork
+      parent: newParent, offline: offline, away: machineAway, images: images.length, fork: !!fork
     })
     // A new try at it: the last image trouble is over.
     imageProblem = ""
@@ -776,6 +790,10 @@ Item {
     if (plan.act === "offline") {
       nudge()
       return "offline"
+    }
+    if (plan.act === "away") {
+      nudge()
+      return "away"
     }
     if (plan.act === "apply") {
       var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
@@ -1256,6 +1274,7 @@ Item {
     }
     // reflexd back (or gone): folders and TypeSafe for the words as they are.
     function onConnectedChanged() { if (root.opened && !root.busy && !root.naming) root.schedule() }
+    function onMachineListChanged() { if (root.mode !== "machines") root.markSeenMachines() }
   }
 
   Timer {
@@ -1496,7 +1515,7 @@ Item {
       folderAdds: service ? service.folderAdds : 0,
       copying: phase === "copying" ? copyLine : "",
       front: front,
-      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, dim: !!r.dim, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
       held: held !== null,
@@ -1530,6 +1549,8 @@ Item {
       sent: sent,
       kind: kind,
       footer: foot,
+      machineAway: machineAway,
+      machinesReading: !!(service && service.machinesReading),
       offline: offline,
       lost: service && service.unsent ? Ask.summary(service.unsent) : "",
       scrolled: scrolled,
@@ -1822,7 +1843,11 @@ Item {
               Repeater {
                 model: {
                   var out = []
-                  if (root.tokMachine !== "") out.push({ text: root.tokMachine === "." ? "@here" : "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
+                  if (root.tokMachine !== "") {
+                    var mText = root.tokMachine === "." ? "@here" : "@" + root.tokMachine
+                    if (root.machineAway) mText += " \u00b7 " + root.t("ask.away")
+                    out.push({ text: mText, tone: Rail.colour("machine"), which: "machine", dim: root.machineAway })
+                  }
                   if (root.tokHarness !== "") out.push({ text: "/" + Ask.tokenLabel(root.tokHarness), tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
                   if (root.tokResume) out.push({ text: "/resume", tone: Rail.colour("working"), which: "resume" })
@@ -1837,6 +1862,7 @@ Item {
                   required property var modelData
                   width: tokenText.implicitWidth + removeText.implicitWidth + 20
                   height: 20
+                  opacity: modelData.dim ? 0.5 : 1
                   color: root.fade(modelData.tone, removeHit.containsMouse ? 0.34 : 0.24)
 
                   Text {
@@ -2129,6 +2155,9 @@ Item {
           interactive: contentHeight + topMargin + bottomMargin > height
           boundsBehavior: Flickable.StopAtBounds
           model: root.rows
+          add: Transition {
+            OpacityAnimator { from: 0; to: 1; duration: 160 }
+          }
 
           delegate: Item {
             id: entry
@@ -2140,6 +2169,22 @@ Item {
             x: 6
             width: ListView.view.width - 12
             height: head.height + body.height
+
+            OpacityAnimator {
+              id: rowFade
+              target: entry
+              from: 0
+              to: 1
+              duration: 160
+            }
+
+            Component.onCompleted: {
+              if (root.mode === "machines" && modelData.kind === "command" && modelData.icon === "machine" && !modelData.action && modelData.id !== "c:@here" && !root.seenMachines[modelData.id]) {
+                root.seenMachines[modelData.id] = true
+                opacity = 0
+                rowFade.start()
+              }
+            }
 
             // A group's header: 8 above (12 after rows), 4 below, small caps.
             Item {
@@ -2187,6 +2232,7 @@ Item {
                 width: 22
                 height: 22
                 anchors.verticalCenter: parent.verticalCenter
+                opacity: entry.modelData.dim ? 0.5 : 1
 
                 Bead {
                   anchors.centerIn: parent
@@ -2329,6 +2375,7 @@ Item {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     text: entry.isNaming ? root.t("ask.newFolderShort") : entry.modelData.title
+                    opacity: entry.modelData.dim ? 0.5 : 1
                     color: entry.modelData.off ? root.muted : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: 13
@@ -2743,7 +2790,7 @@ Item {
 
               Text {
                 id: statusIcon
-                visible: root.foot.icon !== ""
+                visible: root.foot.icon !== "" && root.foot.icon !== "spinner"
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
@@ -2752,11 +2799,43 @@ Item {
                 // Amber, as the board's warnings: this theme's urgent is grey.
                 color: root.foot.tone === "urgent" ? root.amber : root.muted
                 font.family: root.fontFamily
-                font.pixelSize: 12
+                font.pixelSize: root.foot.icon === "warn" ? 14 : 12
+              }
+
+              // 12 px spinner in a 14 px box (Board 18.2 state 3, Board 18.9).
+              Shape {
+                id: footerSpinner
+                visible: root.foot.icon === "spinner"
+                width: 14
+                height: 14
+                anchors.verticalCenter: parent.verticalCenter
+                preferredRendererType: Shape.CurveRenderer
+
+                ShapePath {
+                  strokeColor: root.fade(root.foreground, 0.16)
+                  strokeWidth: 1.5
+                  fillColor: "transparent"
+                  PathAngleArc { centerX: 7; centerY: 7; radiusX: 4.2; radiusY: 4.2; startAngle: 0; sweepAngle: 360 }
+                }
+                ShapePath {
+                  strokeColor: root.secondary
+                  strokeWidth: 1.5
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  PathAngleArc { centerX: 7; centerY: 7; radiusX: 4.2; radiusY: 4.2; startAngle: -90; sweepAngle: 105 }
+                }
+
+                RotationAnimator on rotation {
+                  from: 0
+                  to: 360
+                  duration: 900
+                  loops: Animation.Infinite
+                  running: footerSpinner.visible && root.opened
+                }
               }
 
               Text {
-                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : 0)))
+                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : footerSpinner.visible ? footerSpinner.width + 6 : 0)))
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText

@@ -691,6 +691,8 @@ Item {
   property var profileLogins: []
   property var machineList: []
   property string defaultMachine: ""
+  property bool machinesReading: false
+  property int machinesReq: 0
   property string newParent: ""
   property string checkedKinds: ""
 
@@ -699,8 +701,27 @@ Item {
   // one added a moment ago is in it) and for a fresh bar open picking up a
   // live `reflex settings machine` change. Lighter than readConfig: machines
   // and the default target, nothing else.
+  Timer {
+    id: machinesTimeout
+    interval: 3000
+    onTriggered: {
+      root.machinesReq++
+      root.machinesReading = false
+    }
+  }
+
+  function finishMachines(req) {
+    if (req !== root.machinesReq) return
+    machinesTimeout.stop()
+    root.machinesReading = false
+  }
+
   function refreshMachines(done) {
+    var req = ++root.machinesReq
+    root.machinesReading = true
+    machinesTimeout.restart()
     getJson("/api/config", function (status, v) {
+      root.finishMachines(req)
       if (status !== 200 || !v) {
         if (done) done(false)
         return

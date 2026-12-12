@@ -629,6 +629,7 @@ function commandRow(c, o, w) {
   var dflt = remote ? splitSpec(o.harness || "pi").kind : (o.harness || "pi")
   var mLabel = a.machine === "." ? (w["move.here"] || "this machine") : a.machine
   var sp = a.harness ? splitSpec(a.harness) : null
+  var away = !!(a.machine && c.state && c.state !== "connected")
   var detail = a.harness ? (
       a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness })
       : sp.profile !== "" ? Rail.fill(w["ask.cmdProfile"], { kind: sp.kind, profile: sp.profile })
@@ -636,10 +637,10 @@ function commandRow(c, o, w) {
     )
     : a.newFolder ? (w["ask.cmdNew"] || "")
     : a.resume ? (w["ask.cmdResume"] || "")
-    : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (c.state && c.state !== "connected" ? " \u00b7 " + c.state : "")
+    : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (away ? " \u00b7 " + (w["ask.away"] || "away") : "")
   return {
     id: "c:" + c.token, kind: "command", icon: a.machine ? "machine" : "command", apply: a, title: c.token, detail: detail,
-    chip: "", mark: "", bp: null, pick: false, label: c.token, header: ""
+    chip: "", mark: "", bp: null, pick: false, dim: away, label: c.token, header: ""
   }
 }
 
@@ -822,6 +823,14 @@ function machineState(machines, name) {
   var n = String(name || "")
   for (var i = 0; i < list.length; i++) if (list[i] && list[i].name === n) return String(list[i].state || "")
   return ""
+}
+
+// Whether a named machine is known to hc and not connected (Board 18.2).
+function machineAway(machines, name) {
+  var n = String(name || "")
+  if (n === "" || n === ".") return false
+  var st = machineState(machines, n)
+  return st !== "" && st !== "connected"
 }
 
 // The folder a new project gets: up to three of the request's words
@@ -1098,7 +1107,7 @@ function folderMatches(list, text) {
   })
 }
 
-function folderRow(f, kind, bp) {
+function folderRow(f, kind, bp, dim) {
   return {
     id: "f:" + f.path,
     kind: "folder",
@@ -1111,6 +1120,7 @@ function folderRow(f, kind, bp) {
     mark: "",
     bp: typeof bp === "number" ? bp : null,
     pick: false,
+    dim: !!dim,
     label: kind + " in " + f.name + (f.machine ? " on " + f.machine : ""),
     header: ""
   }
@@ -1557,7 +1567,7 @@ function rows(o, words) {
       // Under a machine token, its folders even before you type (board 6);
       // /resume is about earlier sessions only.
       var fm = o.resumeOnly ? [] : (o.request ? folderMatches(local, o.request) : o.machine ? local : [])
-      out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null) }))
+      out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null, machineAway(o.machines, f.machine)) }))
     }
   } else if (o.newFolder) {
     // /new: the new folder alone (board 7).
@@ -1585,12 +1595,12 @@ function rows(o, words) {
       seen[a.cwd] = true
       var m = machineOfPath(a.cwd)
       var short = m ? a.cwd : tilde(a.cwd, o.home)
-      fs.push(folderRow({ path: a.cwd, name: Rail.clip(leaf(a.cwd), 64), short: Rail.clip(short, 200), desc: "", machine: m }, startSpecFor(a.cwd), ranked[i].bp))
+      fs.push(folderRow({ path: a.cwd, name: Rail.clip(leaf(a.cwd), 64), short: Rail.clip(short, 200), desc: "", machine: m }, startSpecFor(a.cwd), ranked[i].bp, machineAway(o.machines, m)))
     }
     for (var j = 0; j < local.length; j++) {
       if (seen[local[j].path]) continue
       seen[local[j].path] = true
-      fs.push(folderRow(local[j], startSpecFor(local[j].path), null))
+      fs.push(folderRow(local[j], startSpecFor(local[j].path), null, machineAway(o.machines, local[j].machine)))
     }
     out = out.concat(fs.slice(0, MAX_ASK_FOLDERS))
     // The earlier sessions TypeSafe weighed for this request, after the
@@ -1719,6 +1729,8 @@ function enterPlan(o) {
   // Any folder (CommandBar.submit, :884): the picker runs, the bar goes
   // behind it, and the chosen folder starts a session with your words.
   if (r.kind === "chooseFolder") return { act: "choose" }
+  // An away machine cannot start a new session: shake and keep the request.
+  if (o.away && (r.kind === "folder" || r.kind === "newFolder")) return { act: "away" }
   // With an image and no words, Enter sends the image: there is something to
   // do with it (board 9, state 1).
   if (o.mode === "search" || (!o.request && !o.images)) {
@@ -1752,7 +1764,7 @@ function enterPlan(o) {
 // one before it, as with alt+tab.
 function settle(o) {
   var ids = Array.isArray(o.ids) ? o.ids : []
-  if (o.userPicked && ids.indexOf(o.selection) >= 0) return { selection: o.selection, userPicked: true }
+  if ((o.userPicked || o.mode === "machines") && ids.indexOf(o.selection) >= 0) return { selection: o.selection, userPicked: !!o.userPicked }
   var next = o.pick && ids.indexOf(o.pick) >= 0 ? o.pick : ids.length ? ids[0] : ""
   if (o.mode === "search" && !o.text && ids.length > 1 && o.front && ids[0] === "s:" + o.front && ids[1].indexOf("s:") === 0) next = ids[1]
   return { selection: next, userPicked: false }
@@ -1847,10 +1859,14 @@ function footer(o, words) {
   // A warning takes the whole footer: Enter is not what it is about.
   // Offline, Enter only opens a session.
   var opens = o.mode === "search" && o.selected && o.selected.kind === "session"
+  var awayMachine = typeof o.away === "string"
+    ? o.away
+    : (o.away === true ? (o.machine || o.defaultMachine || (typeof o.lastToken === "string" && o.lastToken.charAt(0) === "@" ? o.lastToken.slice(1) : "")) : "")
+  var awayBlocked = !!awayMachine && !!o.selected && (o.selected.kind === "folder" || o.selected.kind === "newFolder")
   // Enter is on offer with a request, an image, or a row that needs no
   // words: a command, or the folder picker (CommandBar.swift:1643).
   var enterable = o.text || numberOf(o.images) > 0 || (o.selected && (o.selected.kind === "chooseFolder" || o.selected.kind === "command"))
-  if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && !awayBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
   var hasDry = typeof o.dry === "string" ? o.dry !== "" : !!(o.dry && (o.dry.status || o.dry.line))
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
   // An image the machine can't take: the send stops, and the footer says why
@@ -1876,12 +1892,16 @@ function footer(o, words) {
     out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
     out.hints.push({ key: "@", what: w["ask.machinesHint"] || "" })
   } else if (o.mode === "machines") {
-    // No machine and no host typed: what the other machine needs first.
-    if (o.count === 0 && typing) out.hints = machineSteps(w)
+    if (o.machinesReading && typing) {
+      out.icon = "spinner"
+      out.status = w["ask.machinesReading"] || ""
+    } else if (o.count === 0 && typing) out.hints = machineSteps(w)
     else {
       out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
       out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
     }
+  } else if (awayMachine) {
+    warn(Rail.fill(w["ask.defaultAway"], { machine: awayMachine }))
   } else if (hasDry && typing && o.text) {
     // A dry run (DRY_KEY): where Enter would send these words, how long
     // TypeSafe took, and that nothing went. Typing again takes it away.
@@ -1907,35 +1927,39 @@ function footer(o, words) {
     out.hints.push({ key: "ctrl+v", what: w["ask.imageHint"] || "" })
     out.hints.push({ key: "backspace", what: w["ask.removeImage"] || "" })
     out.hints.push({ key: "", what: w["ask.textPastes"] || "" })
-  } else if (!o.text && !o.lastToken && o.lost) {
-    // The last request you didn't send: ctrl+z brings it back.
-    out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
-  } else if (!o.text && o.lastToken) {
-    // A token and nothing typed (board 6 / board 18.1): backspace takes it off.
-    var isHarnessToken = typeof o.lastToken === "string" && o.lastToken.charAt(0) === "/" &&
-      o.lastToken !== "/new" && o.lastToken !== "/resume" && o.lastToken !== "/try" && o.lastToken !== "/folder" &&
-      validSpec(o.lastToken.slice(1))
-    if (isHarnessToken) {
-      out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
-      out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
-      out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: "/" + tokenLabel(o.lastToken.slice(1)) }) })
+  } else {
+    var defaultOnly = !!(o.defaultMachine && o.lastToken === "@" + o.defaultMachine)
+    if (!o.text && (!o.lastToken || defaultOnly) && o.lost) {
+      // The last request you didn't send: ctrl+z brings it back.
+      out.hints.push({ key: "ctrl+z", what: Rail.fill(w["ask.bringBack"], { summary: o.lost }) })
+      out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+    } else if (!o.text && o.lastToken) {
+      // A token and nothing typed (board 6 / board 18.1): backspace takes it off.
+      var isHarnessToken = typeof o.lastToken === "string" && o.lastToken.charAt(0) === "/" &&
+        o.lastToken !== "/new" && o.lastToken !== "/resume" && o.lastToken !== "/try" && o.lastToken !== "/folder" &&
+        validSpec(o.lastToken.slice(1))
+      if (isHarnessToken) {
+        out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
+        out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+        out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: "/" + tokenLabel(o.lastToken.slice(1)) }) })
+      } else {
+        if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+        if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
+        out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
+        if (defaultOnly) out.hints.push({ key: "", what: Rail.fill(w["ask.defaultHint"], { machine: o.defaultMachine }) })
+        else out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
+      }
+    } else if (o.mode === "search") {
+      out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+      if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
+      if (o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
+      out.hints.push({ key: "", what: w["ask.typeRequest"] || "" })
+      out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
     } else {
-      if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
-      if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
-      out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
+      out.hints.push({ key: o.multiline ? "tab" : "\u2191\u2193", what: w["ask.choose"] || "" })
+      out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
       out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
     }
-  } else if (o.mode === "search") {
-    out.hints.push({ key: "enter", what: w["ask.open"] || "" })
-    if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
-    if (o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
-    out.hints.push({ key: "", what: w["ask.typeRequest"] || "" })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
-  } else {
-    out.hints.push({ key: o.multiline ? "tab" : "\u2191\u2193", what: w["ask.choose"] || "" })
-    out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
-    out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   }
   return out
 }
@@ -1992,6 +2016,34 @@ function parseDraft(text) {
   var h = typeof v.harness === "string" && validSpec(v.harness) ? v.harness : ""
   var m = typeof v.machine === "string" && MACHINE_NAME.test(v.machine) ? v.machine : ""
   return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m, images: imagePaths(v.images) }
+}
+
+// The tokens of an unsent draft that still fit (Board 18.2 states 5-6):
+// keep d.machine only if hc still lists it by exact name (never prefix-match
+// a removed machine onto another), and d.harness only if it is in harnesses
+// or is a bare kind matching one in harnesses.
+function restoreTokens(d, machines, harnesses) {
+  var k = tokensOf(d)
+  var m = ""
+  if (k.machine === ".") {
+    m = "."
+  } else if (k.machine !== "") {
+    var found = machineNamed(machines, k.machine)
+    if (found !== "" && found.toLowerCase() === k.machine.toLowerCase()) m = found
+  }
+  var hs = Array.isArray(harnesses) ? harnesses : []
+  var h = ""
+  if (k.harness !== "" && validSpec(k.harness)) {
+    var sp = splitSpec(k.harness)
+    if (hs.indexOf(k.harness) >= 0) {
+      h = k.harness
+    } else if (sp.profile === "") {
+      for (var i = 0; i < hs.length; i++) {
+        if (splitSpec(hs[i]).kind === sp.kind) { h = k.harness; break }
+      }
+    }
+  }
+  return { machine: m, harness: h, newFolder: !!(k.newFolder && m === ""), resume: false }
 }
 
 // TypeSafe's pick is above the rows on screen (CommandBar.pickAbove): a
@@ -2196,9 +2248,9 @@ if (typeof module !== "undefined") {
     machineCause: machineCause, machineVerdict: machineVerdict, machineRows: machineRows, machineSteps: machineSteps,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
     numberOf: numberOf, isImageFile: isImageFile, imagePaths: imagePaths, uriPath: uriPath, clipPaths: clipPaths,
-    chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, IMAGE_EXT: IMAGE_EXT,
+    chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, machineAway: machineAway, IMAGE_EXT: IMAGE_EXT,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,
-    parseDraft: parseDraft, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT,
+    parseDraft: parseDraft, restoreTokens: restoreTokens, pickAbove: pickAbove, MAX_DRAFT: MAX_DRAFT,
     chooseRow: chooseRow, validFolder: validFolder, startLabel: startLabel, pickerOf: pickerOf,
     folderArgv: folderArgv, PICKERS: PICKERS
   }

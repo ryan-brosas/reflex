@@ -771,10 +771,10 @@ test("commands and machines: the board's list, /resume first, your default after
   // Under a machine there is no /new.
   expect(Ask.rows({ mode: "commands", request: "/n", harnesses, harness: "pi", machine: "vps" }, en)).toEqual([])
   const ms = plain(Ask.rows({ mode: "machines", request: "@", machines }, en))
-  expect(ms.map((r) => [r.id, r.header, r.icon])).toEqual([["c:@vps", "Machines", "machine"], ["c:@work.lan", "", "machine"]])
+  expect(ms.map((r) => [r.id, r.header, r.icon, r.dim])).toEqual([["c:@vps", "Machines", "machine", false], ["c:@work.lan", "", "machine", true]])
   expect(ms.map((r) => r.detail)).toEqual([
     "Only vps\u2019s sessions and folders; new sessions start there",
-    "Only work.lan\u2019s sessions and folders; new sessions start there \u00b7 asleep"
+    "Only work.lan\u2019s sessions and folders; new sessions start there \u00b7 away"
   ])
   expect(Ask.rows({ mode: "machines", request: "@w", machines }, en).map((r) => r.id)).toEqual(["c:@work.lan"])
   // Enter takes the command: it becomes a token.
@@ -2078,4 +2078,123 @@ test("Profiles-wording, token-cut, footer-token, and QML wiring (Board 18.1)", (
   expect(bar).toContain("readonly property real range: 1 - list.visibleArea.heightRatio")
   expect(bar).toContain("x: list.x + list.width - width - 2")
   expect(bar).toContain("y: list.y + list.topMargin + progress * Math.max(0, list.height - list.topMargin - list.bottomMargin - height)")
+})
+
+// H-ask-remember (Board 18.2): default machine hint/away, "@" reading spinner
+// & timeout, restoreTokens dropping stale tokens, and away machine rows.
+test("ask bar remembers: default hint, away warning, machine reading spinner, and restoreTokens", () => {
+  const ms = [
+    { name: "vps", state: "connected" },
+    { name: "t7", state: "disconnected" },
+    { name: "t70", state: "connected" },
+    { name: "asleep", state: "asleep" }
+  ]
+  const vpsFolder = { id: "f:vps:/root/app", kind: "folder", path: "vps:/root/app", title: "app", label: "pi in app on vps" }
+  const t7Folder = { id: "f:t7:/srv/backups", kind: "folder", path: "t7:/srv/backups", title: "backups", label: "pi in backups on t7" }
+  const t7New = { id: "new", kind: "newFolder", name: "backups", title: "New folder \u201cbackups\u201d" }
+  const t7Session = { id: "s:t7/p1", kind: "session", pane: "t7/p1", agent: "pi", title: "Logs", label: "pi \u00b7 logs on t7" }
+  const vpsRow = { id: "c:@vps", kind: "command", title: "@vps", apply: { machine: "vps" } }
+
+  // 1.6-away: machineAway checks connected vs away states, ignores local / unknown.
+  expect(Ask.machineAway(ms, "vps")).toBe(false)
+  expect(Ask.machineAway(ms, "t7")).toBe(true)
+  expect(Ask.machineAway(ms, "asleep")).toBe(true)
+  expect(Ask.machineAway(ms, "gone")).toBe(false)
+  expect(Ask.machineAway(ms, "")).toBe(false)
+  expect(Ask.machineAway(ms, ".")).toBe(false)
+  expect(Ask.machineAway(null, "t7")).toBe(false)
+
+  // State 1: opens on default machine @vps (connected) -> default hint, no "/ commands".
+  const defFoot = plain(Ask.footer({
+    mode: "search", text: "", count: 2, selected: vpsFolder,
+    lastToken: "@vps", defaultMachine: "vps"
+  }, en))
+  expect(defFoot.tone).toBe("plain")
+  expect(defFoot.hints).toEqual([
+    { key: "enter", what: "open" },
+    { key: "backspace", what: "drop @vps" },
+    { key: "", what: "vps is your default" }
+  ])
+  // Non-default machine token still keeps "/ commands".
+  expect(plain(Ask.footer({
+    mode: "search", text: "", count: 2, selected: vpsFolder,
+    lastToken: "@t70", defaultMachine: "vps"
+  }, en)).hints).toEqual([
+    { key: "enter", what: "open" },
+    { key: "backspace", what: "drop @t70" },
+    { key: "/", what: "commands" }
+  ])
+  // State 5: after reboot / Esc, ctrl+z brings back draft even when seeded on default @vps.
+  expect(plain(Ask.footer({
+    mode: "search", text: "", count: 2, selected: vpsFolder,
+    lastToken: "@vps", defaultMachine: "vps", lost: "\u201cfix flaky test\u201d"
+  }, en)).hints).toEqual([
+    { key: "ctrl+z", what: "bring back \u201cfix flaky test\u201d" },
+    { key: "/", what: "commands" }
+  ])
+
+  // State 2: away machine -> amber footer, folder enter cleared, live session enter kept.
+  const awayFolderFoot = plain(Ask.footer({
+    phase: "typing", mode: "ask", text: "deploy", count: 2, selected: t7Folder,
+    lastToken: "@t7", defaultMachine: "t7", away: "t7", kind: "pi"
+  }, en))
+  expect(awayFolderFoot.tone).toBe("urgent")
+  expect(awayFolderFoot.icon).toBe("warn")
+  expect(awayFolderFoot.status).toBe("t7 is away, so nothing can start there \u00b7 backspace to use this desktop")
+  expect(awayFolderFoot.enter).toBe("")
+  const awaySessFoot = plain(Ask.footer({
+    phase: "typing", mode: "ask", text: "deploy", count: 2, selected: t7Session,
+    lastToken: "@t7", defaultMachine: "t7", away: "t7", kind: "pi"
+  }, en))
+  expect(awaySessFoot.tone).toBe("urgent")
+  expect(awaySessFoot.enter).toBe("Send to pi")
+  // Typing "@" (machines mode) takes precedence over away warning.
+  expect(plain(Ask.footer({
+    phase: "typing", mode: "machines", text: "@", count: 2, selected: vpsRow,
+    machinesReading: true, away: "t7"
+  }, en))).toMatchObject({ tone: "plain", icon: "spinner", status: "Asking hc for your machines\u2026", enter: "Use @vps" })
+
+  // enterPlan returns { act: "away" } for folder/newFolder when away, allows live session.
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "search", request: "", selected: t7Folder, away: true }))).toEqual({ act: "away" })
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "ask", request: "deploy logs now", selected: t7Folder, userPicked: true, away: true }))).toEqual({ act: "away" })
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "ask", request: "make backups", selected: t7New, userPicked: true, away: true }))).toEqual({ act: "away" })
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "search", request: "", selected: t7Session, away: true }))).toEqual({ act: "open", pane: "t7/p1" })
+  expect(plain(Ask.enterPlan({ phase: "typing", mode: "machines", request: "@", selected: vpsRow, away: true }))).toEqual({ act: "apply", apply: { machine: "vps" } })
+
+  // State 3-4: machine rows, away dimming + folder dimming, and selection stability.
+  const folderList = Ask.folders({ ok: true, folders: [{ path: "t7:/srv/backups", short: "t7:/srv/backups", desc: "" }, { path: "vps:/root/app", short: "vps:/root/app", desc: "" }] })
+  const searchedFolders = plain(Ask.rows({ mode: "search", request: "a", sessions: [], folders: folderList, machines: ms, kind: "pi" }, en))
+  expect(searchedFolders.find((r) => r.path === "t7:/srv/backups").dim).toBe(true)
+  expect(searchedFolders.find((r) => r.path === "vps:/root/app").dim).toBe(false)
+  expect(plain(Ask.settle({ selection: "c:@vps", userPicked: false, ids: ["c:@t9", "c:@vps", "c:@t7"], mode: "machines", text: "@" }))).toEqual({ selection: "c:@vps", userPicked: false })
+  expect(plain(Ask.settle({ selection: "c:@gone", userPicked: false, ids: ["c:@t9", "c:@vps"], mode: "machines", text: "@" }))).toEqual({ selection: "c:@t9", userPicked: false })
+
+  // 1.9-restore-fit: restoreTokens drops gone machine (never prefix-matches t7 -> t70) or gone profile.
+  const harnesses = ["pi", "claude[work]", "claude[tom]"]
+  expect(plain(Ask.restoreTokens({ machine: "vps", harness: "claude[tom]", newFolder: false }, ms, harnesses))).toEqual({ machine: "vps", harness: "claude[tom]", newFolder: false, resume: false })
+  expect(plain(Ask.restoreTokens({ machine: "t7", harness: "claude[gone]", newFolder: false }, ms, harnesses))).toEqual({ machine: "t7", harness: "", newFolder: false, resume: false })
+  expect(plain(Ask.restoreTokens({ machine: "t", harness: "claude[gone]", newFolder: true }, ms, harnesses))).toEqual({ machine: "", harness: "", newFolder: true, resume: false })
+  expect(plain(Ask.restoreTokens({ machine: "gone", harness: "claude", newFolder: true }, ms, harnesses))).toEqual({ machine: "", harness: "claude", newFolder: true, resume: false })
+  expect(plain(Ask.restoreTokens({ machine: ".", harness: "claude[work]", newFolder: true }, ms, harnesses))).toEqual({ machine: ".", harness: "claude[work]", newFolder: false, resume: false })
+  expect(plain(Ask.restoreTokens(null, ms, harnesses))).toEqual({ machine: "", harness: "", newFolder: false, resume: false })
+
+  // QML wiring assertions in Service.qml and AskBar.qml.
+  const service = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  expect(service).toContain("property bool machinesReading: false")
+  expect(service).toContain("property int machinesReq: 0")
+  expect(service).toMatch(/id: machinesTimeout[\s\S]{0,120}?interval: 3000[\s\S]{0,120}?root\.machinesReq\+\+/)
+  expect(service).toContain("function finishMachines(req)")
+
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  for (const k of ["ask.away", "ask.defaultHint", "ask.defaultAway", "ask.machinesReading"]) {
+    expect(bar).toContain(`"${k}"`)
+  }
+  expect(bar).toContain("readonly property bool machineAway:")
+  expect(bar).toContain("Ask.restoreTokens(d, service.machineList, service.harnesses)")
+  expect(bar).toContain('if (plan.act === "away")')
+  expect(bar).toContain("id: footerSpinner")
+  expect(bar).toContain("add: Transition")
+  expect(bar).toContain("duration: 160")
+  expect(bar).toContain("opacity: modelData.dim ? 0.5 : 1")
+  expect(bar).toContain("opacity: entry.modelData.dim ? 0.5 : 1")
 })
