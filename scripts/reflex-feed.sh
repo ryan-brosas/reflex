@@ -29,7 +29,14 @@ case "$REAL_HOME" in
   */.reflex/profiles/*/*/home) REAL_HOME="${REAL_HOME%/.reflex/profiles/*/*/home}" ;;
 esac
 
-DATA_DIR="${REFLEX_DATA:-$REAL_HOME/Library/Application Support/Reflex}"
+# The Mac's app keeps Reflex's data in Application Support; on Linux it is
+# ~/.local/share/reflex, as reflexd's unit, install.sh and linux/bin/reflex set
+# it. An agent's shell may have no REFLEX_DATA, so work it out here.
+case "$(uname)" in
+  Darwin) feed_data="$REAL_HOME/Library/Application Support/Reflex" ;;
+  *) feed_data="$REAL_HOME/.local/share/reflex" ;;
+esac
+DATA_DIR="${REFLEX_DATA:-$feed_data}"
 SOCK="${REFLEX_FEED_SOCKET:-$DATA_DIR/feed.sock}"
 PANE_ENV="${HC_TERMINAL_ID:-${HERDR_PANE_ID:-}}"
 PROFILE_ENV="${REFLEX_HARNESS_PROFILE:-}"

@@ -93,7 +93,16 @@ set -eu
 # (instabox's installer puts it here.)
 [ -d "$HOME/.local/bin" ] && case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac
 export INSTABOX_NO_UPDATE_CHECK=1
-DATA=${REFLEX_DATA:-"$HOME/Library/Application Support/Reflex"}
+# reflexd's data folder. The Mac app writes to Application Support; on Linux
+# reflexd's unit, install.sh and linux/bin/reflex all use ~/.local/share/reflex,
+# and agents in hc terminals have no REFLEX_DATA of their own, so this does too.
+reflex_data() { # reflex_data HOME
+  case "$(uname)" in
+    Darwin) printf '%s\n' "$1/Library/Application Support/Reflex" ;;
+    *) printf '%s\n' "$1/.local/share/reflex" ;;
+  esac
+}
+DATA=${REFLEX_DATA:-$(reflex_data "$HOME")}
 DIR="$DATA/boat"
 TEMPLATE=${REFLEX_TEMPLATE:-reflex-template}
 # The service new machines and the template are on: instabox (instabox.sh,
@@ -2225,7 +2234,8 @@ feed_cmd() { # feed_cmd post|feed ARGS...
   _fsub=$1; shift
   _real_home=$HOME
   case "$_real_home" in */.reflex/profiles/*/*/home) _real_home=${_real_home%/.reflex/profiles/*/*/home} ;; esac
-  _fsock=${REFLEX_FEED_SOCKET:-"${REFLEX_DATA:-$_real_home/Library/Application Support/Reflex}/feed.sock"}
+  _fdata=${REFLEX_DATA:-$(reflex_data "$_real_home")}
+  _fsock=${REFLEX_FEED_SOCKET:-"$_fdata/feed.sock"}
   if [ -x "$HERE/reflex-feed.sh" ] && [ -S "$_fsock" ]; then
     exec "$HERE/reflex-feed.sh" "$_fsub" "$@"
   fi
