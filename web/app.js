@@ -366,7 +366,12 @@
   let feedLiveReplyTimer = null
   let feedLiveReplyBusy = false
   let feedLiveReplyOff = false
+  let feedLiveSaidOpen = new Set()
+  let feedLiveCmdOpen = new Set()
+  let feedLiveLeaving = new Set()
+  let feedOptPressed = new Map()
   let feedCommentsScrollTo = new Set()
+  let feedCommentFlashTimers = new Map()
   let feedReplyCounts = new Map()
 
   function loadFeedPosition() {
@@ -772,10 +777,10 @@
       }
       while (t.startsWith('#') || t.startsWith('>')) t = t.slice(1).trim()
       for (const mark of ['**', '__', '`']) t = t.split(mark).join('')
-      const bullet = t.startsWith('- ') || t.startsWith('* ')
+      const bullet = t.startsWith('- ') || t.startsWith('* ') || t.startsWith('• ')
       if (bullet || (/^\d/.test(t) && t.includes('. ') && t.slice(0, 4).includes('.'))) {
         flush()
-        para = bullet ? `• ${t.slice(2)}` : t
+        para = bullet ? (t.startsWith('• ') ? t : `• ${t.slice(2)}`) : t
         continue
       }
       para += para === '' ? t : ` ${t}`
@@ -1153,6 +1158,7 @@
       if (idx >= 0) {
         const p = feedData[key][idx]
         p.status = status
+        if ((status === 'resolved' || status === 'dismissed') && !p.resolvedBy) p.resolvedBy = 'you'
         p.updatedAt = Date.now()
         moved = p
         if (key !== 'posts') feedData[key].splice(idx, 1)
@@ -1192,17 +1198,29 @@
     }
   }
 
+  function feedDraftReadyAttachments(dKey) {
+    return (Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []).filter((a) => a && !a.pending && !a.failed && a.path)
+  }
+
+  function feedDraftHasPending(dKey) {
+    return feedUploading.has(dKey) || (Array.isArray(feedAttachments[dKey]) && feedAttachments[dKey].some((a) => a && a.pending))
+  }
+
   function syncReelSendButtons(reel, postId) {
     if (!reel || !postId) return
-    const uploading = feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId)
+    const dKey = feedReelDraftKey(postId)
+    const uploading = feedDraftHasPending(dKey) || feedUploading.has(postId)
     const sending = feedSending.has(postId)
+    const draftVal = String(feedDrafts[dKey] ?? feedDrafts[postId] ?? '')
+    const empty = !draftVal.trim() && feedDraftReadyAttachments(dKey).length === 0
     for (const btn of reel.querySelectorAll?.('.reel-reply-send') || []) {
       const busy = uploading || sending
       const idleTitle = btn.getAttribute?.('data-send-title') || 'Send reply'
-      btn.disabled = busy
+      btn.disabled = busy || empty
       btn.classList?.toggle('uploading', uploading)
-      btn.innerHTML = uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : sending ? '…' : REEL_ICONS.send
-      btn.setAttribute?.('title', uploading ? 'Uploading image…' : idleTitle)
+      btn.classList?.toggle('sending', sending)
+      btn.innerHTML = busy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send
+      btn.setAttribute?.('title', uploading ? 'Adding your image…' : idleTitle)
     }
   }
 
@@ -1224,42 +1242,62 @@
     const imgs = Array.from(files || []).filter((f) => f && (!f.type || f.type.startsWith('image/')))
     if (!postId || !imgs.length) return
     const key = feedReelDraftKey(postId)
-    if (feedUploading.has(key)) {
-      toast('Still uploading the image you attached', {bad: true})
+    if (feedDraftHasPending(key)) {
+      toast('Your image is still being added. Send again in a moment.', {bad: true})
       return
     }
     const cur = Array.isArray(feedAttachments[key]) ? feedAttachments[key] : []
-    toast(imgs.length === 1 ? 'Uploading image…' : `Uploading ${imgs.length} images…`, {sticky: true})
+    const slots = Math.max(0, 8 - cur.length)
+    if (slots <= 0) return
+    const batch = imgs.slice(0, slots)
+    const entries = batch.map((file) => {
+      let localUrl = ''
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          localUrl = URL.createObjectURL(file)
+        }
+      } catch {}
+      return {
+        file,
+        entry: {pending: true, name: file.name || 'image.png', localUrl},
+      }
+    })
+    for (const item of entries) cur.push(item.entry)
+    feedAttachments[key] = cur
     // Mac InboxView.swift:1701 — send stays busy until the last image lands.
     feedUploading.add(key)
+    render(true)
     syncFeedUploadingUi(postId)
-    let added = 0
+    const replaceEntry = (entry, nextObj) => {
+      if (entry.localUrl) {
+        try {
+          if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(entry.localUrl)
+        } catch {}
+      }
+      const list = feedAttachments[key]
+      const idx = Array.isArray(list) ? list.indexOf(entry) : -1
+      if (idx >= 0) list[idx] = nextObj
+    }
     try {
-      for (const file of imgs) {
-        if (cur.length >= 8) break
+      for (let i = 0; i < entries.length; i++) {
+        const {file, entry} = entries[i]
         try {
           const path = await uploadImageFile(file)
           if (path) {
-            cur.push({path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
-            added++
+            replaceEntry(entry, {path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
+          } else {
+            replaceEntry(entry, {failed: true, name: entry.name})
           }
-        } catch (err) {
-          toast(err.message || 'Image upload failed', {bad: true})
+        } catch {
+          replaceEntry(entry, {failed: true, name: entry.name})
         }
-      }
-      if (added > 0) {
-        feedAttachments[key] = cur
-        toast(added === 1 ? `Attached ${cur[cur.length - 1].name}` : `Attached ${added} images`)
+        if (i + 1 < entries.length) render(true)
       }
     } finally {
       feedUploading.delete(key)
-      if (added > 0) {
-        render(true)
-        const track = $('shell')?.querySelector?.('#feedTrack')
-        if (track) updateFeedPlayback(track)
-      } else {
-        syncFeedUploadingUi(postId)
-      }
+      render(true)
+      const track = $('shell')?.querySelector?.('#feedTrack')
+      if (track) updateFeedPlayback(track)
     }
   }
 
@@ -1270,12 +1308,12 @@
     const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
     const dKey = feedDraftKey(postId, slideIdx)
     // Mac InboxView.swift:1701 — nothing goes out before its images are copied.
-    if (feedUploading.has(dKey)) {
-      toast('Still uploading the image you attached', {bad: true})
+    if (feedDraftHasPending(dKey)) {
+      toast('Your image is still being added. Send again in a moment.', {bad: true})
       return
     }
-    const attached = !choiceKey && Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
-    const imagePaths = Array.isArray(opts.images) ? opts.images : attached.map((a) => a.path)
+    const readyAttached = !choiceKey ? feedDraftReadyAttachments(dKey) : []
+    const imagePaths = Array.isArray(opts.images) ? opts.images : readyAttached.map((a) => a.path)
     if (!postId || (!body && imagePaths.length === 0) || feedSending.has(postId)) return
     const activeSlide = !choiceKey && visuals.length > 0 ? visuals[slideIdx] : null
     const mediaPath = opts.mediaPath !== undefined ? opts.mediaPath : activeSlide?.path
@@ -1287,6 +1325,19 @@
     const isPostOpen = !post || post.status === 'open'
     const shouldResolve = opts.resolve !== undefined ? Boolean(opts.resolve) : Boolean(choiceKey) || (isPostOpen && visuals.length === 0 && !inSheet)
 
+    const prevDraft = feedDrafts[dKey] ?? feedDrafts[postId] ?? (!choiceKey ? String(text || '') : '')
+    const prevAttachments = !choiceKey && Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey].slice() : null
+    const restoreFailedSend = () => {
+      if (prevDraft && !feedDrafts[dKey]) feedDrafts[dKey] = prevDraft
+      if (prevAttachments && prevAttachments.length) feedAttachments[dKey] = prevAttachments
+      clearTimeout(feedBannerTimers.get(postId))
+      feedBannerTimers.delete(postId)
+      feedBanners.set(postId, {text: "Couldn't send. Your words are back in the box.", bad: true})
+    }
+
+    clearTimeout(feedBannerTimers.get(postId))
+    feedBannerTimers.delete(postId)
+    feedBanners.delete(postId)
     feedSending.add(postId)
     delete feedDrafts[dKey]
     delete feedDrafts[postId]
@@ -1307,10 +1358,15 @@
       })
       feedSending.delete(postId)
       if (!res?.ok) {
-        toast(res?.error || 'Could not send reply', {bad: true})
-      } else if (shouldResolve) {
+        restoreFailedSend()
+        render(true)
+        return
+      }
+      if (shouldResolve) {
+        const lists = feedLists()
+        const holdIdx = (feedSubTab === 'all' ? lists.all : lists.forYou).findIndex((x) => x.id === postId)
         applyLocalPostStatus(postId, 'resolved')
-        toast(res.delivered ? 'Reply sent to agent' : 'Reply saved')
+        showFeedBanner(postId, 'Sent and marked done', {holdVisible: true, holdIdx: holdIdx >= 0 ? holdIdx : 0})
       } else {
         appendLocalPostReply(postId, {
           id: `r_local_${Date.now()}`,
@@ -1339,7 +1395,7 @@
       if (feedCommentsScrollTo.delete(postId) && feedRepliesOpen.has(postId)) scrollFeedCommentsToEnd(postId)
     } catch {
       feedSending.delete(postId)
-      toast('Could not send reply', {bad: true})
+      restoreFailedSend()
       render(true)
     }
   }
@@ -1386,12 +1442,59 @@
     }
   }
 
+  function flashReelOpt(opt) {
+    if (!opt) return
+    opt.classList?.add('pressed')
+    const key = opt.dataset?.item
+      ? `live:${opt.dataset.item}:${opt.dataset.key || ''}`
+      : opt.dataset?.feedChoice
+        ? `post:${opt.dataset.feedChoice}:${opt.dataset.choiceKey || ''}`
+        : ''
+    if (!key) {
+      setTimeout(() => opt.classList?.remove('pressed'), 160)
+      return
+    }
+    clearTimeout(feedOptPressed.get(key))
+    const itemId = opt.dataset?.item || ''
+    const itemKey = opt.dataset?.key || ''
+    const postId = opt.dataset?.feedChoice || ''
+    const choiceKey = opt.dataset?.choiceKey || ''
+    const t = setTimeout(() => {
+      feedOptPressed.delete(key)
+      opt.classList?.remove('pressed')
+      const escSel = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : v)
+      const sel = itemId
+        ? `.reel-opt[data-item="${escSel(itemId)}"][data-key="${escSel(itemKey)}"]`
+        : `.reel-opt[data-feed-choice="${escSel(postId)}"][data-choice-key="${escSel(choiceKey)}"]`
+      $('shell')?.querySelector?.(sel)?.classList?.remove('pressed')
+    }, 160)
+    feedOptPressed.set(key, t)
+  }
+
   // A live prompt leaves the feed the same way whether you click Skip or press
   // `e` (Mac InboxView .e → store.dismiss([item.id])).
   async function dismissLivePrompt(id) {
-    if (!Number.isFinite(id)) return
-    if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
-    render()
+    if (!Number.isFinite(id) || feedLiveLeaving.has(id)) return
+    const finish = () => {
+      feedLiveLeaving.delete(id)
+      feedLiveSaidOpen.delete(id)
+      feedLiveCmdOpen.delete(id)
+      if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
+      render()
+    }
+    const reel = activeTab === 'feed' ? $('shell')?.querySelector?.(`.reel[data-reel-id="live_${id}"]`) : null
+    const reduceMotion = typeof window.matchMedia === 'function' && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches)
+    if (reel && !reduceMotion) {
+      feedLiveLeaving.add(id)
+      reel.classList?.add('leaving')
+      const apiDone = api('/api/dismiss', {item: id}).catch(() => {})
+      await new Promise((r) => setTimeout(r, 180))
+      finish()
+      await apiDone
+      void refreshState()
+      return
+    }
+    finish()
     await api('/api/dismiss', {item: id}).catch(() => {})
     void refreshState()
   }
@@ -1612,7 +1715,10 @@
     img.alt = caption || ''
     if (cap) cap.textContent = caption || ''
     lb.hidden = false
-    if (activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      syncNavHistory()
+      syncFeedKeys()
+    }
   }
 
   function closeMediaLightbox(opts = {}) {
@@ -1622,7 +1728,10 @@
     resetLightboxZoom(false)
     lb.hidden = true
     if (img) img.src = ''
-    if (!opts.fromPop && activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      if (!opts.fromPop) syncNavHistory()
+      syncFeedKeys()
+    }
   }
 
   let docReaderSeq = 0
@@ -1691,7 +1800,10 @@
     docReaderOpen = true
     modal.hidden = false
     modal.dataset.docMachine = machine || ''
-    if (activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      syncNavHistory()
+      syncFeedKeys()
+    }
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => modal.classList?.add('open'))
     } else {
@@ -1741,7 +1853,10 @@
       modal.hidden = true
       docReaderCloseTimer = null
     }, 280)
-    if (!opts.fromPop && activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      if (!opts.fromPop) syncNavHistory()
+      syncFeedKeys()
+    }
   }
 
   // ---------- Desktops (Voxl) API ----------
@@ -2448,6 +2563,7 @@
       shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? 'Cannot reach your Mac' : 'Connecting to reflexd…'}</b>${offline ? 'Check Tailscale or Wi-Fi and pull to refresh.' : 'Loading live agents and inbox.'}</div></div></div>`
       return
     }
+    syncFeedLiveReplyTick()
     const q = (sel) => shell.querySelector(sel)
     const parts = renderAgentsParts()
     // Mount stable regions once so live /ws/state ticks never destroy #agentSearch
@@ -5167,9 +5283,13 @@
     open: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>`,
     reply: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`,
     check: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
-    // The same check and a minus at pill size (InboxView.swift:1210).
-    checkSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
-    minus: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>`,
+    // The same check-circle, warning triangle, pause stroke, and minus at pill/bar size.
+    checkSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>`,
+    warnSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    warn14: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    pauseSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>`,
+    minus: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`,
+    clockSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     clock: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     thumbsDown: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>`,
     dismiss: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
@@ -5182,6 +5302,8 @@
     photo: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/></svg>`,
     audio: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 8v8M16 7v10M4 11v2M20 10v4"/></svg>`,
     doc: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+    extLink: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+    copy: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     bubbleFill: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6.2l-3.6 3.2A.8.8 0 0 1 9 20.6V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>`,
     imageAdd: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>`,
     send: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
@@ -5191,6 +5313,9 @@
     chevR: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
     chevUp: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
     chevDown: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+    keyReturn: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5V6.5a1 1 0 0 1-1 1H2.5"/><path d="M5 5 2.5 7.5 5 10"/></svg>`,
+    keyUp: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5v-7"/><path d="M3 5.5 6 2.5l3 3"/></svg>`,
+    keyDown: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5v7"/><path d="M3 6.5 6 9.5l3-3"/></svg>`,
   }
 
   const isRichMedia = (m) => m && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio')
@@ -5239,15 +5364,20 @@
       userReason: post.userReason,
       source: post.source,
       resolvedBy: post.resolvedBy,
+      snoozedUntil: post.snoozedUntil || 0,
+      snoozed: Boolean(post.status === 'open' && Number(post.snoozedUntil || 0) > Date.now()),
       expanded: feedExpanded.has(post.id),
       sending: feedSending.has(post.id),
-      uploading: feedUploading.has(feedReelDraftKey(post.id)),
-      banner: feedBanners.get(post.id)?.text || '',
+      uploading: feedDraftHasPending(feedReelDraftKey(post.id)) || feedUploading.has(post.id),
+      banner: (() => {
+        const b = feedBanners.get(post.id)
+        return b ? [b.text || '', Boolean(b.bad)] : ''
+      })(),
       visualCount: visuals.length,
       hasPlayable: visuals.some((m) => m.kind === 'video' || m.kind === 'audio'),
       files: files.map((f) => f.path),
       options: options.map((o) => [o.key, o.label, o.detail || '']),
-      attachments: (feedAttachments[feedReelDraftKey(post.id)] || []).map((a) => a.path),
+      attachments: (feedAttachments[feedReelDraftKey(post.id)] || []).map((a) => [a?.path || '', Boolean(a?.pending), Boolean(a?.failed), a?.name || '']),
       replies: replies.map((r) => [r.id || r.at, r.authorLabel || r.author, r.body || r.text, r.mediaIndex || 0, r.mediaDisplayPath || '', (r.images || []).join(',')]),
     })
   }
@@ -5345,6 +5475,34 @@
     return `<div class="feed-carousel" data-feed-carousel="${esc(post.id)}" aria-label="Media previews">${slidesHtml}</div>${storiesHtml}`
   }
 
+  function renderChipNameHtml(label) {
+    const s = String(label || '')
+    const chars = Array.from(s)
+    if (chars.length <= 16) return `<span class="reel-file-name">${esc(s)}</span>`
+    const dot = s.lastIndexOf('.')
+    const extLen = dot > 0 && s.length - dot <= 8 ? Array.from(s.slice(dot)).length : 0
+    const tailLen = Math.min(12, Math.max(8, extLen ? extLen + 4 : 8), Math.floor(chars.length / 2))
+    const head = chars.slice(0, chars.length - tailLen).join('')
+    const tail = chars.slice(chars.length - tailLen).join('')
+    return `<span class="reel-file-name mid"><span class="reel-file-head">${esc(head)}</span><span class="reel-file-tail">${esc(tail)}</span></span>`
+  }
+
+  function byWord(post) {
+    const raw = String(post?.resolvedBy || '').trim()
+    if (!raw || raw === 'user' || raw === 'you') return 'you'
+    if (raw === 'terminal') return 'the terminal'
+    if (post?.authorPane && raw === post.authorPane) {
+      const h = baseHarness(post.authorKind || String(post.authorName || post.author || '').split(' · ')[0])
+      if (h) return h
+    }
+    const ag = (state?.agents || []).find((a) => a && a.pane === raw)
+    if (ag) {
+      const h = baseHarness(ag.kind || '')
+      if (h) return h
+    }
+    return raw
+  }
+
   function renderReelChromeHtml(post) {
     const km = feedKindMeta(post.kind)
     const urgent = post.userUrgency === 'urgent' || post.urgency === 'urgent' || post.userTier === 'urgent' || post.kind === 'blocker'
@@ -5410,9 +5568,14 @@
       ? `<div class="reel-mtools-cap" data-reel-mtools${activePlayable || activeExpandable ? '' : ' hidden'}>${mediaTools.join('')}</div>`
       : ''
 
+    const dKey = feedDraftKey(post.id, savedIdx)
+    const draftVal = feedDrafts[dKey] ?? feedDrafts[post.id] ?? ''
+    const attached = Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
+    const uploading = feedDraftHasPending(dKey) || feedUploading.has(post.id)
+    const initialHeld = expanded || repliesOpen || uploading
     const vbarHtml = visuals.some((m) => m.kind === 'video' || m.kind === 'audio')
-      ? `<div class="reel-vbar" data-reel-vbar="${esc(post.id)}"${activePlayable ? '' : ' hidden'}>
-          <span class="reel-vbar-time" data-reel-vtime>0:00 / --:--</span>
+      ? `<div class="reel-vbar${initialHeld ? ' held' : ''}" data-reel-vbar="${esc(post.id)}"${activePlayable ? '' : ' hidden'}>
+          <span class="reel-vbar-time" data-reel-vtime data-base-time="0:00 / --:--">${initialHeld ? `${REEL_ICONS.pauseSm}<span>0:00 / --:-- · paused while you write</span>` : '0:00 / --:--'}</span>
           <div class="reel-vbar-track"><div class="reel-vbar-fill" data-reel-vfill></div></div>
           <input type="range" class="reel-seek" min="0" max="1000" value="0" aria-label="Seek media">
         </div>`
@@ -5427,33 +5590,31 @@
           <span class="reel-media-name" data-reel-mname>${esc(activeLabel)}</span>${
             visuals.length > 1 ? `<span class="reel-counter" data-reel-counter>${savedIdx + 1}/${visuals.length}</span>` : ''
           }
-        </button>${
-          slideNotes > 0
-            ? `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes title="Notes on this slide" aria-label="${slideNotes} ${slideNotes === 1 ? 'note' : 'notes'} on this slide">${REEL_ICONS.bubbleFill}<span>${slideNotes}</span></button>`
-            : `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes hidden></button>`
-        }`
+        </button>`
       : ''
-    // Mac InboxView.swift:1352 — the chip beside the media opens the slide's
-    // file in the desktop's own player; the media itself still goes fullscreen.
+    const slideNotesHtml = activeSlide
+      ? slideNotes > 0
+        ? `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes title="Notes on this slide" aria-label="${slideNotes} ${slideNotes === 1 ? 'note' : 'notes'} on this slide">${REEL_ICONS.bubbleFill}<span>${slideNotes}</span></button>`
+        : `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes hidden></button>`
+      : ''
+    // Board 16: the side button beside the media chip opens the file in a new tab.
     const mediaOpenHtml = activeSlide
-      ? `<button type="button" class="reel-file-open" data-open-file="${esc(activeSlide.path || '')}" data-file-machine="${esc(activeSlide.machine || mach)}" data-file-label="${esc(activeLabel)}" title="Open ${esc(activeLabel)}" aria-label="Open ${esc(activeLabel)} in the desktop">${REEL_ICONS.open}</button>`
+      ? `<button type="button" class="reel-file-open" data-open-file="${esc(activeSlide.path || '')}" data-file-machine="${esc(activeSlide.machine || mach)}" data-file-label="${esc(activeLabel)}" title="Open ${esc(activeLabel)} in a new tab" aria-label="Open ${esc(activeLabel)} in a new tab">${REEL_ICONS.extLink}</button>`
       : ''
 
     const filesHtml =
       mediaChipHtml || mediaOpenHtml || files.length
-        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${mediaOpenHtml}${files
+        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${mediaOpenHtml}${slideNotesHtml}${files
             .map((f) => {
               const label = f.displayPath || f.label || leaf(f.path) || f.path
               const fMach = f.machine || mach
               if (isReadableDocPath(f.path)) {
-                return `<button type="button" class="reel-file-chip reel-doc-chip" data-read-doc="${esc(f.path)}" data-doc-machine="${esc(fMach)}" data-doc-label="${esc(label)}" title="Read ${esc(f.path)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span><span class="reel-file-name">${esc(label)}</span></button>`
+                return `<button type="button" class="reel-file-chip reel-doc-chip" data-read-doc="${esc(f.path)}" data-doc-machine="${esc(fMach)}" data-doc-label="${esc(label)}" title="Read ${esc(f.path)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span>${renderChipNameHtml(label)}</button>`
               }
-              // Mac InboxView.swift:1405 — servable media opens via /api/media;
-              // extensions reflexd rejects (e.g. .pdf/.html) copy the path instead of 403ing.
-              const tip = isServableMediaPath(f.path)
-                ? `Open ${f.path}`
-                : `Copy path ${f.path} (reflexd only serves media and text files)`
-              return `<button type="button" class="reel-file-chip reel-open-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="${esc(tip)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span><span class="reel-file-name">${esc(label)}</span></button>`
+              if (isServableMediaPath(f.path)) {
+                return `<button type="button" class="reel-file-chip reel-open-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="Open ${esc(label)} in a new tab"><span class="reel-media-ico">${REEL_ICONS.extLink}</span>${renderChipNameHtml(label)}</button>`
+              }
+              return `<button type="button" class="reel-file-chip reel-open-chip reel-copy-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="Copy where ${esc(label)} is"><span class="reel-media-ico">${REEL_ICONS.copy}</span>${renderChipNameHtml(label)}</button>`
             })
             .join('')}</div></div>`
         : ''
@@ -5466,39 +5627,57 @@
               // when the option carried a description (InboxView.swift:1157).
               const label = `<span>${esc(o.label)}</span>`
               const detail = o.detail ? `<span class="detail">${esc(o.detail)}</span>` : ''
-              return `<button type="button" class="reel-opt" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span>${detail ? `<span class="reel-opt-body">${label}${detail}</span>` : label}</button>`
+              return `<button type="button" class="reel-opt${feedOptPressed.has(`post:${post.id}:${o.key}`) ? ' pressed' : ''}" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span>${detail ? `<span class="reel-opt-body">${label}${detail}</span>` : label}</button>`
             })
             .join('')}</div>`
         : ''
 
-    const dKey = feedDraftKey(post.id, savedIdx)
-    const draftVal = feedDrafts[dKey] ?? feedDrafts[post.id] ?? ''
-    const attached = Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
-    const uploading = feedUploading.has(dKey) || feedUploading.has(post.id)
     const sendTitle = !isOpen || hasVisuals ? 'Send comment (keeps status unchanged)' : 'Send reply and resolve'
+    const isEmpty = !String(draftVal || '').trim() && feedDraftReadyAttachments(dKey).length === 0
+    const isBusy = isSending || uploading
     const attachTrayHtml = attached.length
       ? `<div class="reel-attach-tray" data-reel-attach-tray="${esc(post.id)}">${attached
-          .map(
-            (a, i) =>
-              `<div class="reel-attach-item"><img src="${esc(a.url)}" alt="${esc(a.name)}"><button type="button" class="reel-attach-rm" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" aria-label="Remove image">×</button></div>`,
-          )
+          .map((a, i) => {
+            if (a.pending) {
+              return `<div class="reel-attach-item pending" title="${esc(`Adding ${a.name}…`)}"><span class="reel-attach-spin" aria-hidden="true"><span class="reel-spin"></span></span></div>`
+            }
+            if (a.failed) {
+              return `<button type="button" class="reel-attach-item failed" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" title="${esc(`Couldn't add ${a.name}.`)}" aria-label="${esc(`Couldn't add ${a.name}. Click to remove`)}">${REEL_ICONS.warn14}</button>`
+            }
+            return `<div class="reel-attach-item"><img src="${esc(a.url)}" alt="${esc(a.name)}"><button type="button" class="reel-attach-rm" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" aria-label="Remove image">×</button></div>`
+          })
           .join('')}</div>`
       : ''
     const placeholder = storyPlaceholderForSlide(authorName, activeSlide, savedIdx, visuals.length)
     const sheetPlaceholder = activeSlide
       ? `Add a comment on ${visuals.length > 1 ? `${savedIdx + 1}/${visuals.length} · ` : ''}${leaf(activeSlide.displayPath || activeSlide.label || activeSlide.path)}…`
       : `Add a comment for ${authorName}…`
+    const snoozedUntil = Number(post.snoozedUntil || 0)
+    const isSnoozed = isOpen && snoozedUntil > Date.now()
+    const snoozeTime = snoozedUntil > Date.now() ? new Date(snoozedUntil).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : ''
     const closedPillHtml = !isOpen
-      ? `<div class="reel-closed-pill">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))}${post.resolvedBy ? ` by ${esc(post.resolvedBy)}` : ''}</span></div>`
-      : ''
-    // Mac InboxView.swift:1188 — the post's own green-check pill, gone in 2.2 s.
+      ? post.status === 'snoozed'
+        ? `<div class="reel-closed-pill snoozed">${REEL_ICONS.clockSm}<span>${snoozeTime ? `Snoozed until ${esc(snoozeTime)}` : 'Snoozed'}</span></div>`
+        : `<div class="reel-closed-pill ${post.status === 'resolved' ? 'resolved' : 'dismissed'}">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))} by ${esc(byWord(post))}</span></div>`
+      : isSnoozed
+        ? `<div class="reel-closed-pill snoozed">${REEL_ICONS.clockSm}<span>Snoozed until ${esc(snoozeTime)}</span></div>`
+        : ''
+    // Mac InboxView.swift:1188 — the post's own pill (adding, sent, or amber error).
+    const pendingCount = attached.filter((a) => a && a.pending).length
     const banner = feedBanners.get(post.id)
-    const bannerHtml = banner && banner.text ? `<div class="reel-sent-pill">${REEL_ICONS.checkSm}<span>${esc(banner.text)}</span></div>` : ''
+    const bannerHtml =
+      uploading || pendingCount > 0
+        ? `<div class="reel-sent-pill adding"><span class="reel-spin" aria-hidden="true"></span><span>${esc(pendingCount > 1 ? `Adding ${pendingCount} images…` : 'Adding image…')}</span></div>`
+        : banner && banner.text
+          ? banner.bad
+            ? `<div class="reel-sent-pill bad">${REEL_ICONS.warnSm}<span>${esc(banner.text)}</span></div>`
+            : `<div class="reel-sent-pill">${REEL_ICONS.checkSm}<span>${esc(banner.text)}</span></div>`
+          : ''
     const composerHtml = `${bannerHtml}${closedPillHtml}${attachTrayHtml}<form class="reel-reply-form" data-feed-reply-form="${esc(post.id)}">
           <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
           <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
           <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(placeholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
-          <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="${esc(sendTitle)}" title="${uploading ? 'Uploading image…' : esc(sendTitle)}" aria-label="Send reply"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
+          <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}${isSending ? ' sending' : ''}" data-send-title="${esc(sendTitle)}" title="${uploading ? 'Adding your image…' : esc(sendTitle)}" aria-label="Send reply"${isBusy || isEmpty ? ' disabled' : ''}>${isBusy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send}</button>
         </form>`
 
     const commentsSheetHtml = `<div class="reel-comments-layer" aria-hidden="${!repliesOpen}">
@@ -5512,7 +5691,7 @@
           <div class="reel-sheet-top">
             <div class="reel-sheet-handle" data-close-comments="${esc(post.id)}" aria-hidden="true"></div>
             <div class="reel-sheet-head">
-              ${!isOpen ? `<span class="reel-sheet-status">${esc(post.status)}</span>` : '<span class="reel-sheet-spacer"></span>'}
+              ${!isOpen ? `<span class="reel-sheet-status ${post.status === 'resolved' ? 'resolved' : 'dismissed'}">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}${esc(capFirstLetter(post.status))}</span>` : '<span class="reel-sheet-spacer"></span>'}
               <span class="reel-sheet-title">Comments${replies.length ? ` <em>${replies.length}</em>` : ''}</span>
               <button type="button" class="reel-sheet-close" data-close-comments="${esc(post.id)}" aria-label="Close comments">×</button>
             </div>
@@ -5557,7 +5736,7 @@
                     </div>`
                   })
                   .join('')
-              : `<div class="reel-comments-empty"><b>No comments yet</b><span>Add a follow-up note or attach an image below.</span></div>`
+              : `<div class="reel-comments-empty"><b>No comments yet</b><span>Write a note or add an image below.</span></div>`
           }</div>
           <div class="reel-sheet-dock">
             ${bannerHtml}
@@ -5568,7 +5747,7 @@
                 <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
                 <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(sheetPlaceholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
                 <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
-                <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="Send comment" title="${uploading ? 'Uploading image…' : 'Send comment'}" aria-label="Send comment"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
+                <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}${isSending ? ' sending' : ''}" data-send-title="Send comment" title="${uploading ? 'Adding your image…' : 'Send comment'}" aria-label="Send comment"${isBusy || isEmpty ? ' disabled' : ''}>${isBusy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send}</button>
               </form>
             </div>
           </div>
@@ -5645,31 +5824,69 @@
     const pend = s.pending.find((p) => p.item === item.id)
     const ask = askViewOf(item)
     const options = Array.isArray(item.options) ? item.options : []
-    // Mac InboxView.swift:2052 — the badge is the ask's own header when it is a
-    // subagent alert, the question and the command are markdown, and the reply
-    // read from the agent's session file comes before the screen it left behind.
-    const subagent = Boolean(ask && String(ask.header || '').startsWith('Subagent'))
-    const badge = subagent ? ask.header : 'Needs you'
-    const askText = subagent ? (ask.code ? `${ask.question}\n\`\`\`\n${ask.code}\n\`\`\`` : ask.question) : ''
+    // Board 16: the badge is the ask's own header (or "Waiting", never "Needs you"),
+    // what the agent said sits above a hair line before the question and command,
+    // and the command clamps to 8 lines with "Show all N lines".
+    const badge = (ask && ask.header) || 'Waiting'
     const reply = feedLiveReplies.get(item.id) || ''
-    const g = reply || askText || gist(item.body)
     const ag = s.agents.find((a) => a.pane === item.pane)
+    const harness = baseHarness(ag?.kind || (item.agent || '').split(' · ')[0]) || 'Agent'
+    const title = String(item.title || '').trim() || `${harness} is waiting`
     const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((item.agent || '').split(' · ')[0], true)
     const cls = item.kind === 'route' ? 'handoff' : 'decision'
-    const sig = JSON.stringify({id: item.id, pane: item.pane || '', title: item.title, body: g, badge, pend: pend?.label || '', opts: options.map((o) => [o.key, o.label]), ask: ask ? [ask.header, ask.question, ask.code, ask.choices] : null})
-    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent" data-reel-id="live_${item.id}" data-pane="${esc(item.pane || '')}" data-media-sig="live" data-meta-sig="${esc(sig)}">
+    const saidOpen = feedLiveSaidOpen.has(item.id)
+    const saidLong = reply ? reply.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 52)), 0) > 4 : false
+    const saidHtml = reply
+      ? `<div class="reel-said${saidOpen ? ' open' : ''}"><div class="reel-said-text">${esc(reply)}</div>${
+          saidLong || saidOpen
+            ? `<button type="button" class="reel-said-more" data-live-said-toggle="${item.id}" aria-expanded="${saidOpen}">${saidOpen ? 'Less' : 'More'}</button>`
+            : ''
+        }</div>`
+      : ''
+    const cmdOpen = feedLiveCmdOpen.has(item.id)
+    const cmdCode = ask && ask.code ? String(ask.code) : ''
+    const cmdLines = cmdCode ? cmdCode.split('\n').length : 0
+    const cmdLong = cmdLines > 8
+    const cmdHtml = cmdCode
+      ? `<div class="reel-cmd-box"><pre class="reel-cmd${cmdLong && !cmdOpen ? ' clamped' : ''}">${esc(cmdCode)}</pre>${
+          cmdLong
+            ? `<button type="button" class="reel-cmd-more" data-live-cmd-toggle="${item.id}" aria-expanded="${cmdOpen}">${cmdOpen ? 'Show less' : `Show all ${cmdLines} lines`}</button>`
+            : ''
+        }</div>`
+      : ''
+    const fallback = ask ? '' : gist(item.body).replace(/\n+/g, ' ').trim()
+    const askHtml = ask
+      ? `${ask.question ? `<div class="reel-question">${esc(ask.question)}</div>` : ''}${cmdHtml}`
+      : fallback
+        ? `<p class="reel-desc reel-gist">${esc(fallback)}</p>`
+        : ''
+    const sig = JSON.stringify({
+      id: item.id,
+      pane: item.pane || '',
+      agent: item.agent || '',
+      title,
+      reply,
+      saidOpen,
+      cmdOpen,
+      fallback,
+      badge,
+      pend: pend ? pend.label || '1' : '',
+      opts: options.map((o) => [o.key, o.label]),
+      ask: ask ? [ask.header, ask.question, ask.code, ask.choices] : null,
+    })
+    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent${feedLiveLeaving.has(item.id) ? ' leaving' : ''}" data-reel-id="live_${item.id}" data-pane="${esc(item.pane || '')}" data-media-sig="live" data-meta-sig="${esc(sig)}">
       <div class="reel-media"><div class="reel-backdrop kind-${cls}" aria-hidden="true"></div></div>
       <div class="reel-chrome">
         <div class="reel-rail" aria-label="Prompt actions">
           ${
             item.pane
-              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open terminal (⏎)" aria-label="Open terminal">
+              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open its terminal (Enter)" aria-label="Open its terminal">
                   <span class="reel-ricon">${hLogo}<span class="reel-open-pip">${REEL_ICONS.open}</span></span>
                   <span class="reel-rlabel">Open</span>
                 </button>`
               : ''
           }
-          <button type="button" class="reel-rbtn" data-dismiss="${item.id}" title="Dismiss prompt" aria-label="Dismiss">
+          <button type="button" class="reel-rbtn" data-dismiss="${item.id}" title="Skip (E)" aria-label="Skip">
             <span class="reel-ricon">${REEL_ICONS.dismiss}</span>
             <span class="reel-rlabel">Skip</span>
           </button>
@@ -5681,12 +5898,12 @@
               <span class="feed-kind ${cls}">${esc(badge)}</span>
               <span class="feed-urgent-dot" title="Live prompt"></span>
             </div>
-            <h3 class="reel-title">${esc(item.title || item.agent || 'Waiting on you')}</h3>
-            ${g ? `<div class="reel-desc reel-gist">${reply ? esc(reply) : renderFeedMd(g)}</div>` : ''}
+            <h3 class="reel-title">${esc(title)}</h3>
+            ${saidHtml}${askHtml}
           </div>
           ${
             pend
-              ? `<div class="reel-closed-pill">${glyph('working')} ${esc(pend.label.replace(/^→ /, ''))}</div>`
+              ? `<div class="reel-answering"><span class="reel-spin"></span>Answering ${esc(item.agent || 'agent')}</div>`
               : `<div class="reel-opts">${options
                   .map((o) => {
                     // The short label read from the screen, the rest under it,
@@ -5697,7 +5914,7 @@
                     const body = detail
                       ? `<span class="reel-opt-body"><span>${esc(label)}</span><span class="detail">${esc(detail)}</span></span>`
                       : `<span>${esc(label)}</span>`
-                    return `<button type="button" class="reel-opt" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
+                    return `<button type="button" class="reel-opt${feedOptPressed.has(`live:${item.id}:${o.key}`) ? ' pressed' : ''}" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
                   })
                   .join('')}</div>`
           }
@@ -5710,7 +5927,17 @@
     const s = state
     const qs = s && feedSubTab === 'forYou' ? s.inbox.filter(asks) : []
     const {forYou: forYouPosts, all: openPosts, resolved: resolvedPosts} = feedLists()
-    const visible = feedSubTab === 'forYou' ? forYouPosts : feedSubTab === 'all' ? openPosts : resolvedPosts
+    const visible = [...(feedSubTab === 'forYou' ? forYouPosts : feedSubTab === 'all' ? openPosts : resolvedPosts)]
+    if (feedSubTab === 'forYou' || feedSubTab === 'all') {
+      const seen = new Set(visible.map((p) => p.id))
+      for (const p of resolvedPosts) {
+        const b = feedBanners.get(p.id)
+        if (!b || !b.holdVisible || seen.has(p.id)) continue
+        const idx = Math.max(0, Math.min(visible.length, Number.isFinite(b.holdIdx) ? b.holdIdx : 0))
+        visible.splice(idx, 0, p)
+        seen.add(p.id)
+      }
+    }
     const items = []
     for (const qItem of qs) items.push({type: 'live', id: `live_${qItem.id}`, item: qItem})
     for (const post of visible) items.push({type: 'post', id: post.id, post})
@@ -5751,10 +5978,202 @@
     }
   }
 
+  let feedKeyFlashId = ''
+  let feedKeyFlashTimer = null
+
+  function feedBackTabName() {
+    if (lastNonFeedTab === 'settings') return 'Settings'
+    if (lastNonFeedTab === 'desktops') return 'Desktops'
+    return 'Agents'
+  }
+
+  // Board 16: the side-column key list mirrors what is on screen right now
+  // (waiting agent, open/closed post, writing, comments, or dimmed behind an overlay).
+  function feedKeySet(opts = {}) {
+    const activeEl = document.activeElement
+    const focusedDraft = opts.enteringDraft
+      ? opts.enteringDraft.closest?.('[data-feed-draft]') || null
+      : opts.leavingDraft && activeEl === opts.leavingDraft
+        ? opts.nextFocus?.closest?.('[data-feed-draft]') || null
+        : activeEl?.closest?.('[data-feed-draft]') || null
+    const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
+    const overlayOpen = Boolean(docReaderOpen || lightboxOpen || isActiveFeedVideoFullscreen())
+    let rows = []
+    if (focusedDraft) {
+      const pid = focusedDraft.dataset?.feedDraft || activeFeedReel()?.dataset?.postId || ''
+      const post = findFeedPostById(pid)
+      const inSheet = Boolean(focusedDraft.closest?.('.sheet-form')) || feedRepliesOpen.has(pid)
+      const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+      const hasMedia = visuals.length > 0 || Boolean(focusedDraft.closest?.('.reel')?.classList?.contains?.('has-media'))
+      const isOpen = !post || post.status === 'open'
+      const modCap = /Mac|iPhone|iPad|iPod/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`) ? '⌘' : 'Ctrl'
+      if (isOpen && !hasMedia && !inSheet) {
+        rows = [
+          {caps: ['⏎'], words: 'send and mark done', id: 'send'},
+          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
+          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
+        ]
+      } else if (isOpen) {
+        rows = [
+          {caps: ['⏎'], words: 'send', id: 'send'},
+          {caps: [modCap, '⏎'], words: 'send and mark done', id: 'send-resolve'},
+          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
+          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
+        ]
+      } else {
+        rows = [
+          {caps: ['⏎'], words: 'send', id: 'send'},
+          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
+          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
+        ]
+      }
+    } else if (feedRepliesOpen.size > 0) {
+      rows = [
+        {caps: ['R'], words: 'write a comment', id: 'reply'},
+        {caps: ['Esc'], words: 'close comments', id: 'escape'},
+      ]
+    } else {
+      const reel = activeFeedReel()
+      const backLabel = `back to ${feedBackTabName()}`
+      if (!reel) {
+        rows = [{caps: ['Esc'], words: backLabel, id: 'escape'}]
+      } else if (reel.classList?.contains?.('reel-live') || String(reel.dataset?.reelId || '').startsWith('live_')) {
+        const keys = Array.from(reel.querySelectorAll?.('[data-item][data-key]') || [])
+          .map((b) => String(b.dataset?.key || ''))
+          .filter((k) => /^[1-9]$/.test(k))
+        if (keys.length === 1) rows.push({caps: [keys[0]], range: false, words: 'answer', id: 'digits'})
+        else if (keys.length > 1) rows.push({caps: [keys[0], keys[keys.length - 1]], range: true, words: 'answer', id: 'digits'})
+        if (reel.dataset?.pane || reel.querySelector?.('[data-open]')?.dataset?.open) {
+          rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+        }
+        rows.push({caps: ['E'], words: 'skip', id: 'skip'})
+        rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
+        rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
+      } else {
+        const pid = reel.dataset?.postId || ''
+        const post = findFeedPostById(pid)
+        const isOpen = post ? post.status === 'open' : Boolean(reel.querySelector?.('[data-feed-dismiss]'))
+        const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+        const slides = Array.from(reel.querySelectorAll?.('.feed-slide') || [])
+        const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(pid) || 0), Math.max(0, slides.length - 1))
+        const activeSlideKind = slides[slideIdx]?.dataset?.slideKind || visuals[slideIdx]?.kind || ''
+        const hasPlayable = activeSlideKind === 'video' || activeSlideKind === 'audio'
+        const hasPane = Boolean(reel.dataset?.pane || reel.querySelector?.('[data-open]')?.dataset?.open)
+        if (isOpen) {
+          const keys = Array.from(reel.querySelectorAll?.('[data-feed-choice][data-choice-key]') || [])
+            .map((b) => String(b.dataset?.choiceKey || ''))
+            .filter((k) => /^[1-9]$/.test(k))
+          if (keys.length === 1) rows.push({caps: [keys[0]], range: false, words: 'pick', id: 'digits'})
+          else if (keys.length > 1) rows.push({caps: [keys[0], keys[keys.length - 1]], range: true, words: 'pick', id: 'digits'})
+          rows.push({caps: ['R'], words: 'write a reply', id: 'reply'})
+          rows.push({caps: ['C'], words: 'comments', id: 'comments'})
+          if (hasPlayable) {
+            rows.push({caps: ['Space'], words: 'play', id: 'space'})
+            rows.push({caps: ['M'], words: 'sound', id: 'mute'})
+          }
+          if (hasPane) rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+          rows.push({caps: ['E'], words: 'skip', id: 'skip'})
+          rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
+          rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
+        } else {
+          rows.push({caps: ['C'], words: 'comments', id: 'comments'})
+          if (hasPlayable) {
+            rows.push({caps: ['Space'], words: 'play', id: 'space'})
+            rows.push({caps: ['M'], words: 'sound', id: 'mute'})
+          }
+          if (hasPane) rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+          rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
+          rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
+        }
+      }
+    }
+    if (overlayOpen) {
+      rows = rows.map((r) => (r.id === 'escape' ? {caps: ['Esc'], words: 'close', id: 'escape', lit: true} : {...r, dim: true}))
+      if (!rows.some((r) => r.id === 'escape')) rows.push({caps: ['Esc'], words: 'close', id: 'escape', lit: true})
+    }
+    return rows
+  }
+
+  function renderFeedKeyCapHtml(cap) {
+    if (cap === '⏎') return `<kbd class="feed-key-cap" data-cap="⏎" aria-label="Enter">${REEL_ICONS.keyReturn}</kbd>`
+    if (cap === '↑') return `<kbd class="feed-key-cap" data-cap="↑" aria-label="Up">${REEL_ICONS.keyUp}</kbd>`
+    if (cap === '↓') return `<kbd class="feed-key-cap" data-cap="↓" aria-label="Down">${REEL_ICONS.keyDown}</kbd>`
+    return `<kbd class="feed-key-cap" data-cap="${esc(cap)}">${esc(cap)}</kbd>`
+  }
+
+  function renderFeedKeysHtml(rows) {
+    if (!rows || !rows.length) return ''
+    const items = rows
+      .map((r) => {
+        const caps = Array.isArray(r.caps) ? r.caps : []
+        const capsHtml =
+          r.range && caps.length === 2
+            ? `${renderFeedKeyCapHtml(caps[0])}<span class="feed-key-dash" aria-hidden="true">–</span>${renderFeedKeyCapHtml(caps[1])}`
+            : caps.map(renderFeedKeyCapHtml).join('')
+        return `<div class="feed-key-row${r.lit ? ' lit' : ''}" data-key-id="${esc(r.id || '')}"><span class="feed-key-caps">${capsHtml}</span><span class="feed-key-words">${esc(r.words || '')}</span></div>`
+      })
+      .join('')
+    return `<div class="feed-keys-title">Keys</div>${items}`
+  }
+
+  function clearFeedKeyFlash() {
+    if (feedKeyFlashTimer) {
+      clearTimeout(feedKeyFlashTimer)
+      feedKeyFlashTimer = null
+    }
+    const prev = feedKeyFlashId
+    feedKeyFlashId = ''
+    if (prev) {
+      $('shell')?.querySelector?.(`#feedKeys [data-key-id="${prev}"]`)?.classList?.remove?.('hit')
+    }
+  }
+
+  function syncFeedKeys(opts = {}) {
+    if (activeTab !== 'feed') return
+    const keysEl = $('shell')?.querySelector?.('#feedKeys')
+    if (!keysEl) return
+    const rows = feedKeySet(opts)
+    const dimmed = rows.some((r) => r.dim)
+    if (feedKeyFlashId && !opts.force && !dimmed) {
+      const stillPresent = rows.some((r) => r.id === feedKeyFlashId)
+      const hitEl = keysEl.querySelector?.(`[data-key-id="${feedKeyFlashId}"]`)
+      if (!stillPresent && hitEl?.classList?.contains?.('hit')) return
+    }
+    keysEl.classList?.toggle?.('dimmed', dimmed)
+    setHtmlIfChanged(keysEl, renderFeedKeysHtml(rows))
+    if (feedKeyFlashId) {
+      keysEl.querySelector?.(`[data-key-id="${feedKeyFlashId}"]`)?.classList?.add?.('hit')
+    }
+  }
+
+  function flashFeedKey(id) {
+    if (!id || activeTab !== 'feed') return
+    const keysEl = $('shell')?.querySelector?.('#feedKeys')
+    if (!keysEl) return
+    if (feedKeyFlashId && feedKeyFlashId !== id) {
+      clearFeedKeyFlash()
+      syncFeedKeys({force: true})
+    } else {
+      clearFeedKeyFlash()
+    }
+    const row = keysEl.querySelector?.(`[data-key-id="${id}"]`)
+    if (!row) return
+    feedKeyFlashId = id
+    row.classList?.add?.('hit')
+    feedKeyFlashTimer = setTimeout(() => {
+      feedKeyFlashTimer = null
+      const finished = feedKeyFlashId
+      feedKeyFlashId = ''
+      $('shell')?.querySelector?.(`#feedKeys [data-key-id="${finished}"]`)?.classList?.remove?.('hit')
+      syncFeedKeys()
+    }, 300)
+  }
+
   function syncFeedCommentsUi(opts = {}) {
     const shell = $('shell')
     const track = shell?.querySelector?.('#feedTrack')
     syncFeedHudClass()
+    syncFeedKeys()
     if (!opts.fromPop && activeTab === 'feed') syncNavHistory()
     if (!track || typeof track.querySelectorAll !== 'function') {
       render(true)
@@ -5784,30 +6203,27 @@
   // Mac Replies: the finished reply read from the agent's own session file, not
   // its screen, and asked again every 1.5 s while the feed is open
   // (Replies.swift:95), because a reply can reach the file a moment after the
-  // agent reports done. linux/bin/reflex-session-reply is that reader; reflexd
-  // is the one to call it, so the card asks
-  // GET /api/session-reply?pane=&kind=&session=&cwd=&since=
-  // and takes {path, modified, reply} (the upstream half of Replies-1.2). Until
-  // reflexd has it the read is off for this visit and the card keeps the words
-  // the screen left behind (gist(item.body)).
+  // agent reports done. reflexd reads it itself (replies.ts, Replies-1.0 to
+  // 1.9), so the card asks GET /api/session-reply?pane=&since= and takes
+  // {path, modified, reply} (the upstream half of Replies-1.2). A reflexd
+  // without the route answers 404 and the read is off for this visit, so the
+  // card keeps the words the screen left behind (gist(item.body)).
   function liveReplyWants() {
     const s = state
     if (!s || !Array.isArray(s.inbox)) return []
-    const kinds = ['claude', 'pi', 'pi-fabric']
+    const kinds = new Set(['claude', 'pi', 'pi-fabric'])
     const out = []
-    // Real reflexd creates kind:'ready' items with opts:[], so scan s.inbox
-    // rather than s.inbox.filter(asks).
     for (const item of s.inbox) {
-      if (!item || item.kind !== 'ready') continue
+      if (!item || !item.pane || (!asks(item) && item.kind !== 'ready')) continue
       const a = (s.agents || []).find((x) => x.pane === item.pane)
-      if (!a || kinds.indexOf(String(a.kind || '').toLowerCase()) < 0) continue
+      if (!a || !kinds.has(baseHarness(a.kind))) continue
       out.push({item, agent: a})
     }
     return out
   }
 
   async function refreshFeedLiveReplies() {
-    if (feedLiveReplyOff || feedLiveReplyBusy || activeTab !== 'feed' || openPane) return
+    if (feedLiveReplyOff || feedLiveReplyBusy || (activeTab !== 'feed' && activeTab !== 'agents') || openPane) return
     const wants = liveReplyWants()
     if (!wants.length) return
     const liveIds = new Set(wants.map((w) => w.item.id))
@@ -5815,14 +6231,15 @@
       if (!liveIds.has(id)) {
         feedLiveReplies.delete(id)
         feedLiveReplyAt.delete(id)
+        feedLiveSaidOpen.delete(id)
+        feedLiveCmdOpen.delete(id)
       }
     }
     feedLiveReplyBusy = true
     let changed = false
     try {
-      for (const {item, agent} of wants) {
-        const q = new URLSearchParams({pane: item.pane || '', kind: agent.kind || '', session: agent.session || '', cwd: agent.cwd || ''})
-        if (agent.profile) q.set('profile', agent.profile)
+      for (const {item} of wants) {
+        const q = new URLSearchParams({pane: item.pane || ''})
         const seen = feedLiveReplyAt.get(item.id)
         if (seen) q.set('since', seen)
         const headers = {}
@@ -5872,12 +6289,16 @@
   }
 
   function syncFeedLiveReplyTick() {
-    if (activeTab !== 'feed') {
+    if (!authed || (activeTab !== 'feed' && activeTab !== 'agents')) {
       stopFeedLiveReplyTick()
       return
     }
-    if (feedLiveReplyTimer !== null || feedLiveReplyOff) return
-    if (!liveReplyWants().length) return
+    if (feedLiveReplyOff) return
+    if (!liveReplyWants().length) {
+      stopFeedLiveReplyTick()
+      return
+    }
+    if (feedLiveReplyTimer !== null) return
     feedLiveReplyTimer = setInterval(() => void refreshFeedLiveReplies(), 1500)
     void refreshFeedLiveReplies()
   }
@@ -5889,20 +6310,25 @@
 
   // The post's own "Sent on 1/3 · clip.mp4 (+1 image)" pill, inside the card and
   // gone after 2.2 s (InboxView.swift:1188 showBanner), not the page toast.
-  function showFeedBanner(postId, text) {
+  function showFeedBanner(postId, text, opts = {}) {
     if (!postId || !text) return
     clearTimeout(feedBannerTimers.get(postId))
-    feedBanners.set(postId, {text})
+    const holdVisible = Boolean(opts.holdVisible)
+    const holdIdx = Number.isFinite(opts.holdIdx) ? opts.holdIdx : 0
+    feedBanners.set(postId, {text, bad: false, holdVisible, holdIdx})
     const timer = setTimeout(() => {
+      const hadHold = Boolean(feedBanners.get(postId)?.holdVisible)
       feedBannerTimers.delete(postId)
       feedBanners.delete(postId)
       const track = $('shell')?.querySelector?.('#feedTrack')
       if (track) {
         const id = CSS.escape ? CSS.escape(postId) : postId
         const reel = track.querySelector?.(`[data-post-id="${id}"]`)
-        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill') || []) pill.remove?.()
+        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill') || []) {
+          if (!pill.classList?.contains('adding') && !pill.classList?.contains('bad')) pill.remove?.()
+        }
       }
-      render()
+      render(hadHold)
     }, 2200)
     feedBannerTimers.set(postId, timer)
   }
@@ -5925,8 +6351,8 @@
       } catch {}
       toast(
         copied
-          ? `Copied path for ${name} — reflexd only serves media and text files`
-          : `${name} cannot open in browser — reflexd only serves media and text files`,
+          ? `Copied where ${name} is. This page can only open pictures, video, sound and text.`
+          : `This page can't open ${name}. It's at ${p}${machine ? ` on ${machine}` : ''}.`,
       )
       return
     }
@@ -5949,7 +6375,8 @@
     el.style.height = `${Math.min(maxH, Math.max(minH, sh || minH))}px`
   }
 
-  // Mac InboxView.swift:1525 — an added comment scrolls the sheet to it.
+  // Mac InboxView.swift:1525 — an added comment scrolls the sheet to it, and
+  // Board 16 flashes it blue 10% for 1.2 s.
   function scrollFeedCommentsToEnd(postId) {
     const track = $('shell')?.querySelector?.('#feedTrack')
     if (!track || !postId) return
@@ -5961,6 +6388,18 @@
     const comments = list.querySelectorAll?.('.ig-comment') || []
     const last = comments.length ? comments[comments.length - 1] : null
     last?.scrollIntoView?.({block: 'end'})
+    if (last) {
+      for (const c of comments) if (c !== last) c.classList?.remove('flash')
+      last.classList?.add('flash')
+      clearTimeout(feedCommentFlashTimers.get(postId))
+      const timer = setTimeout(() => {
+        feedCommentFlashTimers.delete(postId)
+        last.classList?.remove('flash')
+        const curList = $('shell')?.querySelector?.(`#feedTrack [data-post-id="${id}"] .reel-comments-list`)
+        for (const c of curList?.querySelectorAll?.('.ig-comment.flash') || []) c.classList?.remove('flash')
+      }, 1200)
+      feedCommentFlashTimers.set(postId, timer)
+    }
   }
 
   function syncFeedMuteUi() {
@@ -5986,9 +6425,13 @@
       return `<div class="reel-empty"><b>Loading your feed…</b><span>Fetching decisions, reviews, and media from your agents.</span></div>`
     }
     // Mac InboxView emptyStage: a title and a hint per tab.
+    const forYouHint =
+      isLinuxHost || linuxHubHere()
+        ? 'When an agent asks or posts, it shows here. Press SUPER+R to give one a task.'
+        : 'When an agent asks or posts, it shows here.'
     const emptyCopy =
       feedSubTab === 'forYou'
-        ? ['All clear', 'Nothing needs you right now. Agents can post decisions, images, video, or audio via `reflex post`.']
+        ? ['Nothing is waiting for you', forYouHint]
         : feedSubTab === 'all'
           ? ['No board posts yet', 'Posts across your sessions, projects, and machines appear here.']
           : ['Nothing resolved yet', 'Posts across your sessions, projects, and machines appear here.']
@@ -6167,6 +6610,7 @@
       const activeIndex = Math.max(0, reels.findIndex((r) => r.dataset?.reelId === feedActiveReelId))
       if (posEl && reels.length) posEl.textContent = `${activeIndex + 1}/${reels.length}`
     }
+    if (activeTab === 'feed') syncFeedKeys()
   }
 
   function onFeedVideoFullscreenExited(vid) {
@@ -6184,6 +6628,7 @@
       syncFeedMuteUi()
     }
     syncViewport()
+    if (activeTab === 'feed') syncFeedKeys()
     const track = $('shell')?.querySelector?.('#feedTrack')
     if (track) {
       track.classList?.remove('video-fs')
@@ -6223,6 +6668,7 @@
         feedFsPendingTimer = null
         feedFullscreen = null
         $('shell')?.querySelector?.('#feedTrack')?.classList?.remove('video-fs')
+        if (activeTab === 'feed') syncFeedKeys()
       }
     }
     feedFsPendingTimer = setTimeout(releaseIfNotFullscreen, 1500)
@@ -6349,8 +6795,8 @@
       const openLabel = label || leaf(active.dataset.slidePath)
       openFileBtn.dataset.openFile = active.dataset.slidePath
       openFileBtn.dataset.fileLabel = openLabel
-      openFileBtn.setAttribute('title', `Open ${openLabel}`)
-      openFileBtn.setAttribute('aria-label', `Open ${openLabel} in the desktop`)
+      openFileBtn.setAttribute('title', `Open ${openLabel} in a new tab`)
+      openFileBtn.setAttribute('aria-label', `Open ${openLabel} in a new tab`)
     }
     const postObj = findFeedPostById(postId)
     const visuals = Array.isArray(postObj?.media) ? postObj.media.filter(isRichMedia) : []
@@ -6402,8 +6848,11 @@
     const overlay = reel.querySelector?.('.reel-overlay')
     if (overlay) overlay.classList.toggle('has-vbar', isPlayable)
 
+    // Sync bottom hairline scrubber to active slide's current progress
+    const seek = reel.querySelector?.('.reel-seek')
+    const fill = reel.querySelector?.('[data-reel-vfill]')
+    const activeMedia = active?.querySelector?.('video, audio')
     if (postId) syncReelSendButtons(reel, postId)
-    // Pause non-active slide videos/audio; play active video if this reel is active without restarting on UI updates
     const isReelActive = !feedActiveReelId || feedActiveReelId === reel.dataset.reelId
     const held = isReelActive && feedPlaybackHeld(reel, postId)
     const fsVid = feedFullscreen?.vid || getNativeFullscreenVideo()
@@ -6428,25 +6877,23 @@
         }
       })
     }
-    // Sync bottom hairline scrubber to active slide's current progress
-    const seek = reel.querySelector?.('.reel-seek')
-    const fill = reel.querySelector?.('[data-reel-vfill]')
-    const vtime = reel.querySelector?.('[data-reel-vtime]')
-    const activeMedia = active?.querySelector?.('video, audio')
     if (seek && activeMedia && activeMedia.duration && Number.isFinite(activeMedia.duration)) {
       const pct = Math.max(0, Math.min(100, (activeMedia.currentTime / activeMedia.duration) * 100))
       seek.value = String(Math.round(pct * 10))
       if (fill) fill.style.width = `${pct}%`
-      if (vtime) vtime.textContent = `${fmtMediaTime(activeMedia.currentTime)} / ${fmtMediaTime(activeMedia.duration)}`
+      syncReelVbarTime(reel, `${fmtMediaTime(activeMedia.currentTime)} / ${fmtMediaTime(activeMedia.duration)}`, held)
       updateStoryBar(reel, clamped, pct / 100)
     } else if (seek) {
       seek.value = '0'
       if (fill) fill.style.width = '0%'
-      if (vtime) vtime.textContent = '0:00 / --:--'
+      syncReelVbarTime(reel, '0:00 / --:--', held)
+    } else {
+      syncReelVbarTime(reel, undefined, held)
     }
     if (isReelActive) {
       const track = $('shell')?.querySelector?.('#feedTrack')
       if (track) startStoryTimerForActiveReel(track)
+      if (activeTab === 'feed') syncFeedKeys()
     }
   }
 
@@ -6502,12 +6949,11 @@
       if (!med || !med.duration || !Number.isFinite(med.duration)) return
       const seek = reel.querySelector?.('.reel-seek')
       const fill = reel.querySelector?.('[data-reel-vfill]')
-      const vtime = reel.querySelector?.('[data-reel-vtime]')
       if (!seek || seek._scrubbing) return
       const pct = Math.max(0, Math.min(100, (med.currentTime / med.duration) * 100))
       seek.value = String(Math.round(pct * 10))
       if (fill) fill.style.width = `${pct}%`
-      if (vtime) vtime.textContent = `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`
+      syncReelVbarTime(reel, `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`)
       const slideIdx = Number(med.closest?.('.feed-slide')?.dataset?.slideIdx ?? 0)
       updateStoryBar(reel, slideIdx, pct / 100)
     }
@@ -6667,13 +7113,32 @@
         const med = getActiveMedia()
         const pct = Number(seek.value) / 10
         const fill = reel.querySelector?.('[data-reel-vfill]')
-        const vtime = reel.querySelector?.('[data-reel-vtime]')
         if (fill) fill.style.width = `${pct}%`
         if (med && med.duration && Number.isFinite(med.duration)) {
           med.currentTime = (pct / 100) * med.duration
-          if (vtime) vtime.textContent = `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`
+          syncReelVbarTime(reel, `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`)
         }
       })
+    }
+  }
+
+  function syncReelVbarTime(reel, timeLabel, held) {
+    const vbar = reel?.querySelector?.('[data-reel-vbar]')
+    if (!vbar) return
+    const isHeld = held === undefined ? Boolean(vbar.classList?.contains('held')) : Boolean(held)
+    if (held !== undefined) vbar.classList?.toggle('held', isHeld)
+    const vtime = vbar.querySelector?.('[data-reel-vtime]') || reel.querySelector?.('[data-reel-vtime]')
+    if (!vtime) return
+    const base =
+      timeLabel !== undefined && timeLabel !== null
+        ? String(timeLabel)
+        : vtime.dataset?.baseTime || String(vtime.textContent || '').replace(/\s*·\s*paused while you write$/, '').trim() || '0:00 / --:--'
+    if (vtime.dataset) vtime.dataset.baseTime = base
+    if (isHeld) {
+      vtime.innerHTML = `${REEL_ICONS.pauseSm}<span>${esc(base)} · paused while you write</span>`
+    } else {
+      vtime.innerHTML = ''
+      vtime.textContent = base
     }
   }
 
@@ -6683,7 +7148,7 @@
   function feedPlaybackHeld(reel, postId) {
     if (feedRepliesOpen.has(postId)) return true
     if (feedExpanded.has(postId)) return true
-    if (feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId)) return true
+    if (feedDraftHasPending(feedReelDraftKey(postId)) || feedUploading.has(postId)) return true
     for (const draft of reel?.querySelectorAll?.('[data-feed-draft]') || []) {
       if (draft && document.activeElement === draft) return true
     }
@@ -6720,21 +7185,30 @@
       const held = active && feedPlaybackHeld(r, postId)
       const slideIdx = feedCarouselIdx.get(postId) || 0
       const slides = r.querySelectorAll?.('.feed-slide') || []
+      let activeTimeLabel
       slides.forEach((s, i) => {
         const vid = s.querySelector?.('video')
         if (vid) {
           vid.muted = feedMuted
-          if (active && i === slideIdx && !held) vid.play?.()?.catch?.(() => {})
-          else vid.pause?.()
+          if (active && i === slideIdx) {
+            if (vid.duration && Number.isFinite(vid.duration)) activeTimeLabel = `${fmtMediaTime(vid.currentTime || 0)} / ${fmtMediaTime(vid.duration)}`
+            if (!held) vid.play?.()?.catch?.(() => {})
+            else vid.pause?.()
+          } else vid.pause?.()
         }
         const aud = s.querySelector?.('audio')
         if (aud) {
+          if (active && i === slideIdx && aud.duration && Number.isFinite(aud.duration)) {
+            activeTimeLabel = `${fmtMediaTime(aud.currentTime || 0)} / ${fmtMediaTime(aud.duration)}`
+          }
           if (!active || i !== slideIdx || held) aud.pause?.()
           else aud.muted = feedMuted
         }
       })
+      syncReelVbarTime(r, activeTimeLabel, held)
     }
     startStoryTimerForActiveReel(track)
+    syncFeedKeys()
   }
 
   function setupFeedObserver(track) {
@@ -6813,12 +7287,20 @@
     feedFsPendingTimer = null
     clearTimeout(feedScrollSettleTimer)
     feedScrollSettleTimer = null
-    stopFeedLiveReplyTick()
-    // A new visit to the feed reads the replies again, and a reflexd that has
-    // grown the reader since is asked again rather than written off.
-    feedLiveReplies.clear()
-    feedLiveReplyAt.clear()
-    feedLiveReplyOff = false
+    feedLiveSaidOpen.clear()
+    feedLiveCmdOpen.clear()
+    feedLiveLeaving.clear()
+    for (const t of feedOptPressed.values()) clearTimeout(t)
+    feedOptPressed.clear()
+    clearFeedKeyFlash()
+    // Reply polling lives across both For You and Agents tabs; only stop and
+    // reset it when leaving both tabs or signing out.
+    if (!authed || (activeTab !== 'feed' && activeTab !== 'agents')) {
+      stopFeedLiveReplyTick()
+      feedLiveReplies.clear()
+      feedLiveReplyAt.clear()
+      feedLiveReplyOff = false
+    }
     feedReplyCounts.clear()
     for (const t of feedBannerTimers.values()) clearTimeout(t)
     feedBannerTimers.clear()
@@ -6840,13 +7322,13 @@
   }
 
   function stepReel(delta) {
-    if (isActiveFeedVideoFullscreen()) return
+    if (isActiveFeedVideoFullscreen()) return false
     cancelFeedFullscreenGrace()
     cancelFeedScrollRestore()
     const track = $('shell')?.querySelector?.('#feedTrack')
-    if (!track) return
+    if (!track) return false
     const reels = Array.from(track.querySelectorAll('.reel'))
-    if (reels.length < 2) return
+    if (reels.length < 2) return false
     const curIdx = Math.max(0, reels.findIndex((r) => r.dataset.reelId === feedActiveReelId))
     const nextIdx = Math.max(0, Math.min(reels.length - 1, curIdx + delta))
     const target = reels[nextIdx]
@@ -6854,7 +7336,9 @@
       recordActiveFeedReel(target.dataset.reelId || '')
       target.scrollIntoView?.({behavior: 'smooth', block: 'start'})
       updateFeedPlayback(track)
+      return nextIdx !== curIdx
     }
+    return false
   }
 
   function renderFeedInto(shell, force = false) {
@@ -6872,7 +7356,15 @@
       counts,
       items: items.map((x) =>
         x.type === 'live'
-          ? [x.id, x.item.title, gist(x.item.body), state?.pending?.find((p) => p.item === x.item.id)?.label || '']
+          ? [
+              x.id,
+              x.item.title,
+              gist(x.item.body),
+              feedLiveReplies.get(x.item.id) || '',
+              feedLiveSaidOpen.has(x.item.id),
+              feedLiveCmdOpen.has(x.item.id),
+              Boolean(state?.pending?.find((p) => p.item === x.item.id)),
+            ]
           : [x.id, postMediaSig(x.post), postMetaSig(x.post)],
       ),
     })
@@ -6892,6 +7384,7 @@
           <div class="feed-desk-nav" aria-label="Scroll feed">
             <button type="button" class="feed-nav-btn" data-reel-step="-1" title="Previous (↑)" aria-label="Previous">${REEL_ICONS.chevUp}</button>
             <button type="button" class="feed-nav-btn" data-reel-step="1" title="Next (↓)" aria-label="Next">${REEL_ICONS.chevDown}</button>
+            <div class="feed-keys" id="feedKeys" aria-label="Keyboard shortcuts"></div>
           </div>
         </div>`
       feedMounted = true
@@ -6920,6 +7413,7 @@
         setupFeedObserver(liveTrack)
         updateFeedPlayback(liveTrack)
       }
+      syncFeedKeys()
       return
     }
 
@@ -6928,6 +7422,7 @@
     setHtmlIfChanged(shell.querySelector?.('#feedHeader'), headerHtml)
     if (isFeedVideoFullscreen()) {
       feedRenderDeferredAfterFs = true
+      syncFeedKeys()
       return
     }
     syncFeedHudClass()
@@ -6939,6 +7434,7 @@
         track.innerHTML = emptyHtml
         track.dataset.emptySig = emptyHtml
       }
+      syncFeedKeys()
       return
     }
     if (track.dataset.emptySig) {
@@ -7009,6 +7505,10 @@
         } else {
           // Media is untouched! Only patch .reel-chrome if metadata changed and user isn't typing in this post.
           if (el.dataset.metaSig !== metaSig && (force || focusedPostId !== post.id)) {
+            const wasFocusedHere = focusedPostId === post.id
+            const wasSheet = Boolean(focusedForm?.classList?.contains?.('sheet-form'))
+            const selStart = wasFocusedHere ? document.activeElement?.selectionStart : null
+            const selEnd = wasFocusedHere ? document.activeElement?.selectionEnd : null
             el.dataset.metaSig = metaSig
             el.dataset.pane = post.authorPane || ''
             const chrome = el.querySelector('.reel-chrome')
@@ -7017,6 +7517,18 @@
               chrome.innerHTML = renderReelChromeHtml(post)
               bindReelInteractions(el)
               syncReelActiveSlideUi(el, feedCarouselIdx.get(post.id) || 0, {preservePlayback: true})
+              for (const d of el.querySelectorAll?.('[data-feed-draft]') || []) autosizeFeedDraft(d)
+              if (wasFocusedHere) {
+                const nextDraft = Array.from(el.querySelectorAll?.('[data-feed-draft]') || []).find(
+                  (d) => Boolean(d.closest?.('.sheet-form')) === wasSheet && !d.disabled,
+                )
+                if (nextDraft) {
+                  nextDraft.focus?.()
+                  if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                    nextDraft.setSelectionRange?.(selStart, selEnd)
+                  }
+                }
+              }
             }
             feedReplyCounts.set(post.id, curRep)
             if (feedRepliesOpen.has(post.id) && (repliesGrew || feedCommentsScrollTo.delete(post.id))) scrollPosts.push(post.id)
@@ -7049,6 +7561,7 @@
       restoreFeedScrollPosition(track)
       updateFeedPlayback(track)
     }
+    syncFeedKeys()
   }
 
   function render(force = false) {
@@ -8750,6 +9263,26 @@
       const sidx = feedCarouselIdx.get(pid) || 0
       feedDrafts[feedDraftKey(pid, sidx)] = e.target.value
       autosizeFeedDraft(e.target)
+      const reel = e.target.closest?.('.reel[data-post-id]')
+      if (reel) {
+        for (const d of reel.querySelectorAll?.('[data-feed-draft]') || []) {
+          if (d !== e.target && d.value !== e.target.value) {
+            d.value = e.target.value
+            autosizeFeedDraft(d)
+          }
+        }
+      }
+      if (feedBanners.get(pid)?.bad) {
+        clearTimeout(feedBannerTimers.get(pid))
+        feedBannerTimers.delete(pid)
+        feedBanners.delete(pid)
+        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill.bad') || []) pill.remove?.()
+      }
+      if (reel) syncReelSendButtons(reel, pid)
+      if (activeTab === 'feed' && feedKeyFlashId === 'reply') {
+        clearFeedKeyFlash()
+        syncFeedKeys({enteringDraft: e.target})
+      }
     }
   })
 
@@ -8788,8 +9321,21 @@
     const track = $('shell')?.querySelector?.('#feedTrack')
     if (track) updateFeedPlayback(track)
   }
-  document.addEventListener('focusin', syncFeedDraftFocusPlayback)
-  document.addEventListener('focusout', syncFeedDraftFocusPlayback)
+  document.addEventListener('focusin', (e) => {
+    syncFeedDraftFocusPlayback(e)
+    if (activeTab === 'feed') {
+      const draft = e.target?.closest?.('[data-feed-draft]') || null
+      syncFeedKeys(draft ? {enteringDraft: draft} : {})
+    }
+  })
+  document.addEventListener('focusout', (e) => {
+    syncFeedDraftFocusPlayback(e)
+    if (activeTab === 'feed') {
+      const draft = e.target?.closest?.('[data-feed-draft]') || null
+      if (draft && feedKeyFlashId === 'reply') clearFeedKeyFlash()
+      syncFeedKeys(draft ? {leavingDraft: draft, nextFocus: e.relatedTarget || null} : {})
+    }
+  })
 
   document.addEventListener('paste', (e) => {
     const inp = e.target?.closest?.('[data-feed-draft]')
@@ -8835,8 +9381,9 @@
     const postId = form.dataset.feedReplyForm
     const inp = form.querySelector?.('[data-feed-draft]')
     const sidx = feedCarouselIdx.get(postId) || 0
-    const text = inp ? inp.value : feedDrafts[feedDraftKey(postId, sidx)] || feedDrafts[postId] || ''
-    if (inp && !form.classList?.contains('sheet-form')) inp.blur?.()
+    const dKey = feedDraftKey(postId, sidx)
+    const text = inp ? inp.value : feedDrafts[dKey] || feedDrafts[postId] || ''
+    if (inp && !form.classList?.contains('sheet-form') && !feedDraftHasPending(dKey)) inp.blur?.()
     void replyToFeedPost(postId, text)
   })
 
@@ -8846,33 +9393,44 @@
     // post has media or the comments sheet is open. Option+Return is left alone.
     const draftEl = e.target?.closest?.('[data-feed-draft]')
     if (draftEl && e.key === 'Enter' && !e.altKey) {
-      if (e.shiftKey) return
+      if (e.shiftKey) {
+        if (activeTab === 'feed') flashFeedKey('newline')
+        return
+      }
       e.preventDefault()
       const pid = draftEl.dataset?.feedDraft || ''
       if (!pid) return
       const text = String(draftEl.value || '')
       const sidx = feedCarouselIdx.get(pid) || 0
       const dKey = feedDraftKey(pid, sidx)
-      const hasAtt = Array.isArray(feedAttachments[dKey]) && feedAttachments[dKey].length > 0
-      if (!text.trim() && !hasAtt) return
+      const isUploading = feedDraftHasPending(dKey)
+      const hasReadyAtt = feedDraftReadyAttachments(dKey).length > 0
+      if (!text.trim() && !hasReadyAtt && !isUploading) return
       if (e.metaKey || e.ctrlKey) {
+        if (activeTab === 'feed') {
+          const hasResolve = Boolean($('shell')?.querySelector?.('#feedKeys [data-key-id="send-resolve"]'))
+          flashFeedKey(hasResolve ? 'send-resolve' : 'send')
+        }
         const post = findFeedPostById(pid)
         const canResolve = !post || post.status === 'open'
-        if (!feedUploading.has(dKey)) draftEl.blur?.()
+        if (!isUploading) draftEl.blur?.()
         void replyToFeedPost(pid, text, '', {resolve: canResolve})
         return
       }
-      if (!draftEl.closest?.('.sheet-form') && !feedUploading.has(dKey)) draftEl.blur?.()
+      if (activeTab === 'feed') flashFeedKey('send')
+      if (!draftEl.closest?.('.sheet-form') && !isUploading) draftEl.blur?.()
       void replyToFeedPost(pid, text)
       return
     }
     const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
     if (e.key === 'Escape' && docReaderOpen) {
       closeDocReader()
+      if (activeTab === 'feed') flashFeedKey('escape')
       return
     }
     if (e.key === 'Escape' && lightboxOpen) {
       closeMediaLightbox()
+      if (activeTab === 'feed') flashFeedKey('escape')
       return
     }
     // While the document reader or media lightbox is open, the obscured feed
@@ -8892,20 +9450,27 @@
       if (replyEl) {
         e.preventDefault()
         replyEl.blur?.()
+        clearFeedKeyFlash()
+        syncFeedKeys({leavingDraft: replyEl, force: true})
+        flashFeedKey('escape')
         return
       }
     }
     if (authed && activeTab === 'feed' && !openPane && !typing && !modified) {
+      // In a video fullscreen or modal overlay the feed does not own the keys.
+      const feedKeysFree = !isActiveFeedVideoFullscreen() && !docReaderOpen && $('mediaLightbox')?.hidden !== false
       if (e.key === 'Escape' && feedRepliesOpen.size > 0) {
         e.preventDefault()
         feedRepliesOpen.clear()
         syncFeedCommentsUi()
+        flashFeedKey('escape')
         return
       }
       if (e.key === 'Escape' && feedHudHidden) {
         e.preventDefault()
         feedHudHidden = false
         syncFeedHudClass()
+        flashFeedKey('escape')
         return
       }
       // Mac InboxView: after the comments sheet and the HUD are closed, Escape
@@ -8913,8 +9478,30 @@
       // keeps a video's own Escape from also leaving the feed.
       if (e.key === 'Escape' && !isFeedVideoFullscreen()) {
         e.preventDefault()
+        flashFeedKey('escape')
         exitFeedToLastTab()
         return
+      }
+      if ((e.key === 'r' || e.key === 'R') && feedKeysFree) {
+        const reel = activeFeedReel()
+        const pid = reel?.dataset?.postId || ''
+        if (pid) {
+          const draft = feedRepliesOpen.has(pid)
+            ? reel.querySelector?.('.reel-comments-sheet [data-feed-draft]') || reel.querySelector?.('[data-feed-draft]')
+            : reel.querySelector?.('.reel-overlay [data-feed-draft]') || reel.querySelector?.('[data-feed-draft]')
+          if (draft && !draft.disabled) {
+            e.preventDefault()
+            if (feedHudHidden) {
+              feedHudHidden = false
+              syncFeedHudClass()
+            }
+            flashFeedKey('reply')
+            draft.focus?.()
+            const track = $('shell')?.querySelector?.('#feedTrack')
+            if (track) updateFeedPlayback(track)
+            return
+          }
+        }
       }
       if (e.key === 'c' || e.key === 'C') {
         const track = $('shell')?.querySelector?.('#feedTrack')
@@ -8922,12 +9509,17 @@
         const pid = activeReel?.dataset?.postId
         if (pid) {
           e.preventDefault()
-          if (feedRepliesOpen.has(pid)) feedRepliesOpen.delete(pid)
-          else {
+          const wasOpen = feedRepliesOpen.has(pid)
+          if (wasOpen) {
+            feedRepliesOpen.delete(pid)
+            syncFeedCommentsUi()
+            flashFeedKey('comments')
+          } else {
+            flashFeedKey('comments')
             feedRepliesOpen.clear()
             feedRepliesOpen.add(pid)
+            syncFeedCommentsUi()
           }
-          syncFeedCommentsUi()
           return
         }
       }
@@ -8957,12 +9549,12 @@
       }
       if (e.key === 'ArrowDown' || e.key === 'j') {
         e.preventDefault()
-        stepReel(1)
+        if (stepReel(1)) flashFeedKey('nav')
         return
       }
       if (e.key === 'ArrowUp' || e.key === 'k') {
         e.preventDefault()
-        stepReel(-1)
+        if (stepReel(-1)) flashFeedKey('nav')
         return
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -8982,6 +9574,7 @@
       if (e.key === 'm' || e.key === 'M') {
         feedMuted = !feedMuted
         syncFeedMuteUi()
+        flashFeedKey('mute')
         return
       }
       if (e.key === ' ') {
@@ -8992,6 +9585,7 @@
         const med = activeReel?.querySelectorAll?.('.feed-slide')?.[idx]?.querySelector?.('video, audio')
         if (med) {
           e.preventDefault()
+          flashFeedKey('space')
           if (med.paused) {
             if (med.tagName === 'AUDIO') {
               feedMuted = false
@@ -9003,8 +9597,6 @@
           return
         }
       }
-      // In a video fullscreen or modal overlay the feed does not own the keys.
-      const feedKeysFree = !isActiveFeedVideoFullscreen() && !docReaderOpen && $('mediaLightbox')?.hidden !== false
       // Mac InboxView: ⏎ on the reel you are looking at opens that agent's
       // terminal. A reel carries its pane (data-pane) for both a live prompt
       // and a feed post; the avatar button is the same target.
@@ -9017,6 +9609,7 @@
           const pane = reel?.dataset?.pane || reel?.querySelector?.('[data-open]')?.dataset?.open || ''
           if (pane) {
             e.preventDefault()
+            flashFeedKey('enter')
             openSession(pane)
             return
           }
@@ -9031,11 +9624,13 @@
         const postBtn = reel?.querySelector?.('[data-feed-dismiss]')
         if (liveBtn?.dataset?.dismiss) {
           e.preventDefault()
+          flashFeedKey('skip')
           void dismissLivePrompt(Number(liveBtn.dataset.dismiss))
           return
         }
         if (postBtn?.dataset?.feedDismiss) {
           e.preventDefault()
+          flashFeedKey('skip')
           void dismissFeedPost(postBtn.dataset.feedDismiss, false)
           return
         }
@@ -9051,6 +9646,7 @@
           null
         if (opt && !opt.disabled) {
           e.preventDefault()
+          flashFeedKey('digits')
           opt.click?.()
           return
         }
@@ -9116,7 +9712,12 @@
       const idx = Number(fRmAttach.dataset.attachIdx)
       const key = feedDraftKey(pid, feedCarouselIdx.get(pid) || 0)
       if (Array.isArray(feedAttachments[key]) && Number.isFinite(idx)) {
-        feedAttachments[key].splice(idx, 1)
+        const [removed] = feedAttachments[key].splice(idx, 1)
+        if (removed?.localUrl) {
+          try {
+            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(removed.localUrl)
+          } catch {}
+        }
         if (feedAttachments[key].length === 0) delete feedAttachments[key]
         render(true)
       }
@@ -9297,6 +9898,26 @@
       if (expTrack) updateFeedPlayback(expTrack)
       return
     }
+    const saidToggle = target.closest('[data-live-said-toggle]')
+    if (saidToggle) {
+      const id = Number(saidToggle.dataset.liveSaidToggle)
+      if (Number.isFinite(id)) {
+        if (feedLiveSaidOpen.has(id)) feedLiveSaidOpen.delete(id)
+        else feedLiveSaidOpen.add(id)
+        render(true)
+      }
+      return
+    }
+    const cmdToggle = target.closest('[data-live-cmd-toggle]')
+    if (cmdToggle) {
+      const id = Number(cmdToggle.dataset.liveCmdToggle)
+      if (Number.isFinite(id)) {
+        if (feedLiveCmdOpen.has(id)) feedLiveCmdOpen.delete(id)
+        else feedLiveCmdOpen.add(id)
+        render(true)
+      }
+      return
+    }
     const lbImg = target.closest('[data-lightbox-src]')
     if (lbImg) {
       openMediaLightbox(lbImg.dataset.lightboxSrc, lbImg.dataset.lightboxCap || '')
@@ -9304,6 +9925,7 @@
     }
     const fChoice = target.closest('[data-feed-choice]')
     if (fChoice) {
+      flashReelOpt(fChoice)
       const id = fChoice.dataset.feedChoice
       const key = fChoice.dataset.choiceKey || ''
       const label = fChoice.dataset.choiceLabel || key
@@ -9847,6 +10469,7 @@
       e.stopPropagation()
       await dismissLivePrompt(Number(act.dataset.dismiss))
     } else if (act.dataset.item) {
+      flashReelOpt(act)
       await api('/api/answer', {item: Number(act.dataset.item), key: act.dataset.key, pane: act.dataset.pane || ''}).catch(() => {})
       void refreshState()
     } else if (act.hasAttribute('data-clearall')) {

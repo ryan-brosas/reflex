@@ -34,6 +34,8 @@ import * as Link from './link.ts'
 import type {Action, Agent, Dispatch, Folder, Msg, Opt, Reply, State} from './model.ts'
 import {emptyState, showStatus, spec} from './model.ts'
 import * as P from './past.ts'
+import type {ReplyGot} from './replies.ts'
+import {readReply, REPLY_KINDS, replyResponse} from './replies.ts'
 import * as R from './route.ts'
 import {isLocalRequest, readSettings, writeSettings} from './settings-store.ts'
 import {isEmpty, lines, orElse, readU32, showU32, trim} from './str.ts'
@@ -403,6 +405,8 @@ export class Daemon {
   private recentClosedPanes = new Map<string, number>()
   private lastDownMachines = new Set<string>()
   private activityPingedAt = new Map<string, number>()
+  private replyPaths = new Map<string, {session: string; kind: string; profile: string; path: string}>()
+  private replyInflight = new Map<string, Promise<ReplyGot | null>>()
   private stateClients = new Set<ServerWebSocket<WsData>>()
   private lastPushedState = ''
   private pushScheduled = false
@@ -1916,11 +1920,77 @@ export class Daemon {
         writeFileSync(outPath, buf, {mode: 0o600})
         return ok(JSON.stringify({ok: true, path: outPath, bytes: buf.length}))
       }
+      case '/api/session-reply': {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return Http.json(405, '{"ok":false,"error":"method not allowed"}')
+        }
+        const pane = Http.query(req, 'pane')
+        const since = Http.query(req, 'since')
+        if (!pane || pane.length > 256 || /[\x00-\x1f\x7f]/.test(pane)) {
+          return ok('{"ok":true}')
+        }
+        const agents = this.context()?.agents ?? []
+        const agent = agents.find((a) => a.pane === pane)
+        if (!agent || !REPLY_KINDS.has(agent.kind)) {
+          return ok('{"ok":true}')
+        }
+        const machine = Herdr.machine(agent.pane)
+        if (machine && this.lastDownMachines.has(machine)) {
+          return ok('{"ok":true}')
+        }
+        const alone = !agents.some(
+          (o) =>
+            o.pane !== agent.pane &&
+            (o.kind === 'pi' || o.kind === 'pi-fabric') &&
+            Herdr.machine(o.pane) === machine &&
+            o.cwd === agent.cwd,
+        )
+        const cached = this.replyPaths.get(pane)
+        const known =
+          cached && cached.session === agent.session && cached.kind === agent.kind && cached.profile === agent.profile
+            ? cached.path
+            : ''
+        const key = `${pane}\n${agent.kind}\n${agent.session}\n${agent.profile}\n${since}\n${known}`
+        const got = await this.sharedReply(key, () =>
+          readReply(
+            {pane: agent.pane, kind: agent.kind, session: agent.session, cwd: agent.cwd, profile: agent.profile, machine},
+            known,
+            since,
+            {home: c.home, coreSock: c.core, alone},
+          ),
+        )
+        if (got) {
+          this.replyPaths.set(pane, {session: agent.session, kind: agent.kind, profile: agent.profile, path: got.path})
+          if (this.replyPaths.size > 512) {
+            const live = new Set(agents.map((a) => a.pane))
+            for (const k of this.replyPaths.keys()) {
+              if (!live.has(k)) this.replyPaths.delete(k)
+            }
+          }
+        } else if (known) {
+          this.replyPaths.delete(pane)
+        }
+        return ok(JSON.stringify(replyResponse(got)))
+      }
       case 'static':
         return this.serveStatic(req.path === '/' || req.path === '' ? 'index.html' : req.path.slice(1))
       default:
         return Http.json(404, '{"ok":false,"error":"no such endpoint"}')
     }
+  }
+
+  // Two paired devices can poll one pane at once; share one read instead of
+  // running two remote machine.exec calls for it.
+  private sharedReply(key: string, run: () => Promise<ReplyGot | null>): Promise<ReplyGot | null> {
+    const pending = this.replyInflight.get(key)
+    if (pending) return pending
+    const started = Promise.resolve().then(run)
+    this.replyInflight.set(key, started)
+    const settle = () => {
+      if (this.replyInflight.get(key) === started) this.replyInflight.delete(key)
+    }
+    void started.then(settle, settle)
+    return started
   }
 
   authenticateRequest(req: Request): {authenticated: boolean; cookieAuth: boolean; sameOrigin: boolean; viaQueryToken: boolean} {
@@ -2366,6 +2436,7 @@ const ENDPOINTS = new Set([
   '/api/auth/cookie',
   '/api/auth/grant',
   '/api/upload',
+  '/api/session-reply',
 ])
 
 const isTrue = (s: string) => s === 'true' || s === '1'

@@ -223,6 +223,7 @@ grep -qF 'openSession(paneLink)' web/app.js || fail "a machine's pane is not ope
 # (reply focus -> comments -> HUD -> exit, plus fullscreen grace), modifier
 # guards, open overlays, and in-place data-pane reconciliation.
 node linux/tests/feed-keys.test.mjs || fail "feed keyboard shortcuts"
+node linux/tests/feed-compose.test.mjs || fail "feed composer states and held video bar"
 node linux/tests/agents-tab.test.mjs || fail "agents tab grouping, starting, and fleet summary"
 # The secret-prompt check reads the row by character, as the Mac does
 # (OptimisticEcho-1.8): a wide glyph or an emoji before a marker must not

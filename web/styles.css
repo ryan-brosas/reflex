@@ -4408,6 +4408,9 @@ html.feed-mode #feedTop {
 }
 
 .reel-sheet-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10.5px;
   font-weight: 650;
   text-transform: capitalize;
@@ -4415,6 +4418,20 @@ html.feed-mode #feedTop {
   padding: 3px 8px;
   border-radius: 99px;
   background: var(--raise);
+}
+
+.reel-sheet-status svg {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
+.reel-sheet-status.resolved svg {
+  color: var(--green);
+}
+
+.reel-sheet-status.dismissed svg {
+  color: var(--ink3);
 }
 
 .reel-sheet-title {
@@ -4477,6 +4494,14 @@ html.feed-mode #feedTop {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  padding: 6px 8px;
+  margin: -6px -8px;
+  border-radius: 10px;
+  transition: background-color 0.35s ease;
+}
+
+.ig-comment.flash {
+  background: rgba(110, 148, 255, 0.10);
 }
 
 .ig-av {
@@ -4864,6 +4889,7 @@ html.feed-mode #feedTop {
   color: var(--ink2);
 }
 .reel.adaptive .reel-doc-chip:hover,
+.reel.adaptive .reel-open-chip:hover,
 .reel.adaptive .reel-media-chip:hover {
   background: var(--raise2);
   color: var(--ink);
@@ -4906,7 +4932,7 @@ html.feed-mode #feedTop {
   box-shadow: var(--shadow);
 }
 .reel.adaptive .reel-opt:hover {
-  background: var(--raise);
+  background: var(--raise2);
 }
 .reel.adaptive .reel-opt .key {
   background: var(--raise);
@@ -4920,6 +4946,10 @@ html.feed-mode #feedTop {
   background: var(--surface);
   border-color: var(--line);
   box-shadow: var(--shadow);
+}
+.reel.adaptive .reel-reply-form:focus-within,
+.reel-reply-form.sheet-form:focus-within {
+  border-color: var(--blue);
 }
 .reel.adaptive .reel-reply-input {
   color: var(--ink);
@@ -4960,6 +4990,9 @@ html.feed-mode #feedTop {
   background: var(--surface);
   border-color: var(--line);
   color: var(--ink);
+}
+.reel.adaptive .reel-vbar.held .reel-vbar-time {
+  color: var(--ink2);
 }
 
 /* TikTok / Instagram / Facebook Reels-style bottom-edge hairline scrubber */
@@ -5015,6 +5048,10 @@ html.feed-mode #feedTop {
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
   padding: 3px 9px;
   border-radius: 99px;
   background: rgba(10, 10, 16, 0.84);
@@ -5027,9 +5064,22 @@ html.feed-mode #feedTop {
   transition: opacity 0.14s var(--out);
 }
 
+.reel-vbar-time svg {
+  flex: none;
+}
+
 .reel-vbar:hover .reel-vbar-time,
 .reel-vbar.scrubbing .reel-vbar-time {
   opacity: 1;
+}
+
+.reel-vbar.held .reel-vbar-time {
+  opacity: 1;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.reel-vbar.held:not(.scrubbing) .reel-vbar-time {
+  bottom: clamp(200px, 48dvh, 430px);
 }
 
 .reel-seek {
@@ -5151,6 +5201,148 @@ html.feed-mode #feedTop {
   -webkit-line-clamp: 6;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* Board 16: live prompt card (what it said above question & command, badge, More, 8-line command, skip motion) */
+.reel-live {
+  transition: transform 180ms var(--out), opacity 180ms var(--out);
+}
+
+.reel-live.leaving {
+  transform: translateY(-24px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reel-live .feed-kind.decision {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 99px;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 42%, transparent);
+}
+
+.reel-live .reel-copy {
+  max-height: 58dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.reel-live .reel-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.reel-said {
+  padding-bottom: 10px;
+  margin: 4px 0 10px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.reel-said-text {
+  font-size: 13px;
+  line-height: 1.48;
+  color: color-mix(in srgb, var(--ink) 84%, transparent);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.reel-said.open .reel-said-text {
+  -webkit-line-clamp: 12;
+}
+
+.reel-said-more {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.33;
+  color: var(--blue);
+  cursor: pointer;
+}
+
+.reel-question {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.44;
+  letter-spacing: -0.005em;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.reel-question:last-child {
+  margin-bottom: 0;
+}
+
+.reel-cmd-box {
+  position: relative;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface2);
+  border: 1px solid var(--line);
+}
+
+.reel-cmd {
+  position: relative;
+  margin: 0;
+  font: 400 12px/1.5 var(--mono);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow-x: hidden;
+}
+
+.reel-cmd.clamped {
+  max-height: calc(8 * 1.5em);
+  overflow: hidden;
+}
+
+.reel-cmd.clamped::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+  background: linear-gradient(to top, var(--surface2), transparent);
+  pointer-events: none;
+}
+
+.reel-cmd-more {
+  display: block;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.reel-cmd-more:hover {
+  color: var(--ink);
+}
+
+.reel-live .reel-desc.reel-gist {
+  margin: 0;
+  white-space: normal;
+  cursor: default;
 }
 
 .reel-desc.clamped {
@@ -5410,18 +5602,39 @@ html.feed-mode #feedTop {
 }
 
 .reel-file-name {
+  min-width: 0;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.reel-file-name.mid {
+  display: inline-flex;
+}
+
+.reel-file-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reel-file-tail {
+  flex: none;
+  white-space: nowrap;
+}
+
 .reel-media-chip,
-.reel-doc-chip {
+.reel-doc-chip,
+.reel-open-chip {
   cursor: pointer;
 }
 
 .reel-media-chip:hover,
-.reel-doc-chip:hover {
+.reel-doc-chip:hover,
+.reel-open-chip:hover {
   background: rgba(255, 255, 255, 0.22);
 }
 
@@ -5791,6 +6004,10 @@ html.feed-mode #feedTop {
   gap: 5px;
 }
 
+.reel-live .reel-opts {
+  gap: 10px;
+}
+
 .reel-opt {
   display: flex;
   align-items: center;
@@ -5810,6 +6027,13 @@ html.feed-mode #feedTop {
 
 .reel-opt:hover {
   background: rgba(24, 24, 34, 0.82);
+}
+
+.reel-opt.pressed,
+.reel.adaptive .reel-opt.pressed,
+.reel.adaptive .reel-opt.pressed:hover {
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  border-color: var(--blue);
 }
 
 .reel-opt .key {
@@ -5836,6 +6060,15 @@ html.feed-mode #feedTop {
   font-size: 11.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.7);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reel-live .reel-opt .detail {
+  font-size: 11px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--ink) 75%, transparent);
 }
 
 .reel-thread {
@@ -5973,8 +6206,51 @@ html.feed-mode #feedTop {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.reel-attach-item.pending {
+  border-radius: 7px;
+  background: var(--surface2);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  display: grid;
+  place-items: center;
+}
+
+.reel.adaptive .reel-attach-item.pending,
+.reel-comments-sheet .reel-attach-item.pending {
+  background: var(--raise);
+  border-color: var(--line);
+}
+
+.reel-attach-spin {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+}
+
+.reel-attach-item.pending .reel-spin {
+  width: 14px;
+  height: 14px;
+}
+
+.reel.adaptive .reel-attach-item.pending .reel-spin,
+.reel-comments-sheet .reel-attach-item.pending .reel-spin {
+  border-color: color-mix(in srgb, var(--ink) 22%, transparent);
+  border-top-color: var(--ink);
+}
+
+.reel-attach-item.failed {
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 42%, transparent);
+  color: var(--amber);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
 }
 
 .reel.adaptive .reel-attach-item img {
@@ -5983,15 +6259,15 @@ html.feed-mode #feedTop {
 
 .reel-attach-rm {
   position: absolute;
-  top: -5px;
-  right: -5px;
-  width: 17px;
-  height: 17px;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
   border-radius: 99px;
   background: rgba(12, 12, 18, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.34);
   color: #ffffff;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
   display: grid;
   place-items: center;
@@ -6048,7 +6324,7 @@ html.feed-mode #feedTop {
 }
 
 .reel-reply-form:focus-within {
-  border-color: rgba(255, 255, 255, 0.44);
+  border-color: var(--blue);
   background: rgba(22, 22, 28, 0.9);
 }
 
@@ -6094,15 +6370,25 @@ textarea.reel-reply-input {
   font-weight: 700;
 }
 
-/* An image is still being copied to the agent's machine: the send button is
-   busy, so a reply cannot leave without it (Mac InboxView.swift:1701). */
+/* An empty box dims send to 35%; while adding an image or sending, send sits
+   on raise2 with a 13px spinner (Board 16.4, Mac InboxView.swift:1702). */
 .reel-reply-send:disabled {
-  opacity: 0.85;
+  opacity: 0.35;
   cursor: default;
 }
 
-.reel-reply-send.uploading {
-  background: color-mix(in srgb, var(--blue) 55%, transparent);
+.reel-reply-send.uploading,
+.reel-reply-send.sending {
+  opacity: 1;
+  background: var(--raise2);
+}
+
+.reel.adaptive .reel-reply-send.uploading .reel-spin,
+.reel.adaptive .reel-reply-send.sending .reel-spin,
+.reel-sheet-dock .reel-reply-send.uploading .reel-spin,
+.reel-sheet-dock .reel-reply-send.sending .reel-spin {
+  border-color: color-mix(in srgb, var(--ink) 24%, transparent);
+  border-top-color: var(--ink);
 }
 
 .reel-spin {
@@ -6113,6 +6399,28 @@ textarea.reel-reply-input {
   border: 2px solid rgba(255, 255, 255, 0.3);
   border-top-color: #ffffff;
   animation: spin 0.9s linear infinite;
+}
+
+.reel-answering {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 8px 12px;
+  border-radius: 99px;
+  background: var(--raise);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ink2);
+}
+
+.reel-answering .reel-spin {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-top-color: var(--ink2);
 }
 
 .reel-closed-pill {
@@ -6128,10 +6436,22 @@ textarea.reel-reply-input {
   color: rgba(255, 255, 255, 0.84);
 }
 
-/* The closed pill's own check or minus, and the sent pill's check. */
+/* The closed pill's own check, clock, or minus, and the sent pill's check. */
 .reel-closed-pill svg,
 .reel-sent-pill svg {
   flex: none;
+}
+
+.reel-closed-pill.resolved svg {
+  color: var(--green);
+}
+
+.reel-closed-pill.dismissed svg {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.reel.adaptive .reel-closed-pill.dismissed svg {
+  color: var(--ink3);
 }
 
 /* The post's own "Sent on 1/3 · clip.mp4" confirmation, inside the card and gone
@@ -6163,6 +6483,27 @@ textarea.reel-reply-input {
   background: var(--raise);
   border-color: var(--line);
   color: var(--ink);
+}
+.reel-sent-pill.adding .reel-spin {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+}
+.reel.adaptive .reel-sent-pill.adding .reel-spin,
+.reel-sheet-dock .reel-sent-pill.adding .reel-spin {
+  border-color: color-mix(in srgb, var(--ink) 22%, transparent);
+  border-top-color: var(--ink);
+}
+.reel-sent-pill.bad,
+.reel.adaptive .reel-sent-pill.bad,
+.reel-sheet-dock .reel-sent-pill.bad {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  border-color: color-mix(in srgb, var(--amber) 42%, transparent);
+  color: var(--amber);
+}
+.reel-sent-pill.bad svg {
+  color: var(--amber);
 }
 
 /* The chip beside a media chip that opens the file in the desktop (G-feed-reel,
@@ -6297,7 +6638,121 @@ textarea.reel-reply-input {
 :root[data-posture="desktop"].feed-mode .feed-desk-nav {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 10px;
+}
+
+.feed-keys {
+  display: none;
+}
+
+@media (hover: hover) {
+  :root[data-posture="desktop"].feed-mode .feed-keys {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 212px;
+    margin-top: 10px;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+}
+
+.feed-keys-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink2);
+  line-height: 1.3;
+  margin-bottom: 2px;
+  transition: opacity 140ms ease;
+}
+
+.feed-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+
+.feed-key-row.hit {
+  background: rgba(110, 148, 255, 0.10);
+}
+
+.feed-key-caps {
+  flex: 0 0 74px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.feed-key-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.feed-key-cap svg {
+  display: block;
+  flex: none;
+}
+
+:root[data-theme="light"] .feed-key-cap {
+  background: var(--raise);
+  border-color: var(--line);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .feed-key-cap {
+    background: var(--raise);
+    border-color: var(--line);
+  }
+}
+
+.feed-key-dash {
+  color: var(--ink3);
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 1px;
+}
+
+.feed-key-words {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink2);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.feed-keys.dimmed .feed-keys-title,
+.feed-keys.dimmed .feed-key-row:not(.lit) {
+  opacity: 0.4;
+}
+
+.feed-keys.dimmed .feed-key-row.lit {
+  opacity: 1;
+}
+
+.feed-keys.dimmed .feed-key-row.lit .feed-key-words {
+  color: var(--ink);
 }
 
 .media-lightbox {
@@ -6795,5 +7250,9 @@ textarea.reel-reply-input {
   .g.working i {
     animation: none;
     border-color: var(--blue);
+  }
+  .reel-live.leaving {
+    transform: none;
+    transition: none;
   }
 }
