@@ -41,10 +41,14 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines.sh"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-updates"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
   chmod +x "$tmp/.local/bin/reflexd" \
     "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
     "$tmp/.local/share/reflex/bin/reflex-index" \
-    "$tmp/.local/share/reflex/bin/reflex-updates"
+    "$tmp/.local/share/reflex/bin/reflex-updates" \
+    "$tmp/.local/share/reflex/bin/reflex-bus" \
+    "$tmp/.local/share/reflex/bin/reflex"
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$tmp/run" HOME="$tmp" \
     systemd-analyze --user verify \
     linux/systemd/reflexd.service \
@@ -53,7 +57,10 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     linux/systemd/reflex-updates.service \
     linux/systemd/reflex-updates.timer \
     linux/systemd/reflex-sessions.service \
-    linux/systemd/reflex-sessions.timer
+    linux/systemd/reflex-sessions.timer \
+    linux/systemd/reflex-bus.service \
+    linux/systemd/reflex-mesh.service \
+    linux/systemd/reflex-mesh.timer
   rm -rf "$tmp"
   trap - EXIT
 else

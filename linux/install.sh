@@ -3,8 +3,10 @@
 # service, its web UI and scripts, the `reflex` command, an index of the folders
 # on your other hc machines every 15 minutes, one ssh tunnel to each herdr
 # machine so its agents show here, the sessions you can resume (every half
-# minute), a note when a Claude background session stops, the reflex skill and
-# pi's extension, "Reflex" in the app launcher for the web UI, and on
+# minute), a note when a Claude background session stops, the answers other
+# machines' `reflex home` asks get (reflex-bus.service) and their 60 s mesh
+# sync, the reflex skill and pi's extension, "Reflex" in the app launcher for
+# the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 # It ends with reflex-doctor: one line per thing Reflex needs from this
@@ -75,14 +77,14 @@ mv "$bin/reflexd.new" "$bin/reflexd"
 # opencode hooks by copying from `$here/../integrations`: without it `reflex
 # gate install pi` answers false and writes nothing (scripts/build-app.sh does
 # the same for the Mac app).
-for d in web scripts bin integrations; do rm -rf "${share:?}/$d.new"; done
+for d in web scripts bin integrations skills; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
 cp -R "$repo/integrations" "$share/integrations.new"
 # The web UI is shared with the Mac app (scripts/build-app.sh ships it), so the
 # Linux-only rows show only where this marker sits beside the page: the row
 # that names reflex-pair, and Tailscale. The Mac app's copy of web/ has none.
 printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
-mkdir -p "$share/scripts.new" "$share/bin.new"
+mkdir -p "$share/scripts.new" "$share/bin.new" "$share/skills.new/reflex"
 # The reflex skill goes beside the scripts, where `reflex skill install`
 # looks for it ($share/integrations/skills/reflex/SKILL.md), and pi's
 # extension with it, so that command and reflex-integrations use the copies
@@ -112,8 +114,13 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-image" \
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
-  "$repo/linux/bin/reflex-tailscale" "$share/bin.new/"
-for d in web scripts bin integrations; do
+  "$repo/linux/bin/reflex-tailscale" \
+  "$repo/linux/bin/reflex-bus" "$share/bin.new/"
+# The skill a moved session follows (`reflex skill install` looks for it next
+# to scripts/reflex.sh): without it a session Reflex moves here arrives with no
+# `reflex home`, and the install only fails in a line nobody sees.
+install -m 644 "$repo/integrations/skills/reflex/SKILL.md" "$share/skills.new/reflex/SKILL.md"
+for d in web scripts bin integrations skills; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
@@ -296,16 +303,19 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
   reflexd-crash-notify.service reflex-updates.service reflex-updates.timer \
   reflex-sessions.service reflex-sessions.timer \
-  reflex-bg-watch.service reflex-bg-watch.timer; do
+  reflex-bg-watch.service reflex-bg-watch.timer \
+  reflex-bus.service reflex-mesh.service reflex-mesh.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
-  reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer
+  reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
+  reflex-bus.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
-  reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer
+  reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
+  reflex-bus.service reflex-mesh.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}

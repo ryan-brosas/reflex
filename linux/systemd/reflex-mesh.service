@@ -1,0 +1,12 @@
+# The machines herdr-core reaches, in your other machines' lists too
+# (`reflex mesh sync`, mesh_sync in scripts/reflex.sh), so a sandbox made on
+# one shows on all. Started by reflex-mesh.timer every 60 s.
+[Unit]
+Description=Reflex: share the machines herdr-core reaches
+After=reflexd.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex mesh sync

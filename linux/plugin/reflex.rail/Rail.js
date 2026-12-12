@@ -1590,6 +1590,188 @@ function alreadyGone(error) {
   return false
 }
 
+// The mesh bus
+// ---------------------
+// What another machine asks this one: `reflex home ...` and `reflex move
+// self --to M` (app/Sources/Reflex/Mesh.swift on a Mac, linux/bin/reflex-bus
+// here). The service reads the requests the helper holds (`reflex-bus
+// pending`) and Peek shows the ones that are yours to grant, with the Mac's
+// words. Pure: the parsing and the words, nothing of Qt.
+
+// The helper's own ids (a time and a pid, or a Mac's): a filename, never a
+// shell word.
+var BUS_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/
+var MAX_BUS_LINE = 64 * 1024
+var MAX_BUS_CODE = 4000
+var BUS_OPS = { run: true, ls: true, fetch: true, move: true }
+
+// What a request is about, in a few words: "app", "~/reports", "2 items".
+function busWhat(r) {
+  var ps = r && Array.isArray(r.paths) ? r.paths : []
+  if (ps.length === 0) return ""
+  if (ps.length > 1) return ps.length + " items"
+  var p = String(ps[0])
+  var parts = p.split("/").filter(function (x) { return x !== "" })
+  return parts.length ? parts[parts.length - 1] : p
+}
+
+// Where the request came from: "this machine", or the machine or the
+// session's home it names.
+function busFrom(r, words) {
+  if (!r) return ""
+  var name = r.on || r.origin || ""
+  if (name === "" || name === ".") return (words && words.here) || "this machine"
+  return name
+}
+
+// The pane a request is about, as reflexd here knows it: a request from a
+// session on another machine carries that machine's own pane id, and reflexd
+// knows it as "<machine>/<pane>" (a Mac rewrites it the same way before
+// anything reads it, Mesh.swift:76; the helper has usually prefixed the one it
+// holds, so it is never prefixed twice).
+function busPane(r) {
+  if (!r) return ""
+  var pane = typeof r.pane === "string" ? r.pane : ""
+  var m = typeof r.machine === "string" ? r.machine : ""
+  if (pane === "" || m === "" || m === ".") return pane
+  return pane.indexOf(m + "/") === 0 ? pane : m + "/" + pane
+}
+
+// `reflex-bus pending`: one request per line. A line that is not a request
+// Peek can show is dropped, and a repeated id is one request.
+function busRequests(text) {
+  var out = []
+  var seen = Object.create(null)
+  var lines = String(text || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim()
+    if (line === "" || line.length > MAX_BUS_LINE) continue
+    var r
+    try { r = JSON.parse(line) } catch (e) { continue }
+    if (!r || typeof r !== "object" || Array.isArray(r)) continue
+    if (typeof r.id !== "string" || !BUS_ID.test(r.id) || seen[r.id]) continue
+    if (typeof r.op !== "string" || BUS_OPS[r.op] !== true) continue
+    seen[r.id] = true
+    var paths = []
+    if (Array.isArray(r.paths)) {
+      for (var p = 0; p < r.paths.length && paths.length < 32; p++) {
+        if (typeof r.paths[p] === "string") paths.push(clip(r.paths[p], 400))
+      }
+    }
+    out.push({
+      id: r.id,
+      op: r.op,
+      pane: typeof r.pane === "string" ? clip(r.pane, 64) : "",
+      // The machine whose bus held it (what a request from another machine's
+      // session is answered from, and which machine its pane is on).
+      machine: typeof r.machine === "string" ? clip(r.machine, 64) : "",
+      to: typeof r.to === "string" ? clip(r.to, 64) : "",
+      on: typeof r.on === "string" ? clip(r.on, 64) : "",
+      origin: typeof r.origin === "string" ? clip(r.origin, 64) : "",
+      command: typeof r.command === "string" ? r.command.slice(0, MAX_BUS_CODE) : "",
+      dir: typeof r.dir === "string" ? clip(r.dir, 160) : "",
+      // Seconds the command may take (the asker sends it as text).
+      timeout: busSeconds(r.timeout),
+      paths: paths,
+      until: typeof r.until === "number" ? r.until : 0
+    })
+  }
+  return out
+}
+
+// A whole number of seconds, or 0 (a request's timeout comes as text:
+// `reflex home run --timeout 120`, which ask_home writes as JSON string).
+function busSeconds(v) {
+  if (typeof v === "number") return v > 0 && v < 86400 ? Math.floor(v) : 0
+  if (typeof v === "string" && /^[0-9]{1,5}$/.test(v)) return parseInt(v, 10)
+  return 0
+}
+
+// A run's note under its command: the folder it runs in and how long it may
+// take, as the Mac's tooltip names both (MoveButton-1.1).
+function busRunNote(r) {
+  var parts = []
+  if (r && r.dir) parts.push(r.dir)
+  if (r && r.timeout > 0) parts.push(r.timeout + " s")
+  return parts.join(" \u00b7 ")
+}
+
+// One request as Peek's card: via "bus" (answered with `reflex-bus approve`
+// or `decline`), its two keys the Mac's Run / Show / Send / Move and Not Now.
+// words: bus.* from i18n/en.json.
+function busView(r, words) {
+  if (!r || BUS_OPS[r.op] !== true) return null
+  var w = words || {}
+  var what = busWhat(r)
+  var where = busFrom(r, w)
+  var button, ask, title
+  switch (r.op) {
+  case "run":
+    button = w.runButton || "Run"
+    ask = w.run || "Run it on this machine?"
+    title = fill(w.runAsk || "asks to run a command on {machine}", { machine: where })
+    break
+  case "ls":
+    button = w.showButton || "Show"
+    ask = fill(w.ls || "Show what\u2019s in {path}?", { path: r.paths[0] || "~" })
+    title = fill(w.lsAsk || "asks what\u2019s in {path} on {machine}", { path: r.paths[0] || "~", machine: where })
+    break
+  case "fetch":
+    button = w.sendButton || "Send"
+    ask = fill(w.fetch || "Send {what} from this machine?", { what: what })
+    title = fill(w.fetchAsk || "asks for {what} from {machine}", { what: what, machine: where })
+    break
+  default:
+    button = w.moveButton || "Move"
+    where = r.to === "" || r.to === "." ? (w.here || "this machine") : r.to
+    ask = r.paths.length > 1
+      ? fill(w.moveWith || "Move to {machine} with {n} more?", { machine: where, n: r.paths.length - 1 })
+      : fill(w.move || "Move to {machine}?", { machine: where })
+    title = fill(w.moveAsk || "asks to move to {machine}", { machine: where })
+    break
+  }
+  var code = r.op === "run" ? r.command : (r.paths.length ? r.paths.join("\n") : "")
+  return {
+    pane: busPane(r),
+    itemId: r.id,
+    machine: "",
+    kind: "reflex",
+    head: clip(title, MAX_HEAD),
+    mark: "waiting",
+    waitedMs: null,
+    question: clip(ask, MAX_QUESTION),
+    via: "bus",
+    header: clip(button, MAX_LABEL),
+    code: clip(code, MAX_BUS_CODE),
+    note: r.op === "run" ? clip(busRunNote(r), 160) : "",
+    options: [
+      withFull({ key: "1", label: clip(button, MAX_LABEL), keys: null }, button),
+      withFull({ key: "2", label: clip(w.notNow || "Not Now", MAX_LABEL), keys: null }, w.notNow || "Not Now")
+    ]
+  }
+}
+
+// The notification and the inbox note for a request: the Mac's title over
+// what it wants, and the key that answers it. "waiting" throughout: a
+// request is an agent waiting on you, never "needs you".
+function busNote(r, words) {
+  if (!r || BUS_OPS[r.op] !== true) return null
+  var w = words || {}
+  var v = busView(r, w)
+  var what = r.op === "run" ? r.command : r.paths.join("\n")
+  var button = v.options[0].label
+  var body = what + (what ? "\n\n" : "") + fill(w.inPeek || "{button} or Not Now in Peek.", { button: button })
+  // (Its lines kept: a notification's body is one argument, and the last of
+  // these can't be read as an option.)
+  body = clip(body.replace(/\u0000/g, " "), 300)
+  if (/^-/.test(body)) body = "\u2060" + body
+  return {
+    id: r.id,
+    title: argText(clip(v.head, 120)),
+    body: body
+  }
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
@@ -1619,6 +1801,8 @@ if (typeof module !== "undefined") {
     gateModes: gateModes, gateAwayName: gateAwayName, gateUndoName: gateUndoName,
     gateNextUndo: gateNextUndo, gateNextAway: gateNextAway,
     OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
-    CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone
+    CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
+    busRequests: busRequests, busView: busView, busNote: busNote, busWhat: busWhat, busFrom: busFrom,
+    busPane: busPane, busRunNote: busRunNote
   }
 }

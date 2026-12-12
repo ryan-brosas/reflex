@@ -11,15 +11,9 @@ export REFLEX_DATA
 
 # `reflex home ...`, `reflex move self ...` and `reflex on MACHINE ...` (the
 # same ask, aimed at one machine: reflex.sh dispatches it to `home --on`) ask
-# the Reflex that moved this session over its bus, and only the Mac app answers
-# that (Mesh.swift). Here they would wait for an answer that never comes
-# (1800 s for home run) and then blame a Mac that is not there, so say it now
-# instead.
-case ${1:-} in
-  home | move | on)
-    echo "reflex: $1 is not available on Linux yet: nothing here answers the Reflex that moved a session." >&2
-    exit 1 ;;
-esac
+# this machine's Reflex over its bus (ask_home in reflex.sh), and
+# linux/bin/reflex-bus answers it: run by reflex-bus.service, and by the rail
+# while the shell is up. So these verbs go straight to the shared script.
 
 # The two settings commands Linux owns rather than the shared script: the
 # settings reflexd reads (reflex-settings) and the data the web Settings page's

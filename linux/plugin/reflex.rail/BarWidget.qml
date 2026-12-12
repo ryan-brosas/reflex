@@ -295,6 +295,25 @@ BarWidget {
     Qt.callLater(function () { root.popoutSwitchClosing = false })
   }
 
+  // A request from another machine waiting for you (run / ls / fetch / move):
+  // one mark beside Ask, so it is still visible after its notification has
+  // gone (a Mac shows it in its rail too, Boat-1.0). A click opens Peek on the
+  // oldest one.
+  readonly property var busWaiting: !preview && rail && rail.busPending ? rail.busPending : []
+
+  function busTip() {
+    if (busWaiting.length === 0) return ""
+    var words = rail && typeof rail.busWords === "function" ? rail.busWords() : {}
+    var v = Rail.busView(busWaiting[0], words)
+    var text = v ? v.head : ""
+    return busWaiting.length > 1 ? text + " \u00b7 +" + (busWaiting.length - 1) : text
+  }
+
+  function openBus() {
+    if (!rail || preview || busWaiting.length === 0 || typeof rail.openBus !== "function") return
+    rail.openBus(busWaiting[0].id, screenName)
+  }
+
   // Where Peek hangs: over its bead, found by pane, so it stays put while
   // the beads are rebuilt on every state change. The stopped list hangs over
   // the ring instead.
@@ -780,6 +799,44 @@ BarWidget {
       text: "\u2193"
       tooltipText: root.updateTip()
       onPressed: function () { if (root.rail && !root.preview) root.rail.updateTools() }
+    }
+
+    // A request from another machine waits for you: its own mark, 6 px clear
+    // of Ask (the toast it came with is transient, this is not). A click
+    // opens Peek on the oldest one.
+    Item {
+      id: waitSlot
+      readonly property bool shown: root.busWaiting.length > 0
+      anchors.verticalCenter: parent.verticalCenter
+      width: shown ? 18 : 0
+      height: 12
+      visible: shown
+
+      Bead {
+        id: waitBead
+        // The bar asks its target this before it shows a tooltip.
+        readonly property bool tooltipHovered: waitHover.containsMouse
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: 12
+        height: width
+        mark: "waiting"
+        remote: true
+        foreground: root.foreground
+        ground: root.ground
+        opacity: root.stale ? 0.4 : 1
+      }
+
+      MouseArea {
+        id: waitHover
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: root.openBus()
+        onEntered: if (root.bar) root.bar.showTooltip(waitBead, root.busTip())
+        onExited: if (root.bar) root.bar.hideTooltip(waitBead)
+      }
     }
 
     WidgetButton {

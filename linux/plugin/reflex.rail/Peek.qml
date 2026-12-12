@@ -24,6 +24,9 @@ KeyboardPanel {
   // lost. rail.stoppedCard is Rail.stoppedCard's rows.
   readonly property bool stopping: !!rail && rail.stoppedOpen
   readonly property var stopped: rail ? rail.stoppedCard : null
+  // A request from another machine (Run / Show / Send / Move, or Not Now):
+  // there is no terminal here to open, so the card says so.
+  readonly property bool onBus: !!v && v.via === "bus"
   readonly property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.75)
   // Warnings are amber (this theme's urgent is grey) and an armed Dismiss is
   // red, as the board draws them.
@@ -927,6 +930,7 @@ KeyboardPanel {
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             spacing: 6
+            visible: !panel.onBus
             Text { textFormat: Text.PlainText; text: "enter"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
             Text { textFormat: Text.PlainText; text: panel.t("peek.openTerminal"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
           }
