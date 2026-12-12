@@ -196,6 +196,10 @@ BarWidget {
       dimmed: root.down
       tooltipText: root.down ? strings.t("down") : strings.t("askTip")
       // The Ask bar; a right click, the web app (inbox, feed, settings).
+      // Pairing a phone is linux/bin/reflex-pair in a terminal for now (the web
+      // Settings row names it). A rail entry here and a Pair QR beside the web
+      // header are a follow-up package: ReflexApp-3.5, DesktopsPanel-1.2,
+      // SettingsView-3.2, Pairing-1.0 (rail entry + web Settings → Phone).
       onPressed: function (mouseButton) {
         if (mouseButton === Qt.RightButton || !root.rail || root.preview) Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
         else root.rail.toggleAsk()

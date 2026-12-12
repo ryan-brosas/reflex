@@ -28,6 +28,14 @@ need hc "herdr-core"
 need jq "package jq"
 need curl "package curl"
 need systemctl "systemd"
+# qrencode draws the phone QR. The link prints without it, so this is a note,
+# not a need; reflex-pair also draws the QR when it is installed later.
+qr=0
+if command -v qrencode > /dev/null 2>&1; then
+  qr=1
+else
+  echo "install: no qrencode (package qrencode): the phone link prints without a QR"
+fi
 [ "$(uname -m)" = x86_64 ] || {
   echo "install: only x86_64 Linux for now" >&2
   exit 1
@@ -47,12 +55,17 @@ mv "$bin/reflexd.new" "$bin/reflexd"
 # change the running app.
 for d in web scripts bin; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
+# The web UI is shared with the Mac app (scripts/build-app.sh ships it), so the
+# settings row that names reflex-pair only shows where this marker sits beside
+# the page; the Mac app's copy of web/ has none.
+printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
 mkdir -p "$share/scripts.new" "$share/bin.new"
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflex-pair" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -62,6 +75,12 @@ if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
 else
   echo "install: left your own $bin/reflex; Reflex's is $share/bin/reflex"
+fi
+# So web Settings, the docs and your own fingers can say reflex-pair.
+if [ ! -e "$bin/reflex-pair" ] || [ -L "$bin/reflex-pair" ]; then
+  ln -sfn "$share/bin/reflex-pair" "$bin/reflex-pair"
+else
+  echo "install: left your own $bin/reflex-pair; Reflex's is $share/bin/reflex-pair"
 fi
 
 # One private settings file with the token, made once and then kept.
@@ -80,6 +99,10 @@ if [ ! -f "$envfile" ]; then
       echo "# Where the Ask bar makes new project folders. Unset: the first folder"
       echo "# in REFLEX_ROOTS, or your home with auto."
       echo "# REFLEX_NEW_ROOT=/path/to/projects"
+      echo "# Where reflexd listens. reflex-pair --lan opens this for your phone"
+      echo "# (plain http, so only on networks you trust) and --off closes it again."
+      echo "# 127.0.0.1: this machine only. 0.0.0.0: your Wi-Fi and tailnet."
+      echo "# REFLEX_BIND=127.0.0.1"
     } > "$envfile"
   )
   echo "Wrote $envfile"
@@ -114,6 +137,12 @@ if command -v omarchy-webapp-install > /dev/null 2>&1; then
   echo "Web UI: Reflex in the app launcher (SUPER+SPACE)"
 else
   echo "Web UI: run $share/bin/reflex-web"
+fi
+
+if [ "$qr" = 1 ]; then
+  echo "Phone: $share/bin/reflex-pair (a QR and a one-time link; Tailscale HTTPS, or plain http on this Wi-Fi with --lan)"
+else
+  echo "Phone: $share/bin/reflex-pair (a one-time link, no QR: install qrencode for one; Tailscale HTTPS, or plain http on this Wi-Fi with --lan)"
 fi
 
 # The rail: Reflex's plugin in the Omarchy bar (beads, Peek, a notification
