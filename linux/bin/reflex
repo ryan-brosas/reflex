@@ -32,6 +32,19 @@ esac
 
 self=$(readlink -f "$0")
 
+# `reflex update` is not one of the shared script's commands: it runs each
+# tool's own updater, prints its version before and after, and exits on what
+# the update did (Onboarding.swift:738).
+if [ "${1:-}" = update ]; then
+  shift
+  tools=${self%/*}/reflex-tools
+  [ -x "$tools" ] || {
+    echo "reflex: $tools is missing; install it with linux/install.sh" >&2
+    exit 1
+  }
+  exec "$tools" update "$@"
+fi
+
 # `reflex machine add HOST`: a machine you reach yourself, added the way the
 # Mac's Settings -> Machines does it (reflex.sh's own machine verbs make and
 # remove sandboxes, so they pass through below). Said here so the name on your

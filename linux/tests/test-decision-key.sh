@@ -35,6 +35,12 @@ cat > "$d/bin/systemctl" <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >> "$LOG"
 EOF
+# jev-fabric is what reflexd routes each task through; it is installed here, so
+# this test exercises the key only (reflex-tools' installer has its own test).
+cat > "$d/bin/jev-fabric" <<'EOF'
+#!/bin/sh
+echo "jev-fabric 1.0.0"
+EOF
 chmod +x "$d"/bin/*
 
 fail() {
