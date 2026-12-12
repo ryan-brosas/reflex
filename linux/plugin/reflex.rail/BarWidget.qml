@@ -325,8 +325,13 @@ BarWidget {
       text: "\uf08e"
       dimmed: root.down
       tooltipText: root.down ? strings.t("down") : (root.countTip !== "" ? strings.t("askTip") + " \u00b7 " + root.countTip : strings.t("askTip"))
-      // The Ask bar; a right click, the inbox popup (board 11). A click with
-      // a question waiting opens that question first (MenuBar-1.1).
+      // The Ask bar; a right click, the inbox popup (board 11) and the web app
+      // (inbox, feed, settings). A click with a question waiting opens that
+      // question first (MenuBar-1.1).
+      // Pairing a phone is linux/bin/reflex-pair in a terminal for now (the web
+      // Settings row names it). A rail entry here and a Pair QR beside the web
+      // header are a follow-up package: ReflexApp-3.5, DesktopsPanel-1.2,
+      // SettingsView-3.2, Pairing-1.0 (rail entry + web Settings → Phone).
       onPressed: function (mouseButton) {
         if (!root.rail || root.preview) {
           root.openWeb()

@@ -1,0 +1,425 @@
+#!/bin/sh
+# reflex-pair: get your phone into Reflex.
+#
+# Writes a one-time code to <data>/pair.txt, which reflexd trades for the
+# phone's session and wipes (reflexd's /api/pair); the code never carries the
+# token, works once, and dies after ten minutes. Prints the link and, when
+# qrencode is installed, a QR to scan, then waits until your phone scans it.
+# The link is https://<machine>.ts.net:<port>/?p=<code> when Tailscale Serve
+# can carry it, else http://<tailnet name or LAN address>:<port>/?p=<code>, and
+# that one is plain http, so it takes --lan.
+# The Linux side of app/Sources/Reflex/Pairing.swift and Tailnet.swift.
+#
+#   reflex-pair            a code now; waits for your phone (10 min)
+#   reflex-pair --off      take the phone link down again
+#   reflex-pair --yes      allow `tailscale serve` without asking
+#   reflex-pair --lan      allow a bind on this network too: plain http, so it
+#                          is never taken for you, and --yes does not allow it
+#
+# REFLEX_PAIR_TTL=seconds shortens the ten-minute lifetime (the tests do).
+# reflexd stays on 127.0.0.1 and the Serve link keeps it there. A bind on
+# 0.0.0.0 answers this Wi-Fi too, in cleartext, so it needs --lan (or your own
+# REFLEX_BIND line in reflexd.env); --off puts it back on 127.0.0.1.
+set -u
+
+# reflexd's data folder: ~/.local/share/reflex of your real home, also inside a
+# profile (as linux/bin/reflex does), unless REFLEX_DATA says otherwise.
+home=$HOME
+case $home in */.reflex/profiles/*/*/home) home=${home%/.reflex/profiles/*/*/home} ;; esac
+data=${REFLEX_DATA:-$home/.local/share/reflex}
+envfile=$data/reflexd.env
+pairfile=$data/pair.txt
+ttl=${REFLEX_PAIR_TTL:-600}
+widened=0
+bind_declined=0
+
+usage() {
+  echo "usage: reflex-pair [--off] [--yes] [--lan]"
+}
+
+off=0
+assume_yes=0
+lan=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --off) off=1 ;;
+    --yes | -y) assume_yes=1 ;;
+    --lan) lan=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "reflex-pair: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+case $ttl in
+  '' | *[!0-9]*)
+    echo "reflex-pair: REFLEX_PAIR_TTL is not a number of seconds" >&2
+    exit 2
+    ;;
+esac
+
+if [ ! -f "$envfile" ]; then
+  echo "reflex-pair: no $envfile; run linux/install.sh first" >&2
+  exit 1
+fi
+
+tmp=$(mktemp -d)
+code=
+
+cleanup() {
+  if [ -f "$pairfile" ]; then
+    left=$(cat "$pairfile" 2> /dev/null || true)
+    # An empty file means reflexd traded the code; ours means nobody did.
+    if [ -z "$left" ] || [ "$left" = "$code" ]; then
+      rm -f "$pairfile"
+    fi
+  fi
+  rm -rf "$tmp"
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1; }
+
+# reflexd.env can point the daemon at another data folder (the unit sets one and
+# a user may override it), so the code goes where reflexd reads pair.txt.
+envdata=$(setting REFLEX_DATA)
+if [ -n "$envdata" ]; then
+  data=$envdata
+  pairfile=$data/pair.txt
+fi
+
+port=$(setting REFLEX_PORT)
+port=${port:-47823}
+base=http://127.0.0.1:$port
+
+say() {
+  echo "reflex-pair: $1" >&2
+  if command -v omarchy-notification-send > /dev/null 2>&1; then
+    omarchy-notification-send -u critical Reflex "$1" > /dev/null 2>&1
+  fi
+  return 0
+}
+
+note() {
+  if command -v omarchy-notification-send > /dev/null 2>&1; then
+    omarchy-notification-send Reflex "$1" > /dev/null 2>&1
+  fi
+  return 0
+}
+
+# $1 = the question. --yes, or a yes on a terminal.
+confirm() {
+  [ "$assume_yes" = 1 ] && return 0
+  [ -t 0 ] || return 1
+  printf 'reflex-pair: %s [y/N] ' "$1" >&2
+  read -r answer || return 1
+  case $answer in
+    [yY] | [yY][eE][sS]) return 0 ;;
+  esac
+  return 1
+}
+
+# A bind on 0.0.0.0 is plain http: no TLS on the wire. The Mac says so beside
+# the same switch (SettingsView.swift:1627, "Allow on this Wi-Fi"), and so does
+# this, every time --lan opens the network.
+plain_warning() {
+  echo "reflex-pair: Unencrypted: anyone on this network could read what passes — including the key that types into your agents. Only on networks you trust." >&2
+}
+
+healthy() { curl -fsS -m 2 -o /dev/null "$base/api/health" > /dev/null 2>&1; }
+
+wait_healthy() {
+  n=0
+  while [ "$n" -lt 60 ]; do
+    healthy && return 0
+    n=$((n + 1))
+    sleep 0.25
+  done
+  return 1
+}
+
+# $1 = 0.0.0.0 or 127.0.0.1. Restarts reflexd only when the value changes,
+# since reflexd reads REFLEX_BIND at start.
+set_bind() {
+  want=$1
+  case $want in
+    0.0.0.0 | 127.0.0.1) ;;
+    *)
+      echo "reflex-pair: bad bind: $want" >&2
+      return 1
+      ;;
+  esac
+  have=$(setting REFLEX_BIND)
+  have=${have:-127.0.0.1}
+  [ "$have" = "$want" ] && return 0
+  # Written beside the file and moved over it, after checking the write: this
+  # file holds the token, the roots and everything else, so a short write must
+  # not replace it.
+  if grep -q '^REFLEX_BIND=' "$envfile"; then
+    if (umask 077; sed "s/^REFLEX_BIND=.*/REFLEX_BIND=$want/" "$envfile" > "$envfile.new") &&
+      [ -s "$envfile.new" ]; then
+      mv "$envfile.new" "$envfile"
+    else
+      rm -f "$envfile.new"
+      echo "reflex-pair: could not rewrite $envfile" >&2
+      return 1
+    fi
+  else
+    if ! (umask 077; printf '\nREFLEX_BIND=%s\n' "$want" >> "$envfile"); then
+      echo "reflex-pair: could not write $envfile" >&2
+      return 1
+    fi
+  fi
+  chmod 600 "$envfile"
+  systemctl --user restart reflexd.service > /dev/null 2>&1 || true
+  return 0
+}
+
+# The tailscale CLI: on PATH (that is where pacman and the installers put it,
+# and where the tests put the fake), else the usual install spots.
+ts_cli() {
+  if command -v tailscale > /dev/null 2>&1; then
+    command -v tailscale
+    return 0
+  fi
+  for c in /usr/bin/tailscale /usr/local/bin/tailscale \
+    "$HOME/.local/bin/tailscale" "$HOME/go/bin/tailscale"; do
+    if [ -x "$c" ]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+lan_ip() {
+  addr=$(ip -4 route get 1.1.1.1 2> /dev/null | sed -n 's/.* src \([0-9][0-9.]*\).*/\1/p' | head -n 1)
+  if [ -z "$addr" ]; then
+    addr=$(hostname -I 2> /dev/null | awk '{print $1}')
+  fi
+  case $addr in
+    '' | 127.*) addr='' ;;
+  esac
+  printf '%s' "$addr"
+}
+
+# This machine on your tailnet, asked of tailscaled (Tailnet.detect), and the
+# Serve handler that already forwards to reflexd, if there is one.
+ts_bin=$(ts_cli) || ts_bin=''
+ts_state=''
+ts_dns=''
+ts_ip=''
+ts_mode=''
+serve_ours=''
+occupied=''
+if [ -n "$ts_bin" ]; then
+  ts_json=$("$ts_bin" status --json 2> /dev/null || true)
+  if [ -n "$ts_json" ]; then
+    ts_state=$(printf '%s' "$ts_json" | jq -r '.BackendState // empty' 2> /dev/null)
+    ts_dns=$(printf '%s' "$ts_json" | jq -r '(.Self.DNSName // empty) | sub("\\.$"; "")' 2> /dev/null)
+    ts_ip=$(printf '%s' "$ts_json" | jq -r '((.Self.TailscaleIPs // []) | map(select(contains(":") | not)) | .[0]) // empty' 2> /dev/null)
+    ts_mode=$(printf '%s' "$ts_json" | jq -r 'if .TUN == false then "userspace" else "tun" end' 2> /dev/null)
+  fi
+  serve_json=$("$ts_bin" serve status --json 2> /dev/null || true)
+  occupied=$(printf '%s' "$serve_json" | jq -r '(((.TCP // {}) | keys) + (((.Web // {}) | keys) | map(split(":") | .[-1]))) | .[]' 2> /dev/null)
+  # shellcheck disable=SC2016 # jq binds $e and $lp in this filter, not sh
+  serve_ours=$(printf '%s' "$serve_json" | jq -r --argjson lp "$port" '
+    [ (.Web // {}) | to_entries[] as $e
+      | (($e.value.Handlers // {}) | to_entries[])
+      | ((.value.Proxy // empty) | sub("/+$"; ""))
+      | select(test("^http://(127\\.0\\.0\\.1|localhost|\\[::1\\]):" + ($lp | tostring) + "$"))
+      | $e.key ]
+    | first // empty' 2> /dev/null)
+fi
+
+if [ "$off" = 1 ]; then
+  if [ -n "$serve_ours" ]; then
+    p=${serve_ours##*:}
+    if "$ts_bin" serve "--https=$p" off > /dev/null 2>&1; then
+      echo "Phone link off: Tailscale Serve port $p removed"
+    else
+      say "Could not stop Tailscale Serve port $p; run: tailscale serve --https=$p off"
+    fi
+  fi
+  if ! set_bind 127.0.0.1; then
+    rm -f "$pairfile"
+    echo "Phone link off: Serve is down, but reflexd is still bound wide: set REFLEX_BIND=127.0.0.1 in $envfile and restart it." >&2
+    exit 1
+  fi
+  rm -f "$pairfile"
+  echo "Phone link off: reflexd listens on 127.0.0.1 only."
+  exit 0
+fi
+
+if ! wait_healthy; then
+  say "Reflex is not running. Start it: systemctl --user start reflexd"
+  exit 1
+fi
+
+# A code left behind by an earlier run is dead after its ten minutes.
+if [ -f "$pairfile" ]; then
+  now=$(date +%s)
+  mtime=$(stat -c %Y "$pairfile" 2> /dev/null || echo 0)
+  if [ $((now - mtime)) -ge "$ttl" ]; then
+    rm -f "$pairfile"
+  fi
+fi
+
+# The best address there is: the HTTPS Serve endpoint, else a tailnet name, else
+# this Wi-Fi, else nothing (Tailnet.ensureHTTPS, Pairing.start).
+url=
+why=
+kind=
+if [ -z "$ts_bin" ] || [ "$ts_state" != Running ]; then
+  why="Tailscale isn't running on this machine."
+elif [ -z "$ts_dns" ]; then
+  why="MagicDNS isn't enabled on your tailnet. Enable MagicDNS and HTTPS in Tailscale admin to use HTTPS."
+elif [ -n "$serve_ours" ]; then
+  h=${serve_ours%:*}
+  p=${serve_ours##*:}
+  kind=https
+  if [ "$p" = 443 ]; then
+    url="https://$h"
+  else
+    url="https://$h:$p"
+  fi
+else
+  chosen=
+  for cand in 443 8443 10000; do
+    if ! printf '%s\n' "$occupied" | grep -qx "$cand"; then
+      chosen=$cand
+      break
+    fi
+  done
+  if [ -z "$chosen" ]; then
+    why="All Tailscale Serve HTTPS ports (443, 8443, 10000) are already in use."
+  elif confirm "Turn on an https link over Tailscale on port $chosen (tailscale serve)?"; then
+    if "$ts_bin" serve --bg --yes "--https=$chosen" "$base" > /dev/null 2> "$tmp/serve.err"; then
+      kind=https
+      if [ "$chosen" = 443 ]; then
+        url="https://$ts_dns"
+      else
+        url="https://$ts_dns:$chosen"
+      fi
+    else
+      msg=$(tr '\n' ' ' < "$tmp/serve.err" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+      case $msg in
+        *https*"not enabled"*) why="HTTPS certificates aren't enabled on your tailnet yet. Enable HTTPS in Tailscale Admin → DNS." ;;
+        *)
+          why=${msg:-"tailscale serve exited nonzero."}
+          ;;
+      esac
+    fi
+  else
+    why="Tailscale HTTPS not turned on: run reflex-pair --yes to allow tailscale serve."
+  fi
+fi
+if [ -n "$why" ]; then
+  echo "reflex-pair: $why" >&2
+fi
+
+# No HTTPS endpoint: the phone comes in on the tailnet, or this Wi-Fi, and both
+# mean reflexd answers on every interface, in cleartext. Tailnet.swift keeps the
+# Mac's bind on loopback and treats the LAN as a setting of its own, so this is
+# never automatic: --lan (or a REFLEX_BIND line the user wrote) opens it, and
+# --yes allows only `tailscale serve`.
+if [ -z "$url" ] && [ "$ts_state" = Running ]; then
+  thost=${ts_dns:-$ts_ip}
+  if [ -n "$thost" ]; then
+    if [ "$ts_mode" = userspace ]; then
+      # A headless tailscaled in userspace mode hands tailnet traffic to
+      # localhost, so reflexd can stay on loopback.
+      kind=tailnet
+      url="http://$thost:$port"
+    elif [ "$lan" = 1 ]; then
+      plain_warning
+      set_bind 0.0.0.0 || exit 1
+      widened=1
+      kind=tailnet
+      url="http://$thost:$port"
+    else
+      bind_declined=1
+      echo "reflex-pair: not opening reflexd to this network. An https Serve link keeps it on 127.0.0.1: run reflex-pair --yes to allow tailscale serve. Plain http over the tailnet and this Wi-Fi needs reflex-pair --lan, or your own REFLEX_BIND=0.0.0.0 in $envfile." >&2
+    fi
+  fi
+fi
+if [ -z "$url" ] && [ "$bind_declined" = 0 ] && [ "$lan" = 1 ]; then
+  lanaddr=$(lan_ip)
+  if [ -n "$lanaddr" ]; then
+    plain_warning
+    set_bind 0.0.0.0 || exit 1
+    widened=1
+    kind=lan
+    url="http://$lanaddr:$port"
+  fi
+fi
+if [ -z "$url" ]; then
+  say "Your phone can't reach this machine yet. Install Tailscale on both and run reflex-pair --yes for an https link. Plain http on this Wi-Fi needs reflex-pair --lan, or REFLEX_BIND=0.0.0.0 in $envfile yourself: unencrypted, so only on networks you trust."
+  rm -f "$pairfile"
+  exit 1
+fi
+
+if ! wait_healthy; then
+  say "Reflex restarted but is not answering yet. Check: journalctl --user -u reflexd"
+  exit 1
+fi
+
+code=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+if ! printf '%s\n' "$code" | grep -Eqx '[0-9a-f]{32}'; then
+  say "Could not make a pairing code."
+  exit 1
+fi
+(umask 077; printf '%s\n' "$code" > "$pairfile")
+
+printf '\nTake Reflex with you\n'
+printf '%s\n\n' "$url/?p=$code"
+if command -v qrencode > /dev/null 2>&1; then
+  qrencode -t ANSIUTF8 "$url/?p=$code"
+fi
+mins=$((ttl / 60))
+if [ $((ttl % 60)) -ne 0 ]; then
+  mins=$((mins + 1))
+fi
+if [ "$kind" = https ]; then
+  printf 'Encrypted over Tailscale HTTPS. The link works once and expires in %s minutes.\n' "$mins"
+elif [ "$kind" = tailnet ]; then
+  printf 'The link works once and expires in %s minutes. It opens over your tailnet: Tailscale must be running on your phone.\n' "$mins"
+else
+  printf 'The link works once and expires in %s minutes. Your phone must be on the same Wi-Fi this machine is on.\n' "$mins"
+fi
+if [ "$widened" = 1 ]; then
+  printf 'Unencrypted: this link is plain http, so anyone on this network could read what passes — including the key that types into your agents.\n'
+  printf 'reflexd also answers on this Wi-Fi now; reflex-pair --off closes that again.\n'
+fi
+printf 'Ctrl-C to stop.\n'
+
+# reflexd wipes pair.txt as it hands the phone its token (Pairing.check).
+start=$(date +%s)
+while :; do
+  sleep 0.5
+  if [ ! -s "$pairfile" ]; then
+    note "Your phone is in"
+    printf '\nYour phone is in. Add the page to your Home Screen to keep it one tap away.\n'
+    if [ "$widened" = 1 ]; then
+      printf 'reflexd still answers on this Wi-Fi; reflex-pair --off puts it back on 127.0.0.1.\n'
+    fi
+    exit 0
+  fi
+  now=$(date +%s)
+  if [ $((now - start)) -ge "$ttl" ]; then
+    rm -f "$pairfile"
+    say "This code expired. Run reflex-pair again for a new one."
+    exit 1
+  fi
+done

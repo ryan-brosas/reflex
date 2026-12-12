@@ -36,6 +36,9 @@ Environment=REFLEX_CORE_SOCKET=%t/herdr-core/default.sock
 # 20 s by reflex-core.timer through the same switch (linux/bin/reflex-core-up).
 # 0 turns both off, for when you run the core yourself (the Mac's startCore).
 Environment=REFLEX_START_CORE=1
+# reflex-pair --lan flips this to 0.0.0.0 while the phone link is up (plain
+# http: that answers this Wi-Fi too), and --off puts it back to 127.0.0.1; both
+# restart this unit.
 Environment=REFLEX_BIND=127.0.0.1
 Environment=REFLEX_PORT=47823
 Environment=REFLEX_HARNESS=pi

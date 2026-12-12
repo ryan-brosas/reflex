@@ -42,6 +42,28 @@
   let stateWs = null
   let stateWsRetry = null
 
+  // Some rows name commands only a Linux hub has (reflex-pair). linux/install.sh
+  // drops linux-hub.json beside the web UI; the Mac app ships web/ without it,
+  // so those rows stay off a Mac. Probed before the first render (boot) and
+  // failed closed: an unreadable marker means "not a Linux hub".
+  let linuxHub = false
+  async function probeLinuxHub() {
+    try {
+      const r = await fetch('/linux-hub.json', {cache: 'no-store'})
+      linuxHub = r.ok
+    } catch {
+      linuxHub = false
+    }
+  }
+
+  // Where a fresh pairing code comes from, named for this hub's own platform
+  // (a code is minted on the hub, whichever computer the browser is on). The
+  // caller may be a phone that has no token (render()'s lock branch), so name
+  // the machine -- the glossary's word is Hub -- never "this computer".
+  function pairWhere() {
+    return linuxHub ? 'on the hub: run reflex-pair' : 'on a Mac: Desktops on the rail → Pair QR'
+  }
+
   async function api(path, body) {
     const headers = {'content-type': 'application/json'}
     if (token) headers.authorization = 'Bearer ' + token
@@ -2486,10 +2508,15 @@
       <div class="pref-row"><div><b>Also block idle</b><span>REFLEX_AWAKE_DISPLAY=1 adds logind's idle lock, not only sleep. Your compositor (Hypridle) may still dim the screen. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${awakeState ? (awakeState.display ? 'On' : 'Off') : '—'}</div></div>
     </div></div>`
 
+    if (linuxHub)
+      h += `<div class="section"><div class="label">Phone</div><div class="group">
+      <div class="pref-row"><div><b>Pair a phone</b><span>In a terminal on the hub: <code style="font-family:var(--mono)">reflex-pair</code> — a QR and a one-time link, good for ten minutes, over Tailscale HTTPS, or plain http on this Wi-Fi with <code style="font-family:var(--mono)">reflex-pair --lan</code> (unencrypted, so only on networks you trust). It waits for the phone, then says “Your phone is in”. <code style="font-family:var(--mono)">reflex-pair --off</code> takes the link down.</span></div></div>
+    </div></div>`
+
     h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
       <div class="pref-row signout-row">
-        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (on a Mac: Desktops on the rail → Pair QR).</span></div>
+        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).</span></div>
         <button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign Out" title="Sign Out">
           <svg class="signout-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           <span class="signout-label">Sign Out</span>
@@ -4508,8 +4535,8 @@
       teardownFeed()
       shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with Reflex'}</b>${
         pairError
-          ? 'Each code works once, for ten minutes. Make a new one on the computer running Reflex (on a Mac: Desktops on the rail → Pair QR).'
-          : 'On the computer running Reflex, scan a fresh QR code to pair (on a Mac: Desktops on the rail → Pair QR).'
+          ? `Each code works once, for ten minutes. Make a new one on the computer running Reflex (${pairWhere()}).`
+          : `On the computer running Reflex, scan a fresh QR code to pair (${pairWhere()}).`
       }</div></div>`
       return
     }
@@ -6871,6 +6898,7 @@
   // ---------- Boot ----------
   async function boot() {
     applyAppearance()
+    await probeLinuxHub()
     if (pairCode) {
       try {
         const r = await api('/api/pair', {code: pairCode})
