@@ -1,0 +1,11 @@
+# Index the sessions you can resume half a minute after login, then every half
+# minute, as the Mac app does (SessionArchive.start).
+[Unit]
+Description=Reflex: index the sessions you can resume
+
+[Timer]
+OnStartupSec=30s
+OnUnitActiveSec=30s
+
+[Install]
+WantedBy=timers.target

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install Reflex on Omarchy (and other systemd Linux): reflexd as a user
 # service, its web UI and scripts, the `reflex` command, an hourly index of the folders on your
-# other hc machines, "Reflex" in the app launcher for the web UI, and on
+# other hc machines, the sessions you can resume (every half minute), "Reflex"
+# in the app launcher for the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 #
@@ -52,7 +53,9 @@ install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflex-index" "$repo/linux/bin/reflex-session-remove" \
+  "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -86,12 +89,13 @@ if [ ! -f "$envfile" ]; then
 fi
 chmod 600 "$envfile"
 
-for u in reflexd.service reflex-machines.service reflex-machines.timer; do
+for u in reflexd.service reflex-machines.service reflex-machines.timer \
+  reflex-sessions.service reflex-sessions.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer
-systemctl --user restart reflexd.service reflex-machines.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-sessions.timer
+systemctl --user restart reflexd.service reflex-machines.timer reflex-sessions.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
@@ -105,6 +109,9 @@ until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
   sleep 0.5
 done
 systemctl --user start --no-block reflex-machines.service
+# The sessions you can resume, once now so the Resume list is not empty on a
+# fresh install; the timer then keeps it up to date.
+systemctl --user start --no-block reflex-sessions.service
 echo "reflexd is running on 127.0.0.1:$port"
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
