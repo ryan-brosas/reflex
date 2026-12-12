@@ -1,0 +1,409 @@
+#!/bin/sh
+# reflex-machines-tunnel: your other herdr machines' agents, here.
+#
+# The Linux side of app/Sources/Reflex/Machines.swift. For each machine saved
+# in herdr (`herdr machine list --json`, the enabled ones) it keeps one ssh
+# that forwards that machine's herdr sockets into $REFLEX_DATA/machines:
+# "<key>.sock" (the API, which reflexd polls) and "<key>-client.sock"
+# (terminals: herdr derives it from the API's name). reflexd reads
+# machines/list to know which machines have a tunnel, and an agent on one has
+# the pane "<key>/<pane>" (daemon/src/herdr.ts). Without this, reflexd's whole
+# remote path is dead on Linux and only the machines herdr-core already
+# reaches have their agents listed.
+#
+# ssh is yours: your ~/.ssh/config, keys and agent; nothing is stored here.
+#
+# What it keeps, as the Mac does:
+#   - one tunnel per machine, re-checked every tick (10 s); a machine that
+#     dropped is retried with backoff (5 s doubling to 2 minutes);
+#   - a machine whose tunnel just dropped stays in machines/list for 180 s
+#     (lastUp), so a sleep or a Wi-Fi blip isn't its agents vanishing and
+#     coming back as new ones (Machines.writeList);
+#   - machines/ is 0700 and ssh binds its sockets with StreamLocalBindMask=0177,
+#     ControlMaster/ControlPath off: no other local user can open them and
+#     drive your other machines' agents;
+#   - on exit every tunnel is killed, machines/list emptied and every .sock
+#     deleted, and tunnels a crashed Reflex left behind are swept at startup
+#     (Machines.stop, Machines.endOrphans): a stale socket never passes for a
+#     live machine.
+#
+# The key a machine gets (Machines.key): lowercase letters, digits, '.', '_'
+# and '-', at most 20, no leading or trailing '-', '.' or '_' (the rail's
+# machine and pane patterns want a letter or digit first), its id when that
+# leaves nothing, -xxxx on a clash. A label too long for a unix socket path is
+# reported in words instead (Machines.open).
+#
+# Started by reflex-machines-tunnel.service. For tests: REFLEX_TUNNEL_TICK
+# (10 s) and REFLEX_TUNNEL_GRACE (180 s).
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+machines=$data/machines
+state=$machines/.tunnels
+tick=${REFLEX_TUNNEL_TICK:-10}
+grace=${REFLEX_TUNNEL_GRACE:-180}
+case $tick in '' | *[!0-9]*) tick=10 ;; esac
+case $grace in '' | *[!0-9]*) grace=180 ;; esac
+
+# ssh runs with your own credentials; reflexd's token has no use on another
+# machine and must not be in the environment of anything that reaches there.
+unset REFLEX_TOKEN
+# The default herdr session: a pane's HERDR_SESSION would name other machines.
+unset HERDR_SESSION
+
+say() { printf 'reflex-machines-tunnel: %s\n' "$1" >&2; }
+
+if ! command -v ssh > /dev/null 2>&1; then
+  # A box that never reaches another machine loses nothing: the rail simply
+  # has no remote agents, and an install or update stays green.
+  say "needs ssh (package openssh) to reach your other machines' herdr"
+  exit 0
+fi
+
+have_timeout=0
+if command -v timeout > /dev/null 2>&1; then have_timeout=1; fi
+# A call that hangs (a machine asleep, a herdr that stopped answering) must not
+# stall the loop, as Machines.run's timeout has it.
+tmo() {
+  n=$1
+  shift
+  if [ "$have_timeout" -eq 1 ]; then timeout "$n" "$@"; else "$@"; fi
+}
+
+# Private to you: a socket anyone could open is anyone driving your agents
+# (Machines.open, StreamLocalBindMask=0177).
+umask 077
+mkdir -p "$machines" 2> /dev/null || {
+  say "can't make $machines"
+  exit 1
+}
+chmod 700 "$machines"
+mkdir -p "$state" 2> /dev/null || {
+  say "can't make $state"
+  exit 1
+}
+
+# One helper at a time: two would fight over the same sockets. fd 9 is not
+# inherited by the ssh children (`9>&-` below), or it would keep the lock after
+# a SIGKILLed helper and the next one would never start.
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock > /dev/null 2>&1; then
+  exec 9> "$XDG_RUNTIME_DIR/reflex-machines-tunnel.lock"
+  flock -n 9 || exit 0
+fi
+
+napping=
+listed=
+listed_set=0
+last_problem=
+
+field() { sed -n "s/^$1=//p" "$2" 2> /dev/null | tail -n 1; }
+num() { case $1 in '' | *[!0-9]*) printf '0' ;; *) printf '%s' "$1" ;; esac; }
+
+# A tunnel's own record, so a tick knows what the last one did. Read back with
+# every field checked: a file someone else wrote is not trusted, and the socket
+# paths reach ssh's argv.
+load() {
+  t_pid=$(num "$(field pid "$1")")
+  t_target=$(field target "$1")
+  t_session=$(field session "$1")
+  t_started=$(num "$(field started "$1")")
+  t_last_up=$(num "$(field last_up "$1")")
+  t_fail=$(num "$(field failures "$1")")
+  t_next=$(num "$(field next_try "$1")")
+  t_api=$(field api "$1")
+  t_client=$(field client "$1")
+  case $t_api in /*.sock) ;; *) t_api= ;; esac
+  case $t_client in /*.sock) ;; *) t_client= ;; esac
+  return 0
+}
+
+save() {
+  printf 'pid=%s\ntarget=%s\nsession=%s\nstarted=%s\nlast_up=%s\nfailures=%s\nnext_try=%s\napi=%s\nclient=%s\n' \
+    "$t_pid" "$t_target" "$t_session" "$t_started" "$t_last_up" "$t_fail" "$t_next" "$t_api" "$t_client" \
+    > "$state/.$key.tmp" && mv "$state/.$key.tmp" "$state/$key"
+  return 0
+}
+
+# Alive, and not a zombie: a killed child stays one until it is waited for, so
+# kill -0 alone would keep a dead tunnel looking connected.
+alive() {
+  if [ -z "$1" ] || [ "$1" = 0 ]; then return 1; fi
+  kill -0 "$1" 2> /dev/null || return 1
+  case "$(ps -o stat= -p "$1" 2> /dev/null)" in
+    '' | Z*) return 1 ;;
+  esac
+  return 0
+}
+
+# Machines.key(_:taken:): it names a socket file, sits in pane ids and is a
+# machine name the Ask bar's @ list checks (a letter or digit first).
+make_key() {
+  k=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-' | cut -c1-20 | sed 's/^[-._]*//; s/[-._]*$//')
+  if [ -z "$k" ]; then k=$(printf '%s' "$2" | cut -c1-8); fi
+  printf '%s' "$k"
+}
+
+# Machines.open's backOff: 5 s, doubling, then every 2 minutes.
+back_off() {
+  t_fail=$((t_fail + 1))
+  case $t_fail in
+    1) wait_s=5 ;;
+    2) wait_s=10 ;;
+    3) wait_s=20 ;;
+    4) wait_s=40 ;;
+    5) wait_s=80 ;;
+    *) wait_s=120 ;;
+  esac
+  t_next=$((now + wait_s))
+}
+
+# Where the machine's herdr listens, from its own `herdr status server --json`
+# (it knows its session and config folder); the client socket sits next to the
+# API's, as herdr names it. A session name is checked: this line runs on that
+# machine.
+probe() {
+  sess=
+  case $t_session in
+    '' | default) ;;
+    *)
+      case $t_session in
+        *[!A-Za-z0-9._-]*) ;;
+        *) sess=" --session '$t_session'" ;;
+      esac
+      ;;
+  esac
+  # shellcheck disable=SC2016 # $HOME and the path expand on that machine
+  out=$(tmo 30 ssh -o BatchMode=yes -o ConnectTimeout=15 "$t_target" \
+    'PATH="$HOME/.local/bin:$PATH"; herdr'"$sess"' status server --json' < /dev/null 2> /dev/null) || return 1
+  sock=$(printf '%s\n' "$out" | jq -r '.socket // ""' 2> /dev/null) || return 1
+  # It goes into an -L word, so it has to be a path ssh can carry.
+  if ! printf '%s' "$sock" | grep -qE '^/[A-Za-z0-9_./@%+=-]*\.sock$'; then return 1; fi
+  t_api=$sock
+  t_client=${sock%.sock}-client.sock
+  return 0
+}
+
+close_tunnel() {
+  # A pid read back from a state file may have been reused since: only one of
+  # our own tunnels, forwarding into machines/, is killed.
+  if alive "$t_pid"; then
+    case "$(ps -o args= -p "$t_pid" 2> /dev/null)" in
+      *" -L $machines/"*)
+        kill "$t_pid" 2> /dev/null
+        wait "$t_pid" 2> /dev/null
+        ;;
+      *) ;;
+    esac
+  fi
+  t_pid=0
+  t_started=0
+  rm -f "$machines/$key.sock" "$machines/$key-client.sock"
+  return 0
+}
+
+open_tunnel() {
+  api=$machines/$key.sock
+  client=$machines/$key-client.sock
+  # A unix socket path is 104 bytes at most and the client's name is the longer
+  # one: a label too long is said in words, as Machines.open does, and not
+  # retried every tick.
+  len=$(printf '%s' "$client" | wc -c)
+  case $len in '' | *[!0-9]*) len=0 ;; esac
+  if [ "$len" -ge 104 ]; then
+    say "$key: its name is too long for a socket path; rename it in herdr"
+    t_next=$((now + 3600))
+    return 0
+  fi
+  if [ -z "$t_api" ] && ! probe; then
+    say "$key: can't reach herdr on $t_target over ssh (asleep, offline, or herdr isn't running)"
+    back_off
+    return 0
+  fi
+  # A socket left from before (a crash) would pass for this tunnel.
+  rm -f "$api" "$client"
+  ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes \
+    -o StreamLocalBindMask=0177 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none \
+    -L "$api:$t_api" -L "$client:$t_client" "$t_target" \
+    < /dev/null > /dev/null 2>&1 9>&- &
+  t_pid=$!
+  printf '%s\n' "$t_pid" >> "$state/.kids"
+  t_started=$now
+  t_last_up=$now
+  t_next=0
+  return 0
+}
+
+# Machines.writeList: the machines with a tunnel, and the ones that just lost
+# theirs, for the grace.
+write_list() {
+  keys=
+  for sf in "$state"/*; do
+    [ -f "$sf" ] || continue
+    k=${sf##*/}
+    case $k in .* | *.tmp) continue ;; esac
+    load "$sf"
+    if alive "$t_pid" || { [ "$t_last_up" -gt 0 ] && [ $((now - t_last_up)) -lt "$grace" ]; }; then
+      keys="$keys$k
+"
+    fi
+  done
+  keys=$(printf '%s' "$keys" | sort)
+  if [ "$listed_set" -eq 1 ] && [ "$keys" = "$listed" ]; then return 0; fi
+  listed=$keys
+  listed_set=1
+  if [ -z "$keys" ]; then
+    : > "$machines/list"
+  else
+    printf '%s\n' "$keys" > "$machines/list"
+  fi
+  return 0
+}
+
+# Machines.endOrphans: tunnels a Reflex left behind (killed, crashed) are this
+# shell's job now, and one still forwarding into machines/ would keep a socket
+# that passes for a live machine.
+sweep() {
+  ps -e -o pid= -o args= 2> /dev/null | while read -r p args; do
+    # ssh (or a wrapper around it) forwarding into this machines/ folder: its
+    # parents are gone, so no tunnel of ours owns it any more.
+    case $args in
+      *ssh*" -N "*" -L $machines/"*) ;;
+      *) continue ;;
+    esac
+    if [ "$p" = "$$" ]; then continue; fi
+    echo "reflex-machines-tunnel: ending a tunnel left behind ($p)" >&2
+    kill "$p" 2> /dev/null
+  done
+  return 0
+}
+
+# One herdr machine's line of the list: what runs keeps its lastUp, what
+# dropped backs off, what is due is opened.
+machine_tick() {
+  key=$(make_key "$label" "$id")
+  if grep -qxF -e "$key" "$state/.keys" 2> /dev/null; then
+    key=$key-$(printf '%s' "$id" | cut -c1-4)
+  fi
+  printf '%s\n' "$key" >> "$state/.keys"
+
+  t_pid=0
+  t_target=$target
+  t_session=$session
+  t_started=0
+  t_last_up=0
+  t_fail=0
+  t_next=0
+  t_api=
+  t_client=
+  if [ -f "$state/$key" ]; then load "$state/$key"; fi
+  # herdr moved this machine: its tunnel goes and a fresh one is opened.
+  if [ "$t_target" != "$target" ] || [ "$t_session" != "$session" ]; then
+    close_tunnel
+    t_target=$target
+    t_session=$session
+    t_fail=0
+    t_next=0
+    t_api=
+    t_client=
+  fi
+
+  if alive "$t_pid"; then
+    t_last_up=$now
+    # A tunnel that has held for a minute is not failing.
+    if [ $((now - t_started)) -gt 60 ]; then t_fail=0; fi
+  else
+    # It had a tunnel and lost it (Machines.terminationHandler): its herdr may
+    # have moved, so the socket pair is asked for again, and the next try backs
+    # off (5 s doubling to 2 minutes while it is away).
+    if [ "$t_pid" != 0 ]; then
+      t_pid=0
+      t_api=
+      t_client=
+      back_off
+    fi
+    if [ "$now" -ge "$t_next" ]; then open_tunnel; fi
+  fi
+  save
+  return 0
+}
+
+tick_once() {
+  profiles=$(tmo 10 herdr machine list --json 2> /dev/null) || profiles=
+  if [ -z "$profiles" ]; then
+    if [ "$last_problem" != herdr ]; then
+      say "herdr machine list is not answering; keeping the tunnels it has"
+      last_problem=herdr
+    fi
+    return 0
+  fi
+  last_problem=
+  rows=$(printf '%s\n' "$profiles" | jq -r '
+    if type == "object" then (.machines // []) else . end
+    | if type != "array" then error("no machine list") else . end
+    | .[]
+    | select(type == "object")
+    | select(.enabled != false)
+    | [(.id // ""), (.label // ""), (.target // ""), (.session // "")]
+    | @tsv' 2> /dev/null) || {
+    say "herdr machine list is not a machine list; keeping the tunnels it has"
+    return 0
+  }
+  : > "$state/.keys"
+  printf '%s\n' "$rows" > "$state/.rows"
+  while IFS="$(printf '\t')" read -r id label target session; do
+    if [ -z "$id" ]; then continue; fi
+    case $target in
+      # It reaches ssh as one word: anything that would make it an option, or a
+      # second word, is refused in words.
+      '' | -* | *[!A-Za-z0-9_.:@%+-]*)
+        say "$id: can't ssh to that target; rename it in herdr"
+        continue
+        ;;
+    esac
+    machine_tick
+  done < "$state/.rows"
+
+  # A machine herdr no longer has (removed, or turned off): its tunnel goes too.
+  for sf in "$state"/*; do
+    [ -f "$sf" ] || continue
+    key=${sf##*/}
+    case $key in .* | *.tmp) continue ;; esac
+    if grep -qxF -e "$key" "$state/.keys" 2> /dev/null; then continue; fi
+    load "$sf"
+    close_tunnel
+    rm -f "$sf"
+  done
+  write_list
+  return 0
+}
+
+cleanup() {
+  if [ -n "$napping" ]; then kill "$napping" 2> /dev/null; fi
+  napping=
+  if [ -f "$state/.kids" ]; then
+    while read -r p; do
+      if [ -n "$p" ]; then kill "$p" 2> /dev/null; fi
+    done < "$state/.kids"
+    while read -r p; do
+      if [ -n "$p" ]; then wait "$p" 2> /dev/null; fi
+    done < "$state/.kids"
+  fi
+  # No socket outlives its tunnel, and an empty list is "no machines": one left
+  # behind would pass for a live machine (Machines.stop).
+  : > "$machines/list"
+  rm -f "$machines"/*.sock
+  rm -rf "$state"
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 0' HUP INT TERM
+
+sweep
+while :; do
+  now=$(date +%s)
+  tick_once
+  sleep "$tick" &
+  napping=$!
+  wait "$napping" 2> /dev/null
+  napping=
+done

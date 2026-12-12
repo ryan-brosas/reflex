@@ -1,0 +1,27 @@
+# One ssh per herdr machine, so its agents show in the rail and Peek and can be
+# typed into (see linux/bin/reflex-machines-tunnel, the Linux side of
+# app/Sources/Reflex/Machines.swift). Installed by linux/install.sh.
+#
+# The tunnels are this unit's children and it kills them with them: a stop or a
+# crash of reflexd's machine leaves no socket behind that could pass for a live
+# machine (Machines.stop, Machines.endOrphans).
+[Unit]
+Description=Reflex: tunnels to your other machines' herdr
+After=reflexd.service
+
+[Service]
+Type=simple
+# ssh and herdr live where your shell finds them; a user unit starts with
+# systemd's own PATH.
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex-machines-tunnel
+# A herdr that is not installed yet, or a machine that is away, is no reason to
+# give up: the helper keeps its loop either way.
+Restart=on-failure
+RestartSec=30
+KillMode=control-group
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

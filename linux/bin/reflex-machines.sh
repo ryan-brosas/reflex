@@ -5,8 +5,9 @@
 # reflex-scan.sh there under that machine's home folder, and writes its
 # repositories as "<machine>:<path>" to $REFLEX_DATA/machines/<machine>.folders,
 # which reflexd merges into its folder index. Then asks reflexd to merge now.
-# The Linux side of app/Sources/Reflex/RemoteIndex.swift; run hourly by
-# reflex-machines.timer. A failed scan keeps that machine's last list.
+# The Linux side of app/Sources/Reflex/RemoteIndex.swift; run by
+# reflex-machines.timer every 15 minutes and on a refresh from the rail. A
+# failed scan keeps that machine's last list.
 set -u
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 scan=${REFLEX_SCAN:-$data/scripts/reflex-scan.sh}
@@ -27,7 +28,10 @@ if [ -z "$list" ] ||
   echo "reflex-machines: hc machine ls failed" >&2
   exit 1
 fi
+# Private to you, as Machines.open makes it: reflex-machines-tunnel's sockets
+# for those machines sit here too, and an open folder is an open way in.
 mkdir -p "$data/machines"
+chmod 700 "$data/machines"
 
 # This box's roots, as the same places under that machine's home
 # (RemoteIndex.folders): only roots inside $HOME go, rewritten as $HOME/...;
