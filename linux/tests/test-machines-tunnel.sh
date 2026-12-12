@@ -13,6 +13,9 @@ trap 'rm -rf "$d"' EXIT
 export HOME="$d/home"
 mkdir -p "$d/bin" "$d/data" "$HOME"
 export REFLEX_DATA="$d/data" LOG="$d/log" PATH="$d/bin:$PATH"
+# A shell with reflexd's token set (as one that loaded reflexd.env has) would
+# hand it to the test's own ssh below and fail the check for the helper.
+unset REFLEX_TOKEN
 : > "$LOG"
 # reflexd's token has no business on another machine: the helper is started
 # with one (`REFLEX_TOKEN=tok123 "$subject"`, as a token in reflexd's own
