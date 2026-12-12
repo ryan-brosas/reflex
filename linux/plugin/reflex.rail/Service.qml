@@ -878,7 +878,33 @@ Item {
     onTriggered: root.post("/api/reindex", {}, function () {})
   }
 
-  function reindexSoon() { reindexLater.restart() }
+  // The folders on your other machines, now. reflex-machines.service rescans
+  // them (RemoteIndex.refresh) and tells reflexd what changed; these words are
+  // the machine-only merge the Mac posts when a machine's folders changed
+  // (Client.swift:192). The 15-minute timer is the fallback: a start there and
+  // a refresh come here.
+  Timer {
+    id: machinesLater
+    interval: 4000
+    onTriggered: root.post("/api/reindex", { machines: true }, function () {})
+  }
+
+  // The scan is a user unit, not a child of the shell, so a plugin reload does
+  // not take a scan of another machine down with it.
+  Process {
+    id: machinesScan
+    command: ["/usr/bin/systemctl", "--user", "start", "--no-block", "reflex-machines.service"]
+  }
+
+  function reindexMachines() {
+    machinesLater.restart()
+    if (!machinesScan.running) machinesScan.running = true
+  }
+
+  function reindexSoon() {
+    reindexLater.restart()
+    reindexMachines()
+  }
 
   // The index's folders for q: every machine's (machine ""), this one's
   // ("."), or one machine's. done(list) with Ask.folders' rows, or null.
@@ -933,6 +959,11 @@ Item {
         next[v.id] = { open: !!open, at: Date.now(), cwd: String(cwd), kind: String(kind), before: before, pane: "", seen: false, shown: false, receiptAt: 0 }
         starts = next
         started++
+        // Started on another machine: its folders may have moved since the last
+        // scan, so that machine is re-read now, as the Mac does on a reconnect
+        // (RemoteIndex.swift:70) instead of at the next 15-minute tick.
+        var cwdMachine = Ask.machineOfPath(cwd)
+        if (typeof cwdMachine === "string" && cwdMachine !== "") root.reindexMachines()
         done(v.id, "")
       } else {
         done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
