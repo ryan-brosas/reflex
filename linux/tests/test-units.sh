@@ -61,17 +61,22 @@ grep -qx 'EnvironmentFile=-%h/.local/share/reflex/reflexd.env' linux/systemd/ref
 grep -qx 'OnUnitActiveSec=20s' linux/systemd/reflex-core.timer || fail "reflex-core.timer is not every 20 s"
 grep -qx 'WantedBy=timers.target' linux/systemd/reflex-core.timer || fail "reflex-core.timer is not wanted by timers.target"
 
-# The PATH reflexd runs with: the places the tools land, since a user unit
-# starts with systemd's own PATH and does not read your shell profile.
-path=$(sed -n 's/^Environment=PATH=//p' linux/systemd/reflexd.service)
-[ -n "$path" ] || fail "reflexd.service sets no PATH"
-for dir in \
-  %h/.local/bin %h/.bun/bin %h/.cargo/bin %h/.npm-global/bin %h/.ascii/bin \
-  /home/linuxbrew/.linuxbrew/bin /usr/local/bin /usr/bin /bin; do
-  case ":$path:" in
-    *":$dir:"*) ;;
-    *) fail "reflexd.service PATH lacks $dir: a tool installed there is invisible to the service" ;;
-  esac
+# The PATH the units run with: the places the tools land, since a user unit
+# starts with systemd's own PATH and does not read your shell profile. The
+# session indexer is checked too: it runs `claude agents --json --all`, and a
+# claude installed in any of these places must be found, or no session ever
+# gets state running, background or elsewhere.
+for unit in linux/systemd/reflexd.service linux/systemd/reflex-sessions.service; do
+  upath=$(sed -n 's/^Environment=PATH=//p' "$unit")
+  [ -n "$upath" ] || fail "$unit sets no PATH"
+  for dir in \
+    %h/.local/bin %h/.bun/bin %h/.cargo/bin %h/.npm-global/bin %h/.ascii/bin \
+    /home/linuxbrew/.linuxbrew/bin /usr/local/bin /usr/bin /bin; do
+    case ":$upath:" in
+      *":$dir:"*) ;;
+      *) fail "$unit PATH lacks $dir: a tool installed there is invisible to the service" ;;
+    esac
+  done
 done
 
 if command -v systemd-analyze > /dev/null 2>&1; then

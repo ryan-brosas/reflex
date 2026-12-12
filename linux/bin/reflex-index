@@ -1,0 +1,426 @@
+#!/bin/sh
+# reflex-index: the earlier sessions you can resume, for reflexd.
+#
+# reflexd offers past sessions from $REFLEX_DATA/sessions.tsv, one line per
+# session, eight columns (daemon/src/past.ts):
+#
+#   agent  id  cwd  title  last_prompt  age_hours  state  [profile]
+#
+# state: past (saved, not running) | background (a stopped `claude --bg`) |
+#        running (a running one: attach to it) | elsewhere (open in another
+#        terminal: fork it, never write twice).
+# profile: the `reflex profile` it was saved in (claude[tom]), empty for yours.
+#
+# The Mac app writes that file (app/Sources/Reflex/SessionArchive.swift);
+# nothing in linux/ did, so /api/sessions was always empty and the web Resume
+# list, the rail and Jev had no earlier session to offer. This is the Linux
+# side: it reads your saved Claude, pi, pi-fabric and Codex sessions (yours and
+# each profile's) plus agy's, opencode's and amp's, leaves out the ones live in
+# herdr (/api/state), and writes the most recent few. When the folders those
+# sessions came from change it asks reflexd to reindex, so those folders are
+# searched too (SessionArchive.swift:155).
+#
+# Started every half minute by reflex-sessions.timer; also fine by hand. Each
+# file is read at its start and its end only, at most 150 sessions per harness,
+# so thousands stay cheap. Nothing but a session's own words goes in the file:
+# no token, no pane text.
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+home=${HOME:-}
+out=$data/sessions.tsv
+folders_file=$data/sessions.folders
+# The Mac publishes the 400 most recent (SessionArchive.swift:149).
+limit=${REFLEX_SESSIONS_LIMIT:-400}
+per_agent=${REFLEX_SESSIONS_PER_AGENT:-150}
+head_bytes=${REFLEX_SESSIONS_HEAD:-98304}
+tail_bytes=${REFLEX_SESSIONS_TAIL:-262144}
+now=${REFLEX_NOW:-$(date +%s)}
+tab=$(printf '\t')
+us=$(printf '\037')
+rs=$(printf '\036')
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+# The token is read from the env file for curl only. One inherited from the
+# caller must not reach the agent CLIs read below (or a terminal they start).
+unset REFLEX_TOKEN REFLEX_PORT
+
+mkdir -p "$data" || exit 1
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/reflex-index.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+# One run at a time: a tick while a slow scan runs does nothing.
+if command -v flock > /dev/null 2>&1; then
+  exec 9> "$data/sessions.index.lock" || exit 1
+  flock -n 9 || exit 0
+fi
+
+rows=$tmp/rows
+: > "$rows"
+: > "$tmp/db"
+
+# A session file's start and end, read by one jq: it prints the sessions.tsv
+# row, or nothing when the file is not a session worth offering. The marker
+# line separates the head from the tail; the line after it is the cut-off
+# remainder of a line and is skipped.
+jqprog=$(cat << 'JQ'
+def clean: gsub("[\\t\\n\\r]"; " ");
+def txt:
+  if type == "string" then .
+  elif type == "array" then ([.[] | select((.type? // "") == "text" or (.type? // "") == "input_text") | (.text? // empty)] | join(" "))
+  else null end;
+def prompt:
+  (txt // "")
+  | sub("^\\s+"; "") | sub("\\s+$"; "")
+  | until((startswith(">") | not); (.[1:] | sub("^\\s+"; "")))
+  | select(length > 0)
+  | select(((startswith("<") or startswith("This session is being continued") or startswith("Caveat:")) | not))
+  | (if length > 300 then .[0:300] else . end);
+def short: if length > 120 then .[0:120] else . end;
+def row($a; $i; $c; $t; $l; $ag; $st; $pr):
+  [$a, $i, $c, $t, $l, $ag, $st, $pr] | map(clean) | join("\t");
+[inputs] as $raw
+| ($raw | index("<<<reflex-tail>>>")) as $at
+| (if $at == null then $raw else $raw[0:$at] end) as $hr
+| (if $at == null then null else $raw[$at + 2:] end) as $tr
+| ([$hr[] | fromjson? | select(type == "object")]) as $head
+| ((if $tr == null then $hr else $tr end) | [.[] | fromjson? | select(type == "object")]) as $tail
+| if $agent == "claude" then
+    (($head | map(select(.cwd? != null)) | .[0].cwd) // null) as $cwd
+  | if $cwd == null then empty
+    elif ($head | any(.[]; ((.isSidechain? // false) == true) and (.type? == "user"))) then empty
+    else
+      ([($head + $tail)[] | select(.type? == "custom-title") | (.customTitle? // empty)] | .[-1]) as $ct
+    | ([($head + $tail)[] | select(.type? == "ai-title") | (.aiTitle? // empty)] | .[-1]) as $ai
+    | ([$head[] | select(.type? == "user") | ((.message? | .content?) // null) | prompt] | .[0]) as $first
+    | ([$tail[] | select(.type? == "last-prompt") | (.lastPrompt? // empty)] | .[-1]) as $lp
+    | ([$tail[] | select(.type? == "user") | ((.message? | .content?) // null) | prompt] | .[-1]) as $tl
+    | (($ct // $ai // $first // $lp) // null) as $title
+    | if $title == null then empty
+      else row($agent; $id; $cwd; ($title | short); ($lp // $tl // ""); $age; $state; $profile)
+      end
+    end
+  elif $agent == "pi" or $agent == "pi-fabric" then
+    (($head | map(select(.type? == "session")) | .[0]) // null) as $meta
+  | (($meta | .id?) // null) as $sid
+  | (($meta | .cwd?) // null) as $cwd
+  | if $sid == null or $cwd == null then empty
+    else
+      ([$head[] | select(.type? == "session_info") | (.name? // empty)] | .[0]) as $name
+    | ([$head[] | select(.type? == "message" and ((.message? | .role?) // "") == "user") | ((.message? | .content?) // null) | prompt] | .[0]) as $first
+    | if $first == null then empty
+      else
+        ([$tail[] | select(.type? == "message" and ((.message? | .role?) // "") == "user") | ((.message? | .content?) // null) | prompt] | .[-1]) as $tl
+      | row($agent; $sid; $cwd; (($name // $first) | short); ($tl // $first); $age; $state; $profile)
+      end
+    end
+  else
+    (($head | map(select(.type? == "session_meta")) | .[0]) // null) as $meta
+  | (($meta | .payload? | .id?) // null) as $sid
+  | (($meta | .payload? | .cwd?) // null) as $cwd
+  | if $sid == null or $cwd == null then empty
+    else
+      ([$head[] | select(((.payload? | .role?) // "") == "user") | ((.payload? | .content?) // null) | prompt] | .[0]) as $first
+    | if $first == null then empty
+      else
+        ([$tail[] | select(((.payload? | .role?) // "") == "user") | ((.payload? | .content?) // null) | prompt] | .[-1]) as $tl
+      | row($agent; $sid; $cwd; ($first | short); ($tl // $first); $age; $state; $profile)
+      end
+    end
+  end
+JQ
+)
+
+# The profile a session file belongs to, from its path
+# (…/.reflex/profiles/<harness>/<name>/…), as PastSession.profile(of:) reads it.
+profile_of() {
+  case ${1:-} in
+    */.reflex/profiles/*)
+      _r=${1#*/.reflex/profiles/}
+      case $_r in
+        */*)
+          _r=${_r#*/}
+          _r=${_r%%/*}
+          case $_r in
+            "" | .* | *[!A-Za-z0-9._-]*) : ;;
+            *) printf '%s\n' "$_r" ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
+}
+
+# session_row AGENT FILE MTIME ID (the file's name: Claude's id is its own).
+session_row() {
+  _file=${2:-}
+  [ -f "$_file" ] || return 0
+  _size=$(wc -c < "$_file" 2>/dev/null) || return 0
+  head -c "$head_bytes" "$_file" > "$tmp/part" 2>/dev/null || return 0
+  if [ "${_size:-0}" -gt "$head_bytes" ]; then
+    printf '\n<<<reflex-tail>>>\n' >> "$tmp/part"
+    tail -c "$tail_bytes" "$_file" >> "$tmp/part" 2>/dev/null || return 0
+  fi
+  _age=$((now - ${3:-0}))
+  [ "$_age" -gt 0 ] || _age=0
+  _age=$((_age / 3600))
+  _row=$(jq -Rrn --arg agent "${1:-}" --arg id "${4:-}" --arg age "$_age" \
+    --arg state past --arg profile "$(profile_of "$_file")" "$jqprog" < "$tmp/part" 2>/dev/null) || return 0
+  [ -n "$_row" ] || return 0
+  printf '%s\n' "$_row"
+}
+
+# collect AGENT DIR DEPTH: the most recent 150 session files under DIR.
+collect() {
+  [ -n "${2:-}" ] || return 0
+  [ -d "$2" ] || return 0
+  [ -L "$2" ] && return 0
+  find "$2" -mindepth 1 -maxdepth "${3:-2}" -type f -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null |
+    sort -rn |
+    head -n "$per_agent" |
+    while read -r _when _path; do
+      [ -n "${_path:-}" ] || continue
+      _when=${_when%%.*}
+      _id=${_path##*/}
+      _id=${_id%.jsonl}
+      _agent=${1:-}
+      # Bare pi-fabric shares pi's sessions folder but keeps a durable
+      # session journal per id: bring those back in pi-fabric
+      # (SessionArchive.swift:449).
+      if [ "$_agent" = pi ]; then
+        case $_path in
+          "$home/.pi/agent/sessions/"*)
+            _sid=$_id
+            _sid=${_sid##*_}
+            if [ -f "$home/.pi/agent/durable-sessions/$_sid/session.sqlite" ] ||
+              [ -f "$home/.pi/agent/durable-sessions/$_id/session.sqlite" ]; then
+              _agent=pi-fabric
+            fi
+            ;;
+        esac
+      fi
+      session_row "$_agent" "$_path" "$_when" "$_id"
+    done
+}
+
+{
+  collect claude "$home/.claude/projects" "2"
+  collect pi "$home/.pi/agent/sessions" "2"
+  collect codex "$home/.codex/sessions" "4"
+} >> "$rows"
+# Each profile's, read the same way (`reflex profile`). Which profile a row
+# belongs to is read off the path, so it carries its name.
+profiles=$home/.reflex/profiles
+for _p in "$profiles"/claude/*/claude/projects; do
+  collect claude "$_p" "2" >> "$rows"
+done
+for _p in "$profiles"/pi/*/pi/sessions; do
+  collect pi "$_p" "2" >> "$rows"
+done
+for _p in "$profiles"/pi-fabric/*/pi-fabric/sessions; do
+  collect pi-fabric "$_p" "2" >> "$rows"
+done
+for _p in "$profiles"/codex/*/codex/sessions; do
+  collect codex "$_p" "4" >> "$rows"
+done
+
+# agy's, opencode's and amp's keep theirs in a database or one file per thread
+# (SessionArchive.swift:285). Read-only: sqlite3 -readonly never writes, and a
+# box without sqlite3 simply has none. Columns come back split by U+001F.
+# Every row here is "agent US id US cwd US title US last US epoch US profile".
+sqlite_rows() { # sqlite_rows DB SQL
+  [ -f "${1:-}" ] || return 0
+  command -v sqlite3 > /dev/null 2>&1 || return 0
+  sqlite3 -readonly -cmd '.timeout 500' -separator "$us" -newline "$rs" "$1" "$2" 2>/dev/null
+}
+
+opencode_rows() { # opencode_rows DB
+  [ -f "${1:-}" ] || return 0
+  _prof=$(profile_of "$1")
+  sqlite_rows "${1}" "select id, directory, title, cast(time_updated / 1000 as integer) from session where parent_id is null and time_archived is null and directory != '/' and title not like 'New session - %' order by time_updated desc limit $per_agent" |
+    tr "$rs" '\n' |
+    awk -F "$us" -v OFS="$us" -v prof="$_prof" '
+      NF >= 4 && $1 != "" && $2 != "" {
+        t = $3
+        if (t == "") t = $2
+        gsub(/[\t\n\r]/, " ", t)
+        print "opencode", $1, $2, substr(t, 1, 120), "", ($4 == "" ? "0" : $4), prof
+      }' >> "$tmp/db"
+}
+
+agy_rows() { # agy_rows DB FALLBACK_CWD
+  [ -f "${1:-}" ] || return 0
+  _prof=$(profile_of "$1")
+  # agy sometimes clears `workspace_uris` on longer sessions, so the Mac falls
+  # back to its history.jsonl, keyed by conversationId
+  # (SessionArchive.agyHistory): the latest workspace each conversation used.
+  _hist=$tmp/agy.history
+  : > "$_hist"
+  _dir=${1%/*}
+  if [ -f "$_dir/history.jsonl" ] && command -v jq > /dev/null 2>&1; then
+    jq -Rr '
+      fromjson?
+      | select((((.conversationId? // "") | tostring) | length) > 0)
+      | select((((.workspace? // "") | tostring) | startswith("/")))
+      | [(.conversationId | tostring), (.workspace | tostring)] | @tsv' \
+      "$_dir/history.jsonl" > "$_hist" 2>/dev/null || : > "$_hist"
+  fi
+  # workspace_uris is a JSON array of `file:///…` URIs, not text to cut: read
+  # its first URI as JSON, as the Mac does, or a cwd comes back as `/a","b"]`.
+  sqlite_rows "${1}" "select conversation_id, coalesce(nullif(title, ''), preview), preview, case when json_valid(workspace_uris) then coalesce(json_extract(workspace_uris, '\$[0]'), '') else '' end, coalesce(cast(strftime('%s', substr(last_modified_time, 1, 19)) as integer), 0) from conversation_summaries where parent_conversation_id = '' and killed = 0 and (title != '' or preview != '') and last_modified_time > '0001-01-02' order by last_modified_time desc limit $per_agent" |
+    tr "$rs" '\n' |
+    awk -F "$us" -v OFS="$us" -v fb="${2:-$home}" -v prof="$_prof" -v hist="$_hist" '
+      BEGIN { while ((getline l < hist) > 0) { if (split(l, p, "\t") >= 2 && p[2] != "") H[p[1]] = p[2] } }
+      function uri(u) { sub(/^file:\/\//, "", u); return (u ~ /^\//) ? u : "" }
+      NF >= 5 && $1 != "" {
+        t = $2
+        gsub(/[\t\n\r]/, " ", t)
+        l = $3
+        gsub(/[\t\n\r]/, " ", l)
+        c = uri($4)
+        if (c == "" && ($1 in H)) c = H[$1]
+        if (c == "") c = fb
+        e = $5 + 0
+        print "agy", $1, c, substr(t, 1, 120), substr(l, 1, 300), (e > 0 ? e : 0), prof
+      }' >> "$tmp/db"
+}
+
+amp_rows() { # amp_rows DIR
+  [ -d "${1:-}" ] || return 0
+  _prof=$(profile_of "$1")
+  find "${1}" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null |
+    sort -rn |
+    head -n "$per_agent" |
+    while read -r _when _file; do
+      [ -n "${_file:-}" ] || continue
+      _when=${_when%%.*}
+      jq -r --arg epoch "$_when" --arg prof "$_prof" '
+        def clean: gsub("[\\t\\n\\r]"; " ");
+        def txt:
+          if type == "string" then .
+          elif type == "array" then ([.[] | select((.type? // "") == "text" or (.type? // "") == "input_text") | (.text? // empty)] | join(" "))
+          else null end;
+        def prompt:
+          (txt // "")
+          | sub("^\\s+"; "") | sub("\\s+$"; "")
+          | until((startswith(">") | not); (.[1:] | sub("^\\s+"; "")))
+          | select(length > 0)
+          | select(((startswith("<") or startswith("This session is being continued") or startswith("Caveat:")) | not))
+          | (if length > 300 then .[0:300] else . end);
+        ((.id? // "") | tostring) as $id
+        | (((((.env? // {}) | (.initial? // {})) | ((.trees? // []) | .[0]? // {})) | (.uri? // "")) | tostring | sub("^file://"; "")) as $cwd
+        | ([((.messages? // [])[] | select(((.role?) // "") == "user") | (.content? // null) | prompt)]) as $ps
+        | ((.title? // "") | tostring | clean) as $t
+        | ((if $t != "" then $t else (($ps | .[0]) // "") end)) as $title
+        | if $id == "" or $cwd == "" then empty
+          elif $title == "" then empty
+          else ["amp", $id, $cwd, ($title | if length > 120 then .[0:120] else . end), ((($ps | .[-1]) // "") | clean), $epoch, $prof] | join("\u001f")
+          end' < "$_file" 2>/dev/null >> "$tmp/db"
+    done
+}
+
+# Your own, then each profile's (its home is …/profiles/<harness>/<name>/home,
+# and each harness scans only its own).
+# The last fallback is the real home, as the Mac passes it to agy.
+for _h in "$home" "$profiles"/agy/*/home; do
+  [ -d "$_h" ] || continue
+  agy_rows "$_h/.gemini/antigravity-cli/conversation_summaries.db" "$home"
+done
+for _h in "$home" "$profiles"/opencode/*/home; do
+  [ -d "$_h" ] || continue
+  opencode_rows "$_h/.local/share/opencode/opencode.db"
+done
+for _h in "$home" "$profiles"/amp/*/home; do
+  [ -d "$_h" ] || continue
+  amp_rows "$_h/.local/share/amp/threads"
+done
+
+# A database row's age from its epoch (999999 when it has none, so it sorts
+# with the oldest); then the same eight columns as the rest.
+if [ -s "$tmp/db" ]; then
+  awk -F "$us" -v OFS="$tab" -v now="$now" '
+    NF >= 7 && $1 != "" && $2 != "" && $3 != "" {
+      e = $6 + 0
+      age = (e > 0) ? int((now - e) / 3600) : 999999
+      if (age < 0) age = 0
+      print $1, $2, $3, $4, $5, age, "past", $7
+    }' "$tmp/db" >> "$rows"
+fi
+
+# The sessions live in herdr are left out: they are in /api/state already. The
+# token goes to curl on stdin, never in its arguments.
+live=$tmp/live
+: > "$live"
+bg=$tmp/bg
+: > "$bg"
+port=$(setting REFLEX_PORT)
+base=http://127.0.0.1:${port:-47823}
+if command -v curl > /dev/null 2>&1; then
+  _state=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -fsS -m 5 -H @- "$base/api/state" 2>/dev/null) || _state=
+  if [ -n "${_state:-}" ]; then
+    printf '%s' "$_state" |
+      jq -r '.agents[]? | (.session // "") | tostring | select(length > 0) | if endswith(".jsonl") then (sub("^.*/"; "") | sub("[.]jsonl$"; "") | sub("^.*_"; "")) else . end' > "$live" 2>/dev/null || : > "$live"
+  fi
+fi
+
+# Claude's own list: which sessions are running or stopped in the background,
+# and which are open in another terminal (SessionArchive.claudeAgents).
+if command -v claude > /dev/null 2>&1; then
+  if command -v timeout > /dev/null 2>&1; then
+    _agents=$(timeout 10 claude agents --json --all 2>/dev/null) || _agents=
+  else
+    _agents=$(claude agents --json --all 2>/dev/null) || _agents=
+  fi
+  if [ -n "${_agents:-}" ]; then
+    printf '%s' "$_agents" |
+      jq -r '.[]? | select(.sessionId? != null) | (.state? // .status? // "") as $st
+        | if (.kind? // "") == "background" then
+            .sessionId + "\t" + (if (["stopped", "completed", "done", "failed"] | index($st)) != null then "background" else "running" end)
+          elif (.pid? != null) then .sessionId + "\telsewhere"
+          else empty end' > "$bg" 2>/dev/null || : > "$bg"
+  fi
+fi
+
+merged=$tmp/sessions.tsv
+awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" '
+  BEGIN {
+    while ((getline l < live) > 0) if (l != "") L[l] = 1
+    while ((getline l < bg) > 0) { n = split(l, p, "\t"); if (n >= 2 && p[2] != "") B[p[1]] = p[2] }
+  }
+  NF >= 7 {
+    if ($2 in L) next
+    if ($2 in B) $7 = B[$2]
+    print
+  }' "$rows" | sort -t "$tab" -k6,6n | head -n "$limit" > "$merged"
+
+if cmp -s "$merged" "$out" 2>/dev/null; then
+  :
+elif cp "$merged" "$out.new" 2>/dev/null && mv "$out.new" "$out"; then
+  :
+else
+  echo "reflex-index: could not write $out" >&2
+  exit 1
+fi
+
+# The folders those sessions came from are reindexed when they change, so the
+# Ask bar searches them (SessionArchive.swift:155).
+cur=$(cut -f3 "$merged" 2>/dev/null | sort -u)
+prev=
+if [ -f "$folders_file" ]; then
+  prev=$(cat "$folders_file" 2>/dev/null)
+fi
+if [ "$cur" != "$prev" ]; then
+  if [ -n "$cur" ]; then
+    printf '%s\n' "$cur" > "$folders_file" 2>/dev/null || :
+  else
+    : > "$folders_file" 2>/dev/null || :
+  fi
+  if command -v curl > /dev/null 2>&1; then
+    printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+      curl -fsS -m 10 -o /dev/null -H @- -H 'Content-Type: application/json' -d '{}' \
+        "$base/api/reindex" 2>/dev/null ||
+      echo "reflex-index: reflexd did not take the reindex; it reads sessions.tsv on its next one" >&2
+  fi
+fi
+exit 0

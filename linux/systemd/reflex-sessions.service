@@ -1,0 +1,15 @@
+# Index the sessions you can resume (sessions.tsv) for the web Resume list, the
+# rail and Jev: the Linux side of app/Sources/Reflex/SessionArchive.swift (see
+# linux/bin/reflex-index). Started by reflex-sessions.timer.
+[Unit]
+Description=Reflex: index the sessions you can resume
+
+[Service]
+Type=oneshot
+Nice=10
+# The same PATH reflexd gets, because reflex-index runs `claude agents --json
+# --all` to find running, background and elsewhere sessions, and claude is
+# installed wherever your shell finds it.
+Environment=PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:%h/.npm-global/bin:%h/.ascii/bin:%h/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex-index

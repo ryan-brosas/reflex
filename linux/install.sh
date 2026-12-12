@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install Reflex on Omarchy (and other systemd Linux): reflexd as a user
 # service, its web UI and scripts, the `reflex` command, an hourly index of the folders on your
-# other hc machines, "Reflex" in the app launcher for the web UI, and on
+# other hc machines, the sessions you can resume (every half minute), "Reflex"
+# in the app launcher for the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 # It ends with reflex-doctor: one line per thing Reflex needs from this
@@ -77,7 +78,9 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web"
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
   "$repo/linux/bin/reflex-core-up" "$repo/linux/bin/reflexd-watch" \
   "$repo/linux/bin/reflexd-crash-notify" "$repo/linux/bin/reflex-updates" \
-  "$repo/linux/bin/reflex-doctor" "$share/bin.new/"
+  "$repo/linux/bin/reflex-doctor" \
+  "$repo/linux/bin/reflex-index" "$repo/linux/bin/reflex-session-remove" \
+  "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -150,12 +153,15 @@ chmod 600 "$envfile"
 
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
-  reflexd-crash-notify.service reflex-updates.service reflex-updates.timer; do
+  reflexd-crash-notify.service reflex-updates.service reflex-updates.timer \
+  reflex-sessions.service reflex-sessions.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-core.timer reflexd-watch.timer reflex-updates.timer
-systemctl --user restart reflexd.service reflex-machines.timer reflex-core.timer reflexd-watch.timer reflex-updates.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer \
+  reflex-core.timer reflexd-watch.timer reflex-updates.timer reflex-sessions.timer
+systemctl --user restart reflexd.service reflex-machines.timer \
+  reflex-core.timer reflexd-watch.timer reflex-updates.timer reflex-sessions.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
@@ -198,6 +204,9 @@ until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
 done
 systemctl --user start --no-block reflex-machines.service
 systemctl --user start --no-block reflex-updates.service
+# The sessions you can resume, once now so the Resume list is not empty on a
+# fresh install; the timer then keeps it up to date.
+systemctl --user start --no-block reflex-sessions.service
 echo "reflexd is running on 127.0.0.1:$port"
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.

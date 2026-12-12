@@ -40,7 +40,10 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   printf '#!/bin/sh\n' > "$tmp/.local/bin/reflexd"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines.sh"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-updates"
-  chmod +x "$tmp/.local/bin/reflexd" "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
+  chmod +x "$tmp/.local/bin/reflexd" \
+    "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
+    "$tmp/.local/share/reflex/bin/reflex-index" \
     "$tmp/.local/share/reflex/bin/reflex-updates"
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$tmp/run" HOME="$tmp" \
     systemd-analyze --user verify \
@@ -48,7 +51,9 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     linux/systemd/reflex-machines.service \
     linux/systemd/reflex-machines.timer \
     linux/systemd/reflex-updates.service \
-    linux/systemd/reflex-updates.timer
+    linux/systemd/reflex-updates.timer \
+    linux/systemd/reflex-sessions.service \
+    linux/systemd/reflex-sessions.timer
   rm -rf "$tmp"
   trap - EXIT
 else

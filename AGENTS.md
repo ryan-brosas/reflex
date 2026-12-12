@@ -19,11 +19,13 @@ Before changing architecture or terminology, read:
   - `reflex` — points shared `scripts/reflex.sh` at `~/.local/share/reflex` (including inside `~/.reflex/profiles/*` homes).
   - `reflex-scan` — wraps `scripts/reflex-scan.sh`; when `REFLEX_ROOTS` is unset or `auto`, dynamically discovers `$HOME` and mounted drives under `/mnt/*`, `/media/*`, `/media/$USER/*`, `/run/media/$USER/*` (default depth 5) and keeps existing local non-git folders from `usage.tsv` indexed.
   - `reflex-machines.sh` — scans connected remote `hc` machines hourly and asks `reflexd` to merge.
+  - `reflex-index` — reads your saved Claude, pi, pi-fabric and Codex session files (yours and each `reflex profile` home's) plus agy's, opencode's and amp's databases into `$REFLEX_DATA/sessions.tsv` in the shape `daemon/src/past.ts` reads, leaves out sessions live in herdr, marks `claude --bg` sessions running/background/elsewhere, and asks `reflexd` to reindex when the session folders change; run every half minute by `reflex-sessions.timer`.
+  - `reflex-session-remove` — deletes one session the indexer listed: the id (letters, digits, `.`, `_`, `-` only, checked again here) is stopped with `claude stop` first when claude still has it (a running or background `claude --bg` row) and then removed with `claude rm`, the pair the Mac's Background Remove runs; a caller (the rail, the web UI) passes the id as one argv word.
   - `reflex-web` — opens/focuses the web UI using a single-use auth grant (no token in URLs or `.desktop` launchers).
   - `reflex-decision-key` — stores and tests the TypeSafe Jev key in the desktop keyring (`secret-tool`).
   - `reflex-attach` — opens/focuses one terminal per `hc` pane after validating the pane ID.
   - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match; a build that fails to load is replaced by the previous one, so the rail stays on the bar.
-- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`.
+- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`, `reflex-sessions.service`, `reflex-sessions.timer`.
 - `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
 - `linux/tests/` — hermetic shell tests (`test-*.sh`) and live stack E2E (`e2e/rail.sh`).
 - `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal or zero unless fixing an upstream bug.
