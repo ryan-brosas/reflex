@@ -366,6 +366,10 @@
   let feedLiveReplyTimer = null
   let feedLiveReplyBusy = false
   let feedLiveReplyOff = false
+  let feedLiveSaidOpen = new Set()
+  let feedLiveCmdOpen = new Set()
+  let feedLiveLeaving = new Set()
+  let feedOptPressed = new Map()
   let feedCommentsScrollTo = new Set()
   let feedReplyCounts = new Map()
 
@@ -772,10 +776,10 @@
       }
       while (t.startsWith('#') || t.startsWith('>')) t = t.slice(1).trim()
       for (const mark of ['**', '__', '`']) t = t.split(mark).join('')
-      const bullet = t.startsWith('- ') || t.startsWith('* ')
+      const bullet = t.startsWith('- ') || t.startsWith('* ') || t.startsWith('• ')
       if (bullet || (/^\d/.test(t) && t.includes('. ') && t.slice(0, 4).includes('.'))) {
         flush()
-        para = bullet ? `• ${t.slice(2)}` : t
+        para = bullet ? (t.startsWith('• ') ? t : `• ${t.slice(2)}`) : t
         continue
       }
       para += para === '' ? t : ` ${t}`
@@ -1386,12 +1390,59 @@
     }
   }
 
+  function flashReelOpt(opt) {
+    if (!opt) return
+    opt.classList?.add('pressed')
+    const key = opt.dataset?.item
+      ? `live:${opt.dataset.item}:${opt.dataset.key || ''}`
+      : opt.dataset?.feedChoice
+        ? `post:${opt.dataset.feedChoice}:${opt.dataset.choiceKey || ''}`
+        : ''
+    if (!key) {
+      setTimeout(() => opt.classList?.remove('pressed'), 160)
+      return
+    }
+    clearTimeout(feedOptPressed.get(key))
+    const itemId = opt.dataset?.item || ''
+    const itemKey = opt.dataset?.key || ''
+    const postId = opt.dataset?.feedChoice || ''
+    const choiceKey = opt.dataset?.choiceKey || ''
+    const t = setTimeout(() => {
+      feedOptPressed.delete(key)
+      opt.classList?.remove('pressed')
+      const escSel = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : v)
+      const sel = itemId
+        ? `.reel-opt[data-item="${escSel(itemId)}"][data-key="${escSel(itemKey)}"]`
+        : `.reel-opt[data-feed-choice="${escSel(postId)}"][data-choice-key="${escSel(choiceKey)}"]`
+      $('shell')?.querySelector?.(sel)?.classList?.remove('pressed')
+    }, 160)
+    feedOptPressed.set(key, t)
+  }
+
   // A live prompt leaves the feed the same way whether you click Skip or press
   // `e` (Mac InboxView .e → store.dismiss([item.id])).
   async function dismissLivePrompt(id) {
-    if (!Number.isFinite(id)) return
-    if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
-    render()
+    if (!Number.isFinite(id) || feedLiveLeaving.has(id)) return
+    const finish = () => {
+      feedLiveLeaving.delete(id)
+      feedLiveSaidOpen.delete(id)
+      feedLiveCmdOpen.delete(id)
+      if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
+      render()
+    }
+    const reel = activeTab === 'feed' ? $('shell')?.querySelector?.(`.reel[data-reel-id="live_${id}"]`) : null
+    const reduceMotion = typeof window.matchMedia === 'function' && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches)
+    if (reel && !reduceMotion) {
+      feedLiveLeaving.add(id)
+      reel.classList?.add('leaving')
+      const apiDone = api('/api/dismiss', {item: id}).catch(() => {})
+      await new Promise((r) => setTimeout(r, 180))
+      finish()
+      await apiDone
+      void refreshState()
+      return
+    }
+    finish()
     await api('/api/dismiss', {item: id}).catch(() => {})
     void refreshState()
   }
@@ -2448,6 +2499,7 @@
       shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? 'Cannot reach your Mac' : 'Connecting to reflexd…'}</b>${offline ? 'Check Tailscale or Wi-Fi and pull to refresh.' : 'Loading live agents and inbox.'}</div></div></div>`
       return
     }
+    syncFeedLiveReplyTick()
     const q = (sel) => shell.querySelector(sel)
     const parts = renderAgentsParts()
     // Mount stable regions once so live /ws/state ticks never destroy #agentSearch
@@ -5466,7 +5518,7 @@
               // when the option carried a description (InboxView.swift:1157).
               const label = `<span>${esc(o.label)}</span>`
               const detail = o.detail ? `<span class="detail">${esc(o.detail)}</span>` : ''
-              return `<button type="button" class="reel-opt" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span>${detail ? `<span class="reel-opt-body">${label}${detail}</span>` : label}</button>`
+              return `<button type="button" class="reel-opt${feedOptPressed.has(`post:${post.id}:${o.key}`) ? ' pressed' : ''}" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span>${detail ? `<span class="reel-opt-body">${label}${detail}</span>` : label}</button>`
             })
             .join('')}</div>`
         : ''
@@ -5645,31 +5697,69 @@
     const pend = s.pending.find((p) => p.item === item.id)
     const ask = askViewOf(item)
     const options = Array.isArray(item.options) ? item.options : []
-    // Mac InboxView.swift:2052 — the badge is the ask's own header when it is a
-    // subagent alert, the question and the command are markdown, and the reply
-    // read from the agent's session file comes before the screen it left behind.
-    const subagent = Boolean(ask && String(ask.header || '').startsWith('Subagent'))
-    const badge = subagent ? ask.header : 'Needs you'
-    const askText = subagent ? (ask.code ? `${ask.question}\n\`\`\`\n${ask.code}\n\`\`\`` : ask.question) : ''
+    // Board 16: the badge is the ask's own header (or "Waiting", never "Needs you"),
+    // what the agent said sits above a hair line before the question and command,
+    // and the command clamps to 8 lines with "Show all N lines".
+    const badge = (ask && ask.header) || 'Waiting'
     const reply = feedLiveReplies.get(item.id) || ''
-    const g = reply || askText || gist(item.body)
     const ag = s.agents.find((a) => a.pane === item.pane)
+    const harness = baseHarness(ag?.kind || (item.agent || '').split(' · ')[0]) || 'Agent'
+    const title = String(item.title || '').trim() || `${harness} is waiting`
     const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((item.agent || '').split(' · ')[0], true)
     const cls = item.kind === 'route' ? 'handoff' : 'decision'
-    const sig = JSON.stringify({id: item.id, pane: item.pane || '', title: item.title, body: g, badge, pend: pend?.label || '', opts: options.map((o) => [o.key, o.label]), ask: ask ? [ask.header, ask.question, ask.code, ask.choices] : null})
-    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent" data-reel-id="live_${item.id}" data-pane="${esc(item.pane || '')}" data-media-sig="live" data-meta-sig="${esc(sig)}">
+    const saidOpen = feedLiveSaidOpen.has(item.id)
+    const saidLong = reply ? reply.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 52)), 0) > 4 : false
+    const saidHtml = reply
+      ? `<div class="reel-said${saidOpen ? ' open' : ''}"><div class="reel-said-text">${esc(reply)}</div>${
+          saidLong || saidOpen
+            ? `<button type="button" class="reel-said-more" data-live-said-toggle="${item.id}" aria-expanded="${saidOpen}">${saidOpen ? 'Less' : 'More'}</button>`
+            : ''
+        }</div>`
+      : ''
+    const cmdOpen = feedLiveCmdOpen.has(item.id)
+    const cmdCode = ask && ask.code ? String(ask.code) : ''
+    const cmdLines = cmdCode ? cmdCode.split('\n').length : 0
+    const cmdLong = cmdLines > 8
+    const cmdHtml = cmdCode
+      ? `<div class="reel-cmd-box"><pre class="reel-cmd${cmdLong && !cmdOpen ? ' clamped' : ''}">${esc(cmdCode)}</pre>${
+          cmdLong
+            ? `<button type="button" class="reel-cmd-more" data-live-cmd-toggle="${item.id}" aria-expanded="${cmdOpen}">${cmdOpen ? 'Show less' : `Show all ${cmdLines} lines`}</button>`
+            : ''
+        }</div>`
+      : ''
+    const fallback = ask ? '' : gist(item.body).replace(/\n+/g, ' ').trim()
+    const askHtml = ask
+      ? `${ask.question ? `<div class="reel-question">${esc(ask.question)}</div>` : ''}${cmdHtml}`
+      : fallback
+        ? `<p class="reel-desc reel-gist">${esc(fallback)}</p>`
+        : ''
+    const sig = JSON.stringify({
+      id: item.id,
+      pane: item.pane || '',
+      agent: item.agent || '',
+      title,
+      reply,
+      saidOpen,
+      cmdOpen,
+      fallback,
+      badge,
+      pend: pend ? pend.label || '1' : '',
+      opts: options.map((o) => [o.key, o.label]),
+      ask: ask ? [ask.header, ask.question, ask.code, ask.choices] : null,
+    })
+    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent${feedLiveLeaving.has(item.id) ? ' leaving' : ''}" data-reel-id="live_${item.id}" data-pane="${esc(item.pane || '')}" data-media-sig="live" data-meta-sig="${esc(sig)}">
       <div class="reel-media"><div class="reel-backdrop kind-${cls}" aria-hidden="true"></div></div>
       <div class="reel-chrome">
         <div class="reel-rail" aria-label="Prompt actions">
           ${
             item.pane
-              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open terminal (⏎)" aria-label="Open terminal">
+              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open its terminal (Enter)" aria-label="Open its terminal">
                   <span class="reel-ricon">${hLogo}<span class="reel-open-pip">${REEL_ICONS.open}</span></span>
                   <span class="reel-rlabel">Open</span>
                 </button>`
               : ''
           }
-          <button type="button" class="reel-rbtn" data-dismiss="${item.id}" title="Dismiss prompt" aria-label="Dismiss">
+          <button type="button" class="reel-rbtn" data-dismiss="${item.id}" title="Skip (E)" aria-label="Skip">
             <span class="reel-ricon">${REEL_ICONS.dismiss}</span>
             <span class="reel-rlabel">Skip</span>
           </button>
@@ -5681,12 +5771,12 @@
               <span class="feed-kind ${cls}">${esc(badge)}</span>
               <span class="feed-urgent-dot" title="Live prompt"></span>
             </div>
-            <h3 class="reel-title">${esc(item.title || item.agent || 'Waiting on you')}</h3>
-            ${g ? `<div class="reel-desc reel-gist">${reply ? esc(reply) : renderFeedMd(g)}</div>` : ''}
+            <h3 class="reel-title">${esc(title)}</h3>
+            ${saidHtml}${askHtml}
           </div>
           ${
             pend
-              ? `<div class="reel-closed-pill">${glyph('working')} ${esc(pend.label.replace(/^→ /, ''))}</div>`
+              ? `<div class="reel-answering"><span class="reel-spin"></span>Answering ${esc(item.agent || 'agent')}</div>`
               : `<div class="reel-opts">${options
                   .map((o) => {
                     // The short label read from the screen, the rest under it,
@@ -5697,7 +5787,7 @@
                     const body = detail
                       ? `<span class="reel-opt-body"><span>${esc(label)}</span><span class="detail">${esc(detail)}</span></span>`
                       : `<span>${esc(label)}</span>`
-                    return `<button type="button" class="reel-opt" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
+                    return `<button type="button" class="reel-opt${feedOptPressed.has(`live:${item.id}:${o.key}`) ? ' pressed' : ''}" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
                   })
                   .join('')}</div>`
           }
@@ -5792,21 +5882,19 @@
   function liveReplyWants() {
     const s = state
     if (!s || !Array.isArray(s.inbox)) return []
-    const kinds = ['claude', 'pi', 'pi-fabric']
+    const kinds = new Set(['claude', 'pi', 'pi-fabric'])
     const out = []
-    // Real reflexd creates kind:'ready' items with opts:[], so scan s.inbox
-    // rather than s.inbox.filter(asks).
     for (const item of s.inbox) {
-      if (!item || item.kind !== 'ready') continue
+      if (!item || !item.pane || (!asks(item) && item.kind !== 'ready')) continue
       const a = (s.agents || []).find((x) => x.pane === item.pane)
-      if (!a || kinds.indexOf(String(a.kind || '').toLowerCase()) < 0) continue
+      if (!a || !kinds.has(baseHarness(a.kind))) continue
       out.push({item, agent: a})
     }
     return out
   }
 
   async function refreshFeedLiveReplies() {
-    if (feedLiveReplyOff || feedLiveReplyBusy || activeTab !== 'feed' || openPane) return
+    if (feedLiveReplyOff || feedLiveReplyBusy || (activeTab !== 'feed' && activeTab !== 'agents') || openPane) return
     const wants = liveReplyWants()
     if (!wants.length) return
     const liveIds = new Set(wants.map((w) => w.item.id))
@@ -5814,6 +5902,8 @@
       if (!liveIds.has(id)) {
         feedLiveReplies.delete(id)
         feedLiveReplyAt.delete(id)
+        feedLiveSaidOpen.delete(id)
+        feedLiveCmdOpen.delete(id)
       }
     }
     feedLiveReplyBusy = true
@@ -5870,12 +5960,16 @@
   }
 
   function syncFeedLiveReplyTick() {
-    if (activeTab !== 'feed') {
+    if (!authed || (activeTab !== 'feed' && activeTab !== 'agents')) {
       stopFeedLiveReplyTick()
       return
     }
-    if (feedLiveReplyTimer !== null || feedLiveReplyOff) return
-    if (!liveReplyWants().length) return
+    if (feedLiveReplyOff) return
+    if (!liveReplyWants().length) {
+      stopFeedLiveReplyTick()
+      return
+    }
+    if (feedLiveReplyTimer !== null) return
     feedLiveReplyTimer = setInterval(() => void refreshFeedLiveReplies(), 1500)
     void refreshFeedLiveReplies()
   }
@@ -6811,12 +6905,19 @@
     feedFsPendingTimer = null
     clearTimeout(feedScrollSettleTimer)
     feedScrollSettleTimer = null
-    stopFeedLiveReplyTick()
-    // A new visit to the feed reads the replies again, and a reflexd that has
-    // grown the reader since is asked again rather than written off.
-    feedLiveReplies.clear()
-    feedLiveReplyAt.clear()
-    feedLiveReplyOff = false
+    feedLiveSaidOpen.clear()
+    feedLiveCmdOpen.clear()
+    feedLiveLeaving.clear()
+    for (const t of feedOptPressed.values()) clearTimeout(t)
+    feedOptPressed.clear()
+    // Reply polling lives across both For You and Agents tabs; only stop and
+    // reset it when leaving both tabs or signing out.
+    if (!authed || (activeTab !== 'feed' && activeTab !== 'agents')) {
+      stopFeedLiveReplyTick()
+      feedLiveReplies.clear()
+      feedLiveReplyAt.clear()
+      feedLiveReplyOff = false
+    }
     feedReplyCounts.clear()
     for (const t of feedBannerTimers.values()) clearTimeout(t)
     feedBannerTimers.clear()
@@ -6870,7 +6971,15 @@
       counts,
       items: items.map((x) =>
         x.type === 'live'
-          ? [x.id, x.item.title, gist(x.item.body), state?.pending?.find((p) => p.item === x.item.id)?.label || '']
+          ? [
+              x.id,
+              x.item.title,
+              gist(x.item.body),
+              feedLiveReplies.get(x.item.id) || '',
+              feedLiveSaidOpen.has(x.item.id),
+              feedLiveCmdOpen.has(x.item.id),
+              Boolean(state?.pending?.find((p) => p.item === x.item.id)),
+            ]
           : [x.id, postMediaSig(x.post), postMetaSig(x.post)],
       ),
     })
@@ -9295,6 +9404,26 @@
       if (expTrack) updateFeedPlayback(expTrack)
       return
     }
+    const saidToggle = target.closest('[data-live-said-toggle]')
+    if (saidToggle) {
+      const id = Number(saidToggle.dataset.liveSaidToggle)
+      if (Number.isFinite(id)) {
+        if (feedLiveSaidOpen.has(id)) feedLiveSaidOpen.delete(id)
+        else feedLiveSaidOpen.add(id)
+        render(true)
+      }
+      return
+    }
+    const cmdToggle = target.closest('[data-live-cmd-toggle]')
+    if (cmdToggle) {
+      const id = Number(cmdToggle.dataset.liveCmdToggle)
+      if (Number.isFinite(id)) {
+        if (feedLiveCmdOpen.has(id)) feedLiveCmdOpen.delete(id)
+        else feedLiveCmdOpen.add(id)
+        render(true)
+      }
+      return
+    }
     const lbImg = target.closest('[data-lightbox-src]')
     if (lbImg) {
       openMediaLightbox(lbImg.dataset.lightboxSrc, lbImg.dataset.lightboxCap || '')
@@ -9302,6 +9431,7 @@
     }
     const fChoice = target.closest('[data-feed-choice]')
     if (fChoice) {
+      flashReelOpt(fChoice)
       const id = fChoice.dataset.feedChoice
       const key = fChoice.dataset.choiceKey || ''
       const label = fChoice.dataset.choiceLabel || key
@@ -9845,6 +9975,7 @@
       e.stopPropagation()
       await dismissLivePrompt(Number(act.dataset.dismiss))
     } else if (act.dataset.item) {
+      flashReelOpt(act)
       await api('/api/answer', {item: Number(act.dataset.item), key: act.dataset.key, pane: act.dataset.pane || ''}).catch(() => {})
       void refreshState()
     } else if (act.hasAttribute('data-clearall')) {

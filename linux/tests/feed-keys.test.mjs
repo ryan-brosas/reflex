@@ -365,7 +365,7 @@ function createEl(tag, doc) {
 
 const MEDIA_ALLOW_RE = /\.(?:md|markdown|mdx|txt|tsv|csv|json|yaml|yml|log|png|jpe?g|webp|gif|heic|avif|bmp|svg|mp4|mov|m4v|webm|mkv|mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf)$/i
 
-async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], hash = '#feed', uploadGate = null, sessionReplies = null} = {}) {
+async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], pending = [], hash = '#feed', uploadGate = null, sessionReplies = null, reducedMotion = false} = {}) {
   const docListeners = {}
   const apiPosts = []
   const fetchCalls = []
@@ -379,7 +379,7 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
     herdr: true,
     agents,
     inbox,
-    pending: [],
+    pending,
     receipts: [],
     feed: {rev: 1, open: forYou.length, urgent: forYou.length},
   }
@@ -516,7 +516,7 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k),
     },
-    matchMedia: () => ({matches: false, media: '', addEventListener() {}, removeEventListener() {}}),
+    matchMedia: (q) => ({matches: reducedMotion && String(q).includes('prefers-reduced-motion'), media: String(q || ''), addEventListener() {}, removeEventListener() {}}),
     ReflexTerminal: class {
       open(pane) {
         openedPanes.push(pane)
@@ -719,16 +719,20 @@ async function runTests() {
     const reel = app.shell.querySelector('.reel[data-reel-id="live_7"]')
     assert.ok(reel, 'live prompt reel rendered')
     assert.equal(reel.dataset.pane, 't7')
-    assert.equal(reel.querySelector('[data-open]')?.getAttribute('title'), 'Open terminal (⏎)')
+    assert.equal(reel.querySelector('[data-open]')?.getAttribute('title'), 'Open its terminal (Enter)')
+    assert.equal(reel.querySelector('[data-dismiss]')?.getAttribute('title'), 'Skip (E)')
 
     const r9 = app.press('9')
     assert.equal(r9.defaultPrevented, false)
     assert.equal(app.apiPosts.length, 0)
 
     const r2 = app.press('2')
+    assert.equal(reel.querySelector('[data-item="7"][data-key="2"]').classList.contains('pressed'), true, 'pressed choice gets .pressed immediately')
     await app.flush()
     assert.equal(r2.defaultPrevented, true)
     assert.deepEqual(app.apiPosts, [{path: '/api/answer', body: {item: 7, key: '2', pane: 't7'}}])
+    app.advanceTimeouts(160)
+    assert.equal(reel.querySelector('[data-item="7"][data-key="2"]').classList.contains('pressed'), false, '.pressed clears after 160ms')
 
     // In-place live reconciliation updates el.dataset.pane before Enter
     await app.pushUpdate({inbox: [{...live, pane: 't7-moved'}]})
@@ -744,7 +748,19 @@ async function runTests() {
     await app.flush()
     assert.equal(rE.defaultPrevented, true)
     assert.deepEqual(app.apiPosts, [{path: '/api/dismiss', body: {item: 7}}])
-    assert.equal(app.shell.querySelector('.reel[data-reel-id="live_7"]'), null, 'live prompt removed from feed')
+    const leavingReel = app.shell.querySelector('.reel[data-reel-id="live_7"]')
+    assert.ok(leavingReel && leavingReel.classList.contains('leaving'), 'skipped live prompt gets .leaving during 180ms slide-fade')
+    app.advanceTimeouts(180)
+    await app.flush()
+    assert.equal(app.shell.querySelector('.reel[data-reel-id="live_7"]'), null, 'live prompt removed from feed after 180ms')
+  }
+
+  {
+    const app = await bootApp({inbox: [sampleLive()], reducedMotion: true})
+    const rE = app.press('e')
+    await app.flush()
+    assert.equal(rE.defaultPrevented, true)
+    assert.equal(app.shell.querySelector('.reel[data-reel-id="live_7"]'), null, 'reduced motion removes skipped live prompt at once')
   }
 
   // 2. Open post reel: Enter ignores links & buttons, reconciles authorPane, 1-9 replies, E dismisses
@@ -1328,14 +1344,14 @@ async function runTests() {
     })
     const liveOf = (id) => app.shell.querySelector(`.reel[data-reel-id="live_${id}"]`)
 
-    // Claude's permission: the ask as gist() reads it (the Mac's own gist for a
-    // card whose header is not a subagent alert), and the choice's short label
-    // with the rest under it.
-    const desc = liveOf(9).querySelector('.reel-desc')
-    const descHtml = String(desc.innerHTML)
-    assert.ok(descHtml.includes('Do you want to proceed?'), `question shown: ${descHtml}`)
-    assert.ok(descHtml.includes('npm run deploy -- --env staging'), `command shown: ${descHtml}`)
-    assert.equal(liveOf(9).querySelector('.feed-kind').textContent, 'Needs you')
+    // Claude's permission: Board 16 renders the ask's own header ('Bash'),
+    // question (.reel-question), command (<pre class="reel-cmd">), and
+    // shortened choice label with detail under it.
+    const q9 = liveOf(9).querySelector('.reel-question')
+    const cmd9 = liveOf(9).querySelector('pre.reel-cmd')
+    assert.ok(q9 && q9.textContent.includes('Do you want to proceed?'), `question shown: ${q9?.textContent}`)
+    assert.ok(cmd9 && cmd9.textContent.includes('npm run deploy -- --env staging'), `command shown: ${cmd9?.textContent}`)
+    assert.equal(liveOf(9).querySelector('.feed-kind').textContent, 'Command')
     const second = liveOf(9).querySelector('[data-key="2"]')
     const secondBody = second.querySelector('.reel-opt-body')
     assert.ok(secondBody, 'the choice has its two parts')
@@ -1344,27 +1360,36 @@ async function runTests() {
 
     // agy's subagent alert: the ask's own header is the badge.
     assert.equal(liveOf(10).querySelector('.feed-kind').textContent, 'Subagent · Bash')
-    const alertHtml = String(liveOf(10).querySelector('.reel-desc').innerHTML)
-    assert.ok(alertHtml.includes('agent-7 needs approval for Bash'), `alert question: ${alertHtml}`)
-    assert.ok(alertHtml.includes('node scripts/deploy.js'), `alert command: ${alertHtml}`)
+    const alertQ = liveOf(10).querySelector('.reel-question')?.textContent || ''
+    const alertCmd = liveOf(10).querySelector('pre.reel-cmd')?.textContent || ''
+    assert.ok(alertQ.includes('agent-7 needs approval for Bash'), `alert question: ${alertQ}`)
+    assert.ok(alertCmd.includes('node scripts/deploy.js'), `alert command: ${alertCmd}`)
     const picker = liveOf(10).querySelector('[data-key="3"]')
     const pickerBody = picker.querySelector('.reel-opt-body')
     assert.ok(pickerBody, 'the alert choice has its two parts')
     assert.equal(pickerBody.children[0].textContent, 'Manage in terminal', 'the alert choice label')
     assert.equal(pickerBody.children[1].textContent, 'alt+j', 'the key hint under the choice')
 
-    // A finished agent: the reply from its session file, flattened to prose, and
-    // not the screen it left behind.
-    const gistHtml = String(liveOf(7).querySelector('.reel-desc').innerHTML)
-    assert.ok(gistHtml.includes('• one') && gistHtml.includes('• two'), `prose list: ${gistHtml}`)
-    assert.ok(gistHtml.includes('Wrapped up.'), `marks dropped: ${gistHtml}`)
-    assert.ok(!gistHtml.includes('```') && !gistHtml.includes('npm test'), `fence gone: ${gistHtml}`)
-    assert.ok(!gistHtml.includes('Choose whether to run db migrate.'), 'the screen was not shown over the reply')
+    // A live card with options shows what the agent said above its fallback/question
+    // inside .reel-said, flattened to prose.
+    const finishedAsk = {...sampleLive(), id: 8, pane: 't7'}
+    const appWithSaid = await bootApp({
+      inbox: [finishedAsk],
+      agents: [{pane: 't7', kind: 'claude', title: 'done', session: 'abc', cwd: '/repo', status: 'waiting'}],
+      sessionReplies: {t7: 'Done.\n\n- one\n- two\n\n```sh\nnpm test\n```\n\nWrapped **up**.'},
+    })
+    const saidEl = appWithSaid.shell.querySelector('.reel[data-reel-id="live_8"] .reel-said-text')
+    assert.ok(saidEl, '.reel-said rendered for ask item')
+    const saidText = saidEl.textContent
+    assert.ok(saidText.includes('• one') && saidText.includes('• two'), `prose list: ${saidText}`)
+    assert.ok(saidText.includes('Wrapped up.'), `marks dropped: ${saidText}`)
+    assert.ok(!saidText.includes('```') && !saidText.includes('npm test'), `fence gone: ${saidText}`)
+    assert.ok(appWithSaid.shell.querySelector('.reel[data-reel-id="live_8"] .reel-desc')?.textContent.includes('Choose whether to run db migrate.'), 'fallback stays below .reel-said')
   }
 
   // 12. G-feed-reel live replies: real reflexd 404 disables 1.5 s polling cleanly
   // (even for real kind:'ready' items with options:[]), and delayed replies
-  // arriving on the 1.5 s tick update the card without manual refresh.
+  // arriving on the 1.5 s tick populate .reel-said without hiding the ask.
   {
     const realReady = {
       id: 41,
@@ -1389,22 +1414,131 @@ async function runTests() {
     assert.equal(after404Calls, 1, 'HTTP 404 disabled the 1.5 s interval instead of spamming 404s')
 
     let pollCount = 0
-    const delayedItem = {...sampleLive(), id: 42, pane: 't42', kind: 'ready'}
+    const delayedAsk = {...sampleLive(), id: 42, pane: 't42'}
     const appDelayed = await bootApp({
-      inbox: [delayedItem],
-      agents: [{pane: 't42', kind: 'claude', title: 'app', session: 's42', cwd: '/repo', status: 'done'}],
+      inbox: [delayedAsk],
+      agents: [{pane: 't42', kind: 'claude', title: 'app', session: 's42', cwd: '/repo', status: 'waiting'}],
       sessionReplies: () => {
         pollCount++
         if (pollCount === 1) return {path: '/tmp/s42.jsonl', modified: '10', reply: ''}
         return {path: '/tmp/s42.jsonl', modified: '11', reply: 'Delayed **prose** reply.'}
       },
     })
-    const liveDesc = () => String(appDelayed.shell.querySelector('.reel[data-reel-id="live_42"] .reel-desc').innerHTML)
-    assert.ok(liveDesc().includes('Choose whether to run db migrate.'), 'screen gist shown before delayed reply arrives')
+    const liveSaid = () => appDelayed.shell.querySelector('.reel[data-reel-id="live_42"] .reel-said-text')?.textContent || ''
+    const liveGist = () => appDelayed.shell.querySelector('.reel[data-reel-id="live_42"] .reel-desc')?.textContent || ''
+    assert.equal(liveSaid(), '', 'no .reel-said before delayed reply arrives')
+    assert.ok(liveGist().includes('Choose whether to run db migrate.'), 'screen gist shown before delayed reply arrives')
     appDelayed.tickIntervals(1500, 1)
     await appDelayed.flush()
-    assert.ok(liveDesc().includes('Delayed prose reply.'), `delayed reply appeared on 1.5 s tick: ${liveDesc()}`)
-    assert.ok(!liveDesc().includes('Choose whether to run db migrate.'), 'delayed reply replaced screen gist')
+    assert.ok(liveSaid().includes('Delayed prose reply.'), `delayed reply appeared in .reel-said on 1.5 s tick: ${liveSaid()}`)
+    assert.ok(liveGist().includes('Choose whether to run db migrate.'), 'screen gist remains below .reel-said')
+  }
+
+  // 13. H-live-card-reply: .reel-said above question & command, More toggle,
+  // badge & title fallbacks, 8-line command clamp + Show all N lines, Answering
+  // pill, pointer .pressed flash, and reply poll on asks + Agents tab.
+  {
+    const longCmd = Array.from({length: 23}, (_, i) => `echo line-${i + 1}`).join('\n')
+    const shortCmd = Array.from({length: 8}, (_, i) => `echo short-${i + 1}`).join('\n')
+    const mkBash = (cmd) => [' Bash', '─'.repeat(20), '', ...cmd.split('\n').map((l) => `   ${l}`), '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No'].join('\n')
+    const mkCmd = (cmd) => ['─'.repeat(20), ' Bash command', '', ...cmd.split('\n').map((l) => `   ${l}`), '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No'].join('\n')
+    const ask23 = {id: 51, pane: 't51', agent: 'pi · reflex', kind: 'question', title: '', body: mkBash(longCmd), options: [{key: '1', label: 'Yes'}, {key: '2', label: 'No'}]}
+    const ask8 = {id: 52, pane: 't52', agent: 'claude · api', kind: 'question', title: 'Short cmd', body: mkCmd(shortCmd), options: [{key: '1', label: 'Yes'}, {key: '2', label: 'No'}]}
+    const noAsk = {id: 53, pane: 't53', agent: 'pi · reflex', kind: 'question', title: '', body: 'Overwrite Peek.qml?', options: [{key: '1', label: 'Yes'}, {key: '2', label: 'No'}]}
+    const pendAsk = {id: 54, pane: 't54', agent: 'pi · reflex', kind: 'question', title: 'Pending', body: mkBash('ls -la'), options: [{key: '1', label: 'Yes'}]}
+    const seenQueries = []
+    const app = await bootApp({
+      inbox: [ask23, ask8, noAsk, pendAsk],
+      pending: [{item: 54, label: '→ Yes'}],
+      agents: [
+        {pane: 't51', kind: 'pi', title: 'reflex', cwd: '/repo', status: 'waiting'},
+        {pane: 't52', kind: 'claude[work]', title: 'api', cwd: '/repo', status: 'waiting'},
+        {pane: 't53', kind: 'pi', title: 'reflex', cwd: '/repo', status: 'waiting'},
+        {pane: 't54', kind: 'pi-fabric', title: 'reflex', cwd: '/repo', status: 'waiting'},
+      ],
+      sessionReplies: (pane, fullUrl) => {
+        seenQueries.push([...new URL(fullUrl, 'http://127.0.0.1').searchParams.keys()].sort())
+        if (pane === 't51') return {path: '/tmp/s51.jsonl', modified: '20', reply: '- Line 1\n- Line 2\n- Line 3\n- Line 4\n- Line 5'}
+        return {path: '/tmp/empty.jsonl', modified: '20', reply: ''}
+      },
+    })
+    const liveOf = (id) => app.shell.querySelector(`.reel[data-reel-id="live_${id}"]`)
+    const r51 = liveOf(51)
+    assert.equal(r51.querySelector('.reel-title').textContent, 'pi is waiting')
+    assert.equal(r51.querySelector('.feed-kind').textContent, 'Bash')
+    assert.equal(liveOf(52).querySelector('.feed-kind').textContent, 'Command')
+    assert.equal(liveOf(53).querySelector('.feed-kind').textContent, 'Waiting')
+    assert.equal(liveOf(53).querySelector('.reel-title').textContent, 'pi is waiting')
+
+    // .reel-said precedes .reel-question and .reel-cmd in .reel-copy; More toggles .open
+    const copyHtml = r51.querySelector('.reel-copy').innerHTML
+    const saidPos = copyHtml.indexOf('reel-said')
+    const qPos = copyHtml.indexOf('reel-question')
+    const cmdPos = copyHtml.indexOf('reel-cmd')
+    assert.ok(saidPos > 0 && qPos > saidPos && cmdPos > qPos, 'order: .reel-said -> .reel-question -> .reel-cmd')
+    const moreBtn = r51.querySelector('[data-live-said-toggle="51"]')
+    assert.equal(moreBtn?.textContent, 'More')
+    moreBtn.click()
+    assert.equal(liveOf(51).querySelector('.reel-said').classList.contains('open'), true)
+    assert.equal(liveOf(51).querySelector('[data-live-said-toggle="51"]').textContent, 'Less')
+
+    // With reply '', no .reel-said is rendered and only question + command show
+    assert.equal(liveOf(52).querySelector('.reel-said'), null)
+    assert.ok(liveOf(52).querySelector('.reel-question'))
+    assert.equal(liveOf(52).querySelector('pre.reel-cmd').classList.contains('clamped'), false, '8-line command not clamped')
+    assert.equal(liveOf(52).querySelector('[data-live-cmd-toggle="52"]'), null)
+
+    // 23-line command clamps and toggles 'Show all 23 lines' / 'Show less'
+    assert.equal(r51.querySelector('pre.reel-cmd').classList.contains('clamped'), true)
+    const cmdBtn = r51.querySelector('[data-live-cmd-toggle="51"]')
+    assert.equal(cmdBtn?.textContent, 'Show all 23 lines')
+    cmdBtn.click()
+    assert.equal(liveOf(51).querySelector('pre.reel-cmd').classList.contains('clamped'), false)
+    assert.equal(liveOf(51).querySelector('[data-live-cmd-toggle="51"]').textContent, 'Show less')
+    liveOf(51).querySelector('[data-live-cmd-toggle="51"]').click()
+    assert.equal(liveOf(51).querySelector('pre.reel-cmd').classList.contains('clamped'), true)
+
+    // Pending item folds choices into .reel-answering pill
+    const ansPill = liveOf(54).querySelector('.reel-answering')
+    assert.ok(ansPill && ansPill.querySelector('.reel-spin'), 'pending pill has spinner')
+    assert.ok(ansPill.textContent.includes('Answering pi · reflex'), `pending pill text: ${ansPill.textContent}`)
+    assert.equal(liveOf(54).querySelector('.reel-opts'), null)
+
+    // Pointer click on .reel-opt gets .pressed for 160ms
+    const opt52 = liveOf(52).querySelector('.reel-opt[data-key="1"]')
+    opt52.click()
+    assert.equal(opt52.classList.contains('pressed'), true)
+    app.advanceTimeouts(160)
+    assert.equal(liveOf(52).querySelector('.reel-opt[data-key="1"]').classList.contains('pressed'), false)
+
+    // Query params only carry pane (and optional since)
+    assert.ok(seenQueries.length >= 4 && seenQueries.every((k) => k.every((p) => p === 'pane' || p === 'since')))
+
+    // Reply poll also runs on Agents tab for ready items and asks (claude/pi/pi-fabric), skipping agy
+    let agTicks = 0
+    const agApp = await bootApp({
+      hash: '#agents',
+      inbox: [
+        {id: 61, pane: 't61', agent: 'claude · app', kind: 'ready', title: 'finished', body: 'old tail', options: [], at: Date.now()},
+        {id: 62, pane: 't62', agent: 'agy · app', kind: 'ready', title: 'finished', body: 'agy tail', options: [], at: Date.now()},
+      ],
+      agents: [
+        {pane: 't61', kind: 'claude', title: 'app', cwd: '/repo', status: 'done'},
+        {pane: 't62', kind: 'agy', title: 'app', cwd: '/repo', status: 'done'},
+      ],
+      sessionReplies: (pane) => {
+        agTicks++
+        assert.equal(pane, 't61', 'only claude/pi/pi-fabric polled on Agents tab')
+        return agTicks === 1
+          ? {path: '/tmp/s61.jsonl', modified: '1', reply: ''}
+          : {path: '/tmp/s61.jsonl', modified: '2', reply: 'Agents tab **reply**.'}
+      },
+    })
+    assert.equal(agTicks, 1, 'Agents tab polled immediately on mount')
+    agApp.tickIntervals(1500, 1)
+    await agApp.flush()
+    assert.equal(agTicks, 2, 'Agents tab polled again on 1.5s tick')
+    assert.ok(agApp.shell.querySelector('.gist')?.textContent.includes('Agents tab reply.'), 'Agents tab Updates row updated from poll')
   }
 }
 
