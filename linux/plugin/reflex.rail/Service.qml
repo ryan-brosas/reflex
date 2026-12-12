@@ -582,8 +582,8 @@ Item {
 
   // Routing memory (the Mac's Memory.swift): where your last requests went
   // and where you overrode TypeSafe's pick, in <data>/memory.json — yours, a
-  // few KB, reloaded when the shell starts, read by Jev with each request
-  // (candidates()).
+  // few KB, watched for outside writes (Settings › Forget/Remove) and reloaded
+  // when the Ask bar opens, read by Jev with each request (candidates()).
   property var memory: Memory.empty()
   readonly property string memoryPath: dataDir + "/memory.json"
 
@@ -597,7 +597,10 @@ Item {
     path: root.memoryPath
     atomicWrites: true
     printErrors: false
+    watchChanges: true
     onLoaded: root.memory = Memory.parse(text())
+    onLoadFailed: root.memory = Memory.empty()
+    onFileChanged: reload()
   }
 
   // The target a row id ("s:<pane>", "f:<path>", "new") went to, in the
@@ -3111,7 +3114,12 @@ Item {
   // bar does not hand them back under a pointer that rested on a bead.
   Connections {
     target: askBar
-    function onOpenedChanged() { if (root.askOpen && root.beadKeysHeld) root.closeBeadKeys() }
+    function onOpenedChanged() {
+      if (root.askOpen) {
+        if (root.beadKeysHeld) root.closeBeadKeys()
+        memoryFile.reload()
+      }
+    }
   }
 
   function toggleAsk() {

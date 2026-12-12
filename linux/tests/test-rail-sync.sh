@@ -134,4 +134,15 @@ put 'good 4'
 sync --no-wait || fail "--no-wait exited $?"
 [ "$(restarts)" = 0 ] && grep -qx 'good 4' "$plugin/Service.qml" || fail "--no-wait"
 
+# Installed layout ($share/bin/reflex-rail-sync + $share/plugin/reflex.rail, no linux/ checkout).
+inst=$d/share
+mkdir -p "$inst/bin" "$inst/plugin/reflex.rail"
+cp "$subject" "$inst/bin/reflex-rail-sync"
+cp "$repo/linux/plugin/reflex.rail/manifest.json" "$inst/plugin/reflex.rail/"
+printf 'installed build\n' > "$inst/plugin/reflex.rail/Service.qml"
+: > "$LOG"
+"$inst/bin/reflex-rail-sync" > "$d/out" 2>&1 || fail "installed layout sync exited $?"
+grep -qx 'installed build' "$plugin/Service.qml" || fail "installed layout did not copy plugin"
+[ "$(cat "$LIVE")" = "$(cat "$plugin/.build")" ] || fail "installed layout build not running"
+
 echo "test-rail-sync: ok"

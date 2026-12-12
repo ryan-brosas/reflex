@@ -1,0 +1,849 @@
+#!/bin/sh
+# Process queued local dashboard actions for reflexd without running a shell inside reflexd.
+set -eu
+
+unset REFLEX_TOKEN HC_TERMINAL_ID
+
+if [ -d /usr/share/omarchy ] && [ -z "${OMARCHY_PATH:-}" ]; then
+  OMARCHY_PATH=/usr/share/omarchy
+  export OMARCHY_PATH
+fi
+
+REFLEX_DATA="${REFLEX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/reflex}"
+QUEUE_DIR="$REFLEX_DATA/actions/queue"
+RUN_DIR="$REFLEX_DATA/actions/running"
+DONE_DIR="$REFLEX_DATA/actions/done"
+REJECTED_DIR="$REFLEX_DATA/actions/rejected"
+ENV_FILE="$REFLEX_DATA/reflexd.env"
+
+STALE_SEC="${REFLEX_ACTIONS_STALE_SEC:-600}"
+case "$STALE_SEC" in
+  ''|*[!0-9]*) STALE_SEC=600 ;;
+esac
+CURRENT_ID=""
+REJ_SEQ=0
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+
+umask 077
+mkdir -p "$QUEUE_DIR" "$RUN_DIR" "$DONE_DIR" "$REJECTED_DIR"
+
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/reflex-actions.XXXXXX")
+on_signal() {
+  sig=$1
+  set +e
+  if [ -n "${CURRENT_ID:-}" ] && [ -d "${TMP_DIR:-}" ] && [ -f "$RUN_DIR/$CURRENT_ID.json" ] && [ ! -e "$DONE_DIR/$CURRENT_ID.json" ]; then
+    write_done_text "$CURRENT_ID" false "Interrupted." >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$TMP_DIR"
+  trap - EXIT
+  exit $((128 + sig))
+}
+trap 'rm -rf -- "$TMP_DIR"' EXIT
+trap 'on_signal 1' HUP
+trap 'on_signal 2' INT
+trap 'on_signal 15' TERM
+
+find_cmd() {
+  name=$1
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return 0
+  fi
+  for dir in "$here" "$HOME/.local/share/reflex/bin" "$HOME/.local/bin"; do
+    if [ -x "$dir/$name" ]; then
+      printf '%s\n' "$dir/$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+setting() {
+  key=$1
+  [ -r "$ENV_FILE" ] || return 0
+  awk -v k="$key" '
+    $0 ~ "^[[:space:]]*" k "=" {
+      sub("^[[:space:]]*" k "=", "", $0)
+      val = $0
+    }
+    END {
+      gsub(/^["'"'"']|["'"'"']$/, "", val)
+      printf "%s", val
+    }
+  ' "$ENV_FILE"
+}
+
+write_json_0600() {
+  target=$1
+  src=$2
+  dir=$(dirname -- "$target")
+  base=$(basename -- "$target")
+  tmp="$dir/.$base.tmp.$$"
+  cp -- "$src" "$tmp"
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$target"
+}
+
+write_done() {
+  id=$1
+  ok=$2
+  text_file=$3
+  data_file=${4:-}
+
+  out_json="$TMP_DIR/$id.out.json"
+  ok_flag=false
+  [ "$ok" = true ] && ok_flag=true
+
+  if [ -n "$data_file" ] && [ -s "$data_file" ] && jq -e -s 'length == 1' "$data_file" >/dev/null 2>&1; then
+    jq -n \
+      --argjson ok "$ok_flag" \
+      --rawfile text "$text_file" \
+      --slurpfile data "$data_file" \
+      '{ok: $ok, text: $text, data: $data[0]}' > "$out_json"
+  else
+    jq -n \
+      --argjson ok "$ok_flag" \
+      --rawfile text "$text_file" \
+      '{ok: $ok, text: $text}' > "$out_json"
+  fi
+
+  size=$(wc -c < "$out_json" | tr -d '[:space:]')
+  if [ "$size" -gt 262144 ]; then
+    trunc="$TMP_DIR/$id.trunc.txt"
+    head -c 32768 "$text_file" > "$trunc" || :
+    if command -v iconv >/dev/null 2>&1; then
+      if iconv -f UTF-8 -t UTF-8 -c "$trunc" > "$trunc.utf8" 2>/dev/null; then
+        mv -f -- "$trunc.utf8" "$trunc"
+      else
+        rm -f -- "$trunc.utf8"
+      fi
+    fi
+    printf '\n...(truncated)\n' >> "$trunc"
+    jq -n \
+      --argjson ok "$ok_flag" \
+      --rawfile text "$trunc" \
+      '{ok: $ok, text: $text}' > "$out_json"
+  fi
+
+  write_json_0600 "$DONE_DIR/$id.json" "$out_json"
+  rm -f -- "$RUN_DIR/$id.json"
+}
+
+write_done_text() {
+  id=$1
+  ok=$2
+  msg=$3
+  data_file=${4:-}
+  tf="$TMP_DIR/$id.msg.txt"
+  printf '%s' "$msg" > "$tf"
+  write_done "$id" "$ok" "$tf" "$data_file"
+}
+
+quarantine_entry() {
+  path=$1
+  base=$(basename -- "$path")
+  now=$(date +%s)
+  REJ_SEQ=$((REJ_SEQ + 1))
+  dest="$REJECTED_DIR/${base}.${now}.$$.${REJ_SEQ}"
+  mv -f -- "$path" "$dest" 2>/dev/null || rm -rf -- "$path" 2>/dev/null || true
+}
+
+recover_stale_running() {
+  now=$(date +%s)
+  for rf in "$RUN_DIR"/*.json; do
+    [ -L "$rf" ] || [ -e "$rf" ] || continue
+    if [ -L "$rf" ] || [ ! -f "$rf" ]; then
+      quarantine_entry "$rf"
+      continue
+    fi
+    base=$(basename -- "$rf")
+    id=${base%.json}
+    case "$id" in
+      ''|*[!0-9a-f]*)
+        quarantine_entry "$rf"
+        continue
+        ;;
+    esac
+    if [ "${#id}" -ne 16 ]; then
+      quarantine_entry "$rf"
+      continue
+    fi
+    if [ -e "$DONE_DIR/$id.json" ]; then
+      rm -f -- "$rf"
+      continue
+    fi
+    mtime=$(stat -c %Y -- "$rf" 2>/dev/null || printf '0')
+    if [ $((now - mtime)) -ge "$STALE_SEC" ]; then
+      write_done_text "$id" false "Interrupted."
+    fi
+  done
+}
+
+prune_done() {
+  now=$(date +%s)
+  for f in "$DONE_DIR"/.*.tmp*; do
+    [ -e "$f" ] || continue
+    mtime=$(stat -c %Y -- "$f" 2>/dev/null || printf '0')
+    if [ $((now - mtime)) -gt 3600 ]; then
+      rm -f -- "$f"
+    fi
+  done
+
+  count=0
+  LC_ALL=C find "$DONE_DIR" -maxdepth 1 -type f -name '*.json' -printf '%T@ %f\n' 2>/dev/null \
+    | LC_ALL=C sort -rn \
+    | while IFS=' ' read -r _ts name; do
+        [ -n "$name" ] || continue
+        f="$DONE_DIR/$name"
+        [ -f "$f" ] || continue
+        count=$((count + 1))
+        mtime=$(stat -c %Y -- "$f" 2>/dev/null || printf '0')
+        if [ "$count" -gt 50 ] || [ $((now - mtime)) -gt 3600 ]; then
+          rm -f -- "$f"
+        fi
+      done
+
+  rcount=0
+  LC_ALL=C find "$REJECTED_DIR" -mindepth 1 -maxdepth 1 -printf '%T@ %f\n' 2>/dev/null \
+    | LC_ALL=C sort -rn \
+    | while IFS=' ' read -r _ts name; do
+        [ -n "$name" ] || continue
+        f="$REJECTED_DIR/$name"
+        [ -L "$f" ] || [ -e "$f" ] || continue
+        rcount=$((rcount + 1))
+        mtime=$(stat -c %Y -- "$f" 2>/dev/null || printf '0')
+        if [ "$rcount" -gt 50 ] || [ $((now - mtime)) -gt 3600 ]; then
+          rm -rf -- "$f"
+        fi
+      done
+}
+
+validate_action() {
+  file=$1
+  expected_id=$2
+  jq -e --arg id "$expected_id" '
+    def ctrl: (explode | any(. < 32 or . == 127));
+    def harness: IN("claude", "codex", "agy", "pi", "pi-fabric", "opencode", "amp", "grok");
+    def hook_harness: IN("agy", "claude", "codex", "pi", "opencode");
+    def machine_re: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
+    def move_machine_re: "^(\\.|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$";
+    def host_ok:
+      (type == "string") and (length > 0) and (length <= 255)
+      and (contains("..") | not)
+      and test("^([A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$");
+    def path_ok:
+      (type == "string") and (length > 0) and (length <= 4096)
+      and (ctrl | not)
+      and startswith("/")
+      and ((split("/") | index("..")) | not);
+    def spec_split($re):
+      (type == "string") and (contains("..") | not) and test($re)
+      and ((capture($re).h // "") | harness);
+
+    (type == "object")
+    and ((.id == null) or (.id == $id))
+    and (.action | type == "string")
+    and ((.args == null) or ((.args | type == "array") and (.args | length <= 3) and all(.args[]; (type == "string") and (ctrl | not))))
+    and (. as $doc | (.args // []) as $a | .action as $act |
+      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff") and ($doc.local != true) then
+        error("Change this on the desktop itself.")
+      elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
+                      "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
+                      "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList")) then
+        ($a | length == 0)
+      elif $act == "update" then
+        ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "all"))
+      elif ($act == "machineRetry" or $act == "machineRemove") then
+        ($a | length == 1) and ($a[0] | test(machine_re))
+      elif $act == "machineTest" then
+        ($a | length == 1) and ($a[0] | host_ok)
+      elif $act == "machineAdd" then
+        ($a | length == 1) and ($a[0] | host_ok)
+      elif $act == "move" then
+        ($a | length == 2)
+        and ($a[0] | test(move_machine_re))
+        and ($a[1] | test(move_machine_re))
+      elif ($act == "hooksInstall" or $act == "hooksRemove") then
+        ($a | length <= 3) and all($a[]; hook_harness)
+      elif $act == "profileDefault" then
+        (($a | length == 1) or (($a | length == 2) and ($a[1] | test(machine_re))))
+        and ($a[0] | spec_split("^(?<h>[a-z-]+)\\[(?<p>[A-Za-z0-9_][A-Za-z0-9._-]{0,63})?\\]$"))
+      elif $act == "profileRemove" then
+        ($a | length == 1) and ($a[0] | spec_split("^(?<h>[a-z-]+)\\[(?<p>[A-Za-z0-9_][A-Za-z0-9._-]{0,63})\\]$"))
+      elif $act == "profileLogin" then
+        (($a | length == 1) or (($a | length == 2) and ($a[1] | test(machine_re))))
+        and ($a[0] | spec_split("^(?<h>[a-z-]+)(\\[(?<p>[A-Za-z0-9_][A-Za-z0-9._-]{0,63})\\])?$"))
+      elif $act == "memoryRemove" then
+        ($a | length == 1) and ($a[0] | test("^(send|corr|correction|s|c):[0-9]{1,6}$"))
+      elif $act == "folderRemove" then
+        ($a | length == 1) and ($a[0] | path_ok)
+      else
+        error("Unknown or disallowed action.")
+      end)
+  ' "$file" >/dev/null
+}
+
+read_field() {
+  jq -r "$1" "$2"
+}
+
+run_capture() {
+  out_file=$1
+  shift
+  rc=0
+  "$@" >"$out_file" 2>&1 || rc=$?
+  return "$rc"
+}
+
+memory_norm_to() {
+  src=$1
+  dst=$2
+  if [ -s "$src" ] && jq -e 'type == "object"' "$src" >/dev/null 2>&1; then
+    jq '
+      {
+        sends: ((.sends // []) | if type == "array" then . else [] end | map(select(type == "object") | del(.id)) | .[-40:]),
+        corrections: ((.corrections // []) | if type == "array" then . else [] end | map(select(type == "object") | del(.id)) | .[-200:])
+      }
+    ' "$src" > "$dst"
+  else
+    printf '{"sends":[],"corrections":[]}\n' > "$dst"
+  fi
+}
+
+memory_with_ids_to() {
+  norm=$1
+  dst=$2
+  jq '
+    {
+      sends: ((.sends // []) | to_entries | map(.value + {id: ("send:" + (.key | tostring))})),
+      corrections: ((.corrections // []) | to_entries | map(.value + {id: ("corr:" + (.key | tostring))}))
+    }
+  ' "$norm" > "$dst"
+}
+
+reindex_local() {
+  port=$(setting REFLEX_PORT || true)
+  [ -n "$port" ] || port=47823
+  case "$port" in
+    *[!0-9]*|'') return 0 ;;
+  esac
+  tok=$(setting REFLEX_TOKEN || true)
+  [ -n "$tok" ] || return 0
+  if curl_bin=$(find_cmd curl); then
+    printf 'X-Reflex-Token: %s\n' "$tok" \
+      | "$curl_bin" -fsS -m 5 -X POST -H @- "http://127.0.0.1:${port}/api/reindex" >/dev/null 2>&1 || true
+  fi
+  unset tok
+}
+
+launch_detached() {
+  if command -v setsid >/dev/null 2>&1; then
+    setsid -f "$@" </dev/null >/dev/null 2>&1
+  else
+    ( "$@" </dev/null >/dev/null 2>&1 ) &
+  fi
+}
+
+is_user_socket() {
+  [ -S "$1" ] || return 1
+  uid=$(id -u 2>/dev/null || printf '')
+  [ -n "$uid" ] || return 1
+  [ "$(stat -c %u -- "$1" 2>/dev/null || printf '')" = "$uid" ]
+}
+
+ensure_ssh_auth_sock() {
+  if [ -n "${SSH_AUTH_SOCK:-}" ] && is_user_socket "$SSH_AUTH_SOCK"; then
+    return 0
+  fi
+  env_sock=$(setting SSH_AUTH_SOCK || true)
+  if [ -n "$env_sock" ] && is_user_socket "$env_sock"; then
+    SSH_AUTH_SOCK=$env_sock
+    export SSH_AUTH_SOCK
+    return 0
+  fi
+  uid=$(id -u 2>/dev/null || printf '')
+  rdir="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+  for cand in \
+    "$rdir/ssh-agent.socket" \
+    "$rdir/gcr/ssh" \
+    "$rdir/keyring/ssh" \
+    "$rdir/gnupg/S.gpg-agent.ssh" \
+    "$HOME/.1password/agent.sock"; do
+    if is_user_socket "$cand"; then
+      SSH_AUTH_SOCK=$cand
+      export SSH_AUTH_SOCK
+      return 0
+    fi
+  done
+}
+
+run_json_action() {
+  id=$1
+  label=$2
+  shift 2
+  out="$TMP_DIR/$id.cmd.txt"
+  if run_capture "$out" "$@"; then
+    if jq -e -s 'length == 1' "$out" >/dev/null 2>&1; then
+      write_done_text "$id" true "$label" "$out"
+    else
+      write_done "$id" true "$out"
+    fi
+  else
+    write_done "$id" false "$out"
+  fi
+}
+
+dispatch_action() {
+  id=$1
+  action=$2
+  argc=$3
+  arg0=${4:-}
+  arg1=${5:-}
+  arg2=${6:-}
+  out="$TMP_DIR/$id.cmd.txt"
+  data="$TMP_DIR/$id.data.json"
+
+  case "$action" in
+    restart)
+      sc=$(find_cmd systemctl) || { write_done_text "$id" false "systemctl not found."; return 0; }
+      if run_capture "$out" "$sc" --user restart reflexd; then
+        [ -s "$out" ] || printf 'Restarted reflexd.\n' > "$out"
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    log)
+      jc=$(find_cmd journalctl) || { write_done_text "$id" false "journalctl not found."; return 0; }
+      if run_capture "$out" "$jc" --user -u reflexd -n 200 --no-pager -o short; then
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    railStatus)
+      om=$(find_cmd omarchy) || { write_done_text "$id" false "omarchy CLI not found."; return 0; }
+      if run_capture "$out" "$om" plugin list --json && jq -e 'type == "array"' "$out" >/dev/null 2>&1; then
+        shell_active=false
+        if os=$(find_cmd omarchy-shell) && "$os" shell ping >/dev/null 2>&1; then
+          shell_active=true
+        fi
+        jq --argjson active "$shell_active" '
+          (first(.[] | select(.id == "reflex.rail"))
+            // first(.[] | select((.id | tostring | endswith(".reflex.rail")) or .id == "reflex"))
+            // null) as $p
+          | {shellActive: $active, plugin: $p, installed: ($p != null), enabled: ($p.enabled // false)}
+        ' "$out" > "$data"
+        summary=$(jq -r '
+          if .installed and .enabled and .shellActive then "Rail enabled and running."
+          elif .installed and .enabled then "Rail enabled (shell not running)."
+          elif .installed then "Rail installed (disabled)."
+          else "Rail plugin not installed."
+          end
+        ' "$data")
+        write_done_text "$id" true "$summary" "$data"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    railEnable)
+      om=$(find_cmd omarchy) || { write_done_text "$id" false "omarchy CLI not found."; return 0; }
+      if ! run_capture "$out" "$om" plugin enable reflex.rail --section right --index 0; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      synced=false
+      if sync_bin=$(find_cmd reflex-rail-sync 2>/dev/null || true) && [ -n "$sync_bin" ]; then
+        sync_dir=$(CDPATH='' cd -- "$(dirname -- "$sync_bin")" && pwd)
+        if [ -d "$sync_dir/../plugin/reflex.rail" ] || [ -d "$sync_dir/../../linux/plugin/reflex.rail" ] || [ "$sync_dir" != "$here" ]; then
+          sync_out="$TMP_DIR/$id.sync.txt"
+          if run_capture "$sync_out" "$sync_bin"; then
+            cat -- "$sync_out" >> "$out"
+            synced=true
+          else
+            cat -- "$sync_out" >> "$out"
+            write_done "$id" false "$out"
+            return 0
+          fi
+        fi
+      fi
+      if [ "$synced" = false ]; then
+        printf 'Skipped reflex-rail-sync (not installed).\n' >> "$out"
+      fi
+      jq -n --argjson synced "$synced" '{synced: $synced}' > "$data"
+      [ -s "$out" ] || printf 'Enabled reflex.rail.\n' > "$out"
+      write_done "$id" true "$out" "$data"
+      ;;
+    doctor)
+      doc=$(find_cmd reflex-doctor) || { write_done_text "$id" false "reflex-doctor not found."; return 0; }
+      rc=0
+      run_capture "$out" "$doc" --json || rc=$?
+      if [ "$rc" -le 1 ] && [ -s "$out" ]; then
+        if jq -e -s 'length == 1' "$out" >/dev/null 2>&1; then
+          write_done_text "$id" true "Checked this desktop." "$out"
+        else
+          jq -n --argjson rc "$rc" '{exitCode: $rc}' > "$data"
+          write_done "$id" true "$out" "$data"
+        fi
+      elif [ -s "$out" ]; then
+        write_done "$id" false "$out"
+      else
+        write_done_text "$id" false "reflex-doctor failed (exit $rc)."
+      fi
+      ;;
+    updatesCheck)
+      upd=$(find_cmd reflex-updates) || { write_done_text "$id" false "reflex-updates not found."; return 0; }
+      if run_capture "$out" "$upd"; then
+        if [ -s "$REFLEX_DATA/updates.tsv" ]; then
+          jq -R -s 'split("\n") | map(select(length > 0) | split("\t")) | map({tool: .[0], installed: (.[1] // ""), latest: (.[2] // ""), state: (.[3] // "")})' "$REFLEX_DATA/updates.tsv" > "$data"
+        else
+          printf '[]\n' > "$data"
+        fi
+        [ -s "$out" ] || printf 'Checked for updates.\n' > "$out"
+        write_done "$id" true "$out" "$data"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    update)
+      upd=$(find_cmd reflex-updates) || { write_done_text "$id" false "reflex-updates not found."; return 0; }
+      if run_capture "$out" "$upd" --update "$arg0"; then
+        [ -s "$out" ] || printf 'Updated %s.\n' "$arg0" > "$out"
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    machineRetry)
+      ensure_ssh_auth_sock
+      ui=$(find_cmd reflex-machines-ui) || { write_done_text "$id" false "reflex-machines-ui not found."; return 0; }
+      if run_capture "$out" "$ui" --retry "$arg0"; then
+        [ -s "$out" ] || printf 'Reconnecting %s.\n' "$arg0" > "$out"
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    machineRemove)
+      ensure_ssh_auth_sock
+      ui=$(find_cmd reflex-machines-ui) || { write_done_text "$id" false "reflex-machines-ui not found."; return 0; }
+      if run_capture "$out" "$ui" --remove "$arg0"; then
+        [ -s "$out" ] || printf 'Removed %s.\n' "$arg0" > "$out"
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    machineTest)
+      ensure_ssh_auth_sock
+      madd=$(find_cmd reflex-machine-add) || { write_done_text "$id" false "reflex-machine-add not found."; return 0; }
+      if run_capture "$out" "$madd" --test "$arg0"; then
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    machineAdd)
+      ensure_ssh_auth_sock
+      madd=$(find_cmd reflex-machine-add) || { write_done_text "$id" false "reflex-machine-add not found."; return 0; }
+      if run_capture "$out" "$madd" --add "$arg0"; then
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    move)
+      ensure_ssh_auth_sock
+      mv_bin=$(find_cmd reflex-move) || { write_done_text "$id" false "reflex-move not found."; return 0; }
+      if run_capture "$out" "$mv_bin" --machine "$arg0" --to "$arg1"; then
+        [ -s "$out" ] || printf 'Moved agents from %s to %s.\n' "$arg0" "$arg1" > "$out"
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    hooksStatus)
+      gh=$(find_cmd reflex-gate-hooks) || { write_done_text "$id" false "reflex-gate-hooks not found."; return 0; }
+      run_json_action "$id" "Loaded hook status." "$gh" status --json
+      ;;
+    hooksInstall|hooksRemove)
+      gh=$(find_cmd reflex-gate-hooks) || { write_done_text "$id" false "reflex-gate-hooks not found."; return 0; }
+      sub=install
+      verb="Installed"
+      if [ "$action" = hooksRemove ]; then
+        sub=uninstall
+        verb="Removed"
+      fi
+      label="$verb hooks."
+      rc=0
+      case "$argc" in
+        0) run_capture "$out" "$gh" "$sub" || rc=$? ;;
+        1) label="$verb hooks for $arg0."; run_capture "$out" "$gh" "$sub" "$arg0" || rc=$? ;;
+        2) label="$verb hooks for $arg0, $arg1."; run_capture "$out" "$gh" "$sub" "$arg0" "$arg1" || rc=$? ;;
+        *) label="$verb hooks for $arg0, $arg1, $arg2."; run_capture "$out" "$gh" "$sub" "$arg0" "$arg1" "$arg2" || rc=$? ;;
+      esac
+      if [ "$rc" -ne 0 ]; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      jq -R -s 'split("\n") | map(try fromjson catch empty) | if length > 0 then last else empty end' "$out" > "$data" 2>/dev/null || : > "$data"
+      if [ -s "$data" ]; then
+        if jq -e -s 'length == 1' "$out" >/dev/null 2>&1; then
+          write_done_text "$id" true "$label" "$data"
+        else
+          write_done "$id" true "$out" "$data"
+        fi
+      else
+        [ -s "$out" ] || printf '%s\n' "$label" > "$out"
+        write_done "$id" true "$out"
+      fi
+      ;;
+    pair)
+      rem=$(find_cmd reflex-remote) || { write_done_text "$id" false "reflex-remote not found."; return 0; }
+      if ! run_capture "$out" "$rem" pair; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      url_file="$TMP_DIR/$id.url.txt"
+      svg_file="$TMP_DIR/$id.svg"
+      grep -Eo 'https?://[^[:space:]]+\?p=[^[:space:]]+' "$out" | head -n 1 | tr -d '\r\n' > "$url_file" || :
+      if [ ! -s "$url_file" ]; then
+        grep -Eo 'https?://[^[:space:]]+' "$out" | head -n 1 | tr -d '\r\n' > "$url_file" || :
+      fi
+      : > "$svg_file"
+      if [ -s "$url_file" ] && qr=$(find_cmd qrencode 2>/dev/null || true) && [ -n "$qr" ]; then
+        "$qr" -t SVG < "$url_file" > "$svg_file" 2>/dev/null || : > "$svg_file"
+      fi
+      if [ -s "$svg_file" ]; then
+        jq -n --rawfile url "$url_file" --rawfile svg "$svg_file" '{url: $url, svg: $svg}' > "$data"
+      elif [ -s "$url_file" ]; then
+        jq -n --rawfile url "$url_file" '{url: $url, svg: null}' > "$data"
+      else
+        jq -n '{url: null, svg: null}' > "$data"
+      fi
+      write_done "$id" true "$out" "$data"
+      ;;
+    rotateToken)
+      rem=$(find_cmd reflex-remote) || { write_done_text "$id" false "reflex-remote not found."; return 0; }
+      if run_capture "$out" "$rem" sign-out; then
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    tailscaleOn|tailscaleOff)
+      ts=$(find_cmd reflex-tailscale) || { write_done_text "$id" false "reflex-tailscale not found."; return 0; }
+      flag=--on
+      [ "$action" = tailscaleOff ] && flag=--off
+      if run_capture "$out" "$ts" "$flag"; then
+        [ -s "$out" ] || printf 'Updated Tailscale Serve (%s).\n' "$flag" > "$out"
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    profileDefault)
+      rx=$(find_cmd reflex) || { write_done_text "$id" false "reflex not found."; return 0; }
+      if [ "$argc" -eq 2 ]; then
+        if run_capture "$out" "$rx" profiles default --on "$arg1" "$arg0"; then
+          [ -s "$out" ] || printf 'Set default profile %s on %s.\n' "$arg0" "$arg1" > "$out"
+          write_done "$id" true "$out"
+        else
+          write_done "$id" false "$out"
+        fi
+      else
+        if run_capture "$out" "$rx" profiles default "$arg0"; then
+          [ -s "$out" ] || printf 'Set default profile %s.\n' "$arg0" > "$out"
+          write_done "$id" true "$out"
+        else
+          write_done "$id" false "$out"
+        fi
+      fi
+      ;;
+    profileRemove)
+      rx=$(find_cmd reflex) || { write_done_text "$id" false "reflex not found."; return 0; }
+      if run_capture "$out" "$rx" profile rm "$arg0" --yes; then
+        [ -s "$out" ] || printf 'Removed profile %s.\n' "$arg0" > "$out"
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    profileLogin)
+      rx=$(find_cmd reflex) || { write_done_text "$id" false "reflex not found."; return 0; }
+      term=$(find_cmd xdg-terminal-exec) || { write_done_text "$id" false "xdg-terminal-exec not found."; return 0; }
+      if [ "$argc" -eq 2 ]; then
+        if launch_detached "$term" --app-id=reflex.profile.login --title="Reflex Login" -- "$rx" profile login "$arg0" "$arg1"; then
+          write_done_text "$id" true "Opened login terminal for $arg0."
+        else
+          write_done_text "$id" false "Could not open login terminal for $arg0."
+        fi
+      else
+        if launch_detached "$term" --app-id=reflex.profile.login --title="Reflex Login" -- "$rx" profile login "$arg0"; then
+          write_done_text "$id" true "Opened login terminal for $arg0."
+        else
+          write_done_text "$id" false "Could not open login terminal for $arg0."
+        fi
+      fi
+      ;;
+    profilesRefresh)
+      rx=$(find_cmd reflex) || { write_done_text "$id" false "reflex not found."; return 0; }
+      if run_capture "$out" "$rx" profiles; then
+        [ -s "$out" ] || printf 'Refreshed profiles.\n' > "$out"
+        prof_json="${REFLEX_WEB:-$REFLEX_DATA/web}/profiles.json"
+        if [ -s "$prof_json" ] && jq -e . "$prof_json" >/dev/null 2>&1; then
+          write_done "$id" true "$out" "$prof_json"
+        else
+          write_done "$id" true "$out"
+        fi
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    memoryList)
+      norm="$TMP_DIR/$id.mem.norm.json"
+      memory_norm_to "$REFLEX_DATA/memory.json" "$norm"
+      memory_with_ids_to "$norm" "$data"
+      summary=$(jq -r '"\(.sends | length) sends, \(.corrections | length) corrections."' "$data")
+      write_done_text "$id" true "$summary" "$data"
+      ;;
+    memoryRemove)
+      case "$arg0" in
+        s:*|send:*) field=sends ;;
+        c:*|corr:*|correction:*) field=corrections ;;
+        *) write_done_text "$id" false "Invalid memory entry ID."; return 0 ;;
+      esac
+      idx=$(awk -v n="${arg0#*:}" 'BEGIN { printf "%d", n }')
+      norm="$TMP_DIR/$id.mem.norm.json"
+      updated="$TMP_DIR/$id.mem.next.json"
+      memory_norm_to "$REFLEX_DATA/memory.json" "$norm"
+      if ! jq -e --arg f "$field" --argjson idx "$idx" '.[$f] | ($idx >= 0 and $idx < length)' "$norm" >/dev/null 2>&1; then
+        write_done_text "$id" false "Memory entry not found: $arg0"
+        return 0
+      fi
+      jq --arg f "$field" --argjson idx "$idx" 'del(.[$f][$idx])' "$norm" > "$updated"
+      write_json_0600 "$REFLEX_DATA/memory.json" "$updated"
+      memory_with_ids_to "$updated" "$data"
+      write_done_text "$id" true "Removed memory entry $arg0." "$data"
+      ;;
+    memoryForget)
+      empty="$TMP_DIR/$id.mem.empty.json"
+      printf '{"sends":[],"corrections":[]}\n' > "$empty"
+      write_json_0600 "$REFLEX_DATA/memory.json" "$empty"
+      write_done_text "$id" true "Cleared Ask bar memory." "$empty"
+      ;;
+    folderRemove)
+      folders_file="$REFLEX_DATA/folders.txt"
+      if [ -f "$folders_file" ]; then
+        next_folders="$TMP_DIR/$id.folders.txt"
+        TARGET_PATH="$arg0" awk '$0 != ENVIRON["TARGET_PATH"] { print }' "$folders_file" > "$next_folders"
+        write_json_0600 "$folders_file" "$next_folders"
+      fi
+      reindex_local || true
+      write_done_text "$id" true "Removed folder $arg0."
+      ;;
+    openInList)
+      oi=$(find_cmd reflex-open-in) || { write_done_text "$id" false "reflex-open-in not found."; return 0; }
+      run_json_action "$id" "Loaded editors and apps." "$oi" --list
+      ;;
+    fontsList)
+      fc=$(find_cmd fc-list) || { write_done_text "$id" false "fc-list not found."; return 0; }
+      if ! run_capture "$out" "$fc" :spacing=mono family; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      fonts_txt="$TMP_DIR/$id.fonts.txt"
+      tr ',' '\n' < "$out" \
+        | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+        | sed '/^$/d' \
+        | LC_ALL=C sort -u > "$fonts_txt"
+      jq -R -s 'split("\n") | map(select(length > 0))' "$fonts_txt" > "$data"
+      write_done "$id" true "$fonts_txt" "$data"
+      ;;
+    *)
+      write_done_text "$id" false "Unknown or disallowed action: $action"
+      ;;
+  esac
+}
+
+process_one() {
+  id=$1
+  run_file="$RUN_DIR/$id.json"
+  err_file="$TMP_DIR/$id.val.err"
+
+  if ! validate_action "$run_file" "$id" 2>"$err_file"; then
+    msg=$(sed 's/^jq: error (at [^)]*): *//; s/^jq: error: *//' "$err_file" | head -n 1 || true)
+    [ -n "$msg" ] || msg="Invalid queued action request."
+    write_done_text "$id" false "$msg"
+    return 0
+  fi
+
+  action=$(read_field '.action' "$run_file")
+  argc=$(jq -r '(.args // []) | length' "$run_file")
+  arg0=$(jq -r '(.args // [])[0] // ""' "$run_file")
+  arg1=$(jq -r '(.args // [])[1] // ""' "$run_file")
+  arg2=$(jq -r '(.args // [])[2] // ""' "$run_file")
+
+  if ! dispatch_action "$id" "$action" "$argc" "$arg0" "$arg1" "$arg2"; then
+    if [ ! -e "$DONE_DIR/$id.json" ]; then
+      write_done_text "$id" false "Action failed unexpectedly."
+    fi
+  fi
+}
+
+main() {
+  recover_stale_running
+  queue_list="$TMP_DIR/queue.list"
+  sorted="$TMP_DIR/queue.sorted"
+  pass=0
+  while [ "$pass" -lt 64 ]; do
+    pass=$((pass + 1))
+    : > "$queue_list"
+
+    for qf in "$QUEUE_DIR"/*.json; do
+      [ -L "$qf" ] || [ -e "$qf" ] || continue
+      if [ -L "$qf" ] || [ ! -f "$qf" ]; then
+        quarantine_entry "$qf"
+        continue
+      fi
+      base=$(basename -- "$qf")
+      id=${base%.json}
+      case "$id" in
+        ''|*[!0-9a-f]*)
+          quarantine_entry "$qf"
+          continue
+          ;;
+      esac
+      if [ "${#id}" -ne 16 ]; then
+        quarantine_entry "$qf"
+        continue
+      fi
+      at=$(jq -r 'if (.at | type) == "number" then (.at | floor) else 0 end' "$qf" 2>/dev/null || printf '0')
+      case "$at" in
+        ''|*[!0-9-]*) at=0 ;;
+      esac
+      printf '%s\t%s\n' "$at" "$id" >> "$queue_list"
+    done
+
+    [ -s "$queue_list" ] || break
+    moved=0
+    LC_ALL=C sort -t '	' -k1,1n -k2,2 "$queue_list" > "$sorted"
+    while IFS='	' read -r _at id; do
+      [ -n "$id" ] || continue
+      qf="$QUEUE_DIR/$id.json"
+      rf="$RUN_DIR/$id.json"
+      mv -f -- "$qf" "$rf" 2>/dev/null || continue
+      touch -- "$rf" 2>/dev/null || true
+      CURRENT_ID=$id
+      moved=1
+      process_one "$id"
+      CURRENT_ID=""
+    done < "$sorted"
+    [ "$moved" -eq 1 ] || break
+  done
+
+  prune_done
+}
+
+main

@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Reflex queued actions
+
+[Path]
+PathExistsGlob=%h/.local/share/reflex/actions/queue/*.json
+MakeDirectory=yes
+DirectoryMode=0700
+
+[Install]
+WantedBy=default.target
