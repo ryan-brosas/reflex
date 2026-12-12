@@ -52,7 +52,8 @@ install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflex-question" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"

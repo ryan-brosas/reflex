@@ -111,22 +111,48 @@ KeyboardPanel {
         width: parent.width
         spacing: 4
 
-        Rectangle {
-          visible: !!panel.v && !!panel.v.header
-          width: headerText.implicitWidth + 14
+        // The kind of request ("Command", "Edit") and, when a Claude asked
+        // several questions at once, "Question 2 of 3" beside it (the Mac's
+        // header chip with its step, EdgeStrip.swift:1885).
+        Item {
+          id: chips
+          visible: !!panel.v && (!!panel.v.header || !!panel.v.step)
+          width: headerChip.width + (stepText.visible ? stepText.implicitWidth + 6 : 0)
           height: 18
-          radius: Style.cornerRadius > 0 ? 9 : 0
-          color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+
+          Rectangle {
+            id: headerChip
+            visible: !!panel.v && !!panel.v.header
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: visible ? headerText.implicitWidth + 14 : 0
+            height: 18
+            radius: Style.cornerRadius > 0 ? 9 : 0
+            color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+
+            Text {
+              id: headerText
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: panel.v && panel.v.header ? panel.v.header : ""
+              color: panel.foreground
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+          }
 
           Text {
-            id: headerText
-            anchors.centerIn: parent
+            id: stepText
+            visible: !!panel.v && !!panel.v.step
+            anchors.left: headerChip.right
+            anchors.leftMargin: headerChip.visible ? 6 : 0
+            anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: panel.v && panel.v.header ? panel.v.header : ""
-            color: panel.foreground
+            text: panel.v && panel.v.step ? Rail.fill(panel.t("peek.step"), { n: panel.v.step.n, of: panel.v.step.of }) : ""
+            color: panel.secondary
             font.family: panel.fontFamily
             font.pixelSize: Style.font.bodySmall
-            font.bold: true
           }
         }
 
@@ -300,6 +326,20 @@ KeyboardPanel {
                 maximumLineCount: 3
                 elide: Text.ElideRight
                 text: row.modelData.detail || ""
+                color: panel.secondary
+                font.family: panel.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              // A choice that comes with a diagram or a mockup only the
+              // terminal draws says so (the Mac's "Preview in terminal",
+              // EdgeStrip.swift:1912).
+              Text {
+                visible: !!row.modelData.preview
+                width: parent.width
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: panel.t("peek.preview")
                 color: panel.secondary
                 font.family: panel.fontFamily
                 font.pixelSize: Style.font.bodySmall

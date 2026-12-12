@@ -70,6 +70,8 @@
   "peek.less": "less",
   "peek.close": "close",
   "peek.sent": "Sent {key} \u00b7 {label}",
+  "peek.step": "Question {n} of {of}",
+  "peek.preview": "Preview in terminal",
   "peek.moved": "{kind} moved on before your answer arrived.",
   "peek.nothingSent": "Nothing was sent.",
   "peek.couldNotSend": "Couldn't send your answer.",
