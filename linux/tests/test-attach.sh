@@ -1,12 +1,15 @@
 #!/bin/sh
 # Test linux/bin/reflex-attach with fake hyprctl, hc and terminal: it opens
-# `hc attach <pane>` in a window of class reflex.<pane> through a shim, focuses
+# `hc attach <pane>` in a window of class reflex.<pane> through a shim, titles
+# that window with the agent's name (the pane when it has none) and keeps the
+# pane as the class, so a second click still finds the window, focuses
 # that window on the next click instead of opening another, matches the class
 # exactly, opens nothing for a second click while the first window is coming,
 # says so for a finished or unknown terminal, names a stopped or missing
 # herdr-core as such rather than blaming the pane, retries an attach herdr
 # refused while a read was in flight before calling the pane held, keeps the
-# window of a pane another client holds, and lets no hostile pane id reach hc,
+# window of a pane another client holds, keeps control characters in a folder
+# name out of the title, and lets no hostile pane id reach hc,
 # hyprctl or the terminal.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -59,7 +62,17 @@ if [ "$1" = attach ]; then
   esac
 fi
 case $2 in
-  t4 | t5 | t7 | vps/t7 | w1:p2) printf '{"address":"%s","state":"live"}\n' "$2" ;;
+  # A live pane says what herdr-core says about it: the label Reflex started
+  # the terminal with, what its program reports, its folder and profile.
+  t7) printf '{"address":"t7","state":"live","labels":{"reflex.kind":"pi"},"cwd":"/home/me/w/reflex"}\n' ;;
+  t4) printf '{"address":"t4","state":"live","status":{"app":"claude-code","state":"idle"},"foreground":{"cwd":"/home/me/w/reflex","argv":["/usr/bin/claude"]}}\n' ;;
+  t5) printf '{"address":"t5","state":"live","foreground":{"cwd":"/home/me/w/reflex","argv":["/bin/zsh"]}}\n' ;;
+  vps/t7) printf '{"address":"t7","state":"live","labels":{"reflex.kind":"pi","reflex.profile":"work"},"cwd":"/home/vps/reflex"}\n' ;;
+  w1:p2) printf '{"address":"w1:p2","state":"live"}\n' ;;
+  t2)
+    # A folder name with an escape and a newline in it, written as JSON.
+    jq -nc --arg c "$(printf '/home/me/w/re\033flex\nx')" \
+      '{address: "t2", state: "live", labels: {"reflex.kind": "pi"}, cwd: $c}' ;;
   t9) printf '{"address":"t9","state":"finished","reason":"exited"}\n' ;;
   t6) printf 'hc: server_not_running: connect: no such file or directory\n' >&2; exit 1 ;;
   *) printf '{"error":{"kind":"not_found","message":"no terminal \\"%s\\""}}\n' "$2"; exit 3 ;;
@@ -72,32 +85,58 @@ chmod +x "$d"/bin/*
 fail() { echo "FAIL: $1"; echo "--- log"; cat "$LOG"; echo "--- clients"; cat "$CLIENTS"; exit 1; }
 count() { grep -c "$1" "$LOG" || true; }
 reset() { : > "$LOG"; printf '%s\n' "${1:-[]}" > "$CLIENTS"; }
-# A terminal opened for <pane>: the window's class and title are the pane, and
-# it runs the attach shim with the pane as its argument.
-opened() { # opened PANE
-  grep -q "^term --app-id=reflex\.$1 --title=$1 -- sh -c " "$LOG" &&
+# A terminal opened for <pane>: the window's class is the pane, its title the
+# agent's name (the pane when it has none, or TITLE where the test says so),
+# and it runs the attach shim with the pane as its argument.
+opened() { # opened PANE [TITLE]
+  grep -qF "term --app-id=reflex.$1 --title=${2:-$1} -- sh -c" "$LOG" &&
     grep -q "reflex-attach $1\$" "$LOG"
 }
 
-# No window: one terminal, class reflex.t7, running the attach shim for t7;
-# exits 0 once the window is there.
+# No window: one terminal, class reflex.t7, titled "pi · reflex" from what herdr
+# says about the pane, running the attach shim for t7; exits 0 once the window
+# is there.
 reset
 "$subject" t7 || fail "open exited $?"
-opened t7 || fail "terminal argv"
+opened t7 'pi · reflex' || fail "terminal argv: $(grep '^term' "$LOG")"
 [ "$(count '^term')" = 1 ] || fail "expected one terminal"
 [ "$(count '^hyprctl')" = 0 ] || fail "focused before it opened"
 
-# Its window is open: focus it by address, open nothing.
+# Its window is open: focus it by address, open nothing. The title says pi ·
+# reflex there, so this is also the class being the key, not the title.
 : > "$LOG"
 "$subject" t7 || fail "focus exited $?"
 [ "$(count '^term')" = 0 ] || fail "opened a second window"
 grep -q '^hyprctl dispatch .*address:0xbeef' "$LOG" || fail "focus by address"
 [ "$(count '^hc')" = 0 ] || fail "asked hc for an open window"
 
-# Another machine's terminal: its own class, its own shim argument.
+# Another machine's terminal: its own class, its title with its profile and
+# machine as the Mac's label has them ("pi[work] · reflex on vps").
 reset
 "$subject" vps/t7 || fail "vps exited $?"
-opened vps/t7 || fail "vps argv"
+opened vps/t7 'pi[work] · reflex on vps' || fail "vps argv: $(grep '^term' "$LOG")"
+
+# An agent is what its program reports itself as (status.app "claude-code" is
+# "claude"): Reflex's label is not the only word for what runs in a pane.
+reset
+"$subject" t4 || fail "t4 exited $?"
+opened t4 'claude · reflex' || fail "reported kind in the title: $(grep '^term' "$LOG")"
+
+# A pane with no agent (its foreground is a shell, nothing reported) is titled
+# with its own id, as the Mac falls back to the pane.
+reset
+"$subject" t5 || fail "t5 exited $?"
+opened t5 || fail "a shell pane's title: $(grep '^term' "$LOG")"
+
+# A folder name with an escape and a newline in it stays one plain line: a
+# title may not break the window list or reach the terminal as an escape (and
+# focus never reads it: it matches the exact class).
+reset
+"$subject" t2 || fail "control exited $?"
+opened t2 'pi · re flex x' || fail "control characters in the title: $(grep '^term' "$LOG")"
+if LC_ALL=C grep -q "$(printf '\033')" "$LOG"; then
+  fail "an escape reached the terminal: $(grep '^term' "$LOG")"
+fi
 
 # Exact class: t77's window, a window titled reflex.t7, or a plain t7 class
 # are not t7's window.
@@ -167,7 +206,7 @@ reset
 : > "$RUNLOG"
 : > "$REFUSE_ONCE"
 STUB_RUN=1 "$subject" t4 || fail "retry exited $?"
-opened t4 || fail "retry: no terminal"
+opened t4 'claude · reflex' || fail "retry: no terminal"
 ! grep -qx 'notify Reflex t4 is open in another window' "$LOG" || fail "a retried attach was called held:
 $(cat "$LOG")"
 [ ! -s "$RUNLOG" ] || fail "a retried attach said something:
