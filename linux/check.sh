@@ -97,6 +97,7 @@ esac
 step "web JS syntax checks"
 for f in \
   web/app.js \
+  web/question.js \
   web/keyboard.js \
   web/optimistic-echo.js \
   web/term.js \

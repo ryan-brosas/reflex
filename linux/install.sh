@@ -100,6 +100,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-open-in" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
+  "$repo/linux/bin/reflex-session-reply" \
   "$repo/linux/bin/reflex-bg-watch" "$repo/linux/bin/reflex-claude-bg" \
   "$repo/linux/bin/reflex-core-up" "$repo/linux/bin/reflex-core-socket" \
   "$repo/linux/bin/reflexd-watch" \

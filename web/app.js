@@ -37,6 +37,7 @@
   if (pairCode) history.replaceState(null, '', location.pathname + location.hash)
 
   let authed = !!token
+  let sessionCookieReady = false
   let offline = false
   let state = null
   let stateWs = null
@@ -81,7 +82,8 @@
   async function ensureSessionCookie() {
     if (!token) return
     try {
-      await api('/api/auth/cookie', {})
+      const r = await api('/api/auth/cookie', {})
+      if (r && r.ok !== false) sessionCookieReady = true
     } catch {}
   }
 
@@ -335,6 +337,19 @@
   let feedFsPendingTimer = null
   let feedFsRestoreTimers = []
   let feedRenderDeferredAfterFs = false
+  // G-feed-reel: the per-post "Sent on …" pill (feedBanners), the reply each
+  // live prompt card reads from its agent's session file (feedLiveReplies,
+  // keyed by item id, with the file time it was read at), and the comments
+  // sheet's scroll-to-newest request (feedCommentsScrollTo).
+  let feedBanners = new Map()
+  let feedBannerTimers = new Map()
+  let feedLiveReplies = new Map()
+  let feedLiveReplyAt = new Map()
+  let feedLiveReplyTimer = null
+  let feedLiveReplyBusy = false
+  let feedLiveReplyOff = false
+  let feedCommentsScrollTo = new Set()
+  let feedReplyCounts = new Map()
 
   function loadFeedPosition() {
     try {
@@ -570,6 +585,7 @@
     return s < 5 ? 'now' : s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'
   }
   const glyph = (s) => `<span class="g ${s}"><i></i></span>`
+  const capFirstLetter = (s) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '')
   const chev = `<svg class="chev" viewBox="0 0 8 13" fill="none"><path d="m1.5 1.5 5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
   const xIcon = `<svg width="11" height="11" viewBox="0 0 11 11"><path d="m1.5 1.5 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`
   const machineOf = (a) => a.machine || (a.pane && a.pane.includes('/') ? a.pane.split('/')[0] : '')
@@ -702,6 +718,44 @@
     flush()
     // Mac InboxText.gist: the last three paragraphs, one per line.
     return out.slice(-3).join('\n')
+  }
+
+  // Markdown as prose (Mac Replies.plain, Replies.swift:271): no code fences,
+  // tables, rules or emphasis marks; a list item on a line of its own, a
+  // paragraph joined, the text capped at 1200 characters. A session-file
+  // reply is markdown, so the card flattens it before it shows it.
+  function prose(md) {
+    const out = []
+    let para = ''
+    let code = false
+    const flush = () => {
+      if (para !== '') out.push(para)
+      para = ''
+    }
+    for (const raw of String(md ?? '').split('\n')) {
+      let t = raw.trim()
+      if (t.startsWith('```')) {
+        code = !code
+        flush()
+        continue
+      }
+      if (code) continue
+      if (!t || t.startsWith('|') || /^[-*_=]+$/.test(t)) {
+        flush()
+        continue
+      }
+      while (t.startsWith('#') || t.startsWith('>')) t = t.slice(1).trim()
+      for (const mark of ['**', '__', '`']) t = t.split(mark).join('')
+      const bullet = t.startsWith('- ') || t.startsWith('* ')
+      if (bullet || (/^\d/.test(t) && t.includes('. ') && t.slice(0, 4).includes('.'))) {
+        flush()
+        para = bullet ? `• ${t.slice(2)}` : t
+        continue
+      }
+      para += para === '' ? t : ` ${t}`
+    }
+    flush()
+    return out.join('\n').slice(0, 1200)
   }
 
   function setThemeColor() {
@@ -1000,11 +1054,16 @@
     return 0
   }
 
-  function feedMediaUrl(item, fallbackMachine) {
+  function feedMediaPathUrl(item, fallbackMachine) {
     const p = String(item?.path || '')
     const mach = String(item?.machine || fallbackMachine || '')
     let url = `/api/media?path=${encodeURIComponent(p)}`
     if (mach) url += `&machine=${encodeURIComponent(mach)}`
+    return url
+  }
+
+  function feedMediaUrl(item, fallbackMachine) {
+    let url = feedMediaPathUrl(item, fallbackMachine)
     if (token) url += `&t=${encodeURIComponent(token)}`
     return url
   }
@@ -1230,10 +1289,14 @@
           ? `${mediaCount && mediaCount > 1 && mediaIndex ? `${mediaIndex}/${mediaCount} · ` : ''}${leaf(mediaDisplayPath)}`
           : ''
         const imgNote = imagePaths.length > 0 ? ` (+${imagePaths.length} ${imagePaths.length === 1 ? 'image' : 'images'})` : ''
-        toast(slideLbl ? `Sent on ${slideLbl}${imgNote}` : res.delivered ? `Reply sent to agent${imgNote}` : `Reply saved${imgNote}`)
+        // Mac InboxView.swift:1885 — a comment's confirmation is the post's own
+        // pill, and the comments sheet scrolls to the comment just added.
+        showFeedBanner(postId, slideLbl ? `Sent on ${slideLbl}${imgNote}` : `Reply sent${imgNote}`)
+        feedCommentsScrollTo.add(postId)
       }
       await refreshFeed(true)
       render(true)
+      if (feedCommentsScrollTo.delete(postId) && feedRepliesOpen.has(postId)) scrollFeedCommentsToEnd(postId)
     } catch {
       feedSending.delete(postId)
       toast('Could not send reply', {bad: true})
@@ -1529,6 +1592,16 @@
   function isReadableDocPath(rawPath) {
     const clean = String(rawPath || '').split('?')[0].split('#')[0]
     return /\.(?:md|markdown|mdx|txt|tsv|csv|json|yaml|yml|log)$/i.test(clean)
+  }
+
+  // Matches daemon/src/feed-runtime.ts isMediaPathAllowed(): /api/media only
+  // serves image, video, audio, and readable text extensions (rejecting others with 403).
+  function isServableMediaPath(rawPath) {
+    const clean = String(rawPath || '').split('?')[0].split('#')[0]
+    return (
+      isReadableDocPath(clean) ||
+      /\.(?:png|jpe?g|webp|gif|heic|avif|bmp|svg|mp4|mov|m4v|webm|mkv|mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf)$/i.test(clean)
+    )
   }
 
   function isMarkdownDocPath(rawPath) {
@@ -2058,7 +2131,7 @@
       bodyHtml += `<div class="section"><div class="label">Updates <span class="n">${ups.length}</span><button type="button" class="act" data-clearall>Clear</button></div><div class="group">`
       bodyHtml += ups
         .map((i) => {
-          const g = gist(i.body)
+          const g = feedLiveReplies.get(i.id) || gist(i.body)
           const bg = i.pane.startsWith('bg:')
           const ag = s.agents.find((a) => a.pane === i.pane)
           const uLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((i.agent || '').split(' · ')[0], true)
@@ -3909,6 +3982,9 @@
     open: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>`,
     reply: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`,
     check: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    // The same check and a minus at pill size (InboxView.swift:1210).
+    checkSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    minus: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>`,
     clock: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     thumbsDown: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>`,
     dismiss: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
@@ -3981,6 +4057,7 @@
       expanded: feedExpanded.has(post.id),
       sending: feedSending.has(post.id),
       uploading: feedUploading.has(feedReelDraftKey(post.id)),
+      banner: feedBanners.get(post.id)?.text || '',
       visualCount: visuals.length,
       hasPlayable: visuals.some((m) => m.kind === 'video' || m.kind === 'audio'),
       files: files.map((f) => f.path),
@@ -4171,17 +4248,27 @@
             : `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes hidden></button>`
         }`
       : ''
+    // Mac InboxView.swift:1352 — the chip beside the media opens the slide's
+    // file in the desktop's own player; the media itself still goes fullscreen.
+    const mediaOpenHtml = activeSlide
+      ? `<button type="button" class="reel-file-open" data-open-file="${esc(activeSlide.path || '')}" data-file-machine="${esc(activeSlide.machine || mach)}" data-file-label="${esc(activeLabel)}" title="Open ${esc(activeLabel)}" aria-label="Open ${esc(activeLabel)} in the desktop">${REEL_ICONS.open}</button>`
+      : ''
 
     const filesHtml =
-      mediaChipHtml || files.length
-        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${files
+      mediaChipHtml || mediaOpenHtml || files.length
+        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${mediaOpenHtml}${files
             .map((f) => {
               const label = f.displayPath || f.label || leaf(f.path) || f.path
               const fMach = f.machine || mach
               if (isReadableDocPath(f.path)) {
                 return `<button type="button" class="reel-file-chip reel-doc-chip" data-read-doc="${esc(f.path)}" data-doc-machine="${esc(fMach)}" data-doc-label="${esc(label)}" title="Read ${esc(f.path)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span><span class="reel-file-name">${esc(label)}</span></button>`
               }
-              return `<span class="reel-file-chip" title="${esc(f.path)}"><span class="reel-file-name">${esc(label)}</span></span>`
+              // Mac InboxView.swift:1405 — servable media opens via /api/media;
+              // extensions reflexd rejects (e.g. .pdf/.html) copy the path instead of 403ing.
+              const tip = isServableMediaPath(f.path)
+                ? `Open ${f.path}`
+                : `Copy path ${f.path} (reflexd only serves media and text files)`
+              return `<button type="button" class="reel-file-chip reel-open-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="${esc(tip)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span><span class="reel-file-name">${esc(label)}</span></button>`
             })
             .join('')}</div></div>`
         : ''
@@ -4217,12 +4304,15 @@
       ? `Add a comment on ${visuals.length > 1 ? `${savedIdx + 1}/${visuals.length} · ` : ''}${leaf(activeSlide.displayPath || activeSlide.label || activeSlide.path)}…`
       : `Add a comment for ${authorName}…`
     const closedPillHtml = !isOpen
-      ? `<div class="reel-closed-pill">${esc(post.status)}${post.resolvedBy ? ` · by ${esc(post.resolvedBy)}` : ''}</div>`
+      ? `<div class="reel-closed-pill">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))}${post.resolvedBy ? ` by ${esc(post.resolvedBy)}` : ''}</span></div>`
       : ''
-    const composerHtml = `${closedPillHtml}${attachTrayHtml}<form class="reel-reply-form" data-feed-reply-form="${esc(post.id)}">
+    // Mac InboxView.swift:1188 — the post's own green-check pill, gone in 2.2 s.
+    const banner = feedBanners.get(post.id)
+    const bannerHtml = banner && banner.text ? `<div class="reel-sent-pill">${REEL_ICONS.checkSm}<span>${esc(banner.text)}</span></div>` : ''
+    const composerHtml = `${bannerHtml}${closedPillHtml}${attachTrayHtml}<form class="reel-reply-form" data-feed-reply-form="${esc(post.id)}">
           <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
           <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
-          <input type="text" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" value="${esc(draftVal)}" placeholder="${esc(placeholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>
+          <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(placeholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
           <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="${esc(sendTitle)}" title="${uploading ? 'Uploading image…' : esc(sendTitle)}" aria-label="Send reply"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
         </form>`
 
@@ -4285,12 +4375,13 @@
               : `<div class="reel-comments-empty"><b>No comments yet</b><span>Add a follow-up note or attach an image below.</span></div>`
           }</div>
           <div class="reel-sheet-dock">
+            ${bannerHtml}
             ${attachTrayHtml}
             <div class="reel-sheet-bar">
               <span class="ig-av user">Y</span>
               <form class="reel-reply-form sheet-form" data-feed-reply-form="${esc(post.id)}">
                 <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
-                <input type="text" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" value="${esc(draftVal)}" placeholder="${esc(sheetPlaceholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>
+                <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(sheetPlaceholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
                 <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
                 <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="Send comment" title="${uploading ? 'Uploading image…' : 'Send comment'}" aria-label="Send comment"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
               </form>
@@ -4351,13 +4442,36 @@
     </article>`
   }
 
+  // The ask as the screen worded it (web/question.js, the rail's Question.js):
+  // its header, the question, and the command in its own block. null when the
+  // card cannot read its own screen, and gist() answers then.
+  function askViewOf(item) {
+    if (!item || item.kind === 'route') return null
+    const q = typeof ReflexQuestion !== 'undefined' ? ReflexQuestion : null
+    if (!q || typeof q.view !== 'function') return null
+    try {
+      return q.view(item.body, Array.isArray(item.options) ? item.options : [])
+    } catch {
+      return null
+    }
+  }
+
   function renderLivePromptReelHtml(item, s) {
     const pend = s.pending.find((p) => p.item === item.id)
-    const g = gist(item.body)
+    const ask = askViewOf(item)
+    const options = Array.isArray(item.options) ? item.options : []
+    // Mac InboxView.swift:2052 — the badge is the ask's own header when it is a
+    // subagent alert, the question and the command are markdown, and the reply
+    // read from the agent's session file comes before the screen it left behind.
+    const subagent = Boolean(ask && String(ask.header || '').startsWith('Subagent'))
+    const badge = subagent ? ask.header : 'Needs you'
+    const askText = subagent ? (ask.code ? `${ask.question}\n\`\`\`\n${ask.code}\n\`\`\`` : ask.question) : ''
+    const reply = feedLiveReplies.get(item.id) || ''
+    const g = reply || askText || gist(item.body)
     const ag = s.agents.find((a) => a.pane === item.pane)
     const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((item.agent || '').split(' · ')[0], true)
     const cls = item.kind === 'route' ? 'handoff' : 'decision'
-    const sig = JSON.stringify({id: item.id, pane: item.pane || '', title: item.title, body: g, pend: pend?.label || '', opts: item.options})
+    const sig = JSON.stringify({id: item.id, pane: item.pane || '', title: item.title, body: g, badge, pend: pend?.label || '', opts: options.map((o) => [o.key, o.label]), ask: ask ? [ask.header, ask.question, ask.code, ask.choices] : null})
     return `<article class="reel text-only adaptive reel-live kind-${cls} urgent" data-reel-id="live_${item.id}" data-pane="${esc(item.pane || '')}" data-media-sig="live" data-meta-sig="${esc(sig)}">
       <div class="reel-media"><div class="reel-backdrop kind-${cls}" aria-hidden="true"></div></div>
       <div class="reel-chrome">
@@ -4379,20 +4493,27 @@
           <div class="reel-copy">
             <div class="reel-author-line">
               <span class="reel-handle">${esc(item.agent || 'Agent')}</span>
-              <span class="feed-kind ${cls}">Needs you</span>
+              <span class="feed-kind ${cls}">${esc(badge)}</span>
               <span class="feed-urgent-dot" title="Live prompt"></span>
             </div>
             <h3 class="reel-title">${esc(item.title || item.agent || 'Waiting on you')}</h3>
-            ${g ? `<div class="reel-desc reel-gist">${esc(g)}</div>` : ''}
+            ${g ? `<div class="reel-desc reel-gist">${reply ? esc(reply) : renderFeedMd(g)}</div>` : ''}
           </div>
           ${
             pend
               ? `<div class="reel-closed-pill">${glyph('working')} ${esc(pend.label.replace(/^→ /, ''))}</div>`
-              : `<div class="reel-opts">${item.options
-                  .map(
-                    (o) =>
-                      `<button type="button" class="reel-opt" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span><span>${esc(o.label)}</span></button>`,
-                  )
+              : `<div class="reel-opts">${options
+                  .map((o) => {
+                    // The short label read from the screen, the rest under it,
+                    // the key on screen in a badge (InboxView.swift:2124).
+                    const c = ask && ask.choices ? ask.choices[o.key] : null
+                    const label = c ? c.label : o.label
+                    const detail = c && c.detail ? c.detail : ''
+                    const body = detail
+                      ? `<span class="reel-opt-body"><span>${esc(label)}</span><span class="detail">${esc(detail)}</span></span>`
+                      : `<span>${esc(label)}</span>`
+                    return `<button type="button" class="reel-opt" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
+                  })
                   .join('')}</div>`
           }
         </div>
@@ -4467,10 +4588,194 @@
       const draftVal = feedDrafts[feedDraftKey(pid, idx)] ?? feedDrafts[pid] ?? ''
       for (const inp of reel.querySelectorAll?.('[data-feed-draft]') || []) {
         if (document.activeElement !== inp) inp.value = draftVal
+        autosizeFeedDraft(inp)
       }
+      if (isOpen && feedCommentsScrollTo.delete(pid)) scrollFeedCommentsToEnd(pid)
     }
     // Opening or closing a comments sheet starts or holds the reel's media.
     updateFeedPlayback(track)
+  }
+
+  // Mac Replies: the finished reply read from the agent's own session file, not
+  // its screen, and asked again every 1.5 s while the feed is open
+  // (Replies.swift:95), because a reply can reach the file a moment after the
+  // agent reports done. linux/bin/reflex-session-reply is that reader; reflexd
+  // is the one to call it, so the card asks
+  // GET /api/session-reply?pane=&kind=&session=&cwd=&since=
+  // and takes {path, modified, reply} (the upstream half of Replies-1.2). Until
+  // reflexd has it the read is off for this visit and the card keeps the words
+  // the screen left behind (gist(item.body)).
+  function liveReplyWants() {
+    const s = state
+    if (!s || !Array.isArray(s.inbox)) return []
+    const kinds = ['claude', 'pi', 'pi-fabric']
+    const out = []
+    // Real reflexd creates kind:'ready' items with opts:[], so scan s.inbox
+    // rather than s.inbox.filter(asks).
+    for (const item of s.inbox) {
+      if (!item || item.kind !== 'ready') continue
+      const a = (s.agents || []).find((x) => x.pane === item.pane)
+      if (!a || kinds.indexOf(String(a.kind || '').toLowerCase()) < 0) continue
+      out.push({item, agent: a})
+    }
+    return out
+  }
+
+  async function refreshFeedLiveReplies() {
+    if (feedLiveReplyOff || feedLiveReplyBusy || activeTab !== 'feed' || openPane) return
+    const wants = liveReplyWants()
+    if (!wants.length) return
+    const liveIds = new Set(wants.map((w) => w.item.id))
+    for (const id of [...feedLiveReplies.keys()]) {
+      if (!liveIds.has(id)) {
+        feedLiveReplies.delete(id)
+        feedLiveReplyAt.delete(id)
+      }
+    }
+    feedLiveReplyBusy = true
+    let changed = false
+    try {
+      for (const {item, agent} of wants) {
+        const q = new URLSearchParams({pane: item.pane || '', kind: agent.kind || '', session: agent.session || '', cwd: agent.cwd || ''})
+        if (agent.profile) q.set('profile', agent.profile)
+        const seen = feedLiveReplyAt.get(item.id)
+        if (seen) q.set('since', seen)
+        const headers = {}
+        if (token) headers.authorization = 'Bearer ' + token
+        let res = null
+        try {
+          const r = await fetch(`/api/session-reply?${q.toString()}`, {
+            method: 'GET',
+            headers,
+            credentials: 'same-origin',
+            cache: 'no-store',
+          })
+          if (r.status === 404 || r.status === 405 || r.status === 501) {
+            // No reader in this reflexd yet: stop polling and keep gist(item.body).
+            feedLiveReplyOff = true
+            stopFeedLiveReplyTick()
+            break
+          }
+          if (!r.ok) continue
+          res = await r.json()
+        } catch {
+          feedLiveReplyOff = true
+          stopFeedLiveReplyTick()
+          break
+        }
+        if (!res || typeof res !== 'object') continue
+        if (res.ok === false) {
+          if (res.error === 'no such endpoint') {
+            feedLiveReplyOff = true
+            stopFeedLiveReplyTick()
+            break
+          }
+          continue
+        }
+        if (typeof res.modified === 'string' && res.modified) feedLiveReplyAt.set(item.id, res.modified)
+        if (typeof res.reply !== 'string') continue
+        const next = res.reply ? prose(res.reply) : ''
+        if ((feedLiveReplies.get(item.id) || '') !== next) {
+          feedLiveReplies.set(item.id, next)
+          changed = true
+        }
+      }
+    } finally {
+      feedLiveReplyBusy = false
+    }
+    if (changed) render()
+  }
+
+  function syncFeedLiveReplyTick() {
+    if (activeTab !== 'feed') {
+      stopFeedLiveReplyTick()
+      return
+    }
+    if (feedLiveReplyTimer !== null || feedLiveReplyOff) return
+    if (!liveReplyWants().length) return
+    feedLiveReplyTimer = setInterval(() => void refreshFeedLiveReplies(), 1500)
+    void refreshFeedLiveReplies()
+  }
+
+  function stopFeedLiveReplyTick() {
+    if (feedLiveReplyTimer !== null) clearInterval(feedLiveReplyTimer)
+    feedLiveReplyTimer = null
+  }
+
+  // The post's own "Sent on 1/3 · clip.mp4 (+1 image)" pill, inside the card and
+  // gone after 2.2 s (InboxView.swift:1188 showBanner), not the page toast.
+  function showFeedBanner(postId, text) {
+    if (!postId || !text) return
+    clearTimeout(feedBannerTimers.get(postId))
+    feedBanners.set(postId, {text})
+    const timer = setTimeout(() => {
+      feedBannerTimers.delete(postId)
+      feedBanners.delete(postId)
+      const track = $('shell')?.querySelector?.('#feedTrack')
+      if (track) {
+        const id = CSS.escape ? CSS.escape(postId) : postId
+        const reel = track.querySelector?.(`[data-post-id="${id}"]`)
+        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill') || []) pill.remove?.()
+      }
+      render()
+    }, 2200)
+    feedBannerTimers.set(postId, timer)
+  }
+
+  // A file or media chip: authenticates the new tab via the HttpOnly session
+  // cookie (never putting REFLEX_TOKEN in the opened URL), and respects
+  // reflexd's isMediaPathAllowed() allowlist instead of sending users to a 403.
+  async function openFeedFile(path, machine, label) {
+    const p = String(path || '')
+    if (!p) return
+    const name = label || leaf(p) || p
+    if (!isServableMediaPath(p)) {
+      const full = machine ? `${machine}:${p}` : p
+      let copied = false
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(full)
+          copied = true
+        }
+      } catch {}
+      toast(
+        copied
+          ? `Copied path for ${name} — reflexd only serves media and text files`
+          : `${name} cannot open in browser — reflexd only serves media and text files`,
+      )
+      return
+    }
+    if (token && !sessionCookieReady) await ensureSessionCookie()
+    const url = feedMediaPathUrl({path: p, machine}, machine)
+    if (typeof window.open === 'function') window.open(url, '_blank', 'noopener')
+    else toast(`Opening ${name}`)
+  }
+
+  // The composer grows with its text, from one line to four (the Mac's
+  // lineLimit(1...4)), so Shift+Return can start another line. Resetting
+  // height to 'auto' first lets it shrink when lines are deleted; with 6px
+  // top/bottom padding and 18px line-height, 1 line is 30px and 4 lines is 84px.
+  function autosizeFeedDraft(el) {
+    if (!el || el.tagName !== 'TEXTAREA') return
+    el.style.height = 'auto'
+    const minH = 30
+    const maxH = 84
+    const sh = typeof el.scrollHeight === 'number' ? el.scrollHeight : 0
+    el.style.height = `${Math.min(maxH, Math.max(minH, sh || minH))}px`
+  }
+
+  // Mac InboxView.swift:1525 — an added comment scrolls the sheet to it.
+  function scrollFeedCommentsToEnd(postId) {
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    if (!track || !postId) return
+    const id = CSS.escape ? CSS.escape(postId) : postId
+    const reel = track.querySelector?.(`[data-post-id="${id}"]`)
+    const list = reel?.querySelector?.('.reel-comments-list')
+    if (!list) return
+    list.scrollTop = list.scrollHeight || 0
+    const comments = list.querySelectorAll?.('.ig-comment') || []
+    const last = comments.length ? comments[comments.length - 1] : null
+    last?.scrollIntoView?.({block: 'end'})
   }
 
   function syncFeedMuteUi() {
@@ -4853,6 +5158,15 @@
     if (mname && label) mname.textContent = label
     const mico = reel.querySelector?.('[data-reel-mico]')
     if (mico) mico.innerHTML = kind === 'video' ? REEL_ICONS.film : kind === 'audio' ? REEL_ICONS.audio : REEL_ICONS.photo
+    // The open-file chip follows the slide you are on (InboxView.swift:1352).
+    const openFileBtn = reel.querySelector?.('.reel-file-open')
+    if (openFileBtn && active?.dataset?.slidePath) {
+      const openLabel = label || leaf(active.dataset.slidePath)
+      openFileBtn.dataset.openFile = active.dataset.slidePath
+      openFileBtn.dataset.fileLabel = openLabel
+      openFileBtn.setAttribute('title', `Open ${openLabel}`)
+      openFileBtn.setAttribute('aria-label', `Open ${openLabel} in the desktop`)
+    }
     const postObj = findFeedPostById(postId)
     const visuals = Array.isArray(postObj?.media) ? postObj.media.filter(isRichMedia) : []
     const noted = postObj ? repliedSlideIndicesForPost(postObj, visuals) : new Set()
@@ -4881,6 +5195,7 @@
       if (document.activeElement !== draftInp) {
         draftInp.value = feedDrafts[feedDraftKey(postId, clamped)] ?? ''
       }
+      autosizeFeedDraft(draftInp)
     }
     if (postId && Object.keys(feedAttachments).some((k) => k.startsWith(`${postId}::`))) {
       const tray = reel.querySelector?.('[data-reel-attach-tray]')
@@ -5313,6 +5628,16 @@
     feedFsPendingTimer = null
     clearTimeout(feedScrollSettleTimer)
     feedScrollSettleTimer = null
+    stopFeedLiveReplyTick()
+    // A new visit to the feed reads the replies again, and a reflexd that has
+    // grown the reader since is asked again rather than written off.
+    feedLiveReplies.clear()
+    feedLiveReplyAt.clear()
+    feedLiveReplyOff = false
+    feedReplyCounts.clear()
+    for (const t of feedBannerTimers.values()) clearTimeout(t)
+    feedBannerTimers.clear()
+    feedBanners.clear()
     cancelFeedFullscreenGrace()
     cancelFeedScrollRestore()
     feedFullscreen = null
@@ -5348,6 +5673,7 @@
   }
 
   function renderFeedInto(shell, force = false) {
+    syncFeedLiveReplyTick()
     const {items, counts} = buildFeedItems()
     const topHtml = renderTopBar()
     const headerHtml = renderFeedHeaderHtml(counts, items.length)
@@ -5393,6 +5719,18 @@
       if (liveTrack) {
         liveTrack.dataset.emptySig = emptyHtml
         for (const r of liveTrack.querySelectorAll?.('.reel') || []) bindReelInteractions(r)
+        for (const entry of items) {
+          if (entry.type !== 'post') continue
+          const reps = Array.isArray(entry.post.replies) ? entry.post.replies : []
+          const last = reps.length ? reps[reps.length - 1] : null
+          const cur = {count: reps.length, lastKey: last ? String(last.id || last.at || '') : ''}
+          const prev = feedReplyCounts.get(entry.post.id)
+          feedReplyCounts.set(entry.post.id, cur)
+          const grew = prev !== undefined && (cur.count > prev.count || (cur.count > 0 && cur.lastKey !== prev.lastKey))
+          if (feedRepliesOpen.has(entry.post.id) && (feedCommentsScrollTo.delete(entry.post.id) || grew)) {
+            scrollFeedCommentsToEnd(entry.post.id)
+          }
+        }
         if (feedNeedsScrollRestore || feedActiveReelId) restoreFeedScrollPosition(liveTrack)
         setupFeedObserver(liveTrack)
         updateFeedPlayback(liveTrack)
@@ -5435,10 +5773,12 @@
         for (const vid of el.querySelectorAll?.('video') || []) vid.pause?.()
         el.remove()
         existing.delete(rid)
+        feedReplyCounts.delete(rid)
       }
     }
 
     let topologyChanged = false
+    const scrollPosts = []
     const focusedForm = document.activeElement?.closest?.('[data-feed-reply-form]')
     const focusedPostId = focusedForm?.dataset?.feedReplyForm || ''
 
@@ -5463,6 +5803,11 @@
         const post = entry.post
         const mSig = postMediaSig(post)
         const metaSig = postMetaSig(post)
+        const reps = Array.isArray(post.replies) ? post.replies : []
+        const lastRep = reps.length ? reps[reps.length - 1] : null
+        const curRep = {count: reps.length, lastKey: lastRep ? String(lastRep.id || lastRep.at || '') : ''}
+        const prevRep = feedReplyCounts.get(post.id)
+        const repliesGrew = prevRep !== undefined && (curRep.count > prevRep.count || (curRep.count > 0 && curRep.lastKey !== prevRep.lastKey))
         if (!el || el.dataset.mediaSig !== mSig) {
           const tmp = document.createElement('div')
           tmp.innerHTML = renderPostReelElHtml(post)
@@ -5473,6 +5818,8 @@
           }
           el = freshEl
           bindReelInteractions(el)
+          feedReplyCounts.set(post.id, curRep)
+          if (feedRepliesOpen.has(post.id) && (repliesGrew || feedCommentsScrollTo.delete(post.id))) scrollPosts.push(post.id)
           topologyChanged = true
         } else {
           // Media is untouched! Only patch .reel-chrome if metadata changed and user isn't typing in this post.
@@ -5486,6 +5833,11 @@
               bindReelInteractions(el)
               syncReelActiveSlideUi(el, feedCarouselIdx.get(post.id) || 0, {preservePlayback: true})
             }
+            feedReplyCounts.set(post.id, curRep)
+            if (feedRepliesOpen.has(post.id) && (repliesGrew || feedCommentsScrollTo.delete(post.id))) scrollPosts.push(post.id)
+          } else {
+            if (prevRep === undefined) feedReplyCounts.set(post.id, curRep)
+            if (feedRepliesOpen.has(post.id) && feedCommentsScrollTo.delete(post.id)) scrollPosts.push(post.id)
           }
           // Update relative timestamp cleanly in place without touching media or carousel
           const ageEl = el.querySelector('.reel-age')
@@ -5502,6 +5854,7 @@
         topologyChanged = true
       }
     })
+    for (const pid of scrollPosts) scrollFeedCommentsToEnd(pid)
 
     if (topologyChanged) {
       if (feedNeedsScrollRestore) restoreFeedScrollPosition(track)
@@ -7153,6 +7506,7 @@
       const pid = e.target.dataset.feedDraft
       const sidx = feedCarouselIdx.get(pid) || 0
       feedDrafts[feedDraftKey(pid, sidx)] = e.target.value
+      autosizeFeedDraft(e.target)
     }
   })
 
@@ -7244,6 +7598,31 @@
   })
 
   document.addEventListener('keydown', (e) => {
+    // Mac InboxView.swift:1755 — in the composer Return sends, Shift+Return
+    // starts another line, and ⌘/Ctrl+Return sends and resolves even when the
+    // post has media or the comments sheet is open. Option+Return is left alone.
+    const draftEl = e.target?.closest?.('[data-feed-draft]')
+    if (draftEl && e.key === 'Enter' && !e.altKey) {
+      if (e.shiftKey) return
+      e.preventDefault()
+      const pid = draftEl.dataset?.feedDraft || ''
+      if (!pid) return
+      const text = String(draftEl.value || '')
+      const sidx = feedCarouselIdx.get(pid) || 0
+      const dKey = feedDraftKey(pid, sidx)
+      const hasAtt = Array.isArray(feedAttachments[dKey]) && feedAttachments[dKey].length > 0
+      if (!text.trim() && !hasAtt) return
+      if (e.metaKey || e.ctrlKey) {
+        const post = findFeedPostById(pid)
+        const canResolve = !post || post.status === 'open'
+        if (!feedUploading.has(dKey)) draftEl.blur?.()
+        void replyToFeedPost(pid, text, '', {resolve: canResolve})
+        return
+      }
+      if (!draftEl.closest?.('.sheet-form') && !feedUploading.has(dKey)) draftEl.blur?.()
+      void replyToFeedPost(pid, text)
+      return
+    }
     const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
     if (e.key === 'Escape' && docReaderOpen) {
       closeDocReader()
@@ -7640,6 +8019,14 @@
         feedRepliesOpen.add(id)
       }
       syncFeedCommentsUi()
+      return
+    }
+    const openBtn = target.closest('[data-open-file]')
+    if (openBtn) {
+      e.stopPropagation?.()
+      const filePath = openBtn.dataset.openFile || ''
+      const fileMach = openBtn.dataset.fileMachine ?? openBtn.closest?.('.reel')?.dataset?.postMachine ?? ''
+      if (filePath) void openFeedFile(filePath, fileMach, openBtn.dataset.fileLabel || '')
       return
     }
     const docBtn = target.closest('[data-read-doc]')
