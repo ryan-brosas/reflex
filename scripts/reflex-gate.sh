@@ -33,9 +33,17 @@ case "$REAL_HOME" in
   */.reflex/profiles/*/*/home) REAL_HOME="${REAL_HOME%/.reflex/profiles/*/*/home}" ;;
 esac
 
+# The Mac's app keeps Reflex's data in Application Support; on Linux it is
+# ~/.local/share/reflex (reflexd's unit, install.sh and linux/bin/reflex all use
+# that). Hooks run this script directly, with no REFLEX_DATA from the unit.
+case "$(uname)" in
+  Darwin) gate_data="$REAL_HOME/Library/Application Support/Reflex" ;;
+  *) gate_data="$REAL_HOME/.local/share/reflex" ;;
+esac
+
 case "$SUB" in
   log|list|deferred|state)
-    DATA_DIR="${REFLEX_DATA:-$REAL_HOME/Library/Application Support/Reflex}"
+    DATA_DIR="${REFLEX_DATA:-$gate_data}"
     SOCK="${REFLEX_GATE_SOCKET:-$DATA_DIR/gate.sock}"
     LOG_PATH="${REFLEX_GATE_LOG:-$DATA_DIR/gate-log.jsonl}"
     exec python3 - "$SUB" "$SOCK" "$LOG_PATH" "$@" <<'PY'
@@ -661,8 +669,8 @@ esac
 HARNESS="$SUB"
 [ -n "$HARNESS" ] || exit 0
 
-SOCK="${REFLEX_GATE_SOCKET:-${REFLEX_DATA:-$REAL_HOME/Library/Application Support/Reflex}/gate.sock}"
-FEED_SOCK="${REFLEX_FEED_SOCKET:-${REFLEX_DATA:-$REAL_HOME/Library/Application Support/Reflex}/feed.sock}"
+SOCK="${REFLEX_GATE_SOCKET:-${REFLEX_DATA:-$gate_data}/gate.sock}"
+FEED_SOCK="${REFLEX_FEED_SOCKET:-${REFLEX_DATA:-$gate_data}/feed.sock}"
 [ -S "$SOCK" ] || [ -S "$FEED_SOCK" ] || exit 0
 
 PANE="${HC_TERMINAL_ID:-${HERDR_PANE_ID:-}}"
