@@ -350,6 +350,13 @@
   let startingMachines = new Set()
   let desktopListTimer = null
 
+  // Keep awake: what the rail's helper (linux/bin/reflex-awake) last decided,
+  // read from awake.json. Read-only here: the mode, the floor and the display
+  // toggle live in reflexd.env, which the helper re-reads every 20 s, so no
+  // daemon change is needed to show or change them (ADR 0002).
+  let awakeState = null
+  let awakeTimer = null
+
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
   let serverConfig = {
@@ -2317,6 +2324,48 @@
     return h
   }
 
+  // awake.json, as linux/bin/reflex-awake writes it. Nothing from that file
+  // reaches a screen unchecked, and a missing file is "not reporting". A file
+  // the helper stopped rewriting (it died, the rail died, the shell stopped
+  // it) is not reporting either: the helper writes every 20 s, so three ticks
+  // missed means its last words are no longer true.
+  const AWAKE_STALE = 90
+
+  function parseAwake(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const num = (x, lo, hi, d) => (typeof x === 'number' && x >= lo && x <= hi ? Math.floor(x) : d)
+    const at = typeof v.at === 'number' && v.at > 0 ? v.at : null
+    if (at !== null && Date.now() / 1000 - at > AWAKE_STALE) return null
+    return {
+      holding: v.holding === true,
+      why: typeof v.why === 'string' ? v.why.slice(0, 120) : '',
+      mode: ['off', 'agents', 'always'].includes(v.mode) ? v.mode : 'agents',
+      floor: num(v.floor, 0, 100, 20),
+      display: v.display === 1 || v.display === true,
+      what: v.what === 'sleep:idle' ? 'sleep:idle' : v.what === 'sleep' ? 'sleep' : '',
+      working: num(v.working, 0, 999, 0),
+      battery: v.battery === true,
+      percent: num(v.percent, 0, 100, null),
+    }
+  }
+
+  function awakeText(s) {
+    if (!s) return ''
+    if (s.holding) return `Awake — ${s.why || 'holding'}`
+    return `Not holding: ${s.why || (s.mode === 'off' ? 'keep awake is off' : 'no agent is working')}`
+  }
+
+  async function refreshAwake() {
+    let next = null
+    try {
+      const r = await fetch('awake.json', {cache: 'no-store'})
+      if (r.ok) next = parseAwake(await r.json())
+    } catch {}
+    const before = awakeText(awakeState)
+    awakeState = next
+    if (activeTab === 'settings' && awakeText(awakeState) !== before) render()
+  }
+
   function renderSettingsTab() {
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
@@ -2382,6 +2431,21 @@
         <div><b>Optimistic typing</b><span>Show keystrokes immediately on remote machines, sandboxes, and mobile links before the echo returns.</span></div>
         <button type="button" class="btn sm" data-toggle-echo>${optimisticEcho ? 'On' : 'Off'}</button>
       </div>
+    </div></div>`
+
+    h += `<div class="section"><div class="label">Keep awake</div><div class="group">
+      <div class="pref-row"><div><b>${esc(awakeText(awakeState) || 'Keep awake is not reporting')}</b><span>${
+        awakeState
+          ? (awakeState.battery ? `Battery at ${awakeState.percent}%` : 'No battery on this machine')
+          : 'Reflex starts reflex-awake when the rail connects to reflexd; a helper that stopped rewrites nothing, so its last state is not shown.'
+      }</span></div></div>
+      <div class="pref-row"><div><b>Mode</b><span>REFLEX_AWAKE_MODE in ~/.local/share/reflex/reflexd.env: off, agents, or always. Applied within 20 s, no restart.</span></div><div style="font:600 13px var(--mono)">${esc(
+        awakeState ? { off: 'Off', agents: 'While agents work', always: 'Always' }[awakeState.mode] : '—',
+      )}</div></div>
+      <div class="pref-row"><div><b>Battery floor</b><span>REFLEX_AWAKE_BATTERY: lets go at or below this charge, 0 = never. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${
+        awakeState ? (awakeState.floor === 0 ? 'Never' : `${awakeState.floor}%`) : '—'
+      }</div></div>
+      <div class="pref-row"><div><b>Also block idle</b><span>REFLEX_AWAKE_DISPLAY=1 adds logind's idle lock, not only sleep. Your compositor (Hypridle) may still dim the screen. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${awakeState ? (awakeState.display ? 'On' : 'Off') : '—'}</div></div>
     </div></div>`
 
     h += `<div class="section"><div class="label">Connection</div><div class="group">
@@ -4362,6 +4426,8 @@
     }
     activeTab = next
     clearInterval(desktopListTimer)
+    clearInterval(awakeTimer)
+    awakeTimer = null
     if (next === 'feed') {
       feedActiveReelId = feedActiveReelByTab[feedSubTab] || feedActiveReelId || ''
       feedNeedsScrollRestore = Boolean(feedActiveReelId)
@@ -4369,6 +4435,9 @@
     } else if (next === 'desktops') {
       void refreshDesktops()
       desktopListTimer = setInterval(() => void refreshDesktops(true), 4000)
+    } else if (next === 'settings') {
+      void refreshAwake()
+      awakeTimer = setInterval(() => void refreshAwake(), 5000)
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()

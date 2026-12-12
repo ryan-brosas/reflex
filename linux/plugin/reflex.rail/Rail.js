@@ -508,6 +508,68 @@ function backoff(n) {
   return Math.min(30000, 500 * Math.pow(2, Math.max(0, Math.min(n, 7) - 1)))
 }
 
+// Keep awake's input: how many agents reflexd lists as working, from the same
+// state the beads are drawn from. Anything that is not an entry with status
+// "working" is not counted.
+function working(state) {
+  var a = state && Array.isArray(state.agents) ? state.agents : []
+  var n = 0
+  for (var i = 0; i < a.length; i++) if (a[i] && a[i].status === "working") n++
+  return n
+}
+
+// Whether the count must be written to $REFLEX_DATA/awake.working. prev -1 is
+// "nothing written yet", so the first count is always written: the file
+// survives logout and reboot, and a stale "2" from a shell that went away
+// while agents worked would otherwise tell the helper for good that agents
+// are still working (nobody else writes that file).
+function countChanged(prev, n) {
+  return typeof prev !== "number" || prev !== n
+}
+
+// The keep-awake helper's state ($REFLEX_DATA/awake.json, linux/bin/reflex-awake):
+// whether the machine is being held awake and why, as the helper last decided
+// it. A file the plugin did not write is untrusted, so every field is
+// checked and a file that is not this shape is null, not half-read. now
+// (seconds) is the clock staleness is measured against; left out, it is the
+// current time.
+var AWAKE_MODES = { off: true, agents: true, always: true }
+// The helper rewrites awake.json every tick (20 s by default). Three ticks
+// missed means no helper: the helper dead, the rail dead, or the shell stopped
+// it, so the last state it wrote is not what is happening now.
+var AWAKE_STALE = 90
+
+function awake(text, now) {
+  var v
+  try { v = JSON.parse(String(text === undefined || text === null ? "" : text)) } catch (e) { return null }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null
+  var mode = AWAKE_MODES[v.mode] ? v.mode : "agents"
+  var floor = typeof v.floor === "number" && v.floor >= 0 && v.floor <= 100 ? Math.floor(v.floor) : 20
+  var agentsWorking = typeof v.working === "number" && v.working > 0 ? Math.min(999, Math.floor(v.working)) : 0
+  var percent = typeof v.percent === "number" && v.percent >= 0 && v.percent <= 100 ? Math.floor(v.percent) : null
+  // Only a file that says when it was written can be called stale; one
+  // without `at` is left to its fields (a test fixture, an older helper).
+  var at = typeof v.at === "number" && v.at > 0 ? v.at : null
+  if (at !== null) {
+    var t = typeof now === "number" ? now : Date.now() / 1000
+    if (t - at > AWAKE_STALE) return null
+  }
+  return {
+    holding: v.holding === true,
+    why: clip(typeof v.why === "string" ? v.why : "", 120),
+    mode: mode,
+    floor: floor,
+    display: v.display === 1 || v.display === true,
+    // "sleep" holds the machine only; "sleep:idle" also blocks logind's own
+    // idle action. A compositor that dims from its own timer (Hypridle, on
+    // Hyprland's idle-inhibit protocol) may still dim the screen.
+    what: v.what === "sleep:idle" ? "sleep:idle" : v.what === "sleep" ? "sleep" : "",
+    working: agentsWorking,
+    battery: v.battery === true,
+    percent: percent
+  }
+}
+
 // Never let the token reach a log or the IPC dump.
 function redact(text, token) {
   var s = String(text || "")
@@ -518,7 +580,8 @@ if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
-    parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact,
+    parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact, awake: awake,
+    working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
     fill: fill, arrivals: arrivals, notice: notice,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf
