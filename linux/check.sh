@@ -99,6 +99,7 @@ for f in \
   web/app.js \
   web/keyboard.js \
   web/optimistic-echo.js \
+  web/settings-panes.js \
   web/term.js \
   web/voxl-audio.js \
   web/voxl-overlay.js; do
@@ -118,6 +119,9 @@ sh scripts/test-session-folders.sh
 
 step "rail plugin unit tests"
 bun test linux/plugin/reflex.rail/tests
+
+step "web settings pane unit tests"
+bun test linux/tests/web-settings-panes.test.mjs
 
 if [ "$linux_only" = 0 ]; then
   step "daemon typecheck & tests"

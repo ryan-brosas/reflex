@@ -129,6 +129,33 @@ grep -qF 'if (isLinuxHost) h += renderGateSection()' web/app.js || fail "the Per
 # reads rows every platform has, so the check sits on the call itself).
 grep -qF "if (isLinuxHost) void loadGate()" web/app.js || fail "the Permission Guard is read on every platform"
 
+# Settings is a System Settings-style pane window (SettingsView-1.3): the
+# shared page loads the pane registry before app.js, and app.js draws the
+# sidebar, its search and the back/forward steps from it.
+grep -qF '<script src="/settings-panes.js"></script>' web/index.html || fail "index.html does not load the settings pane registry"
+awk '/settings-panes.js/{s=NR} /src="\/app.js"/{a=NR} END{exit !(s && a && s < a)}' web/index.html ||
+  fail "settings-panes.js loads after app.js"
+grep -qF 'data-set-pane=' web/app.js || fail "no settings pane sidebar"
+grep -qF 'data-set-search' web/app.js || fail "no settings search"
+grep -qF 'data-set-back' web/app.js || fail "no settings back step"
+grep -qF 'data-set-forward' web/app.js || fail "no settings forward step"
+# Every pane the Mac has is in the registry and draws something: a section
+# dropped in a split would leave a blank window.
+for pane in general rail terminal routing projects machines profiles phone setup about; do
+  grep -qF "id: '$pane'" web/settings-panes.js || fail "pane $pane is missing from the registry"
+  grep -qF "wants('$pane')" web/app.js || fail "pane $pane draws no section"
+done
+# Sidebar keeps every pane in the DOM with hidden toggled so clearing search
+# after a re-render restores the other panes.
+grep -qF 'rx.PANES.map(row)' web/app.js || fail "settings sidebar drops filtered panes from the DOM"
+# Scan now calls reflexd's /api/reindex instead of copying read-only reflex-scan,
+# and Rail never offers the repo-only reflex-rail-sync path.
+grep -qF "api('/api/reindex'" web/app.js || fail "Projects Scan now does not call /api/reindex"
+! grep -qF 'bin/reflex-rail-sync' web/app.js || fail "Rail offers nonexistent installed reflex-rail-sync"
+! grep -qF 'bin/reflex-scan' web/app.js || fail "Projects offers read-only reflex-scan as Scan now"
+# Keep awake is Linux-only and must stay hidden on a Mac.
+grep -qF "if (linuxHubHere() && wants('general'))" web/app.js || fail "Keep awake section is not gated on linuxHubHere()"
+
 echo "ok: reflex-web"
 
 # reflex-tailscale: the tailnet is read from tailscaled (never guessed from an

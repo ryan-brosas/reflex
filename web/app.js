@@ -3253,13 +3253,107 @@
     document.documentElement.dataset.hubOs = os
   }
 
+  // ---------- Settings: a pane window ----------
+  // SettingsView.swift (6-145) lays Settings out like System Settings: a
+  // searchable sidebar of ten panes and a detail pane, with back and forward.
+  // web/settings-panes.js holds the registry, the keyword match and the
+  // history rules; this file keeps where you are and draws each pane from the
+  // sections below, so a later wave adds a card to one pane, not to a page.
+  let settingsNav = {pane: 'general', back: [], forward: []}
+  let settingsQuery = ''
+
+  function settingsRegistry() {
+    const r = typeof window !== 'undefined' ? window.ReflexSettingsPanes : null
+    return r && Array.isArray(r.PANES) && r.PANES.length ? r : null
+  }
+
+  // The Mac's identity row: Reflex itself, and whether its daemon is up
+  // (SettingsView.swift:222).
+  function settingsIdentityHtml() {
+    const n = state && Array.isArray(state.agents) ? state.agents.length : 0
+    const line = !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
+    const tone = state && !offline ? 'done' : 'idle'
+    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span></div>`
+  }
+
+  function renderSettingsSidebar(rx) {
+    const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
+    const row = (p) =>
+      `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === settingsNav.pane}"${ids.has(p.id) ? '' : ' hidden'}>
+        <span class="set-ico" style="background:${esc(p.tint)}" aria-hidden="true">${esc(p.glyph)}</span>
+        <span class="set-row-title">${esc(p.title)}</span>
+      </button>`
+    return `<aside class="set-side" aria-label="Settings">
+      <label class="set-search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m16.5 16.5 4.5 4.5"/></svg>
+        <input type="search" id="setSearch" data-set-search placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false" value="${esc(settingsQuery)}">
+      </label>
+      ${settingsIdentityHtml()}
+      <nav class="set-list" id="setList" role="tablist" aria-label="Settings panes">
+        ${rx.PANES.map(row).join('')}
+        <div class="set-none" id="setNoMatch"${ids.size ? ' hidden' : ''}>No settings match “${esc(settingsQuery)}”</div>
+      </nav>
+    </aside>`
+  }
+
+  function settingsShell(rx, pane, body) {
+    const backOff = settingsNav.back.length ? '' : ' disabled'
+    const fwdOff = settingsNav.forward.length ? '' : ' disabled'
+    return `<div class="settings" data-settings data-pane="${esc(pane.id)}">
+      ${renderSettingsSidebar(rx)}
+      <section class="set-pane" role="tabpanel" aria-labelledby="setPaneTitle">
+        <div class="set-head">
+          <div class="set-steps">
+            <button type="button" class="set-step back" data-set-back aria-label="Back" title="Back"${backOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+            <button type="button" class="set-step" data-set-forward aria-label="Forward" title="Forward"${fwdOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+          </div>
+          <div class="set-heading">
+            <h2 id="setPaneTitle">${esc(pane.title)}</h2>
+            <p class="set-blurb">${esc(pane.blurb)}</p>
+          </div>
+        </div>
+        <div class="set-body">${body}</div>
+      </section>
+    </div>`
+  }
+
+  // The search narrows the sidebar as you type, without re-rendering (a
+  // re-render would drop the field's focus); the open pane stays open, as the
+  // Mac's List keeps its selection while its rows filter.
+  function filterSettingsRows() {
+    const rx = settingsRegistry()
+    const shell = $('shell')
+    const list = shell && shell.querySelector ? shell.querySelector('#setList') : null
+    if (!rx || !list) return
+    const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
+    for (const row of list.querySelectorAll('[data-set-pane]')) row.hidden = !ids.has(row.dataset.setPane)
+    const none = shell.querySelector('#setNoMatch')
+    if (none) {
+      none.hidden = ids.size > 0
+      none.textContent = `No settings match “${settingsQuery}”`
+    }
+  }
+
   function renderSettingsTab() {
+    const rx = settingsRegistry()
+    // A stale index.html without settings-panes.js: draw the one page, as
+    // before, rather than an empty window.
+    if (!rx) return renderSettingsSections()
+    const pane = rx.paneById(settingsNav.pane) || rx.PANES[0]
+    return renderTopBar() + settingsShell(rx, pane, renderSettingsSections(pane.id))
+  }
+
+  // Every section below names the pane it belongs to. With `only` set it draws
+  // just that pane (the window's detail); with none it draws the whole page,
+  // which is the fallback when a stale index.html has no settings-panes.js.
+  function renderSettingsSections(only) {
+    const wants = (id) => !only || only === id
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
       `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${themeName === name}"><span class="swatch" style="background:${t[0]};color:${t[2].split(' ')[4]}">Aa</span><span>${esc(label)}</span></button>`
 
-    let h = renderTopBar()
-    h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
+    let h = only ? '' : renderTopBar()
+    if (wants('general')) h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
       <div class="seg">${[
         ['system', 'System'],
         ['light', 'Light'],
@@ -3269,18 +3363,29 @@
         .join('')}</div>
     </div></div>`
 
-    h += renderProfilesSection()
-    // Linux only: the Mac app has this page too (scripts/build-app.sh ships
-    // web/), and its Permission Guard lives in RoutingPane.
-    if (isLinuxHost) h += renderGateSection()
+    if (wants('rail')) h += renderRailSection()
 
-    h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
+    if (wants('profiles')) {
+      const prof = renderProfilesSection()
+      const linux = linuxHubHere()
+      h +=
+        prof ||
+        `<div class="section"><div class="label">Profiles</div><div class="group"><div class="pref-row"><div><b>${
+          linux ? 'No profiles are listed yet' : 'Managed in the Reflex app'
+        }</b><span>${
+          linux
+            ? 'Run <code>reflex profiles</code> in a terminal on this desktop to write <code>profiles.json</code>.'
+            : 'Settings › Profiles in the Reflex app manages harness profiles.'
+        }</span></div></div></div></div>`
+    }
+
+    if (wants('terminal')) h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
       <div class="themes">${themeTile('Auto', autoTheme, 'Auto')}${Object.keys(THEMES)
         .map((n) => themeTile(n, THEMES[n], n))
         .join('')}</div>
     </div></div>`
 
-    h += `<div class="section"><div class="label">Mobile Terminal & Code Keyboard</div><div class="group">
+    if (wants('terminal')) h += `<div class="section"><div class="label">Mobile Terminal & Code Keyboard</div><div class="group">
       <div class="pref-row">
         <div><b>Font size</b><span>Pinch to zoom inside any terminal.</span></div>
         <div style="display:flex;align-items:center;gap:8px">
@@ -3325,7 +3430,7 @@
       </div>
     </div></div>`
 
-    h += `<div class="section"><div class="label">Keep awake</div><div class="group">
+    if (linuxHubHere() && wants('general')) h += `<div class="section"><div class="label">Keep awake</div><div class="group">
       <div class="pref-row"><div><b>${esc(awakeText(awakeState) || 'Keep awake is not reporting')}</b><span>${
         awakeState
           ? (awakeState.battery ? `Battery at ${awakeState.percent}%` : 'No battery on this machine')
@@ -3340,10 +3445,12 @@
       <div class="pref-row"><div><b>Also block idle</b><span>REFLEX_AWAKE_DISPLAY=1 adds logind's idle lock, not only sleep. Your compositor (Hypridle) may still dim the screen. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${awakeState ? (awakeState.display ? 'On' : 'Off') : '—'}</div></div>
     </div></div>`
 
-    if (linuxHub)
-      h += `<div class="section"><div class="label">Phone</div><div class="group">
+    if (wants('phone')) {
+      if (linuxHub)
+        h += `<div class="section"><div class="label">Phone</div><div class="group">
       <div class="pref-row"><div><b>Pair a phone</b><span>In a terminal on the hub: <code style="font-family:var(--mono)">reflex-pair</code> — a QR and a one-time link, good for ten minutes, over Tailscale HTTPS, or plain http on this Wi-Fi with <code style="font-family:var(--mono)">reflex-pair --lan</code> (unencrypted, so only on networks you trust). It waits for the phone, then says “Your phone is in”. <code style="font-family:var(--mono)">reflex-pair --off</code> takes the link down.</span></div></div>
     </div></div>`
+    }
 
     // Settings › Routing: the decision model the Ask bar routes with
     // (app/Sources/Reflex/RoutingPane.swift). The test and the dry run are
@@ -3368,7 +3475,7 @@
         routeRow('Remove the key', 'Deletes that key from your keyring and restarts reflexd.', `${ROUTE_BIN} key --remove`)
       : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe’s extended-context switch; on Linux, ~/.local/share/reflex/bin/reflex-route in a terminal.</span></div></div>'
 
-    h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
+    if (wants('routing')) h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
       <div class="pref-row">
         <div><b>Test the model</b><span id="routeTest">${esc(routeTestLine())}</span></div>
         <button type="button" class="btn sm" data-route-test>Test</button>
@@ -3383,9 +3490,15 @@
       ${routeCmdRows}
     </div></div>`
 
+    // Linux only: the Mac app has this page too (scripts/build-app.sh ships
+    // web/), and its Permission Guard lives in RoutingPane.
+    if (wants('routing')) {
+      if (isLinuxHost) h += renderGateSection()
+    }
+
     // Tailscale, Linux only: how a phone or another browser reaches this
     // machine over HTTPS (SettingsView-3.5; the Mac's row says Host/Enable).
-    if (linuxHubHere()) {
+    if (linuxHubHere() && wants('phone')) {
       const ts = tailscaleState
       const on = ts?.state === 'on'
       const tsCmd = on ? 'reflex-tailscale --off' : 'reflex-tailscale --on'
@@ -3405,7 +3518,7 @@
       </div></div>`
     }
 
-    h += `<div class="section"><div class="label">Connection</div><div class="group">
+    if (wants('phone')) h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
       ${renderRemoteRows()}
       <div class="pref-row signout-row">
@@ -3422,7 +3535,8 @@
     // The CLI tools that update themselves, and which of them is behind
     // (linux/bin/reflex-updates on a daily timer). Only drawn where the server
     // serves those rows: no Mac has that file, and no Linux path shows there.
-    if (toolUpdates && toolUpdates.length > 0) {
+    const hasToolUpdates = Boolean(toolUpdates && toolUpdates.length > 0)
+    if (wants('setup') && hasToolUpdates) {
       const behindCount = toolUpdates.filter((t) => t.state === 'behind').length
       const line = (t) =>
         t.state === 'behind'
@@ -3453,10 +3567,20 @@
         .join('')
       h += `</div></div>`
     }
+    if (wants('setup')) {
+      h += renderSetupSection(hasToolUpdates)
+    }
 
     // Machines (Linux): the machines hc dials, and the one command that adds
     // another. Adding one is a command here, not a daemon feature (ADR 0002).
-    if (isLinuxClient()) h += renderMachinesSection()
+    if (isLinuxClient()) {
+      if (wants('machines')) h += renderMachinesSection()
+    } else if (wants('machines')) {
+      h += renderMachinesNoteSection()
+    }
+
+    if (wants('projects')) h += renderProjectsSection()
+    if (wants('about')) h += renderAboutSection()
 
     return h
   }
@@ -3498,6 +3622,95 @@
         <div><b>Add a machine</b><span>On it, turn sshd on (<span style="${mono}">sudo systemctl enable --now sshd</span>), then here, once, install this machine’s key (<span style="${mono}">ssh-copy-id &lt;host&gt;</span>). Then add it: <span style="${mono}">reflex machine add &lt;host&gt;</span> — it checks the ssh route first and says in plain words what stands in the way. hc keeps a tunnel to it from then on.</span></div>
       </div>
     </div></div>`
+  }
+
+  // Machines on a page that is not the serving desktop: the Mac app has the
+  // pane, and a phone's browser cannot add a machine anyway.
+  function renderMachinesNoteSection() {
+    return `<div class="section"><div class="label">Machines</div><div class="group">
+      <div class="pref-row"><div><b>This page cannot add one</b><span>Only the desktop that serves this page lists the machines hc reaches; on a Mac, Settings › Machines in the Reflex app has them with their agents.</span></div></div>
+    </div></div>`
+  }
+
+  // Edge & Rail: what this page can state without claiming to own the bar. The
+  // rail is native QML that draws reflexd's state (ADR 0001); a browser can
+  // neither enable a plugin nor reload it, so the rows hand over real Omarchy
+  // commands.
+  function renderRailSection() {
+    const linux = linuxHubHere()
+    const enable = 'omarchy plugin enable reflex.rail --section right --index 0'
+    const reload = 'omarchy-restart-shell'
+    let h = '<div class="section"><div class="label">Rail</div><div class="group">'
+    h += `<div class="pref-row"><div><b>Where it lives</b><span>${
+      linux
+        ? 'The rail is an Omarchy bar plugin (reflex.rail) that draws one bead per agent; reflexd owns the state it shows.'
+        : 'On a Mac the rail is the tab at the right edge of the screen, set in the Reflex app; this page cannot change it.'
+    }</span></div></div>`
+    h += `<div class="pref-row"><div><b>Ask bar</b><span>${
+      linux
+        ? 'SUPER+R opens the Ask bar: a task in a sentence, or a folder to start an agent in.'
+        : 'The Ask bar opens from the Reflex menu bar on a Mac.'
+    }</span></div></div>`
+    if (linux) {
+      h += `<div class="pref-row"><div><b>Enable on the bar</b><span>Turns the rail plugin back on in the Omarchy bar if it was disabled.</span><code class="route-cmd">${esc(enable)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(enable)}">Copy</button></div>`
+      h += `<div class="pref-row"><div><b>Reload the plugin</b><span>Restarts the Omarchy shell so the enabled rail plugin reloads.</span><code class="route-cmd">${esc(reload)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(reload)}">Copy</button></div>`
+    }
+    return h + '</div></div>'
+  }
+
+  // Projects: the folders new sessions can start in. Search lives in the New
+  // Session sheet; Scan now triggers reflexd's /api/reindex, and the roots are
+  // an env line on Linux read by reflexd on restart (ADR 0002).
+  function renderProjectsSection() {
+    const linux = linuxHubHere()
+    const restart = 'systemctl --user restart reflexd'
+    let h = '<div class="section"><div class="label">Folders</div><div class="group">'
+    h += `<div class="pref-row"><div><b>Pick a folder</b><span>New Session (+) and the Ask bar search the folders ${
+      linux ? 'this desktop has indexed' : 'this machine has indexed'
+    }; any path you type is used as it is.</span></div></div>`
+    h += '<div class="pref-row"><div><b>Scan now</b><span>Re-indexes your folders in reflexd so newly added folders appear in New Session (+) and the Ask bar.</span></div><button type="button" class="btn sm" data-reindex>Scan now</button></div>'
+    if (linux) {
+      h += `<div class="pref-row"><div><b>Roots</b><span>REFLEX_ROOTS in ~/.local/share/reflex/reflexd.env: auto scans your home and mounted drives, or name folders separated by colons. Restart reflexd to apply edits.</span><code class="route-cmd">${esc(restart)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(restart)}">Copy</button></div>`
+    }
+    return h + '</div></div>'
+  }
+
+  // Setup: live checks live in reflex-doctor on Linux and in the Reflex app on
+  // a Mac. When updates.tsv has not been written yet on Linux, note where the
+  // Tool updates section comes from; never show Linux CLI details on a Mac.
+  function renderSetupSection(hasToolUpdates) {
+    const linux = linuxHubHere()
+    const doctor = '~/.local/share/reflex/bin/reflex-doctor'
+    const title = linux ? 'Check this machine' : 'Where the checks are'
+    const note = linux
+      ? 'One line per thing Reflex needs: hc, your decision key, reflexd and its token, the agents on PATH, the folders it found, the guard hooks and the rail. A missing piece prints the command that fixes it.'
+      : 'On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.'
+    const cmd = linux ? `<code class="route-cmd">${esc(doctor)}</code>` : ''
+    const copy = linux ? `<button type="button" class="btn sm" data-copy-cmd="${esc(doctor)}">Copy</button>` : ''
+    const versions =
+      linux && !hasToolUpdates
+        ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
+        : ''
+    return `<div class="section"><div class="label">Checks</div><div class="group">
+      <div class="pref-row"><div><b>${esc(title)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
+      ${versions}
+    </div></div>`
+  }
+
+  // About: what this page is and where its parts live. No app version is
+  // served to it, so it names the command that prints the installed CLIs
+  // rather than guessing a number.
+  function renderAboutSection() {
+    const linux = linuxHubHere()
+    const versions = '~/.local/share/reflex/bin/reflex-updates --versions'
+    let h = '<div class="section"><div class="label">Reflex</div><div class="group">'
+    h += '<div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>'
+    h += '<div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents\u2019 terminals, on this machine and the machines hc reaches.</span></div></div>'
+    h += '<div class="pref-row"><div><b>Decision model</b><span>A System 1 model routes requests and can guard agent permissions; its provider and key are set in Routing.</span></div><button type="button" class="btn sm" data-set-pane="routing">Open Routing</button></div>'
+    h += linux
+      ? `<div class="pref-row"><div><b>Tool versions</b><span>The installed herdr-core, herdr and jev-fabric, read by running them.</span><code class="route-cmd">${esc(versions)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(versions)}">Copy</button></div>`
+      : '<div class="pref-row"><div><b>Version</b><span>On a Mac, Reflex → About has the app, herdr-core and decision-model versions.</span></div></div>'
+    return h + '</div></div>'
   }
 
   function isMdNoiseDivider(text) {
@@ -5452,8 +5665,9 @@
     } else {
       teardownFeed()
       // A routing test keeps its words and its result while state pushes
-      // re-render the page, as the desktops settings do.
-      if (!force && document.activeElement?.closest?.('[data-route]')) return
+      // re-render the page, as the desktops settings do; the settings search
+      // keeps its place and its focus for the same reason.
+      if (!force && document.activeElement?.closest?.('[data-route], [data-set-search]')) return
       shell.innerHTML = renderSettingsTab()
     }
   }
@@ -7758,6 +7972,39 @@
       return
     }
 
+    // Settings: the pane window. A pane button, Back or Forward changes where
+    // you are and redraws one pane; the search field filters in place.
+    const setPaneBtn = target.closest('[data-set-pane]')
+    if (setPaneBtn) {
+      const rx = settingsRegistry()
+      if (rx) {
+        settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane)
+        render(true)
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
+    const setBackBtn = target.closest('[data-set-back]')
+    if (setBackBtn) {
+      const rx = settingsRegistry()
+      if (rx && settingsNav.back.length) {
+        settingsNav = rx.travel(settingsNav, 'back')
+        render(true)
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
+    const setFwdBtn = target.closest('[data-set-forward]')
+    if (setFwdBtn) {
+      const rx = settingsRegistry()
+      if (rx && settingsNav.forward.length) {
+        settingsNav = rx.travel(settingsNav, 'forward')
+        render(true)
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
+
     // Settings controls
     // Tailscale row: enabling HTTPS is your command (a Serve port exposes
     // reflexd on the tailnet), so the button copies it; reflexd has no route
@@ -7858,6 +8105,35 @@
       render()
       return
     }
+    const reindexBtn = target.closest('[data-reindex]')
+    if (reindexBtn) {
+      if (reindexBtn.disabled) return
+      const was = reindexBtn.textContent
+      reindexBtn.disabled = true
+      reindexBtn.textContent = 'Scanning…'
+      api('/api/reindex', {}).then(
+        () => {
+          toast('Folder scan started')
+          if (reindexBtn.isConnected) {
+            reindexBtn.textContent = 'Started'
+            setTimeout(() => {
+              if (reindexBtn.isConnected) {
+                reindexBtn.textContent = was
+                reindexBtn.disabled = false
+              }
+            }, 1600)
+          }
+        },
+        (err) => {
+          toast(`Could not scan folders: ${err?.message || err}`, {bad: true})
+          if (reindexBtn.isConnected) {
+            reindexBtn.textContent = was
+            reindexBtn.disabled = false
+          }
+        },
+      )
+      return
+    }
     const copyCmd = target.closest('[data-copy-cmd]')
     if (copyCmd) {
       const text = copyCmd.dataset.copyCmd || ''
@@ -7907,13 +8183,30 @@
     }
   })
 
-  // The words of a routing dry run survive a re-render, and Enter routes.
+  // The words of a routing dry run survive a re-render, Enter routes, and the
+  // settings search filters the sidebar in place.
   $('shell').addEventListener('input', (e) => {
     const el = e.target
-    if (el && el.id === 'routeText') routeProbeText = el.value
+    if (!el) return
+    if (el.id === 'routeText') routeProbeText = el.value
+    else if (el.id === 'setSearch') {
+      settingsQuery = el.value
+      filterSettingsRows()
+    }
   })
   $('shell').addEventListener('keydown', (e) => {
     const el = e.target
+    if (el && el.id === 'setSearch') {
+      // Esc clears the sidebar search and leaves every pane listed, as a
+      // searchable sidebar does; the open pane does not move.
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        settingsQuery = ''
+        el.value = ''
+        filterSettingsRows()
+      }
+      return
+    }
     if (e.key !== 'Enter' || !el || el.id !== 'routeText') return
     e.preventDefault()
     void runRouteProbe()

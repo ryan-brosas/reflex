@@ -1,0 +1,159 @@
+// Reflex Settings panes — the ten-pane registry, keyword search and the
+// back/forward history behind web/app.js's Settings tab.
+//
+// Ported from the Mac's SettingsPane (app/Sources/Reflex/SettingsView.swift:10):
+// the same titles, keyword lists and blurbs, so the same search words land on
+// the same pane on both platforms. Linux-only rows still hang off
+// isLinuxHost/linuxHubHere in app.js; nothing here is platform-wrong.
+//
+// Pure: no document, no QML, no storage. The pure functions are covered by
+// linux/tests/web-settings-panes.test.mjs under bun (linux/check.sh).
+;(() => {
+  // Tints are the Mac's IconTile colours (SettingsView.swift:44), as hex so a
+  // tile reads the same in the light and the dark page.
+  const PANES = [
+    {
+      id: 'general',
+      title: 'General',
+      glyph: '⚙',
+      tint: '#737373',
+      blurb: 'How Reflex starts, where it shows up, and the agent new sessions use.',
+      keywords:
+        'login startup dock cmd tab hotkey option double agent harness claude codex pi pi-fabric daemon reflexd restart log appearance light dark keep awake caffeinate sleep battery display',
+    },
+    {
+      id: 'rail',
+      title: 'Edge & Rail',
+      glyph: '❯',
+      tint: '#5c8cff',
+      blurb: 'The tab and rail at the right edge of your screen.',
+      keywords: 'edge tab rail hover delay rest questions surface visible sliver menu bar menubar status icon dock',
+    },
+    {
+      id: 'terminal',
+      title: 'Terminal',
+      glyph: '>_',
+      tint: '#292929',
+      blurb: 'Font and colours for agent terminals.',
+      keywords:
+        'font geist mono size theme colour color tokyo night ghostty optimistic typing local echo latency remote sandbox',
+    },
+    {
+      id: 'routing',
+      title: 'Routing',
+      glyph: '⑂',
+      tint: '#9e7aff',
+      blurb:
+        'A System 1 decision model routes your requests and can guard agent permissions. Pick a provider; it learns from your choices.',
+      keywords:
+        'jev decision provider api key keychain credential typesafe gemini google openai luna openrouter vercel subq extended context 262k test dry run candidates memory forget permission guard auto approve overnight away hook shadow harmless intent',
+    },
+    {
+      id: 'projects',
+      title: 'Projects',
+      glyph: '▤',
+      tint: '#3399f2',
+      blurb: 'The folders Reflex can start new sessions in.',
+      keywords: 'folders roots repositories index herdr session new project keyword',
+    },
+    {
+      id: 'machines',
+      title: 'Machines',
+      glyph: '▣',
+      tint: '#29b3c7',
+      blurb: "The machines hc runs agents on: their sessions show up here with this desktop's, and move between them.",
+      keywords:
+        'remote machines ssh tunnel herdr saved machine other mac work laptop tailscale remove forget delete boat instabox sandbox box template skill move sessions retire approve files commands run trust resume voxl stream desktop screen parsec',
+    },
+    {
+      id: 'profiles',
+      title: 'Profiles',
+      glyph: '◉',
+      tint: '#ed5c8c',
+      blurb:
+        "Your harnesses' other accounts. Each keeps its own login and sessions, stays signed in on every machine, and a machine can start in one by default.",
+      keywords:
+        'profile account login sign in work personal gig claude codex agy pi pi-fabric opencode amp grok default holder refresh keys token keychain',
+    },
+    {
+      id: 'phone',
+      title: 'Phone',
+      glyph: '▭',
+      tint: '#40d187',
+      blurb: 'Control your agents and stream your machines from your phone or browser.',
+      keywords:
+        'remote qr tailscale https serve network link token voxl desktop stream parsec screen quality bitrate crf preset fps encoder stats audio resize clipboard high profile superfast ultrafast paintover',
+    },
+    {
+      id: 'setup',
+      title: 'Setup',
+      glyph: '✓',
+      tint: '#ffb021',
+      blurb: 'Everything Reflex needs, checked live.',
+      keywords:
+        'onboarding install herdr integrations jev accessibility welcome tour guide voxl screen recording desktop stream instabox boat sandbox cli update',
+    },
+    {
+      id: 'about',
+      title: 'About',
+      glyph: 'i',
+      tint: '#737373',
+      blurb: 'Reflex, herdr-core, and System 1 decision models.',
+      keywords: 'version',
+    },
+  ]
+
+  function norm(text) {
+    return String(text == null ? '' : text)
+      .toLowerCase()
+      .trim()
+  }
+
+  // SettingsView.swift:125 — the whole trimmed, lowercased query is looked for
+  // in the title, then the keyword list, then the blurb.
+  function matches(pane, query) {
+    if (!pane) return false
+    const q = norm(query)
+    if (!q) return true
+    return norm(pane.title).includes(q) || norm(pane.keywords).includes(q) || norm(pane.blurb).includes(q)
+  }
+
+  function filterPanes(query) {
+    return PANES.filter((p) => matches(p, query))
+  }
+
+  function paneById(id) {
+    const want = String(id == null ? '' : id)
+    return PANES.find((p) => p.id === want) || null
+  }
+
+  // SettingsNav (SettingsView.swift:109): a pane change records the old pane
+  // in back and drops forward; travelling moves one across, never duplicates.
+  function openPane(nav, id) {
+    const found = paneById(id)
+    const cur = nav && paneById(nav.pane) ? nav : {pane: PANES[0].id, back: [], forward: []}
+    if (!found || found.id === cur.pane) return cur
+    return {
+      pane: found.id,
+      back: cur.back.concat(cur.pane).slice(-50),
+      forward: [],
+    }
+  }
+
+  function travel(nav, dir) {
+    const cur = nav && paneById(nav.pane) ? nav : {pane: PANES[0].id, back: [], forward: []}
+    const from = dir === 'forward' ? cur.forward : cur.back
+    const stay = dir === 'forward' ? cur.back : cur.forward
+    if (!from.length) return cur
+    const pane = from[from.length - 1]
+    return {
+      pane,
+      back: dir === 'forward' ? stay.concat(cur.pane).slice(-50) : from.slice(0, -1),
+      forward: dir === 'forward' ? from.slice(0, -1) : stay.concat(cur.pane).slice(-50),
+    }
+  }
+
+  const api = {PANES, matches, filterPanes, paneById, openPane, travel}
+  globalThis.ReflexSettingsPanes = api
+  if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
+})()
