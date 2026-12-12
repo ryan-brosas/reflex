@@ -1,0 +1,108 @@
+#!/bin/sh
+# reflex-question: what a Claude agent is waiting on, from Claude's own
+# session file. Prints the lines of the transcript that matter, one
+# "#file <path>" section per file, the agent's own transcript first and then
+# its recently active subagents':
+#
+#   reflex-question za1b2c3d [profile]
+#
+# Claude writes the call it is waiting on (an AskUserQuestion, or a tool that
+# needs your OK) to that file before it asks, so Peek's card can read the
+# whole question, each choice's description and the command's own one-line
+# summary from there, and the screen only has to say which call. The rest of
+# the reading is Question.js (Question.pending, Question.askRead), which this
+# only feeds; the Mac reads the same file for the same reason
+# (app/Sources/Reflex/Asks.swift: read, pending) and falls back to the screen.
+# No output here means no file to read, and the card reads the pane's screen
+# as before: another machine's pane, an agent that is not Claude, a session
+# Reflex did not pick, a session whose file has been rotated away.
+#
+# Untrusted input: the session id is checked before it reaches find's -name,
+# and the paths found are only ever passed as argv words.
+set -u
+
+id=${1:-}
+profile=${2:-}
+# A session id is Claude's own: letters, digits, dot, dash, underscore.
+case $id in
+  '' | */* | *[!A-Za-z0-9._-]*) exit 0 ;;
+esac
+case $profile in
+  '' | *[!A-Za-z0-9._-]*) profile= ;;
+esac
+[ -n "${HOME:-}" ] || exit 0
+
+# What is kept, per file: an assistant's tool_use (a call) and a user's
+# message (a tool_result answering a call, or your prompt, which ends the
+# list). An assistant's prose and a tool's output are not the card's
+# business and can be megabytes, so they are dropped, and a single line past
+# MAXLINE goes with them (the screen answers instead). The file's last TAIL
+# bytes are what is read: a call the agent waits on is at the end, and a
+# transcript only grows (the Mac reads its last 512 KB the same way, and the
+# cut first line is not JSON, which Question.js drops).
+LINES=300
+SUBLINES=120
+MAXLINE=60000
+TAIL=262144
+SUBTAIL=131072
+SUBS=6
+MINUTES=1
+
+# The roots a Claude transcript lives under: your own login, the profile the
+# agent started in, and every other profile (a session keeps the folder it
+# started in, so the profile is a hint, not the rule).
+set -- "$HOME/.claude/projects"
+if [ -n "$profile" ]; then
+  set -- "$HOME/.reflex/profiles/claude/$profile/claude/projects" "$@"
+fi
+for p in "$HOME"/.reflex/profiles/claude/*/claude/projects; do
+  [ -d "$p" ] && set -- "$@" "$p"
+done
+
+# locate ROOT...: the session's transcript (a project folder's <id>.jsonl),
+# the first root that has it.
+locate() {
+  for root in "$@"; do
+    [ -d "$root" ] || continue
+    f=$(find "$root" -mindepth 2 -maxdepth 2 -type f -name "$id.jsonl" -print 2> /dev/null | head -n 1)
+    if [ -n "$f" ]; then
+      printf '%s\n' "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+
+emit() { # emit FILE BYTES LINES
+  tail -c "$2" -- "$1" 2> /dev/null | awk -v max="$MAXLINE" -v keep="$3" '
+    length($0) > max { next }
+    $0 !~ /"tool_use"|"role":"user"/ { next }
+    {
+      buf[i % keep] = $0
+      i++
+    }
+    END {
+      start = i - keep
+      if (start < 0) start = 0
+      for (j = start; j < i; j++) print buf[j % keep]
+    }'
+}
+
+file=$(locate "$@")
+[ -n "$file" ] || exit 0
+printf '#file %s\n' "$file"
+emit "$file" "$TAIL" "$LINES"
+
+# A subagent's propagated prompt is in its own transcript, beside the
+# session's (<session>/subagents/<agent>.jsonl): the ones written in the
+# last minute are the live ones, the latest few (Asks.pending).
+subs=${file%.jsonl}/subagents
+if [ -d "$subs" ]; then
+  find "$subs" -maxdepth 1 -type f -name '*.jsonl' -mmin -"$MINUTES" -printf '%T@ %p\n' 2> /dev/null |
+    sort -rn | head -n "$SUBS" | cut -d' ' -f2- |
+    while IFS= read -r sub; do
+      [ -f "$sub" ] || continue
+      printf '#file %s\n' "$sub"
+      emit "$sub" "$SUBTAIL" "$SUBLINES"
+    done
+fi

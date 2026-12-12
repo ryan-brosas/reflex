@@ -535,12 +535,24 @@ Item {
   // Answer, or `omarchy-shell reflex.rail peek`.
   property var peeked: ({ click: 0, notice: 0, ipc: 0 })
   readonly property var peekBase: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
-  // The card with what the screen says (Question.js): the command or file
-  // it asks about and each choice in two parts, once the read has landed
-  // (Question.screenOf keeps the pane's last read while a multi-select
-  // question's item is replaced, as the Mac's Asks.ask does, so ticking a
-  // box does not blank the card).
-  readonly property var peekLive: peekBase ? Question.view(peekBase, Question.screenOf(peekBase, peekText)) : null
+  // Claude's own transcript for the waiting pane, read once per question:
+  // the calls it is still waiting on, with the whole question, each choice's
+  // description and "Question 2 of 3", which the Mac reads from the same
+  // file (Asks.read, pending). [] when there is nothing to read here: not a
+  // Claude agent, no session id, another machine's pane, no file.
+  readonly property string questionBin: dataDir + "/bin/reflex-question"
+  // {pane, item, calls}: the reader's text parsed once, when it lands
+  // (Question.pending), not on every reflexd state push.
+  property var peekCalls: ({ pane: "", item: -1, calls: [] })
+  property string peekCalling: ""
+  property int peekFiles: 0
+  readonly property var peekPending: peekBase && peekCalls.pane === peekBase.pane && peekCalls.item === peekBase.itemId ? peekCalls.calls : []
+  // The card with what the ask says (Question.js): the command or file it
+  // asks about, each choice in two parts with its preview marked, and
+  // "Question 2 of 3", once the read has landed (Question.screenOf keeps the
+  // pane's last read while a multi-select question's item is replaced, as
+  // the Mac's Asks.ask does, so ticking a box does not blank the card).
+  readonly property var peekLive: peekBase ? Question.view(peekBase, Question.screenOf(peekBase, peekText), peekPending) : null
 
   // The waiting pane's last 30 lines, read once per question, as the Mac's
   // Asks.load reads them: reflexd's item body keeps only non-empty lines,
@@ -551,7 +563,63 @@ Item {
   property string peekReading: ""
   property int peekReads: 0
 
-  onPeekBaseChanged: readPeekScreen()
+  onPeekBaseChanged: {
+    readPeekScreen()
+    readPeekFile()
+  }
+
+  // The pane's Claude session file, once per question: reflex-question finds
+  // it and prints the lines that matter, and Question.js keeps the calls the
+  // agent still waits on. The pane's agent says which session it is (reflexd
+  // reports it); one without a session, or another machine's pane, has no
+  // file here and the card reads the screen alone.
+  function readPeekFile() {
+    var v = peekBase
+    if (!v || callRead.running) return
+    if (peekCalls.pane === v.pane && peekCalls.item === v.itemId) return
+    if (peekCalling === v.pane + "#" + v.itemId) return
+    var a = null
+    var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+    for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === v.pane) a = agents[i]
+    if (!a || a.kind !== "claude" || typeof a.session !== "string" || a.session === "") return
+    peekCalling = v.pane + "#" + v.itemId
+    peekFiles++
+    callRead.pane = v.pane
+    callRead.item = v.itemId
+    // An argv, never a shell: the session id and the profile are checked
+    // there again, as the pane is in reflex-attach.
+    callRead.command = [questionBin, a.session, String(a.profile || "")]
+    callRead.running = true
+    callReadWait.restart()
+  }
+
+  Process {
+    id: callRead
+    property string pane: ""
+    property int item: -1
+    stdout: StdioCollector { id: callReadOut }
+    onExited: function (code) {
+      callReadWait.stop()
+      root.peekCalling = ""
+      root.peekCalls = { pane: callRead.pane, item: callRead.item, calls: code === 0 ? Question.pending(callReadOut.text) : [] }
+      // A question that arrived while that was reading is read next (one at
+      // a time: a second Process would race its output).
+      Qt.callLater(root.readPeekFile)
+    }
+  }
+
+  // A reader that never comes back (a home with a huge projects folder):
+  // stop it and leave the card with the screen, as if there were no file.
+  Timer {
+    id: callReadWait
+    interval: 10000
+    onTriggered: {
+      if (!callRead.running) return
+      callRead.running = false
+      root.peekCalling = ""
+      root.peekCalls = { pane: callRead.pane, item: callRead.item, calls: [] }
+    }
+  }
 
   function readPeekScreen() {
     var v = peekBase
@@ -993,9 +1061,12 @@ Item {
           details: peekShown.options.map(function (o) { return o.detail || "" }),
           header: peekShown.header || "",
           code: peekShown.code || "",
-          note: peekShown.note || ""
+          note: peekShown.note || "",
+          step: peekShown.step ? peekShown.step.n + " of " + peekShown.step.of : "",
+          previews: peekShown.options.map(function (o) { return o.preview ? 1 : 0 })
         } : null,
-        reads: peekReads
+        reads: peekReads,
+        files: peekFiles
       },
       inboxCount: view.inboxCount,
       screens: screens,

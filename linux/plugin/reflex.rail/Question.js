@@ -3,9 +3,12 @@
 // What a waiting agent asks, read from the bottom of its screen, for Peek:
 // the kind of request ("Command", "Edit"), the question, the command, file
 // or address it wants, a note beside it, and each choice in fewer words
-// with the rest under it. A port of the Mac's screen reading
-// (app/Sources/Reflex/Asks.swift fromScreen, choice, prompting). The Mac
-// also reads Claude's session file first; this reads the screen only.
+// with the rest under it. A port of the Mac's reading
+// (app/Sources/Reflex/Asks.swift fromScreen, choice, prompting). For a
+// Claude agent the card is built from Claude's own session file first
+// (Asks.read: pending, question, permission, tool), which the reader
+// linux/bin/reflex-question prints, and the screen is the fallback and the
+// check: a choice's key is still the one you press on screen.
 // Linux adds pi's "\u2192" lists to the arrow menus.
 
 var BORDER = "\u2502\u2503\u2551\u256d\u256e\u2570\u256f"
@@ -579,6 +582,350 @@ function questionParagraph(lines) {
   return lastP
 }
 
+// Claude's session file
+// ---------------------
+// Claude writes the call it is waiting on to its session file before it
+// asks, so the card can take the whole question, each choice's description
+// and the command's own one-line summary from there, and the screen only has
+// to say which call (Asks: pending, permission, question, tool). The rail
+// gets those lines from linux/bin/reflex-question, which prints one
+// "#file <path>" section per transcript, the agent's own first.
+
+// One transcript line as an object, or null: the first line of a cut tail
+// and any line the reader dropped are not JSON.
+function jsonLine(line) {
+  try {
+    var v = JSON.parse(line)
+    return v !== null && typeof v === "object" ? v : null
+  } catch (e) {
+    return null
+  }
+}
+
+// The reader's sections: [{path, lines}], the agent's own transcript first.
+function transcript(text) {
+  var out = []
+  var cur = null
+  var ls = String(text === undefined || text === null ? "" : text).split("\n")
+  for (var i = 0; i < ls.length; i++) {
+    var l = ls[i]
+    if (l.indexOf("#file ") === 0) {
+      cur = { path: ws(l.slice(6)), lines: [] }
+      out.push(cur)
+      continue
+    }
+    if (!cur || ws(l) === "") continue
+    var v = jsonLine(l)
+    if (v) cur.lines.push(v)
+  }
+  return out
+}
+
+// A message's text (SessionArchive.text): a string, or its text parts.
+function textOf(content) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return null
+  var parts = []
+  for (var i = 0; i < content.length; i++) {
+    var p = content[i]
+    if (p && (p.type === "text" || p.type === "input_text") && typeof p.text === "string") parts.push(p.text)
+  }
+  return parts.join(" ")
+}
+
+// A real prompt, not tool output, a compaction summary or injected context
+// (SessionArchive.prompt). It ends the list of calls the agent waits on.
+function promptText(s) {
+  if (typeof s !== "string") return null
+  var t = ws(s)
+  while (t.charAt(0) === ">") t = ws(t.slice(1))
+  if (t === "" || t.charAt(0) === "<") return null
+  if (t.indexOf("This session is being continued") === 0 || t.indexOf("Caveat:") === 0) return null
+  return t.slice(0, 300)
+}
+
+// Without whitespace, box edges included: a wrapped, indented command still
+// matches the screen (Asks.squash).
+function squash(s) { return String(s === undefined || s === null ? "" : s).replace(/[\s\u2502\u2503\u2551]+/g, "") }
+
+// Markdown as prose (Replies.plain): no code fences, tables, rules or
+// emphasis marks; a list item on a line of its own, a paragraph joined.
+// A plan is markdown, unlike a command, so the card flattens it first.
+var MAX_PLAIN = 1200
+function plainMd(md) {
+  var out = []
+  var para = ""
+  var code = false
+  function flush() {
+    if (para !== "") out.push(para)
+    para = ""
+  }
+  var ls = String(md === undefined || md === null ? "" : md).split("\n")
+  for (var i = 0; i < ls.length; i++) {
+    var t = ws(ls[i])
+    if (t.indexOf("```") === 0) { code = !code; flush(); continue }
+    if (code) continue
+    if (t === "" || t.charAt(0) === "|" || every(t, "-*_=")) { flush(); continue }
+    while (t.charAt(0) === "#" || t.charAt(0) === ">") t = ws(t.slice(1))
+    t = t.split("**").join("").split("__").join("").split("`").join("")
+    var bullet = t.indexOf("- ") === 0 || t.indexOf("* ") === 0
+    if (bullet || (/^[0-9]/.test(t) && t.indexOf(". ") >= 0 && t.slice(0, 4).indexOf(".") >= 0)) {
+      flush()
+      para = bullet ? "\u2022 " + t.slice(2) : t
+      continue
+    }
+    para += para === "" ? t : " " + t
+  }
+  flush()
+  var s = out.join("\n")
+  return s.length > MAX_PLAIN ? s.slice(0, MAX_PLAIN) : s
+}
+
+// The calls one transcript has made and not been answered (Asks.pending):
+// a tool_use with no tool_result for its id. reset: the agent's own
+// transcript, where your last real prompt empties the list and where a
+// sidechain line is another agent's call, not this one's (Asks.swift:108).
+// A subagent's own file is read whole: every line in it is a sidechain, and
+// the Mac's subagent loop keeps them (Asks.swift:196), so the propagated
+// prompt gets the same question, command and choices.
+function pendingOf(ls, reset) {
+  var calls = []
+  var answered = {}
+  var list = Array.isArray(ls) ? ls : []
+  for (var i = 0; i < list.length; i++) {
+    var ln = list[i]
+    if (!ln || (reset && ln.isSidechain === true)) continue
+    if (ln.type !== "assistant" && ln.type !== "user") continue
+    var m = ln.message
+    if (!m || typeof m !== "object") continue
+    var parts = Array.isArray(m.content) ? m.content : []
+    if (m.role === "user") {
+      var results = 0
+      for (var p = 0; p < parts.length; p++) {
+        var part = parts[p]
+        if (!part || part.type !== "tool_result") continue
+        results++
+        if (typeof part.tool_use_id === "string") answered[part.tool_use_id] = true
+      }
+      if (reset && results === 0 && ln.isMeta !== true && promptText(textOf(m.content)) !== null) {
+        calls = []
+        answered = {}
+      }
+      continue
+    }
+    for (var q = 0; q < parts.length; q++) {
+      var call = parts[q]
+      if (!call || call.type !== "tool_use") continue
+      if (typeof call.id !== "string" || typeof call.name !== "string") continue
+      calls.push({ id: call.id, name: call.name, input: call.input && typeof call.input === "object" ? call.input : {} })
+    }
+  }
+  var out = []
+  for (var j = 0; j < calls.length; j++) if (answered[calls[j].id] !== true) out.push({ name: calls[j].name, input: calls[j].input })
+  return out
+}
+
+// Every call still waiting, from the reader's text: the agent's own
+// transcript first (prompt reset), then its subagents'.
+function pending(text) {
+  var files = transcript(text)
+  var out = []
+  for (var i = 0; i < files.length; i++) out = out.concat(pendingOf(files[i].lines, i === 0))
+  return out
+}
+
+// The calls to read a card with: a list already parsed, or the reader's
+// text. [] when there is nothing to read.
+function callsOf(calls) {
+  if (Array.isArray(calls)) return calls
+  var t = String(calls === undefined || calls === null ? "" : calls)
+  return t === "" ? [] : pending(t)
+}
+
+// The last part of a path.
+function baseName(p) {
+  var parts = String(p === undefined || p === null ? "" : p).split("/")
+  return parts[parts.length - 1]
+}
+
+// AskUserQuestion: the question whose every choice is on screen, and, when
+// two share their choices, the one whose words are (Asks.question).
+// shown: [{key, label}] as the card lists them, the key being the one you
+// press. detail: {header, question, step, code, note, choices} or null.
+function askQuestion(input, shown, screen) {
+  var qs = input && Array.isArray(input.questions) ? input.questions : []
+  var keys = Array.isArray(shown) ? shown : []
+  var fits = []
+  for (var i = 0; i < qs.length; i++) {
+    var q = qs[i]
+    var opts = q && Array.isArray(q.options) ? q.options : []
+    if (!opts.length) continue
+    var choices = {}
+    var ok = true
+    for (var o = 0; o < opts.length && ok; o++) {
+      var opt = opts[o]
+      if (!opt || typeof opt.label !== "string") { ok = false; break }
+      var key = null
+      for (var s = 0; s < keys.length; s++) {
+        if (same(keys[s].label, opt.label)) { key = keys[s].key; break }
+      }
+      if (key === null) { ok = false; break }
+      var desc = typeof opt.description === "string" ? ws(opt.description) : ""
+      choices[key] = { label: opt.label, detail: desc, preview: typeof opt.preview === "string" && opt.preview !== "" }
+    }
+    if (!ok) continue
+    var count = 0
+    for (var c in choices) if (Object.prototype.hasOwnProperty.call(choices, c)) count++
+    if (count !== opts.length) continue
+    if (typeof q.question !== "string") continue
+    fits.push({
+      header: typeof q.header === "string" && q.header !== "" ? q.header : null,
+      question: ws(q.question),
+      step: qs.length > 1 ? { n: i + 1, of: qs.length } : null,
+      code: "", note: "", choices: choices
+    })
+  }
+  var flat = squash(screen)
+  for (var f = 0; f < fits.length; f++) if (flat.indexOf(squash(fits[f].question.slice(0, 40))) >= 0) return fits[f]
+  return fits.length ? fits[0] : null
+}
+
+// A tool waiting for your OK, as words taken from the call itself
+// (Asks.tool): the kind of request, what it is for, the command, plan, file
+// or address it would use, and a note ("+12 \u22123", "40 lines").
+function askTool(call, shown) {
+  var i = call && call.input && typeof call.input === "object" ? call.input : {}
+  var name = String(call && call.name ? call.name : "")
+  function s(k) {
+    var v = i[k]
+    return typeof v === "string" && ws(v) !== "" ? v : null
+  }
+  // The Mac's lines(_:): nothing, or an empty string, is 0 lines.
+  function count(t) { return t === null || t === undefined || t === "" ? 0 : String(t).split("\n").length }
+  var file = s("file_path") !== null ? baseName(s("file_path")) : null
+  var d
+  switch (name) {
+    case "Bash":
+      d = { header: "Command", question: s("description") !== null ? ws(s("description")) : "Run this command?", code: s("command") || "", note: "" }
+      break
+    case "Edit":
+    case "MultiEdit":
+      var edits = Array.isArray(i.edits) ? i.edits : [i]
+      var gone = 0
+      var added = 0
+      for (var e = 0; e < edits.length; e++) {
+        var ed = edits[e] && typeof edits[e] === "object" ? edits[e] : {}
+        gone += count(ed.old_string === undefined || ed.old_string === null ? null : String(ed.old_string))
+        added += count(ed.new_string === undefined || ed.new_string === null ? null : String(ed.new_string))
+      }
+      d = {
+        header: "Edit", question: "Edit " + (file !== null ? file : "a file") + "?",
+        code: s("file_path") || "", note: "+" + added + " \u2212" + gone
+      }
+      break
+    case "Write":
+      var n = count(s("content"))
+      d = {
+        header: "Write", question: "Write " + (file !== null ? file : "a file") + "?",
+        code: s("file_path") || "", note: n === 1 ? "1 line" : n + " lines"
+      }
+      break
+    case "NotebookEdit":
+      d = {
+        header: "Edit", question: "Edit " + (s("notebook_path") !== null ? baseName(s("notebook_path")) : "a notebook") + "?",
+        code: s("notebook_path") || "", note: ""
+      }
+      break
+    case "WebFetch":
+      var host = "a page"
+      var url = s("url")
+      if (url !== null) {
+        var m = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\/?#]+)/.exec(url)
+        if (m && m[1] !== "") host = m[1].replace(/^[^@]*@/, "")
+      }
+      d = { header: "Fetch", question: "Fetch " + host + "?", code: url || "", note: "" }
+      break
+    case "WebSearch":
+      d = { header: "Search", question: "Search the web?", code: s("query") || "", note: "" }
+      break
+    case "ExitPlanMode":
+      d = { header: "Plan", question: "Start on this plan?", code: s("plan") !== null ? plainMd(s("plan")) : "", note: "" }
+      break
+    default:
+      // An MCP tool: mcp__server__tool.
+      var bits = name.split("__")
+      var tool = bits.length >= 3 ? bits.slice(2).join("__") + " from " + bits[1] : name
+      var body = ""
+      try { body = JSON.stringify(i) } catch (err) { body = "" }
+      d = { header: "Tool", question: s("description") !== null ? ws(s("description")) : "Use " + tool + "?", code: body.slice(0, MAX_CODE), note: "" }
+      break
+  }
+  var keys = Array.isArray(shown) ? shown : []
+  if (!d.choices) d.choices = {}
+  for (var o2 = 0; o2 < keys.length; o2++) d.choices[keys[o2].key] = choice(bare(keys[o2].label))
+  return d
+}
+
+// Which waiting call the screen's prompt is about (Asks.permission): the one
+// whose command, file or address is on screen, else the plan for a "proceed",
+// else the only call that could be asking.
+var QUIET = ["Read", "Grep", "Glob", "LS", "TodoWrite", "ToolSearch", "AskUserQuestion"]
+
+function askPermission(calls, screen) {
+  var list = Array.isArray(calls) ? calls : []
+  var asking = list.filter(function (c) { return QUIET.indexOf(c && c.name ? c.name : "") < 0 })
+  var flat = squash(screen)
+  for (var i = 0; i < asking.length; i++) {
+    var input = asking[i].input && typeof asking[i].input === "object" ? asking[i].input : {}
+    var mark = null
+    if (typeof input.command === "string") mark = input.command
+    else if (typeof input.file_path === "string") mark = input.file_path
+    else if (typeof input.url === "string") mark = input.url
+    if (mark === null) continue
+    var m = squash(mark.slice(0, 40))
+    if (m !== "" && flat.indexOf(m) >= 0) return asking[i]
+  }
+  if (String(screen).indexOf("Would you like to proceed") >= 0) {
+    for (var p = 0; p < asking.length; p++) if (asking[p].name === "ExitPlanMode") return asking[p]
+  }
+  return asking.length === 1 ? asking[0] : null
+}
+
+// The bottom of the screen holding the live prompt, and nothing older
+// (Asks.activeRegion): what a match against the transcript may look at.
+function activeRegion(screen, options) {
+  var lines = String(screen === undefined || screen === null ? "" : screen).split("\n")
+  var anchor = optionsAnchor(lines, options)
+  if (!anchor) return lines.slice(Math.max(0, lines.length - 30)).join("\n")
+  var alert = alertBounds(lines, anchor.start)
+  if (alert) return lines.slice(alert.headerIndex).join("\n")
+  var sec = extractSection(lines, anchor.start)
+  return lines.slice(Math.min(sec.startIndex, anchor.start)).join("\n")
+}
+
+// What the card shows for this item (Asks.read): Claude's pending calls
+// first -- its AskUserQuestion, or the tool the screen's prompt is about --
+// and the screen alone when neither fits.
+function askRead(options, screen, calls) {
+  var shown = Array.isArray(options) ? options : []
+  var list = Array.isArray(calls) ? calls : []
+  var text = String(screen === undefined || screen === null ? "" : screen)
+  var pressed = []
+  for (var i = 0; i < shown.length; i++) pressed.push({ key: shown[i].key, label: bareLabel(shown[i].label) })
+  var active = activeRegion(text, shown)
+  for (var q = 0; q < list.length; q++) {
+    if (!list[q] || list[q].name !== "AskUserQuestion") continue
+    var d = askQuestion(list[q].input, pressed, active)
+    if (d) return d
+    break
+  }
+  if (prompting(active)) {
+    var call = askPermission(list, active)
+    if (call) return askTool(call, shown)
+  }
+  return detail(text, shown)
+}
+
 // What the screen asks, or null: { header, question, code, note, choices }
 // where choices maps an option key to { label, detail } when the card words
 // it differently. options: reflexd's (or the pi list's) [{ key, label }].
@@ -632,28 +979,38 @@ function clip(text, max) {
   return s.slice(0, end) + "\u2026"
 }
 
-// The Peek card (Rail.peek) with what its screen says: header, code and
-// note ("" when none), the question in full, and each choice's label and
-// detail. screen: the pane's last lines, read for this ask item; "" leaves
+// The Peek card (Rail.peek) with what the ask says: header, code and note
+// ("" when none), the question in full, "Question 2 of 3" when the agent
+// asked several at once, and each choice's label, detail and preview.
+// screen: the pane's last lines, read for this ask item; calls: the reader's
+// pending calls (Question.pending), "" or a list for none. "" screen leaves
 // the card as Rail.peek made it, with detail "" on every choice.
-function view(v, screen) {
+function view(v, screen, calls) {
   if (!v) return v
   var out = {}
   for (var k in v) if (Object.prototype.hasOwnProperty.call(v, k)) out[k] = v[k]
   out.header = ""
   out.code = ""
   out.note = ""
+  out.step = null
   var given = Array.isArray(v.options) ? v.options : []
   var raw = given.map(function (o) { return { key: o.key, label: typeof o.full === "string" ? o.full : o.label } })
-  var d = screen ? detail(screen, raw.filter(function (o) { return o.key !== "\u21e5" })) : null
+  var numbered = raw.filter(function (o) { return o.key !== "\u21e5" })
+  var list = callsOf(calls)
+  // Claude's own session file first, and the screen after it; the screen
+  // says which call (and which choice's key) the card is about.
+  var d = list.length ? (screen ? askRead(numbered, screen, list) : null) : (screen ? detail(screen, numbered) : null)
   out.options = given.map(function (o) {
     var c = d && Object.prototype.hasOwnProperty.call(d.choices, o.key) ? d.choices[o.key] : null
-    return { key: o.key, label: c ? clip(c.label, MAX_LABEL) : o.label, detail: c ? clip(c.detail, MAX_DETAIL) : "", keys: o.keys }
+    var showed = { key: o.key, label: c ? clip(c.label, MAX_LABEL) : o.label, detail: c ? clip(c.detail, MAX_DETAIL) : "", keys: o.keys }
+    if (c && c.preview) showed.preview = true
+    return showed
   })
   if (!d) return out
   out.header = clip(d.header, MAX_HEADER)
   out.question = clip(d.question, MAX_QUESTION)
-  out.code = d.code.length > MAX_CODE ? d.code.slice(0, MAX_CODE - 1) + "\u2026" : d.code
+  out.step = d.step ? { n: d.step.n, of: d.step.of } : null
+  out.code = d.code && d.code.length > MAX_CODE ? d.code.slice(0, MAX_CODE - 1) + "\u2026" : (d.code || "")
   out.note = clip(d.note, MAX_NOTE)
   return out
 }
@@ -699,6 +1056,9 @@ function bodyOf(inbox, itemId) {
 if (typeof module !== "undefined") {
   module.exports = {
     detail: detail, choice: choice, prompting: prompting, view: view, bareLabel: bareLabel,
-    canonicalHeader: canonicalHeader, MAX_CODE: MAX_CODE, boxes: boxes, screenOf: screenOf, bodyOf: bodyOf
+    canonicalHeader: canonicalHeader, MAX_CODE: MAX_CODE, boxes: boxes, screenOf: screenOf, bodyOf: bodyOf,
+    transcript: transcript, pending: pending, pendingOf: pendingOf, askRead: askRead, askQuestion: askQuestion,
+    askTool: askTool, askPermission: askPermission, activeRegion: activeRegion, squash: squash, promptText: promptText,
+    plainMd: plainMd
   }
 }

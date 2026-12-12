@@ -2876,7 +2876,7 @@
       visualCount: visuals.length,
       hasPlayable: visuals.some((m) => m.kind === 'video' || m.kind === 'audio'),
       files: files.map((f) => f.path),
-      options: options.map((o) => [o.key, o.label]),
+      options: options.map((o) => [o.key, o.label, o.detail || '']),
       attachments: (feedAttachments[feedDraftKey(post.id, feedCarouselIdx.get(post.id) || 0)] || []).map((a) => a.path),
       replies: replies.map((r) => [r.id || r.at, r.authorLabel || r.author, r.body || r.text, r.mediaIndex || 0, r.mediaDisplayPath || '', (r.images || []).join(',')]),
     })
@@ -3081,10 +3081,13 @@
     const optsHtml =
       isOpen && options.length
         ? `<div class="reel-opts">${options
-            .map(
-              (o) =>
-                `<button type="button" class="reel-opt" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span><span>${esc(o.label)}</span></button>`,
-            )
+            .map((o) => {
+              // The key, the label, and under it the rest of Claude's wording
+              // when the option carried a description (InboxView.swift:1157).
+              const label = `<span>${esc(o.label)}</span>`
+              const detail = o.detail ? `<span class="detail">${esc(o.detail)}</span>` : ''
+              return `<button type="button" class="reel-opt" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span>${detail ? `<span class="reel-opt-body">${label}${detail}</span>` : label}</button>`
+            })
             .join('')}</div>`
         : ''
 
