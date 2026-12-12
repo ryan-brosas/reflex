@@ -239,7 +239,7 @@ function agents(state, ord, filter) {
     var title = asked && asked.question ? text(asked.question, MAX_TITLE) : text(a.title, MAX_TITLE)
     if (title === "") title = folder !== "" ? folder : spec
     var up = Rail.parentOf(a.pane, byPane)
-    var startedBy = up === "" ? "" : text(Rail.titleOf(byPane[up]), 48)
+    var startedBy = up === "" ? "" : text(Rail.starterName(byPane[up]), 48)
     out.push({
       type: "agent",
       pane: a.pane,

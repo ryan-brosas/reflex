@@ -174,17 +174,59 @@ function depthOf(pane, byPane) {
   return d
 }
 
-// An agent's name as the Mac writes it (EdgeStrip.swift:1678, AgentRow.title):
-// its own title, or its spec and folder when it never had one.
-function titleOf(ag) {
+// The top starter a drawn bead's run hangs under (Models-1.6): the top
+// ancestor in the drawn chain, or "" on a cycle.
+function groupRoot(pane, byPane) {
+  var p = pane
+  var seen = Object.create(null)
+  seen[pane] = true
+  while (true) {
+    var up = parentOf(p, byPane)
+    if (up === "") return p
+    if (seen[up]) return ""
+    seen[up] = true
+    p = up
+  }
+}
+
+// Maximal contiguous runs of >= 2 adjacent beads sharing the same non-empty
+// group string, for drawing 1 px link lines on the bar.
+function groupRuns(beads) {
+  var list = Array.isArray(beads) ? beads : []
+  var runs = []
+  var curGroup = ""
+  var start = -1
+  for (var i = 0; i < list.length; i++) {
+    var b = list[i]
+    var g = b && typeof b.group === "string" ? b.group : ""
+    if (g !== "" && g === curGroup) continue
+    if (curGroup !== "" && i - 1 > start) runs.push({ group: curGroup, start: start, end: i - 1 })
+    curGroup = g
+    start = g !== "" ? i : -1
+  }
+  if (curGroup !== "" && list.length - 1 > start) runs.push({ group: curGroup, start: start, end: list.length - 1 })
+  return runs
+}
+
+// How an agent that started another is named under it: its spec and folder
+// ("pi \u00b7 reflex", or "claude[tom] \u00b7 reflex on work" for another
+// machine), never its own title, which names a task and not a harness
+// (Models-1.6). The Mac's AgentInfo.label (Models.swift:14-16).
+function starterName(ag) {
   if (!ag) return ""
-  var t = String(ag.title || "").replace(/\s+/g, " ").trim()
-  if (t !== "") return t
   var parts = [spec(ag.kind || "agent", ag.profile)]
   var folder = folderOf(ag.cwd)
   if (folder !== "") parts.push(folder)
   var m = machineOf(ag.pane)
   return parts.join(" \u00b7 ") + (m !== "" ? " on " + m : "")
+}
+
+// An agent's name as the Mac writes it (EdgeStrip.swift:1678, AgentRow.title):
+// its own title, or its spec and folder when it never had one.
+function titleOf(ag) {
+  if (!ag) return ""
+  var t = String(ag.title || "").replace(/\s+/g, " ").trim()
+  return t !== "" ? t : starterName(ag)
 }
 
 // Typing at the bar filters the rail
@@ -841,9 +883,9 @@ function ranked(beads, ord, recents) {
 }
 
 // The beads in the rail's order, with the panes a starter drew put directly
-// under it (EdgeStrip nest), each saying how deep it sits and which agent
-// started it. A bead's pane is the only part matched, so a state row or a
-// start (pane "") keeps its place.
+// under it (EdgeStrip nest), each saying how deep it sits, which agent
+// started it, and the run it belongs to. A bead's pane is the only part
+// matched, so a state row or a start (pane "") keeps its place.
 function nestBeads(beads, byPane) {
   var list = Array.isArray(beads) ? beads : []
   var live = byPane || Object.create(null)
@@ -858,12 +900,26 @@ function nestBeads(beads, byPane) {
     panes.push(p)
   }
   var placed = nest(panes, shown)
+  var roots = Object.create(null)
+  var counts = Object.create(null)
+  for (var k = 0; k < placed.length; k++) {
+    var r = groupRoot(placed[k], shown)
+    roots[placed[k]] = r
+    if (r !== "") counts[r] = (counts[r] || 0) + 1
+  }
   var out = []
   for (var j = 0; j < placed.length; j++) {
     var b = byId[placed[j]]
     var up = parentOf(placed[j], live)
     b.depth = depthOf(placed[j], shown)
-    b.startedBy = up === "" ? "" : clip(titleOf(live[up]), 48)
+    // What started it, as its spec and folder: a starter's own title names
+    // its task, and two children of two claudes would read the same.
+    b.startedBy = up === "" ? "" : clip(starterName(live[up]), 48)
+    // The run it hangs under, for the 3 px gap and the link line the bar
+    // draws between a drawn starter and its drawn children (Models-1.6).
+    var root = roots[placed[j]]
+    if (root !== "" && counts[root] >= 2) b.group = root
+    else delete b.group
     out.push(b)
   }
   return out
@@ -1201,10 +1257,15 @@ function peek(state, pane) {
     itemId: item.id,
     machine: machineOf(pane),
     kind: kind,
-    // The profile it runs in, and the spec that names it: Peek shows the chip
-    // beside the kind (the Mac's AgentPopout.swift:1643).
+    // Whether reflexd lists an agent for this pane: the card names the agent
+    // when it can, the item's own label only when it cannot.
+    listed: !!agent,
+    // The profile it runs in, and the spec that names it.
     profile: profile,
     spec: clip(spec(kind, profile), 40),
+    // The folder it works in, drawn after the kind and its profile
+    // ("claude[tom] \u00b7 reflex", AgentPopout.swift:1643, board 17.2).
+    folder: clip(folderOf(agent && agent.cwd), 48),
     head: clip(item.agent || kind, MAX_HEAD),
     mark: agent ? markOf(agent.status) : "waiting",
     waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
@@ -1861,10 +1922,14 @@ function stoppedTail(row, now, words) {
   return tail
 }
 
-// "pi · reflex" and what followed: a subtitle of whole parts, the way the
-// Mac's StoppedRow.subtitle builds it.
+var PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+// "claude[work] · api" and what followed: a subtitle of whole parts, the way
+// the Mac's StoppedRow.subtitle builds it (Models-1.5).
 function subOf(row, tail) {
-  var parts = [clip(row ? row.kind : "agent", 24)]
+  var kind = clip((row && row.kind) || "agent", 24)
+  var prof = row && typeof row.profile === "string" && PROFILE_NAME.test(row.profile) ? row.profile : ""
+  var parts = [prof !== "" ? clip(spec(kind, prof), 40) : kind]
   if (row && row.folder) parts.push(clip(row.folder, 48))
   var rest = Array.isArray(tail) ? tail : []
   for (var i = 0; i < rest.length; i++) if (rest[i]) parts.push(rest[i])
@@ -1928,7 +1993,7 @@ function resumeBody(row) {
     label: clip(subOf(row, []), 120)
   }
   var profile = String((row && row.profile) || "")
-  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(profile)) body.profile = profile
+  if (PROFILE_NAME.test(profile)) body.profile = profile
   return body
 }
 
@@ -1972,14 +2037,12 @@ function statusDetail(harnesses, words) {
   )
 }
 
-// A bead's tooltip: "pi · herdr · vps · waiting 2m". words holds the
-// translated state words; sinceMs is the time since the state arrived; hint is
-// the line a click's place earns ("click: open Files · right-click: more").
-// A profile names the harness as "claude[tom]", and a pane an agent started
-// says which one did. A bead on a machine whose tunnel is down says so: what
-// it shows is the last seen (words.away, the Mac's EdgeStrip.swift:262). Plain
-// text: the bar's tooltip draws it as PlainText, and every part is clipped.
-function tooltip(bead, words, sinceMs, hint, harnesses) {
+// A bead's tooltip (at most two lines): "claude[tom] · reflex · working" on
+// line 1; line 2 is the first of: away line, waiting question, started by,
+// unknown-status explanation, or hint. A waiting child moves "· started by …"
+// to the end of line 1 so its question or hint can own line 2. Plain text:
+// the bar's tooltip draws it as PlainText, and every part is clipped.
+function tooltip(bead, words, sinceMs, hint, harnesses, question) {
   if (!bead) return ""
   var w = words || {}
   if (bead.stopped) return stoppedTip(bead, w)
@@ -1989,21 +2052,27 @@ function tooltip(bead, words, sinceMs, hint, harnesses) {
   var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark)
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
-  if (bead.away) {
-    parts.push(clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120))
-  }
-  if (bead.startedBy) {
-    parts.push(clip(fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 96))
-  }
-  var h = clip(hint, 96)
-  if (h) parts.push(h)
-  var line = parts.join(" \u00b7 ")
+  var awayLine = bead.away
+    ? clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120)
+    : ""
+  var qLine = bead.mark === "waiting" && typeof question === "string"
+    ? clip(question.replace(/\s+/g, " ").trim(), 120)
+    : ""
+  var startedLine = bead.startedBy
+    ? clip(fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 96)
+    : ""
+  var unknownLine = ""
   if (!bead.starting && bead.status === "unknown") {
     var hs = Array.isArray(harnesses) ? harnesses.slice() : []
     if (bead.kind) hs.push(bead.kind)
-    line += "\n" + statusDetail(hs, w)
+    unknownLine = statusDetail(hs, w)
   }
-  return line
+  var hintLine = clip(String(hint === undefined || hint === null ? "" : hint).replace(/[\r\n]+/g, " "), 96)
+  var waitingChild = bead.mark === "waiting" && startedLine !== ""
+  if (waitingChild) parts.push(startedLine)
+  var line1 = parts.join(" \u00b7 ")
+  var line2 = awayLine || qLine || (!waitingChild ? startedLine : "") || unknownLine || hintLine
+  return line2 !== "" ? line1 + "\n" + line2 : line1
 }
 
 // A /ws/state message: the whole state, or null for anything else (pong,
@@ -3125,13 +3194,19 @@ function peekMove(state, pane, notes, queue) {
   var agent = null
   for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
   var kind = agent && agent.kind ? clip(agent.kind, 24) : ""
-  var folder = agent && agent.cwd ? folderOf(agent.cwd) : ""
-  var head = kind !== "" ? (folder !== "" ? kind + " \u00b7 " + folder : kind) : pane
+  var profile = clip(agent && agent.profile ? String(agent.profile) : "", 64)
+  var folder = agent && agent.cwd ? clip(folderOf(agent.cwd), 48) : ""
+  var s = kind !== "" ? clip(spec(kind, profile), 40) : ""
+  var head = s !== "" ? (folder !== "" ? s + " \u00b7 " + folder : s) : pane
   return {
     pane: pane,
     itemId: 0,
     machine: machineOf(pane),
     kind: kind,
+    listed: !!agent && kind !== "",
+    profile: profile,
+    spec: s,
+    folder: folder,
     head: clip(head, MAX_HEAD),
     mark: agent ? markOf(agent.status) : "idle",
     waitedMs: null,
@@ -3148,7 +3223,8 @@ if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
-    spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
+    spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf,
+    starterName: starterName, groupRuns: groupRuns, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
     MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
     matches: matches, filtered: filtered, clampIndex: clampIndex, beadKeyStep: beadKeyStep,
     ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,

@@ -531,7 +531,7 @@ KeyboardPanel {
               readonly property string bgId: Rail.bgSession(modelData.pane)
               readonly property real removeSpace: bgId !== "" ? 78 : 0
               readonly property int indent: modelData.type === "agent" && typeof modelData.depth === "number" && modelData.depth > 0
-                ? Math.min(Rail.MAX_DEPTH, modelData.depth) * 14 : 0
+                ? Math.min(Rail.MAX_DEPTH, modelData.depth) * 16 : 0
               width: parent.width
               height: Math.max(24, rowTexts.implicitHeight + 10)
               // The replies older than the newest are the ones you have read.
@@ -549,7 +549,7 @@ KeyboardPanel {
                 y: 5
                 textFormat: Text.PlainText
                 text: "\u21b3"
-                color: panel.muted
+                color: panel.secondary
                 font.family: panel.fontFamily
                 font.pixelSize: 10
               }

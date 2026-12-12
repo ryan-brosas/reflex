@@ -123,7 +123,12 @@ BarWidget {
             ? strings.t("tip.move")
             : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() }))
     }
-    var text = Rail.tooltip(bead, words, since, hint, rail ? rail.harnesses : [])
+    var question = bead && typeof bead.question === "string" ? bead.question : ""
+    if (question === "" && rail && bead && bead.mark === "waiting" && bead.pane) {
+      var pk = Rail.peek(rail.agentState, bead.pane)
+      if (pk && pk.question) question = pk.question
+    }
+    var text = Rail.tooltip(bead, words, since, hint, rail ? rail.harnesses : [], question)
     if (moveNote !== "") text = text + " \u00b7 " + moveNote
     return stale ? text + " \u00b7 " + strings.t("reconnecting") : text
   }
@@ -189,6 +194,7 @@ BarWidget {
   property bool menuOpen: false
   onMenuOpenChanged: if (rail && !preview) rail.reportMenu(menuOpen)
   readonly property color popupText: Commons.Color.popups.text
+  readonly property color popupSecondary: Qt.rgba(popupText.r, popupText.g, popupText.b, 0.75)
   // Ending an agent twice-armed is red (the Mac's CloseSessionButton).
   readonly property color closeRed: "#E05252"
 
@@ -649,14 +655,14 @@ BarWidget {
   // row's beads are not all 12 wide (a state row carries a count), so both
   // the x and width come from the drawn child (centring Peek on a chip too).
   readonly property real peekBeadX: {
-    if (peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
     var item = beadRepeater.itemAt(peekIndex)
-    return item ? row.x + beadRow.x + item.x : -1
+    return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   readonly property real peekBeadWidth: {
-    if (peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
     var item = beadRepeater.itemAt(peekIndex)
-    return item ? item.width : -1
+    return item ? item.beadWidth : -1
   }
   property real peekX: 0
   property real peekW: 12
@@ -670,9 +676,9 @@ BarWidget {
     return -1
   }
   readonly property real menuBeadX: {
-    if (menuIndex < 0 || menuIndex >= beadRepeater.count) return -1
+    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= beadRepeater.count) return -1
     var item = beadRepeater.itemAt(menuIndex)
-    return item ? row.x + beadRow.x + item.x : -1
+    return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   property real menuX: 0
   onMenuBeadXChanged: if (menuBeadX >= 0) menuX = menuBeadX
@@ -697,7 +703,7 @@ BarWidget {
   // what is filtering the beads right under them.
   Item {
     id: keysAnchor
-    x: row.x + beadRow.x
+    x: row.x + beadBox.x + beadRow.x
     y: (root.height - height) / 2
     width: 12
     height: 12
@@ -817,26 +823,80 @@ BarWidget {
           ground: Commons.Color.popups.background
         }
 
-        Text {
+        Item {
+          id: menuHeadArea
           anchors.left: menuMark.right
           anchors.leftMargin: 10
           anchors.right: menuMeta.left
           anchors.rightMargin: 8
           anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          elide: Text.ElideRight
-          // Board 8's header: the harness and the folder it runs in
-          // ("pi · reflex"), with its state on the right. A profile is named
-          // in the spec, as on the bar ("claude[tom] · reflex").
-          text: root.menuBead
-            ? (root.menuFolder !== ""
-                ? (root.menuBead.spec || root.menuBead.kind) + " \u00b7 " + root.menuFolder
-                : (root.menuBead.spec || root.menuBead.kind))
-            : root.menuFolder
-          color: root.popupText
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
-          font.pixelSize: Style.font.body
-          font.bold: true
+          height: parent.height
+          clip: true
+
+          // Board 8 & 17.2 header: "claude[tom] · reflex" with "[tom]" in
+          // secondary at the same size and weight so the harness reads first.
+          Row {
+            visible: !!root.menuBead
+            anchors.fill: parent
+            spacing: 0
+
+            Text {
+              id: menuKind
+              height: parent.height
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              width: Math.min(implicitWidth, menuHeadArea.width)
+              text: root.menuBead ? root.menuBead.kind : ""
+              color: root.popupText
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+
+            Text {
+              id: menuProfile
+              visible: !!root.menuBead && !!root.menuBead.profile
+              height: parent.height
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              width: visible ? Math.min(implicitWidth, Math.max(0, menuHeadArea.width - menuKind.width)) : 0
+              text: root.menuBead && root.menuBead.profile ? "[" + root.menuBead.profile + "]" : ""
+              color: root.popupSecondary
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+
+            Text {
+              id: menuFolderText
+              visible: root.menuFolder !== ""
+              height: parent.height
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              width: visible ? Math.min(implicitWidth, Math.max(0, menuHeadArea.width - menuKind.width - menuProfile.width)) : 0
+              text: root.menuFolder !== "" ? " \u00b7 " + root.menuFolder : ""
+              color: root.popupText
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+          }
+
+          Text {
+            visible: !root.menuBead
+            anchors.fill: parent
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            text: root.menuFolder
+            color: root.popupText
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
         }
 
         Text {
@@ -1158,6 +1218,34 @@ BarWidget {
     return -1
   }
 
+  property int modelRev: 0
+
+  function cellAt(i) {
+    return i >= 0 && i < beadRepeater.count ? beadRepeater.itemAt(i) : null
+  }
+
+  readonly property var groupRuns: Rail.groupRuns(root.beads)
+
+  readonly property var beadLayout: {
+    var left = ({})
+    var rightTight = ({})
+    var list = root.beads || []
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i]
+      if (!b) continue
+      var k = root.keyForBead(b, i)
+      if (k in left) continue
+      var prev = i > 0 ? list[i - 1] : null
+      var next = i + 1 < list.length ? list[i + 1] : null
+      var g = typeof b.group === "string" ? b.group : ""
+      var prevG = prev && typeof prev.group === "string" ? prev.group : ""
+      var nextG = next && typeof next.group === "string" ? next.group : ""
+      left[k] = i === 0 ? 0 : (g !== "" && g === prevG ? 3 : 6)
+      rightTight[k] = g !== "" && g === nextG
+    }
+    return { left: left, rightTight: rightTight }
+  }
+
   function syncBeadModel() {
     var list = root.beads || []
     var targetKeys = []
@@ -1179,6 +1267,7 @@ BarWidget {
       if (cur < 0) beadModel.insert(t, { beadKey: key })
       else if (cur !== t) beadModel.move(cur, t, 1)
     }
+    modelRev++
   }
 
   Row {
@@ -1189,170 +1278,214 @@ BarWidget {
     anchors.verticalCenter: parent.verticalCenter
     onImplicitWidthChanged: if (root.keysOpen && implicitWidth > root.keysMinWidth) root.keysMinWidth = implicitWidth
 
-    // Sizes as approved on Paper against this bar (boards 1 and 2): a 12 px
-    // bead, 6 px apart, 12 px clear of the Ask glyph. Fixed, not
-    // Style.space(): at this bar's font size that would draw them at 10 and 5.
-    Row {
-      id: beadRow
-      readonly property bool shown: root.beads.length > 0
+    // Sizes as approved on Paper against this bar (boards 1, 2 and 17.2): a
+    // 12 px bead, 3 px apart inside a started-by group (15 px pitch) with a
+    // 1 px link line under it, 6 px apart otherwise, 12 px clear of Ask.
+    Item {
+      id: beadBox
       anchors.verticalCenter: parent.verticalCenter
-      leftPadding: shown ? 6 : 0
-      rightPadding: shown ? 6 : 0
-      spacing: 6
-      move: Transition {
-        NumberAnimation {
-          properties: "x"
-          duration: Style.reduceMotion || root.preview ? 0 : 200
-          easing.type: Easing.OutCubic
-        }
-      }
-      add: Transition {
-        NumberAnimation {
-          properties: "x"
-          duration: Style.reduceMotion || root.preview ? 0 : 200
-          easing.type: Easing.OutCubic
-        }
-      }
+      implicitWidth: beadRow.implicitWidth
+      implicitHeight: root.height
+      width: implicitWidth
+      height: implicitHeight
 
-      // One bead per agent, keyed by pane/key so delegates stay alive across
-      // reorders (Service's Rail.freeze + live ranking).
       Repeater {
-        id: beadRepeater
-        model: beadModel
+        id: linkRepeater
+        model: root.groupRuns
 
-        delegate: Item {
-          id: cell
-          required property string beadKey
-          required property int index
-          readonly property var bead: root.beadsByKey[beadKey] || null
-          readonly property bool isState: !!bead && bead.state === true
-          // The bar asks its target this before it shows a tooltip.
-          readonly property bool tooltipHovered: hover.containsMouse
-          // The bead the arrows are on: a ring once an arrow has moved the
-          // selection, so a fresh hover leaves the row calm.
-          readonly property bool selected: root.keysOpen && !!root.rail && root.rail.beadSelShown
-            && root.rail.beadSelAt >= 0 && cell.index === root.rail.beadSelAt
+        delegate: Rectangle {
+          required property var modelData
+          readonly property Item firstCell: root.modelRev >= 0 ? root.cellAt(modelData.start) : null
+          readonly property Item lastCell: root.modelRev >= 0 ? root.cellAt(modelData.end) : null
+          readonly property real x1: firstCell ? beadRow.x + firstCell.x + firstCell.beadOffsetX + firstCell.beadWidth / 2 : 0
+          readonly property real x2: lastCell ? beadRow.x + lastCell.x + lastCell.beadOffsetX + lastCell.beadWidth / 2 : 0
+          visible: !!firstCell && !!lastCell && x2 > x1
+          x: Math.round(x1)
+          // 3 px below the 12 px bead frame bottom, clamped >= 2 px above bar bottom.
+          y: Math.round(Math.min(beadBox.height - 3, (beadBox.height + 12) / 2 + 3))
+          width: Math.max(0, Math.round(x2) - Math.round(x1))
+          height: 1
+          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.28)
+          opacity: root.stale || (!!firstCell && !!firstCell.bead && firstCell.bead.away === true
+            && !!lastCell && !!lastCell.bead && lastCell.bead.away === true) ? 0.4 : 1
+        }
+      }
+
+      Row {
+        id: beadRow
+        readonly property bool shown: root.beads.length > 0
+        anchors.verticalCenter: parent.verticalCenter
+        leftPadding: shown ? 6 : 0
+        rightPadding: shown ? 6 : 0
+        spacing: 0
+        move: Transition {
+          NumberAnimation {
+            properties: "x"
+            duration: Style.reduceMotion || root.preview ? 0 : 200
+            easing.type: Easing.OutCubic
+          }
+        }
+        add: Transition {
+          NumberAnimation {
+            properties: "x"
+            duration: Style.reduceMotion || root.preview ? 0 : 200
+            easing.type: Easing.OutCubic
+          }
+        }
+
+        // One bead per agent, keyed by pane/key so delegates stay alive across
+        // reorders (Service's Rail.freeze + live ranking).
+        Repeater {
+          id: beadRepeater
+          model: beadModel
+
+          delegate: Item {
+            id: cell
+            required property string beadKey
+            required property int index
+            readonly property var bead: root.beadsByKey[beadKey] || null
+            readonly property bool isState: !!bead && bead.state === true
+            readonly property real leftGap: root.beadLayout.left[beadKey] !== undefined
+              ? root.beadLayout.left[beadKey] : (index > 0 ? 6 : 0)
+            readonly property bool rightTight: root.beadLayout.rightTight[beadKey] === true
+            readonly property real beadOffsetX: leftGap
+            readonly property real beadWidth: cell.isState ? stateRow.implicitWidth : 12
+            // The bead the arrows are on: a ring once an arrow has moved the
+            // selection, so a fresh hover leaves the row calm.
+            readonly property bool selected: root.keysOpen && !!root.rail && root.rail.beadSelShown
+              && root.rail.beadSelAt >= 0 && cell.index === root.rail.beadSelAt
+            anchors.verticalCenter: parent.verticalCenter
+            width: leftGap + beadWidth
+            height: cell.isState ? Math.max(12, stateRow.implicitHeight) : 12
+
+            Item {
+              id: slot
+              // The bar asks its target this before it shows a tooltip.
+              readonly property bool tooltipHovered: hover.containsMouse
+              x: cell.leftGap
+              width: cell.beadWidth
+              height: cell.height
+              // Dimmed while reflexd is not drawing (stale), and while the bead's
+              // machine has no tunnel: the Mac fades a remote glyph to 40%.
+              opacity: root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1
+
+              // The ring around it, under the bead so the bead keeps its colour.
+              Rectangle {
+                anchors.centerIn: parent
+                visible: cell.selected
+                width: cell.isState ? slot.width + 6 : 14
+                height: 14
+                radius: 7
+                color: "transparent"
+                border.width: 1
+                border.color: root.foreground
+                opacity: 0.7
+              }
+
+              Bead {
+                id: bead
+                visible: !cell.isState && !!cell.bead
+                anchors.verticalCenter: parent.verticalCenter
+                width: 12
+                height: width
+                mark: cell.bead ? (cell.bead.mark || "idle") : "idle"
+                remote: !!cell.bead && cell.bead.machine !== ""
+                plated: root.menuOpen && !!cell.bead && root.menuPane === cell.bead.pane
+                bumpedAt: root.rail && !root.preview && cell.bead && cell.bead.pane ? (root.rail.bumps[cell.bead.pane] || 0) : 0
+                foreground: root.foreground
+                ground: root.ground
+              }
+
+              // Past MAX_BEADS, one chip per folded state (waiting, working, done,
+              // idle): 10 px frame, 3 px gap, 11/700 count in secondary (board 17.1).
+              Row {
+                id: stateRow
+                visible: cell.isState
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 3
+
+                Bead {
+                  width: 10
+                  height: width
+                  anchors.verticalCenter: parent.verticalCenter
+                  mark: cell.bead ? (cell.bead.mark || "idle") : "idle"
+                  remote: false
+                  foreground: root.foreground
+                  ground: root.ground
+                }
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: String(cell.bead && cell.bead.count ? cell.bead.count : 0)
+                  color: root.secondary
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: 11
+                  font.bold: true
+                }
+              }
+
+              MouseArea {
+                id: hover
+                anchors.fill: parent
+                // Hit area reaches into the gap around both beads and chips.
+                anchors.topMargin: -3
+                anchors.bottomMargin: -3
+                anchors.leftMargin: cell.leftGap === 3 ? -1.5 : -3
+                anchors.rightMargin: cell.rightTight ? -1.5 : -3
+                hoverEnabled: true
+                // A right click is the bead's menu (board 8): where its folder
+                // opens, Ask this agent…, Close agent.
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: function (mouse) {
+                  if (!cell.bead) return
+                  if (mouse.button === Qt.RightButton) {
+                    if (!cell.isState) root.openMenu(cell.bead)
+                  } else root.clicked(cell.bead)
+                }
+                onEntered: {
+                  if (!root.bar || !cell.bead) return
+                  if (cell.isState) root.bar.showTooltip(slot, root.stateTip(cell.bead))
+                  else root.bar.showTooltip(slot, root.tip(cell.bead))
+                }
+                onExited: if (root.bar) root.bar.hideTooltip(slot)
+              }
+            }
+          }
+        }
+
+        // From two, how many are stopped: 3 px after the ring (board 7). Its
+        // tooltip is the ring's, and a click opens the list as the ring does.
+        Item {
+          id: stoppedCountBox
+          readonly property bool tooltipHovered: stoppedCountHover.containsMouse
           anchors.verticalCenter: parent.verticalCenter
-          width: cell.isState ? stateRow.implicitWidth : 12
-          height: cell.isState ? Math.max(12, stateRow.implicitHeight) : 12
+          visible: root.stoppedCount > 1
+          width: visible ? stoppedCountText.implicitWidth + 3 : 0
+          height: stoppedCountText.implicitHeight
 
-          // The ring around it, under the bead so the bead keeps its colour.
-          Rectangle {
-            anchors.centerIn: parent
-            visible: cell.selected
-            width: cell.isState ? cell.width + 6 : 14
-            height: 14
-            radius: 7
-            color: "transparent"
-            border.width: 1
-            border.color: root.foreground
-            opacity: 0.7
-          }
-          // Dimmed while reflexd is not drawing (stale), and while the bead's
-          // machine has no tunnel: the Mac fades a remote glyph to 40%
-          // (Glyph.machine, EdgeStrip-1.1).
-          opacity: root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1
-
-          Bead {
-            id: bead
-            visible: !cell.isState && !!cell.bead
-            anchors.verticalCenter: parent.verticalCenter
-            width: 12
-            height: width
-            mark: cell.bead ? (cell.bead.mark || "idle") : "idle"
-            remote: !!cell.bead && cell.bead.machine !== ""
-            plated: root.menuOpen && !!cell.bead && root.menuPane === cell.bead.pane
-            bumpedAt: root.rail && !root.preview && cell.bead && cell.bead.pane ? (root.rail.bumps[cell.bead.pane] || 0) : 0
-            foreground: root.foreground
-            ground: root.ground
-          }
-
-          // Past MAX_BEADS, one chip per folded state (waiting, working, done,
-          // idle): 10 px frame, 3 px gap, 11/700 count in secondary (board 17.1).
-          Row {
-            id: stateRow
-            visible: cell.isState
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 3
-
-            Bead {
-              width: 10
-              height: width
-              anchors.verticalCenter: parent.verticalCenter
-              mark: cell.bead ? (cell.bead.mark || "idle") : "idle"
-              remote: false
-              foreground: root.foreground
-              ground: root.ground
-            }
-
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: String(cell.bead && cell.bead.count ? cell.bead.count : 0)
-              color: root.secondary
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
-              font.pixelSize: 11
-              font.bold: true
-            }
+          Text {
+            id: stoppedCountText
+            x: 3
+            textFormat: Text.PlainText
+            text: String(root.stoppedCount)
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.7)
+            opacity: root.stale ? 0.4 : 1
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
           }
 
           MouseArea {
-            id: hover
+            id: stoppedCountHover
             anchors.fill: parent
-            // Hit area reaches 3 px into the gap around both beads and chips.
-            anchors.margins: -3
             hoverEnabled: true
-            // A right click is the bead's menu (board 8): where its folder
-            // opens, Ask this agent…, Close agent.
-            acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
-            onClicked: function (mouse) {
-              if (!cell.bead) return
-              if (mouse.button === Qt.RightButton) {
-                if (!cell.isState) root.openMenu(cell.bead)
-              } else root.clicked(cell.bead)
-            }
-            onEntered: {
-              if (!root.bar || !cell.bead) return
-              if (cell.isState) root.bar.showTooltip(cell, root.stateTip(cell.bead))
-              else root.bar.showTooltip(cell, root.tip(cell.bead))
-            }
-            onExited: if (root.bar) root.bar.hideTooltip(cell)
+            onClicked: root.clicked(root.stoppedBead)
+            onEntered: if (root.bar && root.stoppedBead) root.bar.showTooltip(stoppedCountBox, root.tip(root.stoppedBead))
+            onExited: if (root.bar) root.bar.hideTooltip(stoppedCountBox)
           }
-        }
-      }
-
-      // From two, how many are stopped: 3 px after the ring (the row's 6 px
-      // less 3, board 7). Its tooltip is the ring's, and a click opens the
-      // list as the ring does.
-      Item {
-        id: stoppedCountBox
-        readonly property bool tooltipHovered: stoppedCountHover.containsMouse
-        anchors.verticalCenter: parent.verticalCenter
-        visible: root.stoppedCount > 1
-        width: stoppedCountText.implicitWidth
-        height: stoppedCountText.implicitHeight
-
-        Text {
-          id: stoppedCountText
-          x: -3
-          textFormat: Text.PlainText
-          text: String(root.stoppedCount)
-          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.7)
-          opacity: root.stale ? 0.4 : 1
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          font.bold: true
-        }
-
-        MouseArea {
-          id: stoppedCountHover
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.clicked(root.stoppedBead)
-          onEntered: if (root.bar && root.stoppedBead) root.bar.showTooltip(stoppedCountBox, root.tip(root.stoppedBead))
-          onExited: if (root.bar) root.bar.hideTooltip(stoppedCountBox)
         }
       }
     }

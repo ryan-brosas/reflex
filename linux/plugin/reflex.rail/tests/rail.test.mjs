@@ -115,9 +115,9 @@ test("identity: a pane an agent started sits under it and says so", () => {
   expect(ord).toEqual(["t2", "t1"])
   const v = plain(Rail.view({ agents }, ord, true))
   expect(v.beads.map((b) => b.pane)).toEqual(["t2", "t1"])
-  expect(v.beads[0]).toMatchObject({ depth: 0, startedBy: "" })
-  expect(v.beads[1]).toMatchObject({ depth: 1, startedBy: "starter" })
-  expect(Rail.tooltip(v.beads[1], { working: "working" }, 0)).toBe("pi \u00b7 app \u00b7 working \u00b7 started by starter")
+  expect(v.beads[0]).toMatchObject({ depth: 0, startedBy: "", group: "t2" })
+  expect(v.beads[1]).toMatchObject({ depth: 1, startedBy: "pi \u00b7 herdr", group: "t2" })
+  expect(Rail.tooltip(v.beads[1], { working: "working" }, 0)).toBe("pi \u00b7 app \u00b7 working\nstarted by pi \u00b7 herdr")
   // No title: the starter is named by its spec and folder (and "on <machine>" for remote), matching Models.swift.
   const bare = [agent("t1", "idle", { cwd: "/p/herdr" }), agent("t2", "idle", { parent: "t1" })]
   expect(plain(Rail.view({ agents: bare }, Rail.order([], bare), true)).beads[1].startedBy).toBe("pi \u00b7 herdr")
@@ -140,6 +140,7 @@ test("identity: a pane an agent started sits under it and says so", () => {
   ]
   const deep = plain(Rail.view({ agents: chain }, Rail.order([], chain), true)).beads
   expect(deep.map((b) => b.pane + ":" + b.depth)).toEqual(["t1:0", "t2:1", "t3:2", "t4:3", "t5:3"])
+  expect(deep.map((b) => b.group)).toEqual(["t1", "t1", "t1", "t1", "t1"])
   expect(Rail.MAX_DEPTH).toBe(3)
   // Past MAX_BEADS, folding done/idle happens before nesting: a waiting child
   // of a folded idle starter stays before working beads with depth 0 (still
@@ -155,8 +156,11 @@ test("identity: a pane an agent started sits under it and says so", () => {
   expect(folded.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark + ":d" + b.depth)).toEqual([
     "t3:waiting:d0", "t4:working:d1", "t2:working:d0", "done:5", "idle:6",
   ])
-  expect(folded[0].startedBy).toBe("idle starter")
+  expect(folded[0].startedBy).toBe("pi \u00b7 herdr")
+  expect(folded[0].group).toBe("t3")
   expect(folded[1].startedBy).toBe("pi \u00b7 herdr")
+  expect(folded[1].group).toBe("t3")
+  expect(folded[2].group).toBeUndefined()
 })
 
 test("identity: Peek carries the profile it runs in", () => {
@@ -166,11 +170,14 @@ test("identity: Peek carries the profile it runs in", () => {
     inbox: [{ id: 7, kind: "ask", pane: "t2", at: 0, agent: "claude \u00b7 reflex", body: "Fix it?\n \u276f 1. Yes\n   2. No\n", options: [{ key: "1", label: "Yes" }] }],
   }
   const p = plain(Rail.peek(state, "t2"))
-  expect(p).toMatchObject({ kind: "claude", profile: "tom", spec: "claude[tom]" })
+  expect(p).toMatchObject({ kind: "claude", listed: true, profile: "tom", spec: "claude[tom]", folder: "reflex" })
   // No profile: the chip says nothing and the spec is the bare kind.
   const plainClaude = agent("t3", "blocked", { kind: "claude" })
   expect(plain(Rail.peek({ now: 1, agents: [plainClaude], inbox: [{ id: 8, kind: "ask", pane: "t3", at: 0, body: "q\n \u276f 1. Yes\n", options: [{ key: "1", label: "Yes" }] }] }, "t3")))
-    .toMatchObject({ kind: "claude", profile: "", spec: "claude" })
+    .toMatchObject({ kind: "claude", listed: true, profile: "", spec: "claude", folder: "herdr" })
+  // Unlisted pane: listed is false and folder is empty so Peek falls back to item head.
+  expect(plain(Rail.peek({ now: 1, agents: [], inbox: [{ id: 9, kind: "ask", pane: "t4", at: 0, agent: "custom \u00b7 box", body: "q\n", options: [{ key: "1", label: "Yes" }] }] }, "t4")))
+    .toMatchObject({ listed: false, folder: "", head: "custom \u00b7 box" })
 })
 
 test("view: past 12, working and waiting keep a bead, done and idle fold into a row per state", () => {
@@ -292,15 +299,16 @@ test("tooltip: kind, folder, machine, state, wait", () => {
   expect(Rail.tooltip(b({ mark: "waiting" }), words, 0)).toBe("pi \u00b7 herdr \u00b7 waiting")
   expect(Rail.tooltip(b({ folder: "" , mark: "stopped" }), {}, 0)).toBe("pi \u00b7 stopped")
   expect(Rail.tooltip(null, words, 0)).toBe("")
-  // Where a click goes is the last part, and only when there is one; it is
-  // clipped like the rest and stays plain text (BarWidget.tip, board 8).
+  // Where a click goes sits on line 2, clipped like the rest and plain text (board 17.2).
   expect(Rail.tooltip(b({}), words, 0, "click: open Files \u00b7 right-click: more"))
-    .toBe("pi \u00b7 herdr \u00b7 working \u00b7 click: open Files \u00b7 right-click: more")
+    .toBe("pi \u00b7 herdr \u00b7 working\nclick: open Files \u00b7 right-click: more")
   expect(Rail.tooltip(b({}), words, 0, "")).toBe("pi \u00b7 herdr \u00b7 working")
   expect(Rail.tooltip(b({}), words, 0, null)).toBe("pi \u00b7 herdr \u00b7 working")
   const hinted = Rail.tooltip(b({}), words, 0, "<b>" + "x".repeat(200))
-  expect(hinted.split(" \u00b7 ").pop().length).toBe(96)
-  expect(hinted.split(" \u00b7 ").pop().startsWith("<b>")).toBe(true)
+  const hintedLines = hinted.split("\n")
+  expect(hintedLines.length).toBe(2)
+  expect(hintedLines[1].length).toBe(96)
+  expect(hintedLines[1].startsWith("<b>")).toBe(true)
   // Markup-shaped parts come back as the same text, clipped; the bar draws it plain.
   const evil = Rail.tooltip(b({ kind: "<b>pi</b>", folder: "<img src=x>" + "a".repeat(80) }), words, 0)
   expect(evil.startsWith("<b>pi</b> \u00b7 <img src=x>")).toBe(true)
@@ -596,7 +604,7 @@ test("pi's arrow list: not a numbered prompt, not one line, not far from the bot
 test("peek: reflexd's options, answered through reflexd", () => {
   const v = plain(Rail.peek(stateWith([ask()]), "t7"))
   expect(v).toEqual({
-    pane: "t7", itemId: 5, machine: "", kind: "pi", profile: "", spec: "pi", head: "pi \u00b7 herdr", mark: "waiting", waitedMs: 120000,
+    pane: "t7", itemId: 5, machine: "", kind: "pi", listed: true, profile: "", spec: "pi", folder: "herdr", head: "pi \u00b7 herdr", mark: "waiting", waitedMs: 120000,
     question: "Do you want to proceed?", via: "reflexd",
     options: [{ key: "1", label: "Yes", keys: null }, { key: "2", label: "No", keys: null }],
   })
@@ -1474,7 +1482,7 @@ test("the stopped card: rows, keys, and what each row is doing", () => {
   expect(card.count).toBe(2)
   expect(card.rows.map((r) => [r.key, r.pane, r.machine])).toEqual([["1", "t9", ""], ["2", "vps/t8", "vps"]])
   expect(card.rows[0]).toMatchObject({ title: "Ask bar designs on Paper", state: "", sub: "pi \u00b7 reflex \u00b7 lost in a restart \u00b7 2 h ago" })
-  expect(card.rows[1]).toMatchObject({ title: "Fix the login redirect", profile: "work", sub: "claude \u00b7 api \u00b7 crashed \u00b7 14 min ago" })
+  expect(card.rows[1]).toMatchObject({ title: "Fix the login redirect", profile: "work", sub: "claude[work] \u00b7 api \u00b7 crashed \u00b7 14 min ago" })
   // On its way back, and stuck: the subtitle says so instead.
   const busy = plain(Rail.stoppedCard(rows, now, { resuming: "resuming\u2026" }, { t9: true }, {}))
   expect(busy.rows[0]).toMatchObject({ state: "busy", sub: "pi \u00b7 reflex \u00b7 resuming\u2026" })
@@ -1804,7 +1812,7 @@ test("view: a connected machine's held agents draw, and an away machine's bead i
   const away = plain(Rail.view({ agents }, ["t1", "vps/t2"], true, null, null, null, null, [{ name: "vps", state: "disconnected" }]))
   expect(away.beads.map((b) => b.away === true)).toEqual([false, true])
   expect(Rail.tooltip(away.beads[1], { idle: "idle", away: "On {machine} \u2014 not connected; this is what it showed last" }, 0))
-    .toBe("pi \u00b7 herdr \u00b7 vps \u00b7 idle \u00b7 On vps \u2014 not connected; this is what it showed last")
+    .toBe("pi \u00b7 herdr \u00b7 vps \u00b7 idle\nOn vps \u2014 not connected; this is what it showed last")
   // A machine the list does not name is not away, as the Mac reads its rows.
   expect(plain(Rail.view({ agents }, ["t1", "vps/t2"], true, null, null, null, null, [{ name: "other", state: "disconnected" }])).beads[1].away).toBeUndefined()
   expect(plain(Rail.connectedOf([{ name: "vps", state: "connected" }, { name: "other", state: "" }, { name: "", state: "connected" }]))).toEqual(["vps"])
@@ -2007,13 +2015,13 @@ test("unknown status stays on the bead while drawing as idle, and tooltip explai
 
   const words = { idle: "idle", working: "working" }
   expect(Rail.tooltip(at.t1, words, 0, "click: open terminal", ["claude", "codex", "pi"])).toBe(
-    "codex \u00b7 herdr \u00b7 idle \u00b7 click: open terminal\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex doesn\u2019t yet, so it shows without a status."
+    "codex \u00b7 herdr \u00b7 idle\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex doesn\u2019t yet, so it shows without a status."
   )
   expect(Rail.tooltip(at.t1, words, 0, "")).toBe(
     "codex \u00b7 herdr \u00b7 idle\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex doesn\u2019t yet, so it shows without a status."
   )
   expect(Rail.tooltip(at.t2, words, 0, "click: open terminal", ["claude", "codex", "pi"])).toBe(
-    "pi \u00b7 herdr \u00b7 idle \u00b7 click: open terminal"
+    "pi \u00b7 herdr \u00b7 idle\nclick: open terminal"
   )
   expect(Rail.tooltip(at.t3, words, 0, "", ["claude", "codex", "pi"])).toBe(
     "claude \u00b7 herdr \u00b7 working"
@@ -2021,7 +2029,7 @@ test("unknown status stays on the bead while drawing as idle, and tooltip explai
 
   const profileHarnesses = ["claude[work]", "opencode", "pi"]
   expect(Rail.tooltip(at.t1, words, 0, "click: open terminal", profileHarnesses)).toBe(
-    "codex \u00b7 herdr \u00b7 idle \u00b7 click: open terminal\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex, opencode don\u2019t yet, so they show without a status."
+    "codex \u00b7 herdr \u00b7 idle\nClaude Code, pi and pi-fabric report working, done and questions themselves; codex, opencode don\u2019t yet, so they show without a status."
   )
   expect(profileHarnesses).toEqual(["claude[work]", "opencode", "pi"])
 
@@ -2384,4 +2392,124 @@ test("newestWaiting: picks youngest waiting pane even when waiting beads are fol
     ],
   }
   expect(Rail.newestWaiting(tiedState, ["w1", "w2"], ["w2"])).toBe("w2")
+})
+
+test("identity: subOf formats valid profiles and rejects bad profile names", () => {
+  const now = 1700000000000
+  const rows = Rail.stoppedRows([
+    stoppedRow({ pane: "vps/t8", kind: "claude", cwd: "/home/u/api", why: "signaled", at: String(now - 14 * 60 * 1000), profile: "work" }),
+    stoppedRow({ pane: "t9", kind: "claude", cwd: "/home/u/api", why: "signaled", at: String(now - 14 * 60 * 1000), profile: "wo rk" }),
+    stoppedRow({ pane: "t10", kind: "claude", cwd: "/home/u/api", why: "signaled", at: String(now - 14 * 60 * 1000), profile: "-bad" }),
+  ])
+  expect(Rail.subOf(rows[0], ["crashed", "14 min ago"])).toBe("claude[work] \u00b7 api \u00b7 crashed \u00b7 14 min ago")
+  expect(Rail.subOf(rows[1], ["crashed", "14 min ago"])).toBe("claude \u00b7 api \u00b7 crashed \u00b7 14 min ago")
+  expect(Rail.subOf(rows[2], ["crashed", "14 min ago"])).toBe("claude \u00b7 api \u00b7 crashed \u00b7 14 min ago")
+})
+
+test("identity: startedBy uses starter spec and folder, and group runs follow drawn starters", () => {
+  const agents = [
+    agent("p1", "working", { kind: "pi", cwd: "/home/u/reflex", title: "Root task title" }),
+    agent("c1", "idle", { parent: "p1", kind: "claude", cwd: "/home/u/api", title: "Child" }),
+    agent("alone", "idle", { kind: "pi", cwd: "/home/u/docs" }),
+  ]
+  const v = plain(Rail.view({ agents, inbox: [] }, Rail.order([], agents), true))
+  expect(v.beads.map((b) => [b.pane, b.group || "", b.startedBy])).toEqual([
+    ["p1", "p1", ""],
+    ["c1", "p1", "pi \u00b7 reflex"],
+    ["alone", "", ""],
+  ])
+  expect(plain(Rail.groupRuns(v.beads))).toEqual([{ group: "p1", start: 0, end: 1 }])
+
+  // Two children of a folded idle starter draw as separate working beads with no link.
+  const foldedSibs = [agent("s1", "idle", { kind: "pi", cwd: "/home/u/reflex" })]
+  foldedSibs.push(agent("w1", "working", { parent: "s1", kind: "claude", cwd: "/home/u/api" }))
+  foldedSibs.push(agent("w2", "working", { parent: "s1", kind: "claude", cwd: "/home/u/web" }))
+  for (let i = 1; i <= 11; i++) foldedSibs.push(agent("d" + i, "idle"))
+  const fv = plain(Rail.view({ agents: foldedSibs, inbox: [] }, Rail.order([], foldedSibs), true))
+  expect(fv.beads[0].pane).toBe("w1")
+  expect(fv.beads[1].pane).toBe("w2")
+  expect(fv.beads[0].group).toBeUndefined()
+  expect(fv.beads[1].group).toBeUndefined()
+  expect(fv.beads[0].startedBy).toBe("pi \u00b7 reflex")
+  expect(plain(Rail.groupRuns(fv.beads))).toEqual([])
+  // Disconnected frozen group runs only link contiguous same-group segments.
+  expect(plain(Rail.groupRuns([
+    { pane: "p1", group: "p1" },
+    { pane: "c1", group: "p1" },
+    { pane: "x", group: "" },
+    { pane: "c2", group: "p1" },
+  ]))).toEqual([{ group: "p1", start: 0, end: 1 }])
+})
+
+test("identity: two-line tooltips cover profiles, children, waiting children, away, and questions", () => {
+  const words = {
+    working: "working",
+    waiting: "waiting",
+    startedBy: "started by {title}",
+    away: "On {machine} \u2014 not connected; this is what it showed last",
+  }
+  const agents = [
+    agent("p1", "working", { kind: "pi", cwd: "/p/reflex", title: "Lead" }),
+    agent("c1", "working", { parent: "p1", kind: "claude", profile: "tom", cwd: "/p/api" }),
+    agent("c2", "blocked", { parent: "p1", kind: "claude", cwd: "/p/reflex" }),
+    agent("vps/r1", "working", { kind: "claude", profile: "tom", cwd: "/p/api" }),
+  ]
+  const state = {
+    now: 120000,
+    agents,
+    inbox: [{ id: 1, kind: "ask", pane: "c2", at: 0, body: "Run the e2e suite too?\n1. Yes\n2. No\n", options: [{ key: "1", label: "Yes" }] }],
+  }
+  const v = plain(Rail.view(state, Rail.order([], agents), true, null, [], [], [], [{ name: "vps", state: "disconnected" }]))
+  const byPane = Object.fromEntries(v.beads.map((b) => [b.pane, b]))
+  const hint = "click: open the terminal \u00b7 right-click: more"
+
+  // Normal profiled agent (local and remote): two lines with hint on line 2.
+  const remoteTip = Rail.tooltip(byPane["vps/r1"], words, 0, hint)
+  expect(remoteTip.split("\n")).toEqual([
+    "claude[tom] \u00b7 api \u00b7 vps \u00b7 working",
+    "On vps \u2014 not connected; this is what it showed last",
+  ])
+  const profTip = Rail.tooltip({ kind: "claude", spec: "claude[tom]", folder: "reflex", machine: "", mark: "working" }, words, 0, hint)
+  expect(profTip.split("\n")).toEqual(["claude[tom] \u00b7 reflex \u00b7 working", hint])
+
+  // Non-waiting child: line 2 is started by pi · reflex.
+  expect(Rail.tooltip(byPane.c1, words, 0, hint).split("\n")).toEqual([
+    "claude[tom] \u00b7 api \u00b7 working",
+    "started by pi \u00b7 reflex",
+  ])
+
+  // Waiting child with question: started-by moves to line 1 end, question owns line 2.
+  const pk = Rail.peek(state, "c2")
+  const waitChildTip = Rail.tooltip(byPane.c2, words, 0, "click: answer it \u00b7 right-click: more", [], pk.question)
+  expect(waitChildTip.split("\n")).toEqual([
+    "claude \u00b7 reflex \u00b7 waiting 2m \u00b7 started by pi \u00b7 reflex",
+    "Run the e2e suite too?",
+  ])
+
+  // Waiting child without question falls back to hint on line 2 (no duplicate started-by).
+  expect(Rail.tooltip(byPane.c2, words, 0, "click: answer it \u00b7 right-click: more", [], "").split("\n")).toEqual([
+    "claude \u00b7 reflex \u00b7 waiting 2m \u00b7 started by pi \u00b7 reflex",
+    "click: answer it \u00b7 right-click: more",
+  ])
+})
+
+test("identity: QML wiring matches Board 17.2 header, link line, tooltip question, and Inbox indent", () => {
+  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
+  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const inboxQml = fs.readFileSync(new URL("../Inbox.qml", import.meta.url), "utf8")
+
+  expect(peekQml).not.toContain("profileChip")
+  expect(peekQml).toContain("id: headKind")
+  expect(peekQml).toContain("id: headProfile")
+  expect(peekQml).toContain("id: headFolder")
+  expect(peekQml).toContain("panel.v.listed === true")
+
+  expect(barQml).toContain("Rail.groupRuns(")
+  expect(barQml).toContain("g === prevG ? 3 : 6")
+  expect(barQml).toContain("Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.28)")
+  expect(barQml).toContain("Rail.peek(rail.agentState, bead.pane)")
+  expect(barQml).toContain("id: menuProfile")
+
+  expect(inboxQml).toContain("* 16 : 0")
+  expect(inboxQml).toContain("color: panel.secondary")
 })
