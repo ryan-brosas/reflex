@@ -1,0 +1,406 @@
+#!/bin/sh
+# reflex-doctor: is this machine ready to run Reflex? One line per check, in
+# plain words, and on a problem the one command that fixes it. It checks what
+# the Mac's first-run tour checks live (app/Sources/Reflex/Onboarding.swift):
+# herdr-core answering, jev-fabric installed and new enough for the provider
+# in use, your decision-model key stored (read from your keyring, never
+# printed), reflexd answering with your token, the agents on PATH that a new
+# session could start as, and the folders it can start in. Your other
+# machines, the guard hooks, the reflex skill, the pi extension, the sandboxes
+# and the rail are reported too.
+#
+# linux/install.sh runs it at the end, and a failed check never fails the
+# install: the lines are for you to read. Run it any time:
+#
+#   reflex-doctor            every check
+#   reflex-doctor --quiet    only what is wrong
+#   reflex-doctor --jev      only the jev-fabric rows (reflex-decision-key)
+set -u
+data=${REFLEX_DATA:-}
+if [ -z "$data" ]; then
+  home=$HOME
+  # Inside a profile home, Reflex's data folder is your real home's
+  # (linux/bin/reflex maps it the same way).
+  case $home in */.reflex/profiles/*/*/home) home=${home%/.reflex/profiles/*/*/home} ;; esac
+  data=$home/.local/share/reflex
+fi
+envfile=$data/reflexd.env
+quiet=0
+jevonly=0
+case ${1:-} in
+  --quiet) quiet=1 ;;
+  --jev) jevonly=1 ;;
+esac
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+port=$(setting REFLEX_PORT)
+# The port defaults once, the way install.sh does: install.sh never writes
+# REFLEX_PORT into the env file (the port lives in reflexd.service), so on a
+# stock install it is empty and `ss ... "sport = :"` would match nothing.
+port=${port:-47823}
+base=http://127.0.0.1:$port
+session=$(setting HC_SESSION)
+# Your Hyprland binds, where install.sh puts SUPER+R for the Ask bar and where
+# it is asked for again on every run (AccessGuide-1.0).
+binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
+fails=0
+warns=0
+
+row() {
+  if [ "$quiet" = 1 ]; then return 0; fi
+  printf '%-20s %s\n' "$1" "$2"
+}
+ok() { row "ok: $1" "$2"; }
+info() { row "$1" "$2"; }
+warn() {
+  warns=$((warns + 1))
+  printf '%-20s %s\n' "warn: $1" "$2"
+  if [ $# -ge 3 ] && [ -n "$3" ]; then printf '%-20s %s\n' "" "fix: $3"; fi
+}
+bad() {
+  fails=$((fails + 1))
+  printf '%-20s %s\n' "FAIL: $1" "$2"
+  printf '%-20s %s\n' "" "fix: $3"
+}
+
+# older A B: true when version A (a.b.c) is older than B, compared number by
+# number, as Onboarding.older and CLIUpdates.isOlder do.
+older() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    na = split(a, x, "."); nb = split(b, y, "."); n = na > nb ? na : nb
+    for (i = 1; i <= n; i++) {
+      p = (i <= na ? x[i] : 0) + 0; q = (i <= nb ? y[i] : 0) + 0
+      if (p < q) exit 0
+      if (p > q) exit 1
+    }
+    exit 1
+  }'
+}
+
+# jev-fabric is the process reflexd spawns for every decision
+# (daemon/src/jev.ts), so a missing or old one fails exactly like a rejected
+# key. The floor per provider is Onboarding.jevMinimum; TypeSafe has none
+# unless you turned on its long context.
+jev_floor() {
+  provider=$(setting DECISION_PROVIDER)
+  # reflexd falls back to the older JEV_PROVIDER name (daemon/src/main.ts:90).
+  [ -n "$provider" ] || provider=$(setting JEV_PROVIDER)
+  provider=${provider:-typesafe}
+  case $provider in
+    typesafe) pname=TypeSafe ;;
+    gemini) pname="Gemini Decision" ;;
+    openai) pname="OpenAI Decisions" ;;
+    subq) pname="SubQ Snap" ;;
+    openrouter) pname=OpenRouter ;;
+    vercel) pname="Vercel AI Gateway" ;;
+    *) pname=$provider ;;
+  esac
+  jevmin=
+  case $provider in
+    gemini | openai) jevmin=0.10.0 ;;
+    subq) jevmin=0.7.0 ;;
+    typesafe)
+      # reflexd reads this setting as exactly "true" or "1"
+      # (daemon/src/main.ts), so "yes" is off there and must not turn the
+      # floor on here.
+      case $(setting REFLEX_JEV_LONG_CONTEXT) in true | 1) jevmin=0.10.0 ;; esac
+      ;;
+  esac
+}
+
+# The version is read the Mac's way, `jev-fabric -- --version`
+# (CLIUpdates.readVersion, Onboarding.swift), the same argv reflexd uses when
+# it spawns `jev-fabric -- serve` (daemon/src/jev.ts). A bare --version is
+# only a fallback for a build that answers nothing else.
+jev_read() {
+  jev=
+  jevinst=
+  # The binary reflexd itself spawns: REFLEX_JEV, or jev-fabric on PATH
+  # (daemon/src/main.ts: cfg.jev).
+  jevcmd=$(setting REFLEX_JEV)
+  jevcmd=${jevcmd:-jev-fabric}
+  command -v "$jevcmd" > /dev/null 2>&1 || return 0
+  jev=$(command -v "$jevcmd")
+  jevinst=$("$jevcmd" -- --version 2> /dev/null |
+    sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+  [ -n "$jevinst" ] || jevinst=$("$jevcmd" --version 2> /dev/null |
+    sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+}
+
+jevupdate="curl -fsSL https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh | sh"
+
+# One place prints these rows, so the doctor and reflex-decision-key --check
+# can never disagree about an old jev-fabric (Onboarding-2.3,
+# SettingsView-4.3). jevok stays 1 when the binary is there and not provably
+# too old: one live ping proves more than a version string.
+jevreport() {
+  jevok=1
+  jev_floor
+  jev_read
+  if [ -z "$jev" ]; then
+    jevok=0
+    bad jev-fabric "not installed, so nothing can route a task" "$jevupdate"
+  elif [ -z "$jevinst" ]; then
+    # Said out loud when a floor applies: an unread version must not read as
+    # a pass (Onboarding-2.3).
+    if [ -n "$jevmin" ]; then
+      warn jev-fabric "installed at $jev, but its version could not be read, so $pname's floor ($jevmin or later) is unchecked" \
+        "$jevupdate"
+    else
+      info jev-fabric "installed at $jev, version not read"
+    fi
+  elif [ -n "$jevmin" ] && older "$jevinst" "$jevmin"; then
+    jevok=0
+    bad jev-fabric "This is $jevinst. $pname needs $jevmin or later." "$jevupdate"
+  else
+    ok jev-fabric "$jevinst at $jev"
+  fi
+}
+
+# --jev: only those rows, for reflex-decision-key, and no jq needed.
+if [ "$jevonly" = 1 ]; then
+  jevreport
+  if [ "$fails" = 0 ]; then exit 0; fi
+  exit 1
+fi
+
+# Every row below reads reflexd's answer with jq, and jq prints nothing rather
+# than failing when it is missing: a good token would then look refused. Stop
+# before the rows instead.
+if ! command -v jq > /dev/null 2>&1; then
+  bad jq "missing, so none of these checks can read reflexd" "sudo pacman -S jq"
+  echo "not ready: 1 to fix above"
+  exit 1
+fi
+
+# hc and herdr-core: the terminals agents live in. `hc server status` answers
+# 0 when it answered, or started the one that now answers; reflexd.service
+# makes the same call first, for the session named there.
+if command -v hc > /dev/null 2>&1; then
+  ok hc "on PATH: $(command -v hc)"
+  if HC_SESSION=${session:-default} hc server status > /dev/null 2>&1; then
+    ok herdr-core "answering (hc server status)"
+  else
+    bad herdr-core "not answering, so no agent can start and resume fails" "hc server start"
+  fi
+else
+  bad hc "not on PATH, so nothing can reach herdr-core" "curl -fsSL https://releases.herdr.dev/core/install.sh | sh"
+fi
+
+# Your other machines, from herdr-core's own list: optional, but the Ask bar
+# starts a session there and reflex-machines reads their folders hourly.
+if command -v hc > /dev/null 2>&1; then
+  ms=$(HC_SESSION=${session:-default} hc machine ls --json 2> /dev/null |
+    jq -r '(.machines // []) | map(select(.state == "connected") | .name) | join(", ")' 2> /dev/null)
+  if [ -n "$ms" ]; then
+    info machines "$ms (hc machine ls)"
+  else
+    info machines "none connected (optional: hc machine add)"
+  fi
+fi
+
+# reflexd, and whether it trusts the token in reflexd.env. A daemon that was
+# started a moment ago gets one more try, as the Mac's tour re-checks itself
+# before it says something is wrong. The token goes to curl on stdin, never
+# into its arguments. /api/state is cheap; the agent list below asks
+# /api/config, which may look at the other machines and take longer.
+dead=0
+if ! curl -fs -m 2 -o /dev/null "$base/api/health" > /dev/null 2>&1; then
+  sleep 1
+  curl -fs -m 2 -o /dev/null "$base/api/health" > /dev/null 2>&1 || dead=1
+fi
+tokenok=0
+st=
+if [ "$dead" = 0 ]; then
+  ok reflexd "answering on $base"
+  st=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -fsS -m 5 -H @- "$base/api/state" 2> /dev/null)
+  if [ "$(printf '%s' "$st" | jq -r 'has("folders")' 2> /dev/null)" = true ]; then
+    tokenok=1
+    ok "your token" "reflexd accepts it"
+  else
+    st=
+    bad "your token" "reflexd is up but does not accept it, so the bar shows nothing" \
+      "check REFLEX_TOKEN in $envfile, then: systemctl --user restart reflexd"
+  fi
+else
+  # A reflexd started by hand, or one whose cgroup outlived the unit, holds
+  # the port and makes every start of the unit exit 1 again: say who it is
+  # instead of offering the loop (Daemon-1.5).
+  holder=
+  if command -v ss > /dev/null 2>&1; then
+    holder=$(ss -ltnp "sport = :$port" 2> /dev/null |
+      sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  fi
+  if [ -n "$holder" ]; then
+    bad reflexd "not answering on $base: another process (pid $holder) holds the port" \
+      "kill $holder, or: systemctl --user stop reflexd"
+  else
+    bad reflexd "not answering on $base" "systemctl --user start reflexd"
+  fi
+fi
+
+# The agents a new session can start as, and which of them are installed.
+cfg=
+if [ "$tokenok" = 1 ]; then
+  cfg=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -fsS -m 10 -H @- "$base/api/config" 2> /dev/null)
+  if [ "$(printf '%s' "$cfg" | jq -r '.ok' 2> /dev/null)" != true ]; then cfg=; fi
+fi
+if [ -n "$cfg" ]; then
+  dflt=$(printf '%s' "$cfg" | jq -r '.harness // empty' 2> /dev/null)
+  kinds=$(printf '%s' "$cfg" |
+    jq -r '[.harness // empty] + (.choices // []) | .[] | tostring | split("[")[0]' 2> /dev/null |
+    awk 'NF && !seen[$0]++')
+  dfltkind=${dflt%%\[*}
+  found=
+  while IFS= read -r k; do
+    case $k in '' | *[!A-Za-z0-9._-]*) continue ;; esac
+    if command -v "$k" > /dev/null 2>&1; then
+      found=${found:+$found, }$k
+    fi
+  done <<EOF
+$kinds
+EOF
+  if [ -z "$found" ]; then
+    bad agents "no agent Reflex knows is on PATH, so the Ask bar has nothing to start" \
+      "install one (pi, claude, codex or opencode), then run reflex-doctor again"
+  elif [ -n "$dfltkind" ] && ! command -v "$dfltkind" > /dev/null 2>&1; then
+    bad agents "$dfltkind is what a new agent starts as, and it is not on PATH${found:+ (on PATH: $found)}" \
+      "install $dfltkind, or set REFLEX_HARNESS in $envfile, then: systemctl --user restart reflexd"
+  else
+    ok agents "$found on PATH${dflt:+; a new agent starts as $dflt}"
+  fi
+elif [ "$tokenok" = 1 ]; then
+  # reflexd answered the token but not the config: a slow /api/config must not
+  # look like a machine with nothing to fix.
+  warn agents "could not read the agent list from reflexd" "systemctl --user restart reflexd"
+fi
+
+# The folders a new agent can start in: the scan fills them in, reflexd
+# ranks them.
+if [ "$tokenok" = 1 ]; then
+  n=$(printf '%s' "$st" | jq -r '.folders // 0' 2> /dev/null)
+  case $n in '' | *[!0-9]*) n=0 ;; esac
+  if [ "$n" = 0 ]; then
+    warn folders "none yet: the scan fills this in; until then a new agent has no folder" \
+      "if your projects are elsewhere, set REFLEX_ROOTS in $envfile"
+  else
+    ok folders "$n to start a new agent in"
+  fi
+fi
+
+# jev-fabric: the rows come from jevreport above, one source for the doctor
+# and reflex-decision-key. jevok is what the decision-key row below reads.
+jevreport
+
+# The decision key: read from your keyring and never printed, then proved
+# with one live call through reflexd (the same ping reflex-decision-key
+# makes).
+if ! command -v secret-tool > /dev/null 2>&1; then
+  bad "decision key" "secret-tool is missing, so reflexd cannot read a stored key" "sudo pacman -S libsecret"
+elif ! secret-tool lookup service dev.reflex.jev > /dev/null 2>&1; then
+  bad "decision key" "none stored, so the Ask bar cannot route a task" "$data/bin/reflex-decision-key"
+elif [ "$tokenok" = 1 ] && [ "$jevok" = 1 ]; then
+  # reflexd's own jevPing gives the model 45 s (daemon/src/main.ts), so wait
+  # longer than that or a cold jev-fabric start reads as a bad key.
+  ping=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
+    curl -sS -m 60 -H @- "$base/api/decision/ping" 2> /dev/null)
+  if [ "$(printf '%s' "$ping" | jq -r '.ok' 2> /dev/null)" = true ]; then
+    ms=$(printf '%s' "$ping" | jq -r '.ms // "?"' 2> /dev/null)
+    ok "decision key" "stored, and the decision model answered in $ms ms"
+  else
+    err=$(printf '%s' "$ping" | jq -r '.error // "no answer"' 2> /dev/null | head -n 1 | cut -c1-200)
+    bad "decision key" "stored, but the decision model did not answer: $err" \
+      "$data/bin/reflex-decision-key --check"
+  fi
+else
+  ok "decision key" "stored in your keyring"
+fi
+
+# The guard hooks, only where the gate is installed at all: optional.
+gate=$data/scripts/reflex-gate.sh
+if [ -f "$gate" ] && command -v python3 > /dev/null 2>&1; then
+  hooks=$("$gate" status --json 2> /dev/null |
+    jq -r 'to_entries | map(select(.value == true or .value == "hook") | .key) | join(", ")' 2> /dev/null)
+  if [ -n "$hooks" ]; then
+    info "guard hooks" "$hooks"
+  else
+    info "guard hooks" "off (optional: $gate install)"
+  fi
+fi
+
+# The reflex skill: what tells an agent how to move itself.
+skill=
+for h in .claude .codex .pi/agent .gemini/config; do
+  if [ -f "$HOME/$h/skills/reflex/SKILL.md" ]; then
+    skill=$h
+    break
+  fi
+done
+if [ -n "$skill" ]; then
+  info skill "in ~/$skill/skills/reflex"
+else
+  warn skill "not installed, so agents do not learn to ask home or move themselves" \
+    "$data/bin/reflex skill install"
+fi
+
+# The bundled pi extension: writes the shell status reflexd reads, so a pi
+# background shell keeps its session working instead of done
+# (SettingsView-4.2). Optional, and only where pi has a folder.
+if [ -d "$HOME/.pi" ]; then
+  if [ -f "$HOME/.pi/agent/extensions/reflex-shells.ts" ]; then
+    info "pi extension" "background shells keep their session working"
+  else
+    warn "pi extension" "not installed, so a pi background shell reads as done while it works" \
+      "install -m 644 $data/integrations/reflex-shells.ts $HOME/.pi/agent/extensions/"
+  fi
+fi
+
+# The sandboxes the shared reflex CLI can make on this machine: optional, as
+# the Mac's Setup lists them (SettingsView-4.6). Presence only: that pane also
+# reports a behind version and offers Update, and nothing here does yet
+# (reflex-updates reads herdr-core, herdr and jev-fabric, not instabox or
+# boat).
+if command -v instabox > /dev/null 2>&1 || command -v boat > /dev/null 2>&1; then
+  sand=
+  for t in instabox boat; do
+    if command -v "$t" > /dev/null 2>&1; then sand=${sand:+$sand, }$t; fi
+  done
+  info sandboxes "$sand"
+else
+  info sandboxes "none (optional: curl -fsSL https://instabox.sh/install.sh | sh; curl -fsSL https://boat.dev/install | sh)"
+fi
+
+# The rail: your agents as beads on the bar.
+if command -v omarchy > /dev/null 2>&1 && command -v omarchy-shell > /dev/null 2>&1; then
+  if omarchy plugin list --json 2> /dev/null |
+    jq -e 'any(.[]; .id == "reflex.rail" and .enabled)' > /dev/null 2>&1; then
+    info rail "your agents as beads on the bar"
+  else
+    warn rail "off, so your agents are not in the bar" \
+      "omarchy plugin enable reflex.rail --section right --index 0"
+  fi
+fi
+
+# The Ask bar is a line in your Hyprland bindings file, so ask the file again
+# every run instead of trusting the marker install.sh left the first time
+# (AccessGuide-1.0). The marker is a note, never the answer. Reading the file
+# needs no omarchy CLI, and a bind you deleted is a warning, so --quiet and
+# the count see it.
+if grep -q 'reflex\.rail\.ask' "$binds" 2> /dev/null; then
+  info "Ask bar" "SUPER+R opens it"
+else
+  warn "Ask bar" "not bound; run linux/install.sh inside Hyprland, or: omarchy-shell reflex.rail ask"
+fi
+
+if [ "$fails" = 0 ]; then
+  if [ "$warns" = 0 ]; then
+    if [ "$quiet" = 0 ]; then echo "ready: everything Reflex needs is here"; fi
+  else
+    echo "ready, with $warns to look at above"
+  fi
+  exit 0
+fi
+echo "not ready: $fails to fix above"
+exit 1
