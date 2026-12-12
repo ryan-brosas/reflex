@@ -95,7 +95,7 @@ install -m 644 "$repo/integrations/pi/reflex-shells.ts" "$share/integrations.new
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-machine-add" \
-  "$repo/linux/bin/reflex-machines-tunnel" "$repo/linux/bin/reflex-web" \
+  "$repo/linux/bin/reflex-machines-tunnel" "$repo/linux/bin/reflex-machines-ui" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-open-in" \
@@ -139,6 +139,9 @@ ln -sfn ../remote.json "$share/web/remote.json"
 # Same for the tailnet: reflex-tailscale writes $share/tailscale.json, which
 # web Settings reads as a plain file.
 ln -sfn ../tailscale.json "$share/web/tailscale.json"
+# The Machines card's rows: reflex-machines-ui rewrites $share/machines.json
+# every 30 s (its own timer), and web Settings reads it as a plain file.
+ln -sfn ../machines.json "$share/web/machines.json"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -300,6 +303,7 @@ mv "$tmp" "$envfile"
 
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \
+  reflex-machines-ui.service reflex-machines-ui.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
   reflexd-crash-notify.service reflex-updates.service reflex-updates.timer \
   reflex-sessions.service reflex-sessions.timer \
@@ -310,10 +314,11 @@ done
 systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
+  reflex-machines-ui.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-bus.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
-  reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
+  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-bus.service reflex-mesh.timer
 
@@ -367,6 +372,11 @@ echo "reflexd is running on 127.0.0.1:$port"
 # install says "this machine only" and how to turn the phone on, instead of
 # saying nothing about it until you happen to run the command.
 "$bin/reflex-remote" status > /dev/null || true
+
+# The Machines card's rows, from the same run: one call writes machines.json
+# beside the web UI, so a fresh install lists the machines hc has, not just
+# what /api/config knows until the timer first fires.
+"$share/bin/reflex-machines-ui" > /dev/null 2>&1 || true
 
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.

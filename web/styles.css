@@ -3043,6 +3043,55 @@ button:disabled {
   color: var(--ink2);
 }
 
+/* ---------- Settings › Machines: one row per machine ---------- */
+
+/* The Mac's MachineRow: the label, its key in a chip when herdr files it under
+   another name, the ssh line, then the link word with hc's why and version.
+   The link word keeps its own colour, so a machine that is down reads as down
+   at a glance and a connected one does not. */
+.machine-row b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.machine-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--hair);
+  font: 600 10.5px var(--mono);
+  color: var(--ink2);
+  vertical-align: 1px;
+}
+
+.machine-ssh {
+  font-size: 11.5px;
+  color: var(--ink2);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.machine-link.down {
+  color: var(--amber);
+}
+
+.machine-link.connected {
+  color: var(--green);
+}
+
+.machine-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.machine-actions .btn.danger {
+  color: var(--red);
+}
+
 /* ---------- Settings: the pane window ---------- */
 
 .settings {

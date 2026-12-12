@@ -39,12 +39,14 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   mkdir -p "$tmp/run" "$tmp/.local/bin" "$tmp/.local/share/reflex/bin"
   printf '#!/bin/sh\n' > "$tmp/.local/bin/reflexd"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines.sh"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines-ui"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-updates"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
   chmod +x "$tmp/.local/bin/reflexd" \
     "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
+    "$tmp/.local/share/reflex/bin/reflex-machines-ui" \
     "$tmp/.local/share/reflex/bin/reflex-index" \
     "$tmp/.local/share/reflex/bin/reflex-updates" \
     "$tmp/.local/share/reflex/bin/reflex-bus" \
@@ -54,6 +56,8 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     linux/systemd/reflexd.service \
     linux/systemd/reflex-machines.service \
     linux/systemd/reflex-machines.timer \
+    linux/systemd/reflex-machines-ui.service \
+    linux/systemd/reflex-machines-ui.timer \
     linux/systemd/reflex-updates.service \
     linux/systemd/reflex-updates.timer \
     linux/systemd/reflex-sessions.service \

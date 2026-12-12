@@ -437,6 +437,14 @@
   // daemon unchanged.
   let tailscaleState = null
 
+  // The Machines card's rows: machines.json, which linux/bin/reflex-machines-ui
+  // writes (herdr's saved machines, reflex-machines-tunnel's link words, hc's
+  // state/why/version) and install.sh links beside the page like awake.json.
+  // reflexd serves the web folder and nothing else (ADR 0002), so the file is
+  // the one way the page hears a tunnel's reason. Nothing from it reaches a
+  // screen unchecked; a link word this list does not name reads as off.
+  let machinesState = null
+
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
   let serverConfig = {
@@ -2168,7 +2176,12 @@
     }
 
     if (desktops.length === 0) {
-      h += `<div class="section"><div class="group"><div class="empty"><b>No Macs found</b>Add Macs in Reflex → Settings → Machines to stream their screens here.</div></div></div>`
+      // DesktopsPanel-1.1: the panel's "All Settings…" lands where machines to
+      // stream from are listed. On Linux that is this app's Settings › Machines
+      // (the #machines link opens that pane); on a Mac it is the app's pane.
+      h += linuxHubHere()
+        ? `<div class="section"><div class="group"><div class="empty"><b>No machine is streaming yet</b>Settings › Machines lists the machines hc reaches and the agents on them. <a href="#machines" data-open-settings-pane="machines">All Settings…</a></div></div></div>`
+        : `<div class="section"><div class="group"><div class="empty"><b>No Macs found</b>Add Macs in Reflex → Settings → Machines to stream their screens here.</div></div></div>`
       return h
     }
 
@@ -3427,6 +3440,60 @@
     if (activeTab === 'settings' && tailscaleSignature(tailscaleState) !== before) render()
   }
 
+  // The link words reflex-machines-tunnel writes to machines/<key>.link and
+  // reflex-machines-ui passes on (Machines.publish): connected, connecting,
+  // off, or down with the tunnel's reason beside it.
+  const MACHINE_LINKS = ['connected', 'connecting', 'off', 'down']
+
+  function parseMachines(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const word = (x, max) => (typeof x === 'string' ? x.slice(0, max) : '')
+    const rows = Array.isArray(v.rows) ? v.rows : []
+    const out = []
+    const seen = new Set()
+    for (const r of rows) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue
+      const id = word(r.id, 64)
+      const label = word(r.label, 64)
+      const key = word(r.key, 24)
+      if (!id && !label && !key) continue
+      if (seen.has(id || label || key)) continue
+      seen.add(id || label || key)
+      out.push({
+        id,
+        key,
+        label,
+        target: word(r.target, 128),
+        session: word(r.session, 64),
+        enabled: r.enabled !== false,
+        link: MACHINE_LINKS.includes(r.link) ? r.link : 'off',
+        reason: word(r.reason, 240),
+        state: word(r.state, 24),
+        why: word(r.why, 64),
+        version: word(r.version, 32),
+      })
+      if (out.length >= 40) break
+    }
+    return {at: typeof v.at === 'number' && v.at > 0 ? v.at : null, rows: out}
+  }
+
+  function machinesSignature(s) {
+    return s
+      ? `ok:${s.rows.map((r) => `${r.id}|${r.key}|${r.enabled ? 1 : 0}|${r.link}|${r.reason}|${r.state}|${r.why}|${r.version}`).join(';')}`
+      : ''
+  }
+
+  async function refreshMachines() {
+    let next = null
+    try {
+      const r = await fetch('machines.json', {cache: 'no-store'})
+      if (r.ok) next = parseMachines(await r.json())
+    } catch {}
+    const before = machinesSignature(machinesState)
+    machinesState = next
+    if (activeTab === 'settings' && machinesSignature(machinesState) !== before) render()
+  }
+
   // linux-hub.json sits beside the page only in Reflex's Linux install, so
   // Linux-only rows never appear in the Mac app's copy of web/ (ADR 0001).
   // It is kept on <html data-hub-os>, not in a binding of this scope: another
@@ -3765,7 +3832,7 @@
 
     // Machines (Linux): the machines hc dials, and the one command that adds
     // another. Adding one is a command here, not a daemon feature (ADR 0002).
-    if (isLinuxClient()) {
+    if (linuxHubHere()) {
       if (wants('machines')) h += renderMachinesSection()
     } else if (wants('machines')) {
       h += renderMachinesNoteSection()
@@ -3777,39 +3844,96 @@
     return h
   }
 
-  // Linux only: this section is about `reflex machine add`, which Linux has
-  // and the Mac does not (its Settings → Machines adds one in the app). The
-  // Mac app ships this same file, so it stays hidden there, and in a phone's
-  // browser, whose machine is the far one anyway.
-  function isLinuxClient() {
-    const ua = typeof navigator === 'object' && navigator ? String(navigator.userAgent || '') : ''
-    return /Linux/.test(ua) && !/Android/.test(ua)
-  }
-
-  // The machines reflexd knows (/api/config) with what each is doing and the
-  // ssh target that reaches it, then the three things the other machine needs
-  // first (MachineSetup.swift's steps). Nothing here runs a command: it says
-  // the one that does.
+  // The Machines card: SettingsView's machines pane, in the web app (ADR 0001
+  // keeps settings here). The rows are linux/bin/reflex-machines-ui's
+  // machines.json — herdr's saved machines with the live link word and, when
+  // one is down, why; hc's state, why and version; and how many agents are
+  // there — and /api/config's machines/machineStates are the fallback before
+  // that file exists. A browser cannot run a program on this desktop and
+  // reflexd has no route that runs one (ADR 0002), so a row's Try again and
+  // Remove carry the command the helper runs, and say so. Adding one is still
+  // `reflex machine add` in a terminal (MachineSetup.swift's steps).
   function renderMachinesSection() {
     ensureFreshConfigForMachines()
     const mono = 'font-family:var(--mono)'
-    const names = knownMachines()
-    const state = (m) => {
-      const raw = String(serverConfig.machineStates?.[m] || '')
-      if (raw) return raw
-      return machineOnlineState(m) || 'not connected'
+    const helper = '~/.local/share/reflex/bin/reflex-machines-ui'
+    const MACHINE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+    const pickArg = (...xs) => xs.find((x) => typeof x === 'string' && MACHINE_ARG_RE.test(x)) || ''
+    const rows = machinesState ? machinesState.rows : []
+    const countWord = (n) => (n === 0 ? 'No agents' : n === 1 ? '1 agent' : `${n} agents`)
+    const namesOf = (r) => [r.key, r.id, r.label, String(r.target || '').split('@').pop(), r.target].filter(Boolean)
+    const agentsOn = (r) => (state?.agents || []).filter((a) => namesOf(r).includes(machineOf(a))).length
+    const here = (state?.agents || []).filter((a) => !machineOf(a)).length
+    const hcNote = (r) => {
+      const st = r.state && r.state !== 'connected' && r.state !== 'disconnected' ? r.state : ''
+      if (st && r.why && r.why !== st) return `${st}: ${r.why}`
+      return r.why || st || (r.state && r.state !== 'connected' ? r.state : '')
     }
-    const rows = names.length
-      ? names
-          .map(
-            (m) => `<div class="pref-row">
-        <div><b>${esc(m)}</b><span>${esc(state(m))} · ssh target <span style="${mono}">${esc(m)}</span></span></div>
-      </div>`,
-          )
-          .join('')
-      : `<div class="pref-row"><div><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div></div>`
+    // SettingsView's MachineRow.state: the link word, with the machine's agents
+    // in it when it is connected, and the tunnel's or hc's own reason when it is not.
+    const details = (r) => {
+      const note = hcNote(r)
+      let primary
+      let extra = ''
+      if (r.enabled === false) {
+        primary = 'Disabled in herdr'
+      } else if (r.link === 'connected') {
+        primary = `Connected · ${countWord(agentsOn(r))}`
+        if (note) extra = `hc says ${note}`
+      } else if (r.link === 'connecting') {
+        primary = 'Connecting…'
+        if (r.why) extra = `hc says ${r.why}`
+      } else if (r.link === 'down') {
+        if (r.reason) {
+          primary = r.reason
+          if (note && note !== r.reason) extra = `hc says ${note}`
+        } else {
+          primary = note || 'Off: its tunnel is down'
+        }
+      } else {
+        primary = note || 'Not connected'
+      }
+      return [primary, extra, r.version ? `version ${r.version}` : ''].filter(Boolean).join(' · ')
+    }
+    const rowOf = (r) => {
+      const name = r.label || r.id || r.key
+      const chip = r.key && r.key !== name ? `<span class="machine-chip">${esc(r.key)}</span>` : ''
+      const sess = r.session && r.session !== 'default' ? ` · session ${r.session}` : ''
+      const ssh = r.target ? `ssh ${r.target}${sess}` : 'reached through hc, not ssh'
+      const retryArg = pickArg(r.key, r.id)
+      const removeArg = pickArg(r.id, r.key)
+      const retry =
+        r.enabled === false || !retryArg
+          ? ''
+          : `<button type="button" class="btn sm" data-copy-cmd="${esc(`${helper} --retry ${retryArg}`)}" title="Copies the command that reconnects this machine now (reopens its tunnel or dials it in hc). A web page cannot run it.">Copy Try Again</button>`
+      const remove = removeArg
+        ? `<button type="button" class="btn sm danger" data-copy-cmd="${esc(`${helper} --remove ${removeArg}`)}" title="Copies the command that forgets this machine and drops only its tunnel. Its agents and terminals keep running on that machine.">Copy Remove…</button>`
+        : ''
+      return `<div class="pref-row machine-row">
+        <div><b>${esc(name)}</b> ${chip}<span class="machine-ssh" style="${mono}">${esc(ssh)}</span><span class="machine-link ${esc(r.link || 'off')}">${esc(details(r))}</span></div>
+        <div class="machine-actions">${retry}${remove}</div>
+      </div>`
+    }
+    // Before the helper has published machines.json: what /api/config knows,
+    // which is the machine's name and the core's word for it, nothing more.
+    const fromConfig = (m) => {
+      const raw = String(serverConfig.machineStates?.[m] || '') || machineOnlineState(m) || 'not connected'
+      const word = raw === 'connected' || raw === 'online' ? 'Connected' : raw === 'connecting' ? 'Connecting…' : raw === 'disconnected' ? 'Off' : raw
+      return `<div class="pref-row machine-row">
+        <div><b>${esc(m)}</b><span class="machine-ssh" style="${mono}">ssh ${esc(m)}</span><span class="machine-link">${esc(word)}</span></div>
+      </div>`
+    }
+    const emptyRow = `<div class="pref-row"><div><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div></div>`
+    const body = machinesState
+      ? rows.length
+        ? rows.map(rowOf).join('')
+        : emptyRow
+      : knownMachines().map(fromConfig).join('') || emptyRow
     return `<div class="section"><div class="label">Machines</div><div class="group">
-      ${rows}
+      <div class="pref-row machine-row">
+        <div><b>This desktop</b><span class="machine-link connected">Connected · ${esc(countWord(here))}</span></div>
+      </div>
+      ${body}
       <div class="pref-row">
         <div><b>Add a machine</b><span>On it, turn sshd on (<span style="${mono}">sudo systemctl enable --now sshd</span>), then here, once, install this machine’s key (<span style="${mono}">ssh-copy-id &lt;host&gt;</span>). Then add it: <span style="${mono}">reflex machine add &lt;host&gt;</span> — it checks the ssh route first and says in plain words what stands in the way. hc keeps a tunnel to it from then on.</span></div>
       </div>
@@ -5870,6 +5994,11 @@
   })
 
   function switchTab(next, opts = {}) {
+    if (next !== 'settings' && (location.hash === '#machines' || location.hash === '#settings')) {
+      try {
+        history.replaceState(history.state, '', location.pathname + location.search)
+      } catch {}
+    }
     if (activeTab !== 'feed' && next === 'feed') {
       lastNonFeedTab = activeTab || 'agents'
     } else if (next !== 'feed') {
@@ -5893,9 +6022,11 @@
     } else if (next === 'settings') {
       void refreshAwake()
       void refreshTailscale()
+      void refreshMachines()
       awakeTimer = setInterval(() => {
         void refreshAwake()
         void refreshTailscale()
+        void refreshMachines()
       }, 5000)
       void refreshToolUpdates()
       // Settings › Routing retests the decision model each time it opens.
@@ -8195,6 +8326,22 @@
       return
     }
 
+    const openPaneLink = target.closest('[data-open-settings-pane]')
+    if (openPaneLink) {
+      e.preventDefault()
+      const paneId = openPaneLink.dataset.openSettingsPane
+      const rx = settingsRegistry()
+      switchTab('settings')
+      if (rx && paneId) {
+        settingsNav = rx.openPane(settingsNav, paneId)
+        render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
+      }
+      window.scrollTo?.(0, 0)
+      return
+    }
+
     // Settings: the pane window. A pane button, Back or Forward changes where
     // you are and redraws one pane; the search field filters in place.
     const setPaneBtn = target.closest('[data-set-pane]')
@@ -8474,6 +8621,14 @@
       switchTab('feed')
     } else if (h === '#desktops') {
       switchTab('desktops')
+    } else if (h === '#machines' || h === '#settings') {
+      // A link straight to Settings, and the Machines card it now carries.
+      const rx = settingsRegistry()
+      switchTab('settings')
+      if (rx && h === '#machines') {
+        settingsNav = rx.openPane(settingsNav, 'machines')
+        render(true)
+      }
     } else if (h.startsWith('#desktop/')) {
       const m = decodeURIComponent(h.slice('#desktop/'.length))
       if (m) {

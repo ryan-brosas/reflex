@@ -1,0 +1,14 @@
+# The rows web Settings' Machines card reads: machines.json, written by
+# linux/bin/reflex-machines-ui from herdr's saved machines, the link words
+# reflex-machines-tunnel writes, and hc's state/why/version. reflexd serves the
+# web folder and nothing else (ADR 0002), so install.sh links the file beside
+# the page as machines.json. A oneshot: it asks both lists and writes once.
+[Unit]
+Description=Reflex: the machines web Settings reads
+After=reflexd.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex-machines-ui
