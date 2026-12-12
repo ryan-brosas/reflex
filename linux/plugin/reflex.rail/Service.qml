@@ -79,6 +79,19 @@ Item {
     return true
   }
 
+  // The click on the count (board 10): the first agent waiting on you, its
+  // Peek on this monitor, as the Mac's "N questions" chip jumps to the
+  // question panel (EdgeStrip.swift:1361). False when nothing waits with a
+  // question in reach, so the caller can offer the web app's inbox instead.
+  function openFirstWait(screen) {
+    if (!connected || view.stale) return false
+    for (var i = 0; i < view.beads.length; i++) {
+      var b = view.beads[i]
+      if (b.mark === "waiting" && b.askId !== null) return openPeek(b.pane, screen, "click")
+    }
+    return false
+  }
+
   // Seen: the inbox items a pane's terminal just showed you, dismissed
   // through reflexd, as Client.seen does (Client.swift:939). dismissing is
   // id -> true for the items whose call has gone out and whose state has not
@@ -1069,6 +1082,9 @@ Item {
         files: peekFiles
       },
       inboxCount: view.inboxCount,
+      inboxAsks: view.asks,
+      feedOpen: view.posts,
+      feedUrgent: view.urgent,
       screens: screens,
       recents: recents.slice(0, 8),
       memory: { sends: memory.sends.length, corrections: memory.corrections.length },
