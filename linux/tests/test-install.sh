@@ -367,6 +367,8 @@ grep -qF "ln -sfn ../ask-key \"\$share/web/ask-key\"" linux/install.sh ||
   fail "the recorded chord is not served beside the web UI"
 grep -qE '^[[:space:]]*bindAskBar$' linux/install.sh ||
   fail "install.sh never calls bindAskBar"
+grep -qE '^[[:space:]]*bindFind$' linux/install.sh ||
+  fail "install.sh never calls bindFind"
 grep -qE '^[[:space:]]*printKeysCrib$' linux/install.sh ||
   fail "install.sh never calls printKeysCrib"
 
@@ -381,6 +383,10 @@ cat > "$d/bin/hyprctl" <<'EOF'
 #!/bin/sh
 case "$*" in
   'binds -j')
+    if [ -n "${HYPR_RAW:-}" ]; then
+      printf '%s\n' "$HYPR_RAW"
+      exit "${HYPR_EXIT:-0}"
+    fi
     if [ -n "${HYPR_SILENT:-}" ]; then
       exit 1
     fi
@@ -502,8 +508,99 @@ assert_key "unread" "unreadable bind line"
 ! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "unread crib wrongly named SUPER+R"
 
 # 9. No ask-key file at all (no omarchy-shell) -> crib defaults to SUPER+R.
-rm -f "$askkey"
+rm -f "$askkey" "$d/share/find-key"
 share="$d/share" sh -eu -c '. "$1"; printKeysCrib' _ "$d/ask.sh" > "$d/out"
 grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "no ask-key crib did not default to SUPER+R"
+grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "no find-key crib did not default to SUPER+SHIFT+R"
+
+# Find on the rail's chord (SUPER+SHIFT+R): bindFind and printKeysCrib.
+findkey=$d/share/find-key
+run_find() {
+  : > "$hypr_log"
+  XDG_CONFIG_HOME="$d/cfg" share="$d/share" \
+    HYPR_BINDS_JSON="$hypr_json" HYPR_LOG="$hypr_log" HYPR_SILENT="${1:-}" \
+    HYPR_RAW="${2:-}" HYPR_EXIT="${3:-0}" PATH="$d/bin:$PATH" \
+    sh -eu -c '. "$1"; bindFind; printKeysCrib' _ "$d/ask.sh" > "$d/out"
+}
+assert_find_key() {
+  got=$(cat "$findkey" 2> /dev/null || :)
+  [ "$got" = "$1" ] || fail "find-key: expected '$1', got '$got' ($2)"
+}
+
+# 10. Free (commented Omarchy SSH example + trailing comment without newline) -> appends on a fresh line.
+printf '%s\n' '[]' > "$hypr_json"
+printf '%s\n%s' '-- o.bind("SUPER + SHIFT + R", "SSH", "xdg-terminal-exec -e ssh your-server")' '-- trailing comment' > "$binds"
+run_find
+assert_find_key "SUPER+SHIFT+R" "SUPER+SHIFT+R free"
+grep -qxF 'o.bind("SUPER + SHIFT + R", "Reflex Find", { ipc = "reflex.rail.find" })' "$binds" ||
+  fail "SUPER+SHIFT+R free did not append o.bind on its own line"
+[ "$(wc -l < "$hypr_log")" -eq 1 ] || fail "SUPER+SHIFT+R free did not reload Hyprland"
+grep -qxF 'Find: SUPER+SHIFT+R' "$d/out" || fail "SUPER+SHIFT+R free did not echo bound chord"
+grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "SUPER+SHIFT+R free crib missing chord"
+
+# 10b. Rerun is idempotent and does not duplicate or reload.
+run_find
+assert_find_key "SUPER+SHIFT+R" "SUPER+SHIFT+R rerun"
+[ "$(grep -c 'reflex\.rail\.find' "$binds")" -eq 1 ] || fail "SUPER+SHIFT+R rerun duplicated bind"
+[ ! -s "$hypr_log" ] || fail "SUPER+SHIFT+R rerun still reloaded Hyprland"
+grep -qxF 'Find: SUPER+SHIFT+R' "$d/out" || fail "SUPER+SHIFT+R rerun did not echo bound chord"
+
+# 11. Taken in Hyprland -> records taken, leaves bindings.lua untouched, crib uses ipc fallback.
+printf '%s\n' '[{"modmask":65,"submap":"","key":"r","description":"SSH"}]' > "$hypr_json"
+printf '%s\n' '-- user binds' > "$binds"
+run_find
+assert_find_key "taken" "SUPER+SHIFT+R taken in hyprctl"
+! grep -q 'reflex\.rail\.find' "$binds" || fail "taken chord still wrote a bind line"
+[ ! -s "$hypr_log" ] || fail "taken chord still reloaded Hyprland"
+! grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "taken crib wrongly named SUPER+SHIFT+R"
+grep -q 'omarchy-shell reflex\.rail find.*Find on the rail' "$d/out" || fail "taken crib missing fallback"
+
+# 11b. Taken by an uncommented bind in bindings.lua even when hyprctl lists [] -> skips bind.
+printf '%s\n' '[]' > "$hypr_json"
+printf 'o.bind("SUPER + SHIFT + R", "SSH", "xdg-terminal-exec -e ssh box")\n' > "$binds"
+run_find
+assert_find_key "taken" "SUPER+SHIFT+R taken in bindings.lua"
+! grep -q 'reflex\.rail\.find' "$binds" || fail "file-taken chord still wrote a bind line"
+
+# 12. Hyprland silent, non-JSON stdout (e.g. HYPRLAND_INSTANCE_SIGNATURE not set!), or non-array JSON -> unasked, binds nothing.
+for mode in silent raw0 raw1 nonarray; do
+  printf '%s\n' '-- user binds' > "$binds"
+  case "$mode" in
+    silent) run_find 1 ;;
+    raw0) run_find "" 'HYPRLAND_INSTANCE_SIGNATURE not set!' 0 ;;
+    raw1) run_find "" 'HYPRLAND_INSTANCE_SIGNATURE not set!' 1 ;;
+    nonarray) run_find "" '{}' 0 ;;
+  esac
+  assert_find_key "unasked" "$mode"
+  ! grep -q 'reflex\.rail\.find' "$binds" || fail "$mode still wrote a bind line"
+  [ ! -s "$hypr_log" ] || fail "$mode still reloaded Hyprland"
+  grep -q 'omarchy-shell reflex\.rail find' "$d/out" || fail "$mode missing manual command hint"
+  ! grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "$mode crib wrongly named SUPER+SHIFT+R"
+done
+
+# 13. Recovery when live Reflex Find owns SUPER+SHIFT+R, and non-root submaps do not block.
+printf '%s\n' '[{"modmask":65,"submap":"","key":"R","description":"Reflex Find"},{"modmask":65,"submap":"resize","key":"R","description":"Other"}]' > "$hypr_json"
+printf '%s\n' '-- rewritten bindings' > "$binds"
+run_find
+assert_find_key "SUPER+SHIFT+R" "recovery and non-root submap"
+grep -qxF 'o.bind("SUPER + SHIFT + R", "Reflex Find", { ipc = "reflex.rail.find" })' "$binds" ||
+  fail "recovery did not restore SUPER+SHIFT+R"
+
+# 14. Existing o.rebind line preserves custom chord in find-key and crib.
+printf '%s\n' '[]' > "$hypr_json"
+printf 'o.rebind("SUPER + SHIFT + F", "Reflex Find", { ipc = "reflex.rail.find" })\n' > "$binds"
+run_find
+assert_find_key "SUPER+SHIFT+F" "o.rebind named chord"
+[ "$(grep -c 'reflex\.rail\.find' "$binds")" -eq 1 ] || fail "o.rebind line was duplicated"
+grep -qxF 'Find: SUPER+SHIFT+F' "$d/out" || fail "o.rebind chord was not echoed"
+grep -q 'SUPER+SHIFT+F *Find on the rail' "$d/out" || fail "o.rebind crib missing SUPER+SHIFT+F"
+
+# 15. Missing bindings.lua -> records missing, does not create file, crib uses fallback.
+rm -f "$binds"
+run_find
+assert_find_key "missing" "missing bindings.lua"
+[ ! -e "$binds" ] || fail "missing bindings.lua was created by bindFind"
+! grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "missing crib wrongly named SUPER+SHIFT+R"
+grep -q 'omarchy-shell reflex\.rail find.*Find on the rail' "$d/out" || fail "missing crib missing fallback"
 
 echo "ok: install"

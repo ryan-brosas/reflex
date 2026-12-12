@@ -656,52 +656,82 @@ KeyboardPanel {
             ground: Commons.Color.popups.background
           }
 
-          Text {
-            id: headText
+          Item {
+            id: headArea
             anchors.left: mark.right
             anchors.leftMargin: 8
-            anchors.right: profileChip.visible ? profileChip.left : (meta.visible ? meta.left : (clearCap.visible ? clearCap.left : parent.right))
-            anchors.rightMargin: (profileChip.visible || meta.visible || clearCap.visible) ? 8 : 0
+            anchors.right: meta.visible ? meta.left : (clearCap.visible ? clearCap.left : parent.right)
+            anchors.rightMargin: (meta.visible || clearCap.visible) ? 8 : 0
             anchors.top: parent.top
             height: 20
-            verticalAlignment: Text.AlignVCenter
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            text: panel.routeCard ? panel.t("peek.whereGoes") : (panel.v ? panel.v.head : "")
-            color: panel.foreground
-            font.family: panel.fontFamily
-            font.pixelSize: Style.font.subtitle
-            font.bold: true
-          }
+            clip: true
+            readonly property bool listedAgent: !panel.routeCard && !panel.onBus && !!panel.v && panel.v.listed === true
 
-          // A harness profile beside the kind ("claude[tom]"), so it and a
-          // plain claude session are told apart at a glance: the Mac's
-          // ProfileChip in its header (AgentPopout.swift:1643, AgentPopout-3.6).
-          Rectangle {
-            id: profileChip
-            visible: !!panel.v && !!panel.v.profile
-            // Beside whatever is shown to its right, on the head's 20 px row:
-            // the head grows below it for a route line and the queue's dots.
-            anchors.right: meta.visible ? meta.left : (clearCap.visible ? clearCap.left : parent.right)
-            anchors.rightMargin: visible && (meta.visible || clearCap.visible) ? 8 : 0
-            anchors.top: parent.top
-            anchors.topMargin: 2
-            width: visible ? Math.min(profileText.implicitWidth + 10, 140) : 0
-            height: 16
-            radius: Style.cornerRadius > 0 ? 8 : 0
-            color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+            // Inline agent identity (Board 17.2): "claude[tom] · reflex" with
+            // "[tom]" in secondary at the same size and weight so the harness
+            // reads first, and no capsule around the profile.
+            Row {
+              id: headRow
+              visible: headArea.listedAgent
+              anchors.fill: parent
+              spacing: 0
+
+              Text {
+                id: headKind
+                height: parent.height
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                width: Math.min(implicitWidth, headArea.width)
+                text: panel.v ? panel.v.kind : ""
+                color: panel.foreground
+                font.family: panel.fontFamily
+                font.pixelSize: Style.font.subtitle
+                font.bold: true
+              }
+
+              Text {
+                id: headProfile
+                visible: !!panel.v && !!panel.v.profile
+                height: parent.height
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                width: visible ? Math.min(implicitWidth, Math.max(0, headArea.width - headKind.width)) : 0
+                text: panel.v && panel.v.profile ? "[" + panel.v.profile + "]" : ""
+                color: panel.secondary
+                font.family: panel.fontFamily
+                font.pixelSize: Style.font.subtitle
+                font.bold: true
+              }
+
+              Text {
+                id: headFolder
+                visible: !!panel.v && !!panel.v.folder
+                height: parent.height
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                width: visible ? Math.min(implicitWidth, Math.max(0, headArea.width - headKind.width - headProfile.width)) : 0
+                text: panel.v && panel.v.folder ? " \u00b7 " + panel.v.folder : ""
+                color: panel.foreground
+                font.family: panel.fontFamily
+                font.pixelSize: Style.font.subtitle
+                font.bold: true
+              }
+            }
 
             Text {
-              id: profileText
-              anchors.centerIn: parent
-              width: Math.max(0, parent.width - 10)
-              horizontalAlignment: Text.AlignHCenter
-              elide: Text.ElideRight
+              id: headText
+              visible: !headArea.listedAgent
+              anchors.fill: parent
+              verticalAlignment: Text.AlignVCenter
               textFormat: Text.PlainText
-              text: panel.v ? panel.v.spec : ""
+              elide: Text.ElideRight
+              text: panel.routeCard ? panel.t("peek.whereGoes") : (panel.v ? panel.v.head : "")
               color: panel.foreground
               font.family: panel.fontFamily
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.subtitle
               font.bold: true
             }
           }
@@ -709,9 +739,9 @@ KeyboardPanel {
           Text {
             id: routeSub
             visible: panel.routeCard
-            anchors.left: headText.left
-            anchors.right: headText.right
-            anchors.top: headText.bottom
+            anchors.left: headArea.left
+            anchors.right: headArea.right
+            anchors.top: headArea.bottom
             textFormat: Text.PlainText
             elide: Text.ElideRight
             text: panel.t("peek.pickWhere")
@@ -731,7 +761,7 @@ KeyboardPanel {
             visible: panel.dotMarks.length > 0
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: headText.bottom
+            anchors.top: headArea.bottom
             anchors.topMargin: 6
             height: Math.max(16, dotText.implicitHeight)
 

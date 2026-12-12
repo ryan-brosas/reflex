@@ -175,6 +175,21 @@ test("the filter: title, kind, folder or machine, the board's '3 of 6'", () => {
   expect(plain(Inbox.rows({ ...args, filter: "CLAUDE" })).map((r) => r.pane)).toEqual(["t9"])
   expect(plain(Inbox.rows({ ...args, filter: "  " })).length).toBe(5)
   expect(plain(Inbox.rows({ ...args, filter: "zzz" }))).toEqual([])
+  // Filtering by state word matches row.mark so chip clicks ("done", "idle",
+  // "working", "waiting") narrow All agents cleanly.
+  const idleAgents = {
+    now,
+    agents: [
+      agent("t1", "idle"),
+      agent("t2", "working"),
+      agent("t3", "idle"),
+      agent("t4", "done"),
+    ],
+    inbox: [],
+  }
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "idle", words })).map((r) => r.pane)).toEqual(["t1", "t3"])
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "done", words })).map((r) => r.pane)).toEqual(["t4"])
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "working", words })).map((r) => r.pane)).toEqual(["t2"])
 })
 
 test("agents: harness profile, nested children, depth clamping, and startedBy", () => {
@@ -196,13 +211,27 @@ test("agents: harness profile, nested children, depth clamping, and startedBy", 
   expect(rows.map((r) => r.pane + ":d" + r.depth)).toEqual(["t2:d0", "t1:d1", "t3:d2", "t4:d3", "t5:d3"])
   expect(rows[0]).toMatchObject({ kind: "claude", profile: "work", spec: "claude[work]", startedBy: "" })
   expect(rows[0].head).toBe("claude[work] \u00b7 reflex \u00b7 idle")
-  expect(rows[1]).toMatchObject({ kind: "claude", profile: "tom", spec: "claude[tom]", startedBy: "parent task" })
-  expect(rows[1].head).toBe("claude[tom] \u00b7 reflex \u00b7 working \u00b7 started by parent task")
-  // Filtering by profile matches the profiled row; when its starter is hidden,
-  // depth resets to 0 while startedBy still names its live starter.
+  expect(rows[1]).toMatchObject({ kind: "claude", profile: "tom", spec: "claude[tom]", startedBy: "claude[work] \u00b7 reflex" })
+  expect(rows[1].head).toBe("claude[tom] \u00b7 reflex \u00b7 working \u00b7 started by claude[work] \u00b7 reflex")
+  // Filtering by profile matches the profiled row and any child citing it in
+  // startedBy; when a row's starter is hidden, depth resets to 0 while
+  // startedBy still names its live starter.
   const filtered = plain(Inbox.rows({ tab: "agents", state: s, ord: [], filter: "tom", words: w }))
-  expect(filtered.map((r) => r.pane)).toEqual(["t1"])
-  expect(filtered[0]).toMatchObject({ depth: 0, startedBy: "parent task", spec: "claude[tom]" })
+  expect(filtered.map((r) => r.pane)).toEqual(["t1", "t3"])
+  expect(filtered[0]).toMatchObject({ depth: 0, startedBy: "claude[work] \u00b7 reflex", spec: "claude[tom]" })
+  expect(filtered[1]).toMatchObject({ depth: 1, startedBy: "claude[tom] \u00b7 reflex" })
+  // Child of a pi starter with its own title still names starter as spec · folder.
+  const piChildState = {
+    now,
+    agents: [
+      agent("p1", "idle", { kind: "pi", cwd: "/home/u/reflex", title: "Lead task" }),
+      agent("p2", "working", { parent: "p1", kind: "claude", cwd: "/home/u/api", title: "Subtask" }),
+    ],
+    inbox: [],
+  }
+  const piRows = plain(Inbox.rows({ tab: "agents", state: piChildState, ord: [], words: w }))
+  expect(piRows[1].startedBy).toBe("pi \u00b7 reflex")
+  expect(piRows[1].head).toContain("started by pi \u00b7 reflex")
   // Replies for a profiled agent also name its profile.
   const rep = plain(Inbox.rows({ tab: "replies", state: s, words: w }))
   expect(rep[0].head).toBe("claude[tom] finished \u00b7 reflex")

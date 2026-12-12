@@ -174,17 +174,59 @@ function depthOf(pane, byPane) {
   return d
 }
 
-// An agent's name as the Mac writes it (EdgeStrip.swift:1678, AgentRow.title):
-// its own title, or its spec and folder when it never had one.
-function titleOf(ag) {
+// The top starter a drawn bead's run hangs under (Models-1.6): the top
+// ancestor in the drawn chain, or "" on a cycle.
+function groupRoot(pane, byPane) {
+  var p = pane
+  var seen = Object.create(null)
+  seen[pane] = true
+  while (true) {
+    var up = parentOf(p, byPane)
+    if (up === "") return p
+    if (seen[up]) return ""
+    seen[up] = true
+    p = up
+  }
+}
+
+// Maximal contiguous runs of >= 2 adjacent beads sharing the same non-empty
+// group string, for drawing 1 px link lines on the bar.
+function groupRuns(beads) {
+  var list = Array.isArray(beads) ? beads : []
+  var runs = []
+  var curGroup = ""
+  var start = -1
+  for (var i = 0; i < list.length; i++) {
+    var b = list[i]
+    var g = b && typeof b.group === "string" ? b.group : ""
+    if (g !== "" && g === curGroup) continue
+    if (curGroup !== "" && i - 1 > start) runs.push({ group: curGroup, start: start, end: i - 1 })
+    curGroup = g
+    start = g !== "" ? i : -1
+  }
+  if (curGroup !== "" && list.length - 1 > start) runs.push({ group: curGroup, start: start, end: list.length - 1 })
+  return runs
+}
+
+// How an agent that started another is named under it: its spec and folder
+// ("pi \u00b7 reflex", or "claude[tom] \u00b7 reflex on work" for another
+// machine), never its own title, which names a task and not a harness
+// (Models-1.6). The Mac's AgentInfo.label (Models.swift:14-16).
+function starterName(ag) {
   if (!ag) return ""
-  var t = String(ag.title || "").replace(/\s+/g, " ").trim()
-  if (t !== "") return t
   var parts = [spec(ag.kind || "agent", ag.profile)]
   var folder = folderOf(ag.cwd)
   if (folder !== "") parts.push(folder)
   var m = machineOf(ag.pane)
   return parts.join(" \u00b7 ") + (m !== "" ? " on " + m : "")
+}
+
+// An agent's name as the Mac writes it (EdgeStrip.swift:1678, AgentRow.title):
+// its own title, or its spec and folder when it never had one.
+function titleOf(ag) {
+  if (!ag) return ""
+  var t = String(ag.title || "").replace(/\s+/g, " ").trim()
+  return t !== "" ? t : starterName(ag)
 }
 
 // Typing at the bar filters the rail
@@ -219,30 +261,78 @@ function filterTrim(query) {
   return queryOf(query).slice(0, -1)
 }
 
-// Whether a bead is what the query keeps. The Mac's EdgeStrip filters its
-// list on title, folder, kind, status and machine, each a case-insensitive
-// substring (passes(_:), EdgeStrip.swift:1240), and a query of spaces or
-// nothing keeps everything. A stopped row has the same fields, so the ring
-// narrows with them.
+// Whether a bead is what the query keeps. Matches case-insensitively across
+// whitespace-separated tokens: every token must appear in title, spec, kind,
+// folder, machine, or state word (dropping pane id).
 function matches(item, query) {
   var q = queryOf(query).trim().toLowerCase()
   if (q === "") return true
   if (!item) return false
+  var tokens = q.split(/\s+/)
+  var stateWord = item.starting
+    ? "starting"
+    : ((item.stopped || item.why !== undefined) ? "stopped" : (item.mark || ""))
+  var itemSpec = item.spec || (item.kind ? spec(item.kind, item.profile) : "")
   var parts = [
-    item.title, item.folder, item.kind, item.spec, item.machine, item.pane, item.mark,
-    item.starting ? "starting" : "",
-    item.stopped || item.why !== undefined ? "stopped" : ""
+    item.title || "", itemSpec, item.kind || "", item.folder || "",
+    item.machine || "", stateWord
   ]
-  return parts.join("\n").toLowerCase().indexOf(q) >= 0
+  var hay = parts.join("\n").toLowerCase()
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i] !== "" && hay.indexOf(tokens[i]) < 0) return false
+  }
+  return true
 }
 
-// The beads the query keeps, in the order they came in. A state row and the
-// stopped ring carry no title; a query drops them unless it names their state.
+// The beads the query keeps, in the order they came in.
 function filtered(beads, query) {
   var list = Array.isArray(beads) ? beads : []
   var q = queryOf(query)
   if (q.trim() === "") return list.slice()
   return list.filter(function (b) { return matches(b, q) })
+}
+
+// Indices of non-dimmed beads on the rail (what keyboard selection steps over).
+function matchingIndices(beads) {
+  var list = Array.isArray(beads) ? beads : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].dim !== true) out.push(i)
+  }
+  return out
+}
+
+// Keep `sel` when it sits on a matching index; otherwise snap to the first
+// matching index, or -1 when nothing matches.
+function snapMatch(sel, indices) {
+  var list = Array.isArray(indices) ? indices : []
+  if (list.length === 0) return -1
+  var v = Math.floor(Number(sel))
+  if (isFinite(v) && list.indexOf(v) >= 0) return v
+  return list[0]
+}
+
+// Total agents and matching agents across the rail's beads (counting inside
+// folded state chips and the stopped ring).
+function foundOf(beads, hasQuery) {
+  var list = Array.isArray(beads) ? beads : []
+  var q = hasQuery === true
+  var n = 0
+  var of = 0
+  for (var i = 0; i < list.length; i++) {
+    var b = list[i]
+    if (!b) continue
+    if (b.state === true || b.stopped === true) {
+      var c = Math.max(0, Math.floor(Number(b.count) || 0))
+      of += c
+      if (q) n += Math.max(0, Math.floor(Number(b.matches) || 0))
+      else n += c
+    } else {
+      of += 1
+      if (b.dim !== true) n += 1
+    }
+  }
+  return { n: n, of: of }
 }
 
 // An index into a list of n: 0 for an empty one and never past its end, so a
@@ -255,39 +345,178 @@ function clampIndex(i, n) {
   return Math.min(c - 1, v)
 }
 
-// One key press while the rail holds the keyboard (EdgeStrip-2.0/1.8,
-// Panels-1.6, ReflexApp-2.5): first Esc clears an active filter and a second
-// Esc closes keys; Backspace trims; arrows move selection and reveal its ring;
-// Enter opens only when a filter or arrow selection is active; one allowed
-// character appends to the filter.
-function beadKeyStep(state, key, count) {
+// One key press while the rail holds Find (EdgeStrip-2.0/1.8, Panels-1.6,
+// ReflexApp-2.5): first Esc clears the query (leaving the empty Find card
+// open) and a second Esc closes Find; Backspace trims; arrows step and wrap
+// over matching beads only; Enter opens the selected match; one allowed
+// character appends to the query. `matching` may be an array of matching
+// bead indices or a count of matching beads.
+function beadKeyStep(state, key, matching) {
   var st = state || {}
   var query = queryOf(st.query)
-  var n = Math.max(0, Math.floor(Number(count) || 0))
-  var sel = clampIndex(st.sel, n)
   var shown = st.shown === true
+  var indices
+  if (Array.isArray(matching)) {
+    indices = matching
+  } else {
+    var cnt = Math.max(0, Math.floor(Number(matching) || 0))
+    indices = []
+    for (var m = 0; m < cnt; m++) indices.push(m)
+  }
+  var n = indices.length
+  var curRaw = Math.floor(Number(st.sel))
+  var curPos = isFinite(curRaw) ? indices.indexOf(curRaw) : -1
+  var sel = curPos >= 0 ? indices[curPos] : (n > 0 ? indices[0] : -1)
   var k = String(key === undefined || key === null ? "" : key)
   if (k === "esc") {
-    if (query !== "") return { result: "cleared", query: "", sel: 0, shown: false, close: false, open: false }
+    if (query !== "") return { result: "cleared", query: "", sel: sel >= 0 ? sel : 0, shown: true, close: false, open: false }
     return { result: "closed", query: "", sel: 0, shown: false, close: true, open: false }
   }
   if (k === "back") {
     if (query === "") return { result: "empty", query: "", sel: sel, shown: shown, close: false, open: false }
-    return { result: "ok", query: filterTrim(query), sel: sel, shown: shown, close: false, open: false }
+    return { result: "ok", query: filterTrim(query), sel: sel, shown: true, close: false, open: false }
   }
   if (k === "up" || k === "left" || k === "down" || k === "right") {
-    if (n === 0) return { result: "empty", query: query, sel: 0, shown: shown, close: false, open: false }
-    var next = stepIndex(sel, (k === "up" || k === "left") ? -1 : 1, n)
-    return { result: next === sel ? "no such bead" : "moved", query: query, sel: next, shown: true, close: false, open: false }
+    if (n === 0) return { result: "empty", query: query, sel: -1, shown: shown, close: false, open: false }
+    var delta = (k === "up" || k === "left") ? -1 : 1
+    var nextPos = curPos < 0 ? (delta < 0 ? n - 1 : 0) : (curPos + delta + n) % n
+    var next = indices[nextPos]
+    return { result: (curPos >= 0 && next === indices[curPos] && shown) ? "no such bead" : "moved", query: query, sel: next, shown: true, close: false, open: false }
   }
   if (k === "enter") {
     if (query === "" && !shown) return { result: "idle", query: "", sel: sel, shown: false, close: false, open: false }
-    if (n === 0) return { result: "empty", query: query, sel: 0, shown: shown, close: false, open: false }
+    if (n === 0) return { result: "empty", query: query, sel: -1, shown: shown, close: false, open: false }
     return { result: "open", query: query, sel: sel, shown: shown, close: false, open: true }
   }
   var q = filterAdd(query, k)
   if (q === query) return { result: "no such key", query: query, sel: sel, shown: shown, close: false, open: false }
-  return { result: "ok", query: q, sel: 0, shown: false, close: false, open: false }
+  return { result: "ok", query: q, sel: n > 0 ? indices[0] : -1, shown: true, close: false, open: false }
+}
+
+// The footer verb for pressing Enter on the plated bead (Panels-1.6,
+// board 17.4): answer / open terminal / open <folder> in <place> /
+// resume or dismiss / show all.
+function findVerb(bead, placeName, words, opts) {
+  if (!bead) return ""
+  var w = words || {}
+  var o = opts || {}
+  var stale = o.stale === true
+  if (bead.state === true) {
+    if (bead.mark === "waiting") return stale ? "" : (w.answer || "answer")
+    return w.showAll || "show all"
+  }
+  if (bead.stopped === true) return w.resumeOrDismiss || "resume or dismiss"
+  if (bead.starting === true) return ""
+  if (!stale && bead.mark === "waiting" && bead.askId !== null) return w.answer || "answer"
+  if (!stale && (o.hasMoveNote === true || bead.hasMoveNote === true)) return w.moveStatus || "show move status"
+  var p = String(placeName === undefined || placeName === null ? "" : placeName).trim()
+  var low = p.toLowerCase()
+  if (low === "" || low === "attach" || low === "terminal" || low === "the terminal" || low === "open terminal") {
+    return w.openTerminal || "open terminal"
+  }
+  if (bead.folder) {
+    return fill(w.openIn || "open {folder} in {place}", { folder: clip(bead.folder, 48), place: clip(p, 32) })
+  }
+  return fill(w.openInBare || "open in {place}", { place: clip(p, 32) })
+}
+
+// Pure content model for the board 17.4 Find card.
+// Returns {count, of, countLabel, title, line2, line2Accent, line3, verb, ...}.
+function findCard(beads, sel, query, words, opts) {
+  var list = Array.isArray(beads) ? beads : []
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
+  var w = words || {}
+  var o = opts || {}
+  var found = foundOf(list, hasQuery)
+  var count = found.n
+  var of = found.of
+  var countLabel = hasQuery
+    ? fill(w.of || "{n} of {of}", { n: count, of: of })
+    : (of === 1 ? (w.agentOne || "1 agent") : fill(w.agents || "{n} agents", { n: of }))
+  var escAction = hasQuery ? (w.clear || "clear") : (w.close || "close")
+  var at = snapMatch(sel, matchingIndices(list))
+  var bead = at >= 0 && at < list.length ? list[at] : null
+  if (hasQuery && (count === 0 || !bead)) {
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: true, isAgent: false,
+      mark: "", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: fill(w.noMatch || "Nothing on the rail matches \u201c{q}\u201d", { q: q }),
+      line2: w.noMatchHint || "backspace trims \u00b7 esc clears",
+      line2Accent: false, line3: "", verb: "", escAction: escAction
+    }
+  }
+  if (!bead) {
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: true, isAgent: false,
+      mark: "", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: w.noAgents || "No agents on the rail",
+      line2: w.noAgentsHint || "",
+      line2Accent: false, line3: "", verb: "", escAction: escAction
+    }
+  }
+  if (bead.state === true) {
+    var chipN = (hasQuery && typeof bead.matches === "number" && bead.matches > 0) ? bead.matches : (bead.count || 0)
+    var markWord = w[bead.mark] || String(bead.mark || "")
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: false, isAgent: false,
+      mark: bead.mark || "idle", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: chipN + " " + markWord,
+      line2: bead.mark === "waiting"
+        ? (w.chipWaitingHint || "enter answers the newest question")
+        : (w.chipHint || "enter shows them all, filtered"),
+      line2Accent: false, line3: "", verb: findVerb(bead, "", w, { stale: o.stale === true }), escAction: escAction
+    }
+  }
+  if (bead.stopped === true) {
+    var ringN = (hasQuery && typeof bead.matches === "number" && bead.matches > 0) ? bead.matches : (bead.count || 0)
+    var ringWords = {
+      restart: w.ringRestart || "lost when hc restarted",
+      crashed: w.crashed || "crashed",
+      holderLost: w.holderLost || "lost with herdr-core",
+      shutdown: w.shutdown || "lost at shutdown"
+    }
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: false, isAgent: false,
+      mark: "stopped", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: fill(w.stoppedCount || "{n} stopped", { n: ringN }),
+      line2: whyWord(bead.why || "", ringWords),
+      line2Accent: false, line3: "", verb: findVerb(bead, "", w), escAction: escAction
+    }
+  }
+  var kind = clip(bead.kind || "agent", 24)
+  var profile = clip(bead.profile || "", 64)
+  var folder = clip(bead.folder || "", 48)
+  var title = clip(bead.spec || spec(kind, profile), 40) + (folder !== "" ? " \u00b7 " + folder : "")
+  var sinceMs = Math.max(0, Number(o.sinceMs) || 0)
+  var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark || "idle")
+  var waitAge = bead.mark === "waiting" && typeof bead.waitedMs === "number" ? age(bead.waitedMs + sinceMs) : ""
+  var meta = bead.machine
+    ? clip(bead.machine, 64) + " \u00b7 " + (waitAge !== "" ? waitAge : st)
+    : (waitAge !== "" ? st + " " + waitAge : st)
+  var qRaw = typeof o.question === "string" ? o.question : (typeof bead.question === "string" ? bead.question : "")
+  var qLine = String(qRaw).split("\n")[0].replace(/\s+/g, " ").trim()
+  var line2 = ""
+  var line2Accent = false
+  if (bead.mark === "waiting" && qLine !== "") {
+    line2 = clip(qLine, 120)
+    line2Accent = true
+  } else if (bead.title) {
+    line2 = clip(String(bead.title).replace(/\s+/g, " ").trim(), 120)
+  }
+  var line3 = ""
+  if (bead.away === true && bead.machine) {
+    line3 = clip(fill(w.away || "{machine} isn\u2019t connected", { machine: clip(bead.machine, 64) }), 120)
+  } else if (bead.startedBy) {
+    line3 = clip("\u21b3 " + fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 120)
+  }
+  var placeName = o.placeName !== undefined ? o.placeName : (w.placeName || "")
+  return {
+    count: count, of: of, countLabel: countLabel, noMatch: false, isAgent: true,
+    mark: bead.mark || "idle", remote: !!bead.machine, kind: kind, profile: profile, folder: folder,
+    meta: meta, title: title, line2: line2, line2Accent: line2Accent, line3: line3,
+    verb: findVerb(bead, placeName, w, { hasMoveNote: o.hasMoveNote === true, stale: o.stale === true }), escAction: escAction
+  }
 }
 
 // Missing hold
@@ -614,23 +843,88 @@ function paneGone(v) {
 // query: what was typed at the bar (the Filter section above). It narrows what
 // is drawn, and a query that keeps nothing really draws nothing: the held
 // beads are the answer for a machine that went quiet, not for your typing.
-function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query) {
+// frozenKeys: optional array of beadKey(b) strings snapshotted when freeze turns
+// on; preserves that order, drops disappeared beads, and inserts newly arrived
+// beads right before the stopped ring.
+function beadKey(b) {
+  if (!b || typeof b !== "object") return ""
+  if (typeof b.pane === "string" && b.pane !== "") return b.pane
+  if (typeof b.key === "string" && b.key !== "") return b.key
+  if (b.state === true && b.mark) return "state:" + String(b.mark)
+  if (b.stopped === true) return "stopped"
+  return ""
+}
+
+function freeze(beads, frozenKeys) {
+  var list = Array.isArray(beads) ? beads : []
+  if (!Array.isArray(frozenKeys)) return list.slice()
+  var byKey = Object.create(null)
+  var unkeyed = []
+  for (var i = 0; i < list.length; i++) {
+    var b = list[i]
+    var k = beadKey(b)
+    if (k !== "" && !(k in byKey)) byKey[k] = b
+    else if (k === "") unkeyed.push(b)
+  }
+  var used = Object.create(null)
+  var kept = []
+  for (var j = 0; j < frozenKeys.length; j++) {
+    var fk = String(frozenKeys[j] || "")
+    if (fk !== "" && (fk in byKey) && !used[fk]) {
+      used[fk] = true
+      kept.push(byKey[fk])
+    }
+  }
+  var fresh = []
+  var freshRings = []
+  for (var m = 0; m < list.length; m++) {
+    var item = list[m]
+    var ik = beadKey(item)
+    if (ik === "" || used[ik]) continue
+    used[ik] = true
+    if (item && item.stopped === true) freshRings.push(item)
+    else fresh.push(item)
+  }
+  if (fresh.length > 0) {
+    var ringAt = -1
+    for (var r = 0; r < kept.length; r++) {
+      if (kept[r] && kept[r].stopped === true) {
+        ringAt = r
+        break
+      }
+    }
+    if (ringAt >= 0) {
+      kept = kept.slice(0, ringAt).concat(fresh).concat(kept.slice(ringAt))
+    } else {
+      kept = kept.concat(fresh)
+    }
+  }
+  if (freshRings.length > 0) kept = kept.concat(freshRings)
+  if (unkeyed.length > 0) kept = kept.concat(unkeyed)
+  return kept
+}
+
+function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query, frozenKeys) {
   var st = withHeld(state, missing, machines)
   // The held agents a state merged in bring their own places: a caller that
   // passes an order built from the raw state still draws them.
   var places = st === state ? ord : order(ord, st.agents)
   var out = live(st, places, connected, starting, stopped, recents, machines, query)
-  if (out.beads.length > 0 || out.more > 0) return out
+  if (out.beads.length > 0 || out.more > 0) {
+    if (Array.isArray(frozenKeys) && out.beads.length > 0) out.beads = freeze(out.beads, frozenKeys)
+    return out
+  }
   if (queryOf(query).trim() !== "") return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return {
     beads: held.beads, more: held.more || 0, down: out.down, stale: true,
-    inboxCount: out.inboxCount, asks: out.asks, posts: out.posts, urgent: out.urgent, herdr: out.herdr
+    inboxCount: out.inboxCount, asks: out.asks, posts: out.posts, urgent: out.urgent, herdr: out.herdr,
+    found: foundOf(held.beads, false)
   }
 }
 
 function live(state, ord, connected, starting, stopped, recents, machines, query) {
-  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true }
+  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } }
   if (!connected || !state || !Array.isArray(state.agents)) return out
   // Only a state reflexd sent that says the core is down is a warning.
   out.herdr = state.herdr !== false
@@ -669,9 +963,11 @@ function live(state, ord, connected, starting, stopped, recents, machines, query
   for (var sa = 0; sa < starts.length; sa++) {
     if (starts[sa].machine !== "" && away[starts[sa].machine] === true) starts[sa].away = true
   }
-  // A start narrows with the panes: what was typed at the bar keeps only what
-  // it names, and a start has a kind, a folder and a machine to be named by.
-  starts = filtered(starts, query)
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
+  if (hasQuery) {
+    for (var sm = 0; sm < starts.length; sm++) starts[sm].dim = !matches(starts[sm], q)
+  }
   var o = Array.isArray(ord) ? ord : []
   var liveBeads = []
   for (var j = 0; j < o.length; j++) {
@@ -706,31 +1002,44 @@ function live(state, ord, connected, starting, stopped, recents, machines, query
   for (var b = 0; b < liveBeads.length; b++) {
     if (liveBeads[b].machine !== "" && away[liveBeads[b].machine] === true) liveBeads[b].away = true
   }
-  // What the query keeps, ranked and nested after it: a folded row counts the
-  // beads the query kept, not the ones it took away.
-  liveBeads = filtered(liveBeads, query)
-  // A start has no pane yet, so it draws before the panes, as the Mac draws
-  // its starts; then waiting, working, done, idle (the Mac's Rail.ordered),
-  // a pane an agent started right under its starter (EdgeStrip nest). Past
-  // MAX_BEADS, fold done and idle before nesting so a waiting/working child
-  // of a folded starter stays in its state position with depth 0.
+  // What the query misses is dimmed, not removed, so the rail keeps its width
+  // and position under the pointer while finding (EdgeStrip-2.0, board 17.4).
+  if (hasQuery) {
+    for (var bm = 0; bm < liveBeads.length; bm++) liveBeads[bm].dim = !matches(liveBeads[bm], q)
+  }
+  // Ranked and nested across all beads; past MAX_BEADS, fold done and idle
+  // (or working) into state chips whose `matches` counts what the query kept.
   var ordered = ranked(liveBeads, o, recents)
   if (starts.length + ordered.length > MAX_BEADS) {
-    var shown = []
-    var folded = []
+    var waiting = []
+    var working = []
+    var rest = []
     for (var k = 0; k < ordered.length; k++) {
-      if (ordered[k].mark === "working" || ordered[k].mark === "waiting") shown.push(ordered[k])
-      else folded.push(ordered[k])
+      if (ordered[k].mark === "waiting") waiting.push(ordered[k])
+      else if (ordered[k].mark === "working") working.push(ordered[k])
+      else rest.push(ordered[k])
     }
-    out.beads = starts.concat(nestBeads(shown, byPane)).concat(stateRows(folded))
+    var shown
+    var folded
+    if (waiting.length > MAX_BEADS) {
+      shown = []
+      folded = ordered
+    } else if (starts.length + waiting.length + working.length > MAX_BEADS) {
+      shown = waiting
+      folded = working.concat(rest)
+    } else {
+      shown = waiting.concat(working)
+      folded = rest
+    }
+    out.beads = starts.concat(nestBeads(shown, byPane)).concat(stateRows(folded, q))
   } else {
     out.beads = starts.concat(nestBeads(ordered, byPane))
   }
   // The lost agents are one folded ring after the live beads, and the live
-  // beads never move for it: it is not a bead per agent (board 7). The ring
-  // narrows with the query, so a search never counts rows it took away.
-  var ring = stoppedBead(filtered(stopped, query))
+  // beads never move for it: non-matches set `dim` and narrow `matches`.
+  var ring = stoppedBead(stopped, q)
   if (ring) out.beads = out.beads.concat([ring])
+  out.found = foundOf(out.beads, hasQuery)
   return out
 }
 
@@ -763,9 +1072,9 @@ function ranked(beads, ord, recents) {
 }
 
 // The beads in the rail's order, with the panes a starter drew put directly
-// under it (EdgeStrip nest), each saying how deep it sits and which agent
-// started it. A bead's pane is the only part matched, so a state row or a
-// start (pane "") keeps its place.
+// under it (EdgeStrip nest), each saying how deep it sits, which agent
+// started it, and the run it belongs to. A bead's pane is the only part
+// matched, so a state row or a start (pane "") keeps its place.
 function nestBeads(beads, byPane) {
   var list = Array.isArray(beads) ? beads : []
   var live = byPane || Object.create(null)
@@ -780,53 +1089,79 @@ function nestBeads(beads, byPane) {
     panes.push(p)
   }
   var placed = nest(panes, shown)
+  var roots = Object.create(null)
+  var counts = Object.create(null)
+  for (var k = 0; k < placed.length; k++) {
+    var r = groupRoot(placed[k], shown)
+    roots[placed[k]] = r
+    if (r !== "") counts[r] = (counts[r] || 0) + 1
+  }
   var out = []
   for (var j = 0; j < placed.length; j++) {
     var b = byId[placed[j]]
     var up = parentOf(placed[j], live)
     b.depth = depthOf(placed[j], shown)
-    b.startedBy = up === "" ? "" : clip(titleOf(live[up]), 48)
+    // What started it, as its spec and folder: a starter's own title names
+    // its task, and two children of two claudes would read the same.
+    b.startedBy = up === "" ? "" : clip(starterName(live[up]), 48)
+    // The run it hangs under, for the 3 px gap and the link line the bar
+    // draws between a drawn starter and its drawn children (Models-1.6).
+    var root = roots[placed[j]]
+    if (root !== "" && counts[root] >= 2) b.group = root
+    else delete b.group
     out.push(b)
   }
   return out
 }
 
-// One row per state with its count, in the order the rail draws states. A row
-// is a bead to the rest of the rail (pane "", no ask), so a click opens the
-// whole list and nothing sends its empty pane anywhere.
-function stateRows(beads) {
+// One row per state with its count (and match count when Find has a query),
+// in the order the rail draws states.
+function stateRows(beads, query) {
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
   var counts = Object.create(null)
+  var matchCounts = Object.create(null)
   var order = []
-  for (var i = 0; i < beads.length; i++) {
-    var m = String(beads[i].mark || "idle")
+  var list = Array.isArray(beads) ? beads : []
+  for (var i = 0; i < list.length; i++) {
+    var b = list[i]
+    var m = String((b && b.mark) || "idle")
+    var hit = !hasQuery || matches(b, q)
     if (!(m in counts)) {
       counts[m] = 1
+      matchCounts[m] = hit ? 1 : 0
       order.push(m)
-    } else counts[m]++
+    } else {
+      counts[m]++
+      if (hit) matchCounts[m]++
+    }
   }
   order.sort(function (a, b) { return markRank(a) - markRank(b) })
   var out = []
   for (var j = 0; j < order.length; j++) {
     var mark = order[j]
-    out.push({
-      pane: "", key: "state:" + mark, state: true, count: counts[mark], mark: mark,
-      machine: "", kind: "", folder: "", askId: null, waitedMs: null
-    })
+    var row = {
+      pane: "", key: "state:" + mark, state: true, count: counts[mark], matches: matchCounts[mark],
+      mark: mark, machine: "", kind: "", folder: "", askId: null, waitedMs: null
+    }
+    if (hasQuery) row.dim = matchCounts[mark] === 0
+    out.push(row)
   }
   return out
 }
 
-// A state row's tooltip: "3 working · click for All agents". words holds the
-// state word per mark ({working, waiting, done, idle, stopped}), the row's
-// own sentence ({n}, {mark}, {list}) and the list's name.
+// A state row's tooltip: two lines: "<n> <mark>\n<hint>". words holds the
+// state word per mark ({working, waiting, done, idle, stopped}), plus
+// hintWaiting / hintAll.
 function stateTip(row, words) {
   if (!row || row.state !== true) return ""
   var w = words || {}
   var n = Math.max(1, Math.floor(Number(row.count) || 0))
   var mark = w[row.mark] || String(row.mark || "")
-  return clip(fill(w.stateRow || "{n} {mark} \u00b7 click for {list}", {
-    n: n, mark: mark, list: w.list || "all agents"
-  }), 160)
+  var hint = row.mark === "waiting"
+    ? (w.hintWaiting || "click to answer them in turn")
+    : (w.hintAll || "click to see them all")
+  return clip(n + " " + mark + "\n" + hint, 160)
 }
 
 // Each pane's current question: reflexd puts new items first, so the first
@@ -873,6 +1208,50 @@ function questions(inbox) {
     if (it && it.kind === "ask" && validPane(it.pane) && typeof it.id === "number" && asks[it.pane] === it) out.push(it)
   }
   return out
+}
+
+// The pane with the newest waiting question directly from state (used when
+// waiting agents are folded into the state:waiting chip). Youngest wait wins
+// (smallest waitedMs / largest ask.at), breaking ties in rail order.
+function newestWaiting(state, ord, recents) {
+  var asks = asksOf(state && state.inbox)
+  var agents = state && Array.isArray(state.agents) ? state.agents : []
+  var candidates = []
+  for (var i = 0; i < agents.length; i++) {
+    var a = agents[i]
+    if (!a || !validPane(a.pane) || markOf(a.status) !== "waiting") continue
+    var ask = asks[a.pane]
+    if (!ask) continue
+    candidates.push({
+      pane: a.pane,
+      mark: "waiting",
+      askAt: typeof ask.at === "number" ? ask.at : null
+    })
+  }
+  if (candidates.length > 0) {
+    var ordered = ranked(candidates, ord, recents)
+    var now = state && typeof state.now === "number" ? state.now : null
+    var best = null
+    for (var j = 0; j < ordered.length; j++) {
+      var c = ordered[j]
+      if (!best) {
+        best = c
+        continue
+      }
+      if (now !== null) {
+        var wc = c.askAt !== null ? Math.max(0, now - c.askAt) : Number.MAX_SAFE_INTEGER
+        var wbest = best.askAt !== null ? Math.max(0, now - best.askAt) : Number.MAX_SAFE_INTEGER
+        if (wc < wbest) best = c
+      } else {
+        var ac = c.askAt !== null ? c.askAt : -Number.MAX_SAFE_INTEGER
+        var abest = best.askAt !== null ? best.askAt : -Number.MAX_SAFE_INTEGER
+        if (ac > abest) best = c
+      }
+    }
+    if (best) return best.pane
+  }
+  var qs = questions(state ? state.inbox : null)
+  return qs.length > 0 ? qs[0].pane : ""
 }
 
 // Where `pane` sits among them, 0-based; -1 when it is not one of them (a
@@ -1078,10 +1457,15 @@ function peek(state, pane) {
     itemId: item.id,
     machine: machineOf(pane),
     kind: kind,
-    // The profile it runs in, and the spec that names it: Peek shows the chip
-    // beside the kind (the Mac's AgentPopout.swift:1643).
+    // Whether reflexd lists an agent for this pane: the card names the agent
+    // when it can, the item's own label only when it cannot.
+    listed: !!agent,
+    // The profile it runs in, and the spec that names it.
     profile: profile,
     spec: clip(spec(kind, profile), 40),
+    // The folder it works in, drawn after the kind and its profile
+    // ("claude[tom] \u00b7 reflex", AgentPopout.swift:1643, board 17.2).
+    folder: clip(folderOf(agent && agent.cwd), 48),
     head: clip(item.agent || kind, MAX_HEAD),
     mark: agent ? markOf(agent.status) : "waiting",
     waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
@@ -1696,17 +2080,24 @@ function stoppedTitle(r) {
 }
 
 // The one folded bead for the agents hc lost: an empty ring after the live
-// beads, with a count from two. why is the reason they share, "" when they
-// were lost in different ways.
-function stoppedBead(rows) {
+// beads, with a count from two and `matches` for Find.
+function stoppedBead(rows, query) {
   var list = Array.isArray(rows) ? rows : []
   if (!list.length) return null
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
   var why = String(list[0].why || "")
-  for (var i = 1; i < list.length; i++) if (String(list[i].why || "") !== why) why = ""
-  return {
-    pane: "", key: "stopped", stopped: true, count: list.length, why: why,
+  var matchCount = (!hasQuery || matches(list[0], q)) ? 1 : 0
+  for (var i = 1; i < list.length; i++) {
+    if (String(list[i].why || "") !== why) why = ""
+    if (!hasQuery || matches(list[i], q)) matchCount++
+  }
+  var ring = {
+    pane: "", key: "stopped", stopped: true, count: list.length, matches: matchCount, why: why,
     machine: "", kind: "", folder: "", mark: "stopped", askId: null, waitedMs: null
   }
+  if (hasQuery) ring.dim = matchCount === 0
+  return ring
 }
 
 // How it was lost, in the Mac's words (Models.StoppedInfo.line).
@@ -1738,10 +2129,14 @@ function stoppedTail(row, now, words) {
   return tail
 }
 
-// "pi · reflex" and what followed: a subtitle of whole parts, the way the
-// Mac's StoppedRow.subtitle builds it.
+var PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+// "claude[work] · api" and what followed: a subtitle of whole parts, the way
+// the Mac's StoppedRow.subtitle builds it (Models-1.5).
 function subOf(row, tail) {
-  var parts = [clip(row ? row.kind : "agent", 24)]
+  var kind = clip((row && row.kind) || "agent", 24)
+  var prof = row && typeof row.profile === "string" && PROFILE_NAME.test(row.profile) ? row.profile : ""
+  var parts = [prof !== "" ? clip(spec(kind, prof), 40) : kind]
   if (row && row.folder) parts.push(clip(row.folder, 48))
   var rest = Array.isArray(tail) ? tail : []
   for (var i = 0; i < rest.length; i++) if (rest[i]) parts.push(rest[i])
@@ -1805,7 +2200,7 @@ function resumeBody(row) {
     label: clip(subOf(row, []), 120)
   }
   var profile = String((row && row.profile) || "")
-  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(profile)) body.profile = profile
+  if (PROFILE_NAME.test(profile)) body.profile = profile
   return body
 }
 
@@ -1849,14 +2244,12 @@ function statusDetail(harnesses, words) {
   )
 }
 
-// A bead's tooltip: "pi · herdr · vps · waiting 2m". words holds the
-// translated state words; sinceMs is the time since the state arrived; hint is
-// the line a click's place earns ("click: open Files · right-click: more").
-// A profile names the harness as "claude[tom]", and a pane an agent started
-// says which one did. A bead on a machine whose tunnel is down says so: what
-// it shows is the last seen (words.away, the Mac's EdgeStrip.swift:262). Plain
-// text: the bar's tooltip draws it as PlainText, and every part is clipped.
-function tooltip(bead, words, sinceMs, hint, harnesses) {
+// A bead's tooltip (at most two lines): "claude[tom] · reflex · working" on
+// line 1; line 2 is the first of: away line, waiting question, started by,
+// unknown-status explanation, or hint. A waiting child moves "· started by …"
+// to the end of line 1 so its question or hint can own line 2. Plain text:
+// the bar's tooltip draws it as PlainText, and every part is clipped.
+function tooltip(bead, words, sinceMs, hint, harnesses, question) {
   if (!bead) return ""
   var w = words || {}
   if (bead.stopped) return stoppedTip(bead, w)
@@ -1866,21 +2259,27 @@ function tooltip(bead, words, sinceMs, hint, harnesses) {
   var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark)
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
-  if (bead.away) {
-    parts.push(clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120))
-  }
-  if (bead.startedBy) {
-    parts.push(clip(fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 96))
-  }
-  var h = clip(hint, 96)
-  if (h) parts.push(h)
-  var line = parts.join(" \u00b7 ")
+  var awayLine = bead.away
+    ? clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120)
+    : ""
+  var qLine = bead.mark === "waiting" && typeof question === "string"
+    ? clip(question.replace(/\s+/g, " ").trim(), 120)
+    : ""
+  var startedLine = bead.startedBy
+    ? clip(fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 96)
+    : ""
+  var unknownLine = ""
   if (!bead.starting && bead.status === "unknown") {
     var hs = Array.isArray(harnesses) ? harnesses.slice() : []
     if (bead.kind) hs.push(bead.kind)
-    line += "\n" + statusDetail(hs, w)
+    unknownLine = statusDetail(hs, w)
   }
-  return line
+  var hintLine = clip(String(hint === undefined || hint === null ? "" : hint).replace(/[\r\n]+/g, " "), 96)
+  var waitingChild = bead.mark === "waiting" && startedLine !== ""
+  if (waitingChild) parts.push(startedLine)
+  var line1 = parts.join(" \u00b7 ")
+  var line2 = awayLine || qLine || (!waitingChild ? startedLine : "") || unknownLine || hintLine
+  return line2 !== "" ? line1 + "\n" + line2 : line1
 }
 
 // A /ws/state message: the whole state, or null for anything else (pong,
@@ -3002,13 +3401,19 @@ function peekMove(state, pane, notes, queue) {
   var agent = null
   for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
   var kind = agent && agent.kind ? clip(agent.kind, 24) : ""
-  var folder = agent && agent.cwd ? folderOf(agent.cwd) : ""
-  var head = kind !== "" ? (folder !== "" ? kind + " \u00b7 " + folder : kind) : pane
+  var profile = clip(agent && agent.profile ? String(agent.profile) : "", 64)
+  var folder = agent && agent.cwd ? clip(folderOf(agent.cwd), 48) : ""
+  var s = kind !== "" ? clip(spec(kind, profile), 40) : ""
+  var head = s !== "" ? (folder !== "" ? s + " \u00b7 " + folder : s) : pane
   return {
     pane: pane,
     itemId: 0,
     machine: machineOf(pane),
     kind: kind,
+    listed: !!agent && kind !== "",
+    profile: profile,
+    spec: s,
+    folder: folder,
     head: clip(head, MAX_HEAD),
     mark: agent ? markOf(agent.status) : "idle",
     waitedMs: null,
@@ -3025,10 +3430,13 @@ if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
-    spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
+    spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf,
+    starterName: starterName, groupRuns: groupRuns, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
     MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
-    matches: matches, filtered: filtered, clampIndex: clampIndex, beadKeyStep: beadKeyStep,
+    matches: matches, filtered: filtered, matchingIndices: matchingIndices, snapMatch: snapMatch,
+    foundOf: foundOf, clampIndex: clampIndex, beadKeyStep: beadKeyStep, findVerb: findVerb, findCard: findCard,
     ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
+    beadKey: beadKey, freeze: freeze, newestWaiting: newestWaiting,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,

@@ -211,7 +211,7 @@ function matches(filter) {
   var q = String(filter || "").trim().toLowerCase().slice(0, MAX_FILTER)
   if (q === "") return function () { return true }
   return function (row) {
-    var hay = [row.title, row.spec, row.kind, row.folder, row.machine, row.head, row.startedBy].join("\n").toLowerCase()
+    var hay = [row.title, row.spec, row.kind, row.folder, row.machine, row.head, row.startedBy, row.mark].join("\n").toLowerCase()
     return hay.indexOf(q) >= 0
   }
 }
@@ -239,7 +239,7 @@ function agents(state, ord, filter) {
     var title = asked && asked.question ? text(asked.question, MAX_TITLE) : text(a.title, MAX_TITLE)
     if (title === "") title = folder !== "" ? folder : spec
     var up = Rail.parentOf(a.pane, byPane)
-    var startedBy = up === "" ? "" : text(Rail.titleOf(byPane[up]), 48)
+    var startedBy = up === "" ? "" : text(Rail.starterName(byPane[up]), 48)
     out.push({
       type: "agent",
       pane: a.pane,
