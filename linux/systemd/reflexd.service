@@ -5,6 +5,14 @@
 # ~/.local/share/reflex/reflexd.env, which overrides the values here.
 [Unit]
 Description=Reflex daemon (agent state for the Omarchy bar)
+# A crash is not the end: reflexd is started again after a growing wait (the
+# Mac's "1.5 s more each time, 15 s at most", Daemon.exited), and a burst of
+# quick failures stops the loop instead of hammering the port. Every failure
+# also rings one notice (reflexd-crash-notify.service) that says whether
+# Reflex is still trying or has given up.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+OnFailure=reflexd-crash-notify.service
 
 [Service]
 Type=simple
@@ -46,8 +54,15 @@ EnvironmentFile=%h/.local/share/reflex/reflexd.env
 # terminal it starts would get reflexd's token.
 ExecStartPre=-/bin/sh -c '[ "${REFLEX_START_CORE:-1}" = 1 ] || exit 0; unset REFLEX_TOKEN; exec hc server start'
 ExecStart=%h/.local/bin/reflexd
+# Restart after 3 s, then 6 s, 12 s and 15 s at most: the Mac's
+# min(restarts * 1.5, 15) s, floor 3.
 Restart=on-failure
 RestartSec=3
+RestartSteps=3
+RestartMaxDelaySec=15
+# A wedged reflexd does not heed SIGTERM; give it ten seconds to leave and
+# then kill it, so the restart lands (Daemon.restart kills a stuck one after 1 s).
+TimeoutStopSec=10
 
 [Install]
 WantedBy=default.target

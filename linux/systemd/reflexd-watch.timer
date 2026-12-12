@@ -1,0 +1,13 @@
+# Ask reflexd for its state every 20 s, as the Mac's DaemonWatch does, so a
+# wedged daemon is noticed and restarted (reflexd-watch.service restarts it at
+# most once every two minutes).
+[Unit]
+Description=Reflex: check that reflexd answers, every 20 s
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=20s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

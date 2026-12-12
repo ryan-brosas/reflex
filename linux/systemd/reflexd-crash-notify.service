@@ -1,0 +1,15 @@
+# One notice when reflexd stops by itself (see linux/bin/reflexd-crash-notify).
+# reflexd.service names it in OnFailure=, so it runs once per failed start and
+# says whether Reflex is starting reflexd again or has given up. A manual stop
+# or restart never reaches it.
+[Unit]
+Description=Reflex: say that reflexd stopped
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+# The script lands in the data folder with the other helpers (install.sh), as
+# reflex-machines.service's does; run through sh so the unit is valid before
+# that first install.
+ExecStart=-/bin/sh -c 'exec "$REFLEX_DATA/bin/reflexd-crash-notify"'
