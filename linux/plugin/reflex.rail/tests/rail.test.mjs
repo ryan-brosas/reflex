@@ -287,6 +287,37 @@ test("keep-awake state: the helper's file, checked", () => {
   expect(Rail.awake('{"holding":true,"why":"always"}', 999999)).not.toBe(null)
 })
 
+test("updates: the rows reflex-updates writes, and what the badge does with them", () => {
+  const rows = Rail.updates("herdr-core\t0.1.23\t0.1.24\tbehind\nherdr\t1.10.0\t1.9.0\tcurrent\njev-fabric\t0.10.3\t0.11.0\tbehind\n")
+  expect(plain(rows)).toEqual([
+    { tool: "herdr-core", installed: "0.1.23", latest: "0.1.24", state: "behind" },
+    { tool: "herdr", installed: "1.10.0", latest: "1.9.0", state: "current" },
+    { tool: "jev-fabric", installed: "0.10.3", latest: "0.11.0", state: "behind" },
+  ])
+  const words = { one: "{tool} {latest} is out \u2014 this is {installed}", many: "{count} are behind: {list}" }
+  expect(plain(Rail.behind(rows))).toEqual(["herdr-core", "jev-fabric"])
+  // Several behind: one click updates all of them.
+  expect(Rail.updateTarget(rows)).toBe("all")
+  expect(Rail.updateTip(rows, words)).toBe("2 are behind: herdr-core, jev-fabric")
+  const one = Rail.updates("herdr-core\t0.1.23\t0.1.24\tbehind\nherdr\t1.10.0\t1.10.0\tcurrent\n")
+  expect(Rail.updateTarget(one)).toBe("herdr-core")
+  expect(Rail.updateTip(one, words)).toBe("herdr-core 0.1.24 is out \u2014 this is 0.1.23")
+  // Only jev-fabric is behind: the badge and the web Copy Command both pass
+  // the row's own name, which reflex-updates maps to jev's installer.
+  const jev = Rail.updates("herdr-core\t0.1.24\t0.1.24\tcurrent\nherdr\t1.10.0\t1.10.0\tcurrent\njev-fabric\t0.10.3\t0.11.0\tbehind\n")
+  expect(Rail.updateTarget(jev)).toBe("jev-fabric")
+  // Nothing behind, and nothing read yet: no badge and no tooltip.
+  for (const none of [[], Rail.updates(""), Rail.updates(null), Rail.updates("herdr\t1.10.0\t1.10.0\tcurrent\n")]) {
+    expect(Rail.updateTarget(none)).toBe("")
+    expect(Rail.updateTip(none, words)).toBe("")
+  }
+  // A short row, a prerelease number and an unknown state say nothing, and a
+  // tool name is never a word a command would read as an option.
+  expect(plain(Rail.updates("herdr-core\t0.1.23\t0.1.24\n\t\tonly\njev-fabric\tnightly\t0.11.0\tbehind\nherdr\t1.0.0\t1.1.0\tlater\n"))).toEqual([])
+  expect(Rail.updateTarget(Rail.updates("--update\t1.0.0\t1.1.0\tbehind\n"))).toBe("")
+  expect(Rail.updateTarget(Rail.updates("$(id)\t1.0.0\t1.1.0\tbehind\n"))).toBe("")
+})
+
 test("backoff doubles to 30 s; redact hides the token", () => {
   expect([1, 2, 3, 4, 7, 50].map(Rail.backoff)).toEqual([500, 1000, 2000, 4000, 30000, 30000])
   expect(Rail.redact("ws://127.0.0.1:1/ws/state?t=rxabc failed", "rxabc")).toBe("ws://127.0.0.1:1/ws/state?t=*** failed")

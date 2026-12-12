@@ -60,6 +60,16 @@ Item {
   // Bar copies that draw the rail: screen name -> beads drawn.
   property var screens: ({})
 
+  // Which installed tool has a newer release: linux/bin/reflex-updates writes
+  // one row per tool to <data>/updates.tsv (its daily timer rewrites it) and
+  // the bar draws a badge while a row says behind. No file, no badge: a Mac
+  // has none.
+  property string updatesText: ""
+  readonly property var updateRows: Rail.updates(updatesText)
+  readonly property var behindTools: Rail.behind(updateRows)
+  readonly property string updateTarget: Rail.updateTarget(updateRows)
+  property int updateRuns: 0
+
   readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts))
 
   // A bead's terminal: reflex-attach focuses the window showing
@@ -134,6 +144,18 @@ Item {
     for (var i = 0; i < ids.length; i++) post("/api/dismiss", { item: ids[i] }, dismissFail(ids[i]))
     dismissed += ids.length
     return ids.length
+  }
+
+  // The update badge's click: the tool's own updater in a terminal, as the
+  // notification's Update action runs it (herdr-core's is `hc update`), never
+  // omarchy-update. "all" updates each tool that is behind. Returns what it
+  // started: the tool, "all", or "none".
+  function updateTools() {
+    var target = updateTarget
+    if (target === "") return "none"
+    Util.execArgv(["xdg-terminal-exec", dataDir + "/bin/reflex-updates", "--update", target])
+    updateRuns++
+    return target
   }
 
   // Panes most recently switched to, first (the Mac's Recents), for the
@@ -257,6 +279,26 @@ Item {
       if (jev !== "") next = Memory.corrected(next, text, jev, target, now)
     }
     saveMemory(next)
+  }
+
+  // The rows reflex-updates wrote. The timer replaces the file (write and mv),
+  // which a watcher can lose, so they are read again every 5 minutes, and no
+  // question is asked of any vendor here.
+  FileView {
+    id: updatesFile
+    path: root.dataDir + "/updates.tsv"
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.updatesText = text()
+    onLoadFailed: root.updatesText = ""
+    onFileChanged: reload()
+  }
+
+  Timer {
+    interval: 300000
+    repeat: true
+    running: true
+    onTriggered: updatesFile.reload()
   }
 
   // The Ask bar's calls to reflexd. The default harness (what a new session
@@ -1478,6 +1520,7 @@ Item {
       holding: hold.running,
       opened: opened,
       answered: answered,
+      updates: { behind: behindTools, target: updateTarget, runs: updateRuns },
       peeked: peeked,
       waits: Object.keys(waits),
       settled: settled,
@@ -1621,6 +1664,9 @@ Item {
 
     function dump(): string { return root.dump() }
     function open(pane: string): string { return root.open(pane) ? "ok" : "refused" }
+    // The update badge's click, for the e2e: which tool it started (or "all",
+    // or "none" when nothing is behind).
+    function updateTools(): string { return root.updateTools() }
     // Peek on a monitor ("" for the focused one), and a key on it, for the
     // notification action (slice 5) and the e2e test.
     function peek(pane: string, screen: string): string {

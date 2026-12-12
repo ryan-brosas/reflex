@@ -356,6 +356,15 @@
   // daemon change is needed to show or change them (ADR 0002).
   let awakeState = null
   let awakeTimer = null
+  // The installed CLI versions linux/bin/reflex-updates wrote to updates.tsv,
+  // which install.sh serves beside this page: null until read, [] where there
+  // is no such file (a Mac). Nothing Linux-only is drawn when it is empty.
+  let toolUpdates = null
+  const VENDOR_UPDATE = {
+    'herdr-core': 'hc update',
+    herdr: 'herdr update',
+    'jev-fabric': 'curl -fsSL https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh | sh',
+  }
 
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
@@ -859,6 +868,35 @@
     if (Date.now() - lastConfigRefreshAt > 10_000) {
       void refreshConfig()
     }
+  }
+
+  // ---------- CLI tool updates (Linux) ----------
+  // updates.tsv: <tool> <installed> <latest> <behind|current|unknown>, one row
+  // per installed herdr-core, herdr or jev-fabric (linux/bin/reflex-updates).
+  // A line that is not a tool and its versions is dropped, so a half-written
+  // file says nothing instead of something wrong.
+  function parseToolUpdates(text) {
+    const rows = []
+    for (const line of String(text || '').split('\n')) {
+      const f = line.split('\t')
+      if (f.length !== 4) continue
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f[0])) continue
+      if (f[1] && !/^\d+\.\d+\.\d+$/.test(f[1])) continue
+      if (f[2] && !/^\d+\.\d+\.\d+$/.test(f[2])) continue
+      if (!/^(behind|current|unknown)$/.test(f[3])) continue
+      rows.push({tool: f[0], installed: f[1], latest: f[2], state: f[3]})
+    }
+    return rows
+  }
+
+  async function refreshToolUpdates() {
+    try {
+      const r = await fetch('/updates.tsv', {cache: 'no-store'})
+      toolUpdates = r.ok ? parseToolUpdates(await r.text()) : []
+    } catch {
+      toolUpdates = []
+    }
+    if (activeTab === 'settings') render()
   }
 
   // ---------- For You Feed API ----------
@@ -2458,6 +2496,41 @@
         </button>
       </div>
     </div></div>`
+
+    // The CLI tools that update themselves, and which of them is behind
+    // (linux/bin/reflex-updates on a daily timer). Only drawn where the server
+    // serves those rows: no Mac has that file, and no Linux path shows there.
+    if (toolUpdates && toolUpdates.length > 0) {
+      const behindCount = toolUpdates.filter((t) => t.state === 'behind').length
+      const line = (t) =>
+        t.state === 'behind'
+          ? `This is ${esc(t.installed)}; ${esc(t.latest)} is out.`
+          : t.state === 'current'
+            ? `${esc(t.installed)} is the newest release.`
+            : t.installed
+              ? `Installed ${esc(t.installed)}; no newer release to compare yet.`
+              : 'Installed; it did not say which version.'
+      const btn = (cmd, label) => `<button type="button" class="btn sm" data-copy-cmd="${esc(cmd)}">${esc(label)}</button>`
+      h += `<div class="section"><div class="label">Tool updates${
+        behindCount ? ` <span class="n">${behindCount}</span>` : ''
+      }</div><div class="group">
+        <div class="pref-row"><div><b>How these update</b><span>Reflex asks each vendor once a day. Copy a command and run it in a terminal, or press the down arrow on the bar.</span></div></div>`
+      h += toolUpdates
+        .map((t) => {
+          const vendor = Object.prototype.hasOwnProperty.call(VENDOR_UPDATE, t.tool) ? VENDOR_UPDATE[t.tool] : ''
+          const own = `~/.local/share/reflex/bin/reflex-updates --update ${t.tool}`
+          return `<div class="pref-row">
+            <div><b>${esc(t.tool)}</b><span>${line(t)}</span></div>
+            ${
+              t.state === 'behind'
+                ? `<div style="display:flex;align-items:center;gap:8px">${btn(own, 'Copy Command')}${vendor ? btn(vendor, vendor) : ''}</div>`
+                : ''
+            }
+          </div>`
+        })
+        .join('')
+      h += `</div></div>`
+    }
 
     return h
   }
@@ -4441,6 +4514,7 @@
     } else if (next === 'settings') {
       void refreshAwake()
       awakeTimer = setInterval(() => void refreshAwake(), 5000)
+      void refreshToolUpdates()
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()
@@ -6661,6 +6735,20 @@
       render()
       return
     }
+    const copyCmd = target.closest('[data-copy-cmd]')
+    if (copyCmd) {
+      const text = copyCmd.dataset.copyCmd || ''
+      const was = copyCmd.textContent
+      const say = (label) => {
+        copyCmd.textContent = label
+        setTimeout(() => {
+          copyCmd.textContent = was
+        }, 1200)
+      }
+      if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
+      else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
+      return
+    }
     if (target.closest('[data-signout]')) {
       token = ''
       authed = false
@@ -6760,6 +6848,7 @@
     if (authed) {
       connectStateWs()
       void refreshConfig()
+      void refreshToolUpdates()
       void refreshFeed(true)
       void refreshDesktops(true)
       handleHash()

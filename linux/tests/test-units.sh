@@ -84,4 +84,19 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     linux/systemd/reflex-core.service linux/systemd/reflex-core.timer > /dev/null
 fi
 
+# The daily update check is its own unit, with its own PATH: a hc or jev-fabric
+# it cannot find gets no row and no notice, while the same tool is fine for
+# reflexd. Both lines list the same places (dropping one silently loses rows).
+update_path=$(sed -n 's/^Environment=PATH=//p' linux/systemd/reflex-updates.service)
+[ -n "$update_path" ] || fail "reflex-updates.service sets no PATH"
+for dir in \
+  %h/.local/bin %h/.bun/bin %h/.cargo/bin %h/.npm-global/bin %h/.ascii/bin \
+  %h/.linuxbrew/bin /home/linuxbrew/.linuxbrew/bin /usr/local/bin /usr/bin /bin \
+  /usr/sbin /sbin; do
+  case ":$update_path:" in
+    *":$dir:"*) ;;
+    *) fail "reflex-updates.service PATH lacks $dir: a tool installed there gets no update row" ;;
+  esac
+done
+
 echo "ok: units"

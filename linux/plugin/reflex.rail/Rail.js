@@ -678,6 +678,71 @@ function postNotice(post, words) {
   }
 }
 
+// Updates
+// -------
+// linux/bin/reflex-updates runs each installed tool, asks its vendor for the
+// newest release and writes one row per tool to <data>/updates.tsv:
+// <tool> <installed> <latest> <behind|current|unknown>. These read that file
+// for the bar's badge and for web Settings (the same rows). Nothing here ever
+// updates anything: the badge runs the tool's own updater.
+
+var TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+var RELEASE = /^[0-9]+\.[0-9]+\.[0-9]+$/
+var UPDATE_STATE = { behind: true, current: true, unknown: true }
+
+// The rows that file holds, in its own order. A line that is not a tool and
+// its two versions is dropped, so a half-written file says nothing rather
+// than something wrong.
+function updates(text) {
+  var out = []
+  var lines = String(text === undefined || text === null ? "" : text).split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var f = lines[i].split("\t")
+    if (f.length !== 4 || !TOOL_NAME.test(f[0])) continue
+    if (f[1] !== "" && !RELEASE.test(f[1])) continue
+    if (f[2] !== "" && !RELEASE.test(f[2])) continue
+    if (UPDATE_STATE[f[3]] !== true) continue
+    out.push({ tool: f[0], installed: f[1], latest: f[2], state: f[3] })
+  }
+  return out
+}
+
+// The tools with a newer release, in the rows' order.
+function behind(rows) {
+  var list = Array.isArray(rows) ? rows : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].state === "behind") out.push(clip(list[i].tool, 32))
+  }
+  return out
+}
+
+// What a badge click updates: the one tool that is behind, "all" when
+// several are (reflex-updates updates each of them), "" when none is.
+function updateTarget(rows) {
+  var names = behind(rows)
+  if (names.length === 0) return ""
+  return names.length === 1 ? names[0] : "all"
+}
+
+// The badge's tooltip in plain text: "herdr-core 0.1.24 is out \u2014 this is
+// 0.1.23", or "2 are behind: herdr-core, jev-fabric". words holds the
+// translated templates {one, many}; "" when nothing is behind.
+function updateTip(rows, words) {
+  var w = words || {}
+  var list = Array.isArray(rows) ? rows : []
+  var out = list.filter(function (r) { return r && r.state === "behind" })
+  if (out.length === 0) return ""
+  if (out.length === 1) {
+    return clip(fill(w.one || "{tool} {latest} is out", {
+      tool: clip(out[0].tool, 32),
+      latest: clip(out[0].latest, 24),
+      installed: clip(out[0].installed, 24)
+    }), 160)
+  }
+  return clip(fill(w.many || "{count} are behind: {list}", { count: out.length, list: behind(list).join(", ") }), 160)
+}
+
 // "12s", "3m", "2h": how long, the way the bar says it.
 function age(ms) {
   var s = Math.max(0, Math.floor(Number(ms) / 1000) || 0)
@@ -812,6 +877,7 @@ if (typeof module !== "undefined") {
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
     postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
-    clears: clears, readsOf: readsOf, pendingOf: pendingOf
+    clears: clears, readsOf: readsOf, pendingOf: pendingOf,
+    updates: updates, behind: behind, updateTarget: updateTarget, updateTip: updateTip
   }
 }

@@ -37,6 +37,10 @@ BarWidget {
   readonly property color ground: bar ? bar.background : Commons.Color.bar.background
   readonly property string screenName: QsWindow.window && QsWindow.window.screen ? QsWindow.window.screen.name : ""
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
+  // A newer herdr-core, herdr or jev-fabric: Rail reads the rows
+  // reflex-updates wrote (Service.qml), and none draws in a preview.
+  readonly property var updateRows: rail && !preview ? rail.updateRows : []
+  readonly property bool updateShown: !!rail && !preview && rail.behindTools.length > 0
 
   implicitWidth: row.implicitWidth
   implicitHeight: barSize
@@ -59,6 +63,13 @@ BarWidget {
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     var text = Rail.tooltip(bead, words, since)
     return stale ? text + " \u00b7 " + strings.t("reconnecting") : text
+  }
+
+  // The badge's tooltip: which tool is behind, or how many are.
+  function updateTip() {
+    var words = { one: strings.t("update.one"), many: strings.t("update.many") }
+    var text = Rail.updateTip(updateRows, words)
+    return text === "" ? "" : text + " \u00b7 " + strings.t("update.click")
   }
 
   // A bead's click: a waiting one with a question opens Peek on this
@@ -292,6 +303,19 @@ BarWidget {
         onEntered: if (root.bar) root.bar.showTooltip(coreMark, strings.t("coreDown"))
         onExited: if (root.bar) root.bar.hideTooltip(coreMark)
       }
+    }
+
+    // A newer herdr-core, herdr or jev-fabric is out: a down arrow beside the
+    // Ask glyph (EdgeStrip's round down-arrow button), which runs the tool's
+    // own updater in a terminal. The tooltip names what is behind.
+    WidgetButton {
+      id: updateBadge
+      anchors.verticalCenter: parent.verticalCenter
+      bar: root.bar
+      visible: root.updateShown
+      text: "\u2193"
+      tooltipText: root.updateTip()
+      onPressed: function () { if (root.rail && !root.preview) root.rail.updateTools() }
     }
 
     WidgetButton {

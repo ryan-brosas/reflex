@@ -38,7 +38,17 @@ need systemctl "systemd"
 }
 
 echo "Building reflexd"
-(cd "$repo/daemon" && bun run --silent build:linux > /dev/null)
+build_err=$(mktemp)
+if (cd "$repo/daemon" && bun run --silent build:linux > /dev/null) 2> "$build_err"; then
+  rm -f "$build_err"
+else
+  status=$?
+  # One reason from bun itself, as CLIUpdates.extractFailureMessage keeps the
+  # tool's own last line rather than a fixed sentence.
+  echo "install: reflexd did not build: $(sh "$repo/linux/bin/reflex-updates" --failure "$status" "$build_err")" >&2
+  rm -f "$build_err"
+  exit 1
+fi
 mkdir -p "$bin" "$share" "$units"
 install -m 755 "$repo/build/reflexd-linux-x64" "$bin/reflexd.new"
 mv "$bin/reflexd.new" "$bin/reflexd"
@@ -55,7 +65,8 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web"
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
   "$repo/linux/bin/reflex-core-up" "$repo/linux/bin/reflexd-watch" \
-  "$repo/linux/bin/reflexd-crash-notify" "$share/bin.new/"
+  "$repo/linux/bin/reflexd-crash-notify" "$repo/linux/bin/reflex-updates" \
+  "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -64,6 +75,11 @@ done
 # only $share/web (no daemon change, ADR 0002): the link is how the web
 # Settings can say "Awake - 1 agent is working".
 ln -sfn ../awake.json "$share/web/awake.json"
+# The rows reflex-updates writes, served beside the web UI so Settings can
+# show which tool is behind (reflexd's REFLEX_WEB, which the unit fixes at
+# ~/.local/share/reflex/web). No Mac has that file, so the section stays away
+# there, and nothing Linux-only goes into the shared web/ directory.
+ln -sfn "$HOME/.local/share/reflex/updates.tsv" "$HOME/.local/share/reflex/web/updates.tsv"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -105,12 +121,12 @@ chmod 600 "$envfile"
 
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
-  reflexd-crash-notify.service; do
+  reflexd-crash-notify.service reflex-updates.service reflex-updates.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-core.timer reflexd-watch.timer
-systemctl --user restart reflexd.service reflex-machines.timer reflex-core.timer reflexd-watch.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer reflex-core.timer reflexd-watch.timer reflex-updates.timer
+systemctl --user restart reflexd.service reflex-machines.timer reflex-core.timer reflexd-watch.timer reflex-updates.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
@@ -127,20 +143,39 @@ until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
         awk -v p=":$port" 'NF >= 4 && substr($4, length($4) - length(p) + 1) == p' |
         sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n 1)
     fi
+    # reflexd's own last line, as the Mac's row shows the tool's reason and not
+    # a fixed sentence; journalctl stays the place with the rest.
+    why="nothing in its log yet"
+    if command -v journalctl > /dev/null 2>&1; then
+      log=$(mktemp)
+      journalctl --user -u reflexd -n 30 --no-pager -o cat > "$log" 2> /dev/null || :
+      why=$("$share/bin/reflex-updates" --reason "$log")
+      rm -f "$log"
+      why=${why:-nothing in its log yet}
+    fi
     if [ -n "$holder" ]; then
       echo "install: another reflexd (pid $holder) holds port $port; kill $holder, or: systemctl --user stop reflexd" >&2
     else
-      echo "install: reflexd did not answer; see: journalctl --user -u reflexd" >&2
+      echo "install: reflexd did not answer: $why" >&2
+      echo "install: see: journalctl --user -u reflexd" >&2
     fi
     exit 1
   }
   sleep 0.5
 done
 systemctl --user start --no-block reflex-machines.service
+systemctl --user start --no-block reflex-updates.service
 echo "reflexd is running on 127.0.0.1:$port"
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.
 echo "herdr-core: kept running (REFLEX_START_CORE=0 in reflexd.env turns that off)"
+
+# The version of each tool that updates itself (herdr-core, herdr, jev-fabric),
+# as the Mac's setup screen reads them. reflex-updates.timer asks the vendors
+# for newer ones once a day and says so in a notification; nothing updates
+# Omarchy itself.
+echo "Installed CLIs (newer releases are checked daily):"
+"$share/bin/reflex-updates" --versions || :
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.
