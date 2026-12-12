@@ -72,7 +72,8 @@ cp -R "$repo/integrations/skills" "$share/integrations.new/skills"
 install -m 644 "$repo/integrations/pi/reflex-shells.ts" "$share/integrations.new/"
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
-install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
+install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-machine-add" \
+  "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
@@ -99,6 +100,12 @@ if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
 else
   echo "install: left your own $bin/reflex; Reflex's is $share/bin/reflex"
+fi
+# The machine helper under its own name too: `reflex machine add` is what the
+# Ask bar and install.sh print, and a reflex that isn't ours (below) may not
+# reach it, so the name it stands for works as well.
+if [ ! -e "$bin/reflex-machine-add" ] || [ -L "$bin/reflex-machine-add" ]; then
+  ln -sfn "$share/bin/reflex-machine-add" "$bin/reflex-machine-add"
 fi
 
 # The reflex skill, into every agent on this machine that has a folder
@@ -208,6 +215,7 @@ systemctl --user start --no-block reflex-updates.service
 # fresh install; the timer then keeps it up to date.
 systemctl --user start --no-block reflex-sessions.service
 echo "reflexd is running on 127.0.0.1:$port"
+
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.
 echo "herdr-core: kept running (REFLEX_START_CORE=0 in reflexd.env turns that off)"
@@ -218,6 +226,8 @@ echo "herdr-core: kept running (REFLEX_START_CORE=0 in reflexd.env turns that of
 # Omarchy itself.
 echo "Installed CLIs (newer releases are checked daily):"
 "$share/bin/reflex-updates" --versions || :
+
+echo "Add another machine for agents: reflex machine add <host>"
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.

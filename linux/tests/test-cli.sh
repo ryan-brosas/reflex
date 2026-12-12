@@ -125,4 +125,16 @@ else
   echo "skip: feed and gate paths (no python3)"
 fi
 
+# `reflex machine add` is a machine you reach yourself, added by the script
+# beside it (reflex-machine-add); reflex.sh's own machine verbs still go there.
+cat > "$d/share/bin/reflex-machine-add" <<'EOF'
+#!/bin/sh
+echo "add=$*"
+EOF
+chmod +x "$d/share/bin/reflex-machine-add"
+env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" machine add box > "$d/out"
+grep -qx 'add=box' "$d/out" || fail "reflex machine add did not reach reflex-machine-add"
+env -u REFLEX_DATA HOME="$d/home" "$d/local/reflex" machine new box > "$d/out"
+grep -qx 'arg=machine' "$d/out" || fail "reflex machine new did not reach scripts/reflex.sh"
+
 echo "ok: reflex"

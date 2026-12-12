@@ -2532,7 +2532,50 @@
       h += `</div></div>`
     }
 
+    // Machines (Linux): the machines hc dials, and the one command that adds
+    // another. Adding one is a command here, not a daemon feature (ADR 0002).
+    if (isLinuxClient()) h += renderMachinesSection()
+
     return h
+  }
+
+  // Linux only: this section is about `reflex machine add`, which Linux has
+  // and the Mac does not (its Settings → Machines adds one in the app). The
+  // Mac app ships this same file, so it stays hidden there, and in a phone's
+  // browser, whose machine is the far one anyway.
+  function isLinuxClient() {
+    const ua = typeof navigator === 'object' && navigator ? String(navigator.userAgent || '') : ''
+    return /Linux/.test(ua) && !/Android/.test(ua)
+  }
+
+  // The machines reflexd knows (/api/config) with what each is doing and the
+  // ssh target that reaches it, then the three things the other machine needs
+  // first (MachineSetup.swift's steps). Nothing here runs a command: it says
+  // the one that does.
+  function renderMachinesSection() {
+    ensureFreshConfigForMachines()
+    const mono = 'font-family:var(--mono)'
+    const names = knownMachines()
+    const state = (m) => {
+      const raw = String(serverConfig.machineStates?.[m] || '')
+      if (raw) return raw
+      return machineOnlineState(m) || 'not connected'
+    }
+    const rows = names.length
+      ? names
+          .map(
+            (m) => `<div class="pref-row">
+        <div><b>${esc(m)}</b><span>${esc(state(m))} · ssh target <span style="${mono}">${esc(m)}</span></span></div>
+      </div>`,
+          )
+          .join('')
+      : `<div class="pref-row"><div><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div></div>`
+    return `<div class="section"><div class="label">Machines</div><div class="group">
+      ${rows}
+      <div class="pref-row">
+        <div><b>Add a machine</b><span>On it, turn sshd on (<span style="${mono}">sudo systemctl enable --now sshd</span>), then here, once, install this machine’s key (<span style="${mono}">ssh-copy-id &lt;host&gt;</span>). Then add it: <span style="${mono}">reflex machine add &lt;host&gt;</span> — it checks the ssh route first and says in plain words what stands in the way. hc keeps a tunnel to it from then on.</span></div>
+      </div>
+    </div></div>`
   }
 
   function isMdNoiseDivider(text) {

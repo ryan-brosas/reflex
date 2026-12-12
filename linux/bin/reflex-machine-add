@@ -1,0 +1,219 @@
+#!/bin/sh
+# reflex-machine-add: add a machine for hc to run agents on.
+#
+# Say how ssh reaches it, and this says what stands in the way in words you can
+# act on (nothing answers SSH there, its sshd allows only some users, this
+# machine has no SSH key there yet, its host key isn't known here, hc missing
+# on it, a processor herdr-core has no build for), then adds it with
+# `hc machine add`, and, once hc says it is connected, starts the folder scan
+# so its folders reach the Ask bar. The Linux side of
+# app/Sources/Reflex/MachineSetup.swift.
+#
+#   reflex machine add HOST          test it, then add it
+#   reflex machine add --test HOST   only say what a test found
+#   reflex machine add --add HOST    add it without testing it first
+#
+# HOST is what ssh takes: a name from ~/.ssh/config, a host name or address,
+# or user@host. SSH is yours: your config, keys and agent; nothing is kept.
+#
+# Every command it prints is spelled `reflex machine add`: install.sh links
+# only `reflex` into ~/.local/bin (the wrapper dispatches it here), so this
+# file's own name is on no PATH.
+set -u
+
+self=$(readlink -f "$0")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/reflex-machine-add.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+usage() {
+  cat <<'EOF'
+reflex machine add HOST          test the machine, then add it
+reflex machine add --test HOST   only say what the test found
+reflex machine add --add HOST    add it without testing it first
+
+On the other machine, before you add it:
+  1. Turn on sshd: sudo systemctl enable --now sshd
+  2. Let this machine sign in with a key, once: ssh-copy-id HOST
+  3. Add it: reflex machine add HOST (hc keeps a tunnel to it from then on)
+EOF
+}
+
+# ssh's own words for how far it got, in one call: what the machine is (its
+# processor decides whether herdr-core has a build for it), and whether hc is
+# on it (MachineSetup.test looks for herdr-core, herdr or hc; on Linux it is hc).
+# shellcheck disable=SC2016 # $HOME and $(uname) run on that machine
+probe='PATH="$HOME/.local/bin:$PATH"
+echo "os=$(uname -s 2>/dev/null)"
+echo "arch=$(uname -m 2>/dev/null)"
+if command -v herdr-core >/dev/null 2>&1 || command -v hc >/dev/null 2>&1; then echo herdr-yes; else echo herdr-no; fi'
+
+# What ssh takes and nothing else. The target reaches ssh and hc as one
+# argument word, never through a shell, but a space, a quote, a $ or a leading
+# - is a typo (or someone else's command line), not a machine.
+valid() {
+  case $1 in
+    '' | -*) return 1 ;;
+    *[!A-Za-z0-9._:@-]*) return 1 ;;
+    *@*@*) return 1 ;;
+    @* | *@) return 1 ;;
+  esac
+}
+
+# Test and say what it found; 0 only when it could be added as it stands.
+test_host() {
+  if ! command -v ssh > /dev/null 2>&1; then
+    echo "ssh isn't on PATH here, so no machine can be reached from this one." >&2
+    return 1
+  fi
+  ssh -v -o BatchMode=yes -o ConnectTimeout=10 "$target" "$probe" > "$tmp/out" 2> "$tmp/err"
+  status=$?
+  os=$(sed -n 's/^os=//p' "$tmp/out" | head -n 1)
+  arch=$(sed -n 's/^arch=//p' "$tmp/out" | head -n 1)
+  if [ "$status" = 0 ]; then
+    if grep -qx herdr-yes "$tmp/out"; then
+      found=ready
+    else
+      found=nohc
+      # herdr-core is built for 64-bit machines: one that answers with a
+      # 32-bit processor would fail in an install error, not with a cause.
+      case ${arch:-} in
+        i386 | i486 | i586 | i686 | arm | armv*l | mips* | ppc | s390 | riscv32 | sparc*) found=noarch ;;
+      esac
+    fi
+  else
+    # Lowercased, and in the order MachineSetup.verdict reads it: "permission
+    # denied" before ssh's "Authenticated to ...".
+    low=$(tr '[:upper:]' '[:lower:]' < "$tmp/err")
+    found=other
+    case $low in
+      *"host key verification failed"* | *"remote host identification has changed"*) found=hostkey ;;
+      *"permission denied"*) found=nokey ;;
+      *"authenticated to"*) found=refused ;;
+      *"connection refused"* | *"connection was refused"* | *"kex_exchange_identification"*) found=sshoff ;;
+      *"could not resolve"* | *"name or service not known"* | *"timed out"* | *"no route"* \
+        | *"unreachable"* | *"is down"* | *"dial failure"*) found=unreachable ;;
+    esac
+  fi
+  case $found in
+    ready) return 0 ;;
+    nohc) echo "Signed in, but hc isn't on it. Run this in your terminal and answer hc's question: hc machine add $target" >&2 ;;
+    noarch) echo "That machine is ${os:-an unknown system} ${arch:-with an unknown processor}, which herdr-core has no build for. Add a 64-bit one (x86_64 or arm64)." >&2 ;;
+    sshoff) echo "Nothing answers SSH on it: sshd is off there, or SSH answers on a port ~/.ssh/config doesn't name. On that machine: sudo systemctl start sshd" >&2 ;;
+    refused) echo "It let you in, then closed the connection: its sshd allows only some users (AllowUsers or AllowGroups in /etc/ssh/sshd_config). Ask its owner to add your user." >&2 ;;
+    nokey) echo "That machine doesn't know this one's SSH key yet. Run this once with its password, then run me again: ssh-copy-id $target" >&2 ;;
+    hostkey) echo "This machine hasn't met that one yet, or its key changed. Run this once and check the fingerprint it shows, then run me again: ssh $target" >&2 ;;
+    unreachable) echo "Can't reach it: is it awake, and on your network or tailnet? With Tailscale in userspace mode, give it this line in ~/.ssh/config: ProxyCommand tailscale nc %h %p" >&2 ;;
+    other)
+      last=$(grep -v '^debug' "$tmp/err" | sed -n '/./p' | tail -n 1)
+      echo "ssh didn't get through: ${last:-ssh exited $status}" >&2
+      ;;
+  esac
+  return 1
+}
+
+# hc's own list, without reflexd's token: an hc call starts a stopped core,
+# which keeps the environment it is started with (reflex-machines.sh unsets it
+# for the same reason).
+hc_ls() { ( unset REFLEX_TOKEN; exec hc machine ls --json ) 2> /dev/null; }
+
+# hc calls a machine "connected" only once its core has dialled it, which is
+# after `hc machine add` returns (scripts/reflex.sh waits up to 90 s for the
+# same word). reflex-machines.sh scans connected machines only, so waiting here
+# is what lets it find the new one at all. hc names a machine after the host
+# part of user@host, so both spellings count.
+connected() {
+  # shellcheck disable=SC2016 # $t and $h bind in jq, not sh
+  hc_ls | jq -e --arg t "$target" --arg h "${target#*@}" '
+    .machines | if type == "array" then . else error("no machine list") end
+    | any((.name == $t or .name == $h or .target == $t) and .state == "connected")' > /dev/null 2>&1
+}
+
+# A slow link is said, not waited on forever; 90 s as reflex.sh does it.
+wait_connected() {
+  i=0
+  until connected; do
+    i=$((i + 1))
+    [ "$i" -lt "${REFLEX_MACHINE_CONNECT_WAIT:-90}" ] || return 1
+    sleep 1
+  done
+}
+
+# The Mac refreshes its machine list and reads the new machine's folders at
+# once (MachineSetup.add -> Machines.refresh). Here the machine's folders come
+# from reflex-machines.sh, which the timer runs hourly: start it now, or the
+# new machine has no folders in the Ask bar for up to an hour. First the
+# machine, or the scan finds nothing to scan and says nothing about it.
+rescan() {
+  if ! command -v jq > /dev/null 2>&1; then
+    # (reflex-machines.sh reads hc's list with jq too, so it would find nothing.)
+    echo "jq isn't on PATH here, so I can't tell when hc reaches it: its folders reach the Ask bar at the next hourly scan (reflex-machines.timer)." >&2
+    return 1
+  fi
+  if ! wait_connected; then
+    echo "hc hasn't reached it yet, so its folders reach the Ask bar at the next hourly scan (reflex-machines.timer). Run me again once it is connected: reflex machine add $target" >&2
+    return 1
+  fi
+  if command -v systemctl > /dev/null 2>&1 &&
+    systemctl --user start --no-block reflex-machines.service 2> /dev/null; then
+    echo "Its folders are being scanned now, for the Ask bar."
+    return 0
+  fi
+  script=${self%/*}/reflex-machines.sh
+  [ -x "$script" ] || script=$(command -v reflex-machines.sh 2>/dev/null || true)
+  if [ -n "${script:-}" ] && [ -x "$script" ]; then
+    echo "Its folders are being scanned now, for the Ask bar."
+    "$script" > /dev/null 2>&1 &
+    return 0
+  fi
+  echo "Its folders reach the Ask bar at the next hourly scan (reflex-machines.timer)." >&2
+}
+
+add_host() {
+  if ! command -v hc > /dev/null 2>&1; then
+    echo "hc (herdr-core) isn't on PATH here, so nothing can add or reach a machine. Install it, then run me again." >&2
+    return 1
+  fi
+  echo "Adding $target to hc..."
+  # REFLEX_TOKEN from reflexd.env is reflexd's, and hc keeps the environment it
+  # is started with for every agent terminal it opens (reflex-machines.sh
+  # unsets it for the same reason).
+  (
+    unset REFLEX_TOKEN
+    exec hc machine add "$target" --json
+  ) > "$tmp/add" 2>&1
+  status=$?
+  if [ "$status" != 0 ]; then
+    why=$(grep -v '^[[:space:]]*$' "$tmp/add" | tail -n 2 | paste -sd ' ' -)
+    echo "hc didn't add it: ${why:-hc exited $status}" >&2
+    echo "Run this in a terminal, where you can answer hc's questions: hc machine add $target" >&2
+    return 1
+  fi
+  echo "Added $target. Its agents show up as beads here as soon as hc reaches it."
+  rescan || true
+}
+
+mode=both
+case ${1:-} in
+  --test | --add) mode=${1#--}; shift ;;
+  -h | --help) usage; exit 0 ;;
+  --*) usage >&2; exit 2 ;;
+esac
+if [ $# -ne 1 ] || ! valid "$1"; then
+  usage >&2
+  echo "reflex machine add: ${*:-no machine named}: not a machine name (what ssh takes: host, address, or user@host)" >&2
+  exit 2
+fi
+target=$1
+
+if [ "$mode" != add ]; then
+  if test_host; then
+    if [ "$mode" = test ]; then
+      echo "Tested: signed in, and hc is there. Add it with: reflex machine add --add $target"
+      exit 0
+    fi
+    echo "Signed in, and hc is there. Adding it."
+  else
+    exit 1
+  fi
+fi
+add_host

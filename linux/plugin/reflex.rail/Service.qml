@@ -386,6 +386,79 @@ Item {
     command: [root.awakeBin]
   }
 
+  // Adding a machine (the Mac's Settings -> Machines): the helper install.sh
+  // copies beside the others, run with the host as one argument word
+  // (Ask.machineArgv has checked it). One at a time: a test and an add of the
+  // same host would race, and a Test is what unlocks Add.
+  property var machineVerdict: null
+  property string machineBusy: ""
+
+  function machineRun(action, host) {
+    if (machineBusy !== "" || machine.running) return false
+    var argv = Ask.machineArgv(Quickshell.env("HOME") || "", action, host)
+    if (argv.length === 0) return false
+    machineBusy = action
+    machine.pending = { action: action, host: host }
+    machine.command = argv
+    machine.running = true
+    machineWait.restart()
+    return true
+  }
+
+  Process {
+    id: machine
+    property var pending: null
+    stdout: StdioCollector { id: machineOut }
+    stderr: StdioCollector { id: machineErr }
+    onExited: function (code) {
+      machineWait.stop()
+      var p = machine.pending || {}
+      root.machineBusy = ""
+      root.machineVerdict = Ask.machineVerdict({ status: code, out: machineOut.text, err: machineErr.text, host: p.host, action: p.action })
+      // Its folders come from reflexd, two scans from now (the script starts
+      // one): ask again, as the Mac refreshes its list after an add.
+      if (p.action === "add" && code === 0) root.readConfig()
+    }
+  }
+
+  // ssh gives up after 10 s; hc machine add can wait on its own questions, so
+  // a minute of silence is a cause worth saying rather than a bar stuck on
+  // "Testing...".
+  Timer {
+    id: machineWait
+    interval: 60000
+    onTriggered: {
+      if (!machine.running) return
+      var p = machine.pending || {}
+      machine.running = false
+      root.machineBusy = ""
+      root.machineVerdict = { host: p.host, state: "blocked", cause: "No answer in a minute", fix: "" }
+    }
+  }
+
+  // A fix command on the clipboard (MachineSetup-1.2's Copy): wl-copy takes
+  // it as one argument, so none of it is ever shell source.
+  property string copied: ""
+
+  function copy(text) {
+    var t = String(text || "")
+    if (t === "") return false
+    copied = t
+    copyOut.running = false
+    copyOut.command = ["sh", "-c", "command -v wl-copy >/dev/null 2>&1 && exec wl-copy \"$1\"", "sh", t]
+    copyOut.running = true
+    copiedClear.restart()
+    return true
+  }
+
+  Process { id: copyOut }
+
+  Timer {
+    id: copiedClear
+    interval: 2000
+    onTriggered: root.copied = ""
+  }
+
   // A new folder is in a root: the index finds it on its next run (the
   // Mac asks 4 s after the start).
   Timer {
