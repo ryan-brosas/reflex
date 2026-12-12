@@ -1,6 +1,7 @@
 {
   "ask": "Ask Reflex",
-  "askTip": "Ask Reflex \u00b7 right-click: the inbox",
+  "askTip": "Ask Reflex \u00b7 {chord} \u00b7 right-click: the inbox",
+  "askTip.none": "Ask Reflex \u00b7 right-click: the inbox",
   "tip.click": "click: open {name} \u00b7 right-click: more",
   "tip.peek": "click: answer it \u00b7 right-click: more",
   "tip.terminal": "the terminal",

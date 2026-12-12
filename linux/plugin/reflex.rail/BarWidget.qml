@@ -845,7 +845,15 @@ BarWidget {
       bar: root.bar
       text: "\uf08e"
       dimmed: root.down
-      tooltipText: root.down ? strings.t("down") : (root.countTip !== "" ? strings.t("askTip") + " \u00b7 " + root.countTip : strings.t("askTip"))
+      // The chord the Ask bar is really bound to, named beside the count: it
+      // comes from <data>/ask-key, which install.sh writes, so the glyph never
+      // promises a key another app owns or one Hyprland never got
+      // (SettingsView-1.4, Hotkey-1.1). Without one bound the tooltip is the
+      // plain sentence, with no gap where a chord would sit.
+      tooltipText: root.down ? strings.t("down") : Rail.askTip({
+        "askTip": strings.t("askTip"),
+        "askTip.none": strings.t("askTip.none")
+      }, root.rail ? root.rail.askChord : "", root.countTip)
       // The Ask bar; a right click, the inbox popup (board 11) and the web app
       // (inbox, feed, settings). A click with a question waiting opens that
       // question first (MenuBar-1.1).

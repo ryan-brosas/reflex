@@ -129,6 +129,16 @@ grep -qF 'if (isLinuxHost) h += renderGateSection()' web/app.js || fail "the Per
 # reads rows every platform has, so the check sits on the call itself).
 grep -qF "if (isLinuxHost) void loadGate()" web/app.js || fail "the Permission Guard is read on every platform"
 
+# The Ask bar's chord on Linux (SettingsView-1.4, Hotkey-1.1/1.2): Settings
+# reads ask-key, which install.sh records and links into web/, and prints the
+# exact o.bind line for ~/.config/hypr/bindings.lua. The card hangs off the
+# Linux install marker, so the Mac app's copy of web/ never shows it.
+grep -qF "fetch('ask-key', {cache: 'no-store'})" web/app.js || fail "web Settings does not read ask-key"
+grep -qF 'function renderAskHotkeySection(' web/app.js || fail "no Ask hotkey card"
+grep -qF 'if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)' web/app.js ||
+  fail "the Ask hotkey card is not gated on the Linux install"
+grep -qF 'ipc = "reflex.rail.ask"' web/app.js || fail "the card does not print the bind line"
+
 echo "ok: reflex-web"
 
 # reflex-tailscale: the tailnet is read from tailscaled (never guessed from an

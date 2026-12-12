@@ -3235,6 +3235,43 @@
     if (activeTab === 'settings' && tailscaleSignature(tailscaleState) !== before) render()
   }
 
+  // ---------- the Ask bar's chord (Linux) ----------
+  // install.sh binds one chord in ~/.config/hypr/bindings.lua and records what
+  // it did in ~/.local/share/reflex/ask-key, which install.sh links into web/
+  // so this page reads it as /ask-key. One line: the chord it bound
+  // ("SUPER+R", "SUPER+ALT+R"), or "taken" (both are another bind's),
+  // "unasked" (Hyprland never answered: a TTY, SSH), "missing" (there is no
+  // bindings.lua), "unread" (the line is there but names no chord this reads).
+  // There is no Accessibility permission on Linux, so this row is the bind
+  // state, never a trust prompt (SettingsView-1.4, Hotkey-1.1/1.2). No Mac
+  // app has that file, so the row stays away there (ADR 0001).
+  const ASK_CHORD = /^(?:SUPER|ALT|CTRL|SHIFT)(?:\+(?:SUPER|ALT|CTRL|SHIFT))*\+[A-Z0-9][A-Z0-9_]*$/
+  const ASK_STATES = ['taken', 'unasked', 'missing', 'unread']
+  let askBound = null
+  let askReadAt = 0
+
+  function parseAskKey(text) {
+    const line = String(text || '').trim().split('\n')[0].trim()
+    if (!line) return null
+    if (ASK_CHORD.test(line)) return {chord: line, state: 'bound'}
+    return {chord: '', state: ASK_STATES.includes(line) ? line : ''}
+  }
+
+  const askSignature = (b) => (b ? `${b.state}|${b.chord}` : '')
+
+  async function refreshAskKey(force) {
+    if (!force && Date.now() - askReadAt < 20_000) return
+    let next = null
+    try {
+      const r = await fetch('ask-key', {cache: 'no-store'})
+      if (r.ok) next = parseAskKey(await r.text())
+    } catch {}
+    askReadAt = Date.now()
+    const before = askSignature(askBound)
+    askBound = next
+    if (activeTab === 'settings' && askSignature(askBound) !== before) render()
+  }
+
   // linux-hub.json sits beside the page only in Reflex's Linux install, so
   // Linux-only rows never appear in the Mac app's copy of web/ (ADR 0001).
   // It is kept on <html data-hub-os>, not in a binding of this scope: another
@@ -3251,6 +3288,38 @@
       if (r.ok) os = (await r.json())?.os === 'linux' ? 'linux' : ''
     } catch {}
     document.documentElement.dataset.hubOs = os
+  }
+
+  // The Ask hotkey (SettingsView-1.4, Hotkey-1.1): the chord install.sh bound,
+  // said as the bind it is (there is no Accessibility permission on Linux to
+  // grant: the bind is the whole story), and the exact line to add to
+  // ~/.config/hypr/bindings.lua when none is. b is what ask-key holds, from
+  // parseAskKey.
+  function renderAskHotkeySection(b) {
+    const cmd = (c) => `<code>${esc(c)}</code>`
+    const bindLine = (chord) => `o.bind("${chord.split('+').join(' + ')}", "Reflex Ask", { ipc = "reflex.rail.ask" })`
+    const copy = (command, label) =>
+      `<button type="button" class="btn sm" data-copy-cmd="${esc(command)}" data-copy-label="${esc(label)}">${esc(label)}</button>`
+    // The line to print: the chord that is bound, else the one to try first.
+    const line = bindLine(b.chord || 'SUPER+R')
+    const openIt = cmd('omarchy-shell reflex.rail ask')
+    const state =
+      b.state === 'bound'
+        ? `${cmd(b.chord)} opens the Ask bar: ${cmd(line)} is in ~/.config/hypr/bindings.lua. There is no Accessibility permission on Linux, so the bind is the whole story.`
+        : b.state === 'taken'
+          ? `SUPER+R and SUPER+ALT+R are another bind's, so nothing is bound. Open it with ${openIt}, or add your own line: ${cmd(line)}`
+          : b.state === 'unasked'
+            ? `Hyprland did not answer when Reflex was installed (a TTY or SSH cannot ask it), so nothing was bound. Run ${cmd('linux/install.sh')} inside Hyprland, or open it with ${openIt}.`
+            : b.state === 'missing'
+              ? `There is no ~/.config/hypr/bindings.lua, so nothing was bound. Create it with ${cmd(line)}, or open it with ${openIt}.`
+              : b.state === 'unread'
+                ? 'Your bindings.lua has the Reflex Ask line, but its chord could not be read here: it is whatever that line says.'
+                : `The Ask bar's chord is not recorded yet. Run ${cmd('linux/install.sh')} again, or open it with ${openIt}.`
+    return `<div class="section"><div class="label">Ask hotkey</div><div class="group">
+      <div class="pref-row"><div><b>Ask bar</b><span>${state}</span></div>${
+        b.state === 'bound' ? '' : copy(line, 'Copy bind')
+      }</div>
+    </div></div>`
   }
 
   function renderSettingsTab() {
@@ -3404,6 +3473,11 @@
         <div class="pref-row"><div><b>${on ? 'Turn off' : 'Enable HTTPS'}</b><span>Serves reflexd over your tailnet on the first free port (443, 8443, 10000) and leaves other services’ ports alone. Run it in a terminal: <code>${esc(tsCmd)}</code></span></div><button type="button" class="btn sm" data-tailscale="${on ? 'off' : 'on'}">${on ? 'Copy Turn Off' : 'Copy Enable'}</button></div>
       </div></div>`
     }
+
+    // The Ask bar's chord, Linux only: the Mac registers its hotkey in-process
+    // and needs none of this, while here it is a line in your Hyprland config
+    // that install.sh writes and records in ask-key.
+    if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)
 
     h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
@@ -5489,6 +5563,9 @@
         void refreshTailscale()
       }, 5000)
       void refreshToolUpdates()
+      // The Ask bar's chord: install.sh records it in ask-key, so the row is
+      // there on the first settings open and again after a reinstall.
+      void refreshAskKey(true)
       // Settings › Routing retests the decision model each time it opens.
       void testRouting()
       void refreshProfiles()
@@ -7999,6 +8076,7 @@
       connectStateWs()
       void refreshConfig()
       void refreshToolUpdates()
+      void refreshAskKey(false)
       void refreshFeed(true)
       void refreshDesktops(true)
       void refreshProfiles()

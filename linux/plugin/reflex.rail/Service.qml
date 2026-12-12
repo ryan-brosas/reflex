@@ -103,6 +103,26 @@ Item {
   readonly property string updateTarget: Rail.updateTarget(updateRows)
   property int updateRuns: 0
 
+  // The chord install.sh bound for the Ask bar, as it recorded it in
+  // <data>/ask-key (one line: "SUPER+R", "SUPER+ALT+R", or "taken",
+  // "unasked", "missing", "unread": see Rail.askBound). The Ask glyph's
+  // tooltip names it, so no key that does nothing is offered, and web Settings
+  // prints the same line to add. There is no Accessibility permission on
+  // Linux: the bind either exists or it does not (Hotkey-1.1/1.2).
+  property string askKeyText: ""
+  readonly property var askBound: Rail.askBound(askKeyText)
+  readonly property string askChord: askBound.chord
+
+  FileView {
+    id: askKeyFile
+    path: root.dataDir + "/ask-key"
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.askKeyText = text().slice(0, 64)
+    onLoadFailed: root.askKeyText = ""
+    onFileChanged: reload()
+  }
+
   // The agents hc lost, as Rail.stoppedRows reads GET /api/stopped: they draw
   // as one folded ring after the live beads, and the card under it resumes or
   // dismisses them (Rail.js's Stopped section). Read every 3 s while the link

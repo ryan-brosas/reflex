@@ -1449,3 +1449,50 @@ test("bus: one notification and note per request, an agent waiting on you", () =
   expect(move.body).toBe("/a\n/b\n\nMove or Not Now in Peek.")
   expect(Rail.busNote(null, {})).toBe(null)
 })
+
+// SettingsView-1.4 / Hotkey-1.1/1.2: the Ask bar's chord, as install.sh
+// recorded it in ask-key. There is no Accessibility permission on Linux, so
+// what the rail says is the bind, never a trust prompt.
+test("ask: the recorded chord, or the state that says why there is none", () => {
+  expect(plain(Rail.askBound("SUPER+R\n"))).toEqual({ chord: "SUPER+R", state: "bound" })
+  expect(plain(Rail.askBound("SUPER+ALT+R\n"))).toEqual({ chord: "SUPER+ALT+R", state: "bound" })
+  // A half-written or reordered file still names the first line only.
+  expect(plain(Rail.askBound(" SUPER+ALT+R \nextra"))).toEqual({ chord: "SUPER+ALT+R", state: "bound" })
+  for (const s of ["taken", "unasked", "missing", "unread"]) {
+    expect(plain(Rail.askBound(s + "\n"))).toEqual({ chord: "", state: s })
+  }
+  // Nothing claimed from nothing, or from a word nobody wrote.
+  expect(plain(Rail.askBound(""))).toEqual({ chord: "", state: "" })
+  expect(plain(Rail.askBound(null))).toEqual({ chord: "", state: "" })
+  expect(plain(Rail.askBound("whatever\n"))).toEqual({ chord: "", state: "" })
+  // Named Hyprland keys (such as free binds in MAP.md) are valid chords too.
+  for (const c of ["SUPER+SEMICOLON", "SUPER+APOSTROPHE", "SUPER+SPACE", "SUPER+F12", "SUPER+KP_ENTER"]) {
+    expect(plain(Rail.askBound(c + "\n"))).toEqual({ chord: c, state: "bound" })
+    expect(Rail.askChordOf(c)).toBe(c)
+  }
+  // A chord this does not read is not passed through to a tooltip as if it were.
+  expect(Rail.askChordOf("super+r")).toBe("")
+  expect(Rail.askChordOf("super+semicolon")).toBe("")
+  expect(Rail.askChordOf("SUPER + R")).toBe("")
+  expect(Rail.askChordOf("SUPER+")).toBe("")
+  expect(Rail.askChordOf("SUPER+_")).toBe("")
+  expect(Rail.askChordOf("SUPER+R")).toBe("SUPER+R")
+})
+
+test("ask: the tooltip names the chord, the count after it, plain when none", () => {
+  const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
+  // The catalog says where the chord sits: a fill call without {chord} leaves
+  // it on screen, and a string that does not ask for one never names a key.
+  expect(en.askTip).toContain("{chord}")
+  expect(Rail.askTip(en, "SUPER+R", "")).toBe("Ask Reflex \u00b7 SUPER+R \u00b7 right-click: the inbox")
+  expect(Rail.askTip(en, "SUPER+SEMICOLON", "")).toBe("Ask Reflex \u00b7 SUPER+SEMICOLON \u00b7 right-click: the inbox")
+  expect(Rail.askTip(en, "SUPER+ALT+R", "3 for you: 2 questions")).toBe(
+    "Ask Reflex \u00b7 SUPER+ALT+R \u00b7 right-click: the inbox \u00b7 3 for you: 2 questions")
+  // No chord bound: the plain sentence, with no gap and no stray braces.
+  expect(Rail.askTip(en, "", "")).toBe("Ask Reflex \u00b7 right-click: the inbox")
+  expect(Rail.askTip(en, "", "1 question")).toBe("Ask Reflex \u00b7 right-click: the inbox \u00b7 1 question")
+  // A state word is not a chord.
+  expect(Rail.askTip(en, "taken", "")).toBe("Ask Reflex \u00b7 right-click: the inbox")
+  expect(Rail.askTip({}, "SUPER+R", "")).toBe("Ask Reflex \u00b7 SUPER+R \u00b7 right-click: the inbox")
+  expect(Rail.askTip(null, "", "")).toBe("Ask Reflex \u00b7 right-click: the inbox")
+})
