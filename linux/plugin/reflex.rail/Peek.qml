@@ -28,6 +28,18 @@ KeyboardPanel {
   function t(key) { return strings ? strings.t(key) : key }
   function key(k) { if (rail) rail.peekKey(k) }
 
+  // Close agent: the first click arms it for Ask.CLOSE_MS, the second ends
+  // the agent (Sessions-1.3, AgentPopout-3.0). The service holds the arming,
+  // so a bead's menu and this card agree on it.
+  readonly property color closeRed: "#E05252"
+  readonly property bool closeArmed: !!rail && !!v && !!rail.closeArmed && rail.closeArmed.pane === v.pane
+
+  function closeAgent() {
+    if (!rail || !v) return
+    var pane = v.pane
+    if (rail.armClose(pane, null) === "closing") rail.closePeek()
+  }
+
   // As approved on Paper: 340 wide; type from the theme's scale (13, 12, 11).
   contentWidth: panel.fittedContentWidth(340)
   contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
@@ -374,6 +386,7 @@ KeyboardPanel {
         }
 
         Row {
+          id: openKeys
           anchors.left: parent.left
           anchors.bottom: parent.bottom
           spacing: 6
@@ -382,11 +395,42 @@ KeyboardPanel {
         }
 
         Row {
+          id: closeKeys
           anchors.right: parent.right
           anchors.bottom: parent.bottom
           spacing: 6
           Text { textFormat: Text.PlainText; text: "esc"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
           Text { textFormat: Text.PlainText; text: panel.t("peek.close"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
+        }
+
+        // Close agent, twice-armed: it ends the agent, so one slip must not.
+        // No positioner here: a Row may not carry an anchored child. The
+        // label takes the gap between the two key groups (so it can never
+        // draw over them), and the hit area is the label's own box.
+        Text {
+          id: closeLabel
+          anchors.left: openKeys.right
+          anchors.right: closeKeys.left
+          anchors.bottom: parent.bottom
+          horizontalAlignment: Text.AlignHCenter
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+          text: panel.closeArmed ? panel.t("peek.closeArmed") : panel.t("peek.closeAgent")
+          color: panel.closeArmed ? panel.closeRed : (closeHit.containsMouse ? panel.foreground : panel.secondary)
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: panel.closeArmed
+        }
+
+        MouseArea {
+          id: closeHit
+          anchors.horizontalCenter: closeLabel.horizontalCenter
+          anchors.bottom: parent.bottom
+          width: Math.min(closeLabel.implicitWidth, closeLabel.width)
+          height: closeLabel.height
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: panel.closeAgent()
         }
       }
     }

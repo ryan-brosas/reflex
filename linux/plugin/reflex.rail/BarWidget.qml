@@ -34,6 +34,20 @@ BarWidget {
     if (!rail && bar && bar.shell) rail = bar.shell.serviceFor("reflex.rail")
   }
 
+  // The place a plain click runs, named as the bar names it: a click no longer
+  // always means the terminal, so the tooltip says where it goes (board 8).
+  function preferredPlaceName() {
+    var list = rail ? rail.openListFor("") : null
+    var id = rail ? rail.openInPreferred : ""
+    var places = list && list.targets ? list.targets : []
+    for (var i = 0; i < places.length; i++) {
+      if (places[i].id !== id) continue
+      // "Open terminal" would read "open Open terminal" in a sentence.
+      return places[i].kind === "herdr" ? strings.t("tip.terminal") : placeLabel(places[i])
+    }
+    return strings.t("tip.terminal")
+  }
+
   function tip(bead) {
     var words = {
       working: strings.t("working"),
@@ -44,22 +58,147 @@ BarWidget {
       starting: strings.t("starting")
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
-    var text = Rail.tooltip(bead, words, since)
+    // A waiting bead with a question opens Peek on a click (clicked, below),
+    // so its tooltip must not promise an open that will not happen.
+    var hint = ""
+    if (rail) {
+      hint = bead && bead.mark === "waiting" && bead.askId !== null && !stale
+        ? strings.t("tip.peek")
+        : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() })
+    }
+    var text = Rail.tooltip(bead, words, since, hint)
     return stale ? text + " \u00b7 " + strings.t("reconnecting") : text
   }
 
   // A bead's click: a waiting one with a question opens Peek on this
-  // monitor; any other opens or focuses its terminal.
+  // monitor; any other runs the place picked last — its terminal until you
+  // pick another in its menu (the Mac's split button, OpenIn.swift:58).
   function clicked(bead) {
     if (!rail || preview || !bead || bead.starting) return
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
-    rail.open(bead.pane)
+    rail.openPreferred(bead.pane)
+  }
+
+  // The bead menu (Paper board 8): a right click lists where the bead's
+  // folder opens (reflex-open-in --list), Ask this agent…, and Close agent.
+  // A plain click still runs the place picked last (rail.openPreferred), and
+  // the rest of the shell keeps opening the terminal (rail.open).
+  property string menuPane: ""
+  property bool menuOpen: false
+  readonly property color popupText: Commons.Color.popups.text
+  // Ending an agent twice-armed is red (the Mac's CloseSessionButton).
+  readonly property color closeRed: "#E05252"
+
+  readonly property var menuBead: {
+    if (menuPane === "") return null
+    for (var i = 0; i < beads.length; i++) if (beads[i].pane === menuPane) return beads[i]
+    return null
+  }
+  readonly property string menuMachine: menuBead ? menuBead.machine : ""
+  readonly property string menuFolder: menuBead ? menuBead.folder : ""
+  readonly property var menuList: rail && menuOpen ? (rail.openLists[menuMachine] || null) : null
+  // Until the listing lands (reflex-open-in --list): the terminal, which is
+  // what a click does before you pick anything else.
+  readonly property var menuPlaces: menuList && menuList.targets ? menuList.targets : [{ id: "attach", name: "", kind: "herdr" }]
+
+  function placeLabel(place) {
+    if (place.name) return place.name
+    return place.id === "attach" ? strings.t("menu.openTerminal") : place.id
+  }
+  readonly property string menuPreferred: menuList && menuList.preferred ? menuList.preferred : (rail ? rail.openInPreferred : "attach")
+  readonly property bool menuArmed: !!rail && !!rail.closeArmed && menuPane !== "" && rail.closeArmed.pane === menuPane
+
+  readonly property string menuState: menuBead
+    ? ({ working: strings.t("working"), waiting: strings.t("waiting"), done: strings.t("done"),
+         idle: strings.t("idle"), stopped: strings.t("stopped"), starting: strings.t("starting") })[menuBead.mark] || menuBead.mark
+    : ""
+
+  function openMenu(bead) {
+    if (!rail || preview || !bead || bead.starting) return
+    if (menuOpen && menuPane === bead.pane) {
+      closeMenu()
+      return
+    }
+    menuPane = bead.pane
+    menuOpen = true
+    // Asked again on every open, so an editor installed since shows up.
+    rail.refreshOpenIn(bead.machine)
+  }
+
+  function closeMenu() {
+    menuOpen = false
+    menuPane = ""
+    pickPending = false
+  }
+
+  // A place picked: the choice is remembered by reflex-open-in itself. The
+  // menu stays up until the place has run: a shell on another machine is an
+  // hc run and a window (seconds), and board 8 draws that as a row that
+  // says it is starting rather than a menu that sits unchanged.
+  property bool pickPending: false
+  function pick(place) {
+    if (!rail || preview) return closeMenu()
+    pickPending = true
+    if (!rail.openIn(menuPane, place)) {
+      pickPending = false
+      closeMenu()
+    }
+  }
+
+  // What the menu is opening right now, for its row ("Shell · starting on
+  // vps…").
+  readonly property string openingPlace: rail && rail.openingRunning ? String(rail.openingPlace) : ""
+  function busy(place) {
+    return !!rail && rail.openingRunning && rail.openingPane === menuPane && openingPlace === place
+  }
+  function startingLabel(place) {
+    var name = ""
+    var list = menuPlaces
+    for (var i = 0; i < list.length; i++) if (list[i].id === place) name = placeLabel(list[i])
+    if (name === "") name = place
+    return menuMachine !== ""
+      ? Rail.fill(strings.t("menu.startingOn"), { name: name, machine: menuMachine })
+      : Rail.fill(strings.t("menu.starting"), { name: name })
+  }
+
+  // The open that outlived the click is over (a window asked for, or a
+  // failure already toasted): the menu has done its job.
+  Connections {
+    target: root.rail
+    function onOpeningRunningChanged() {
+      if (!root.rail || root.rail.openingRunning) return
+      if (!root.pickPending) return
+      root.pickPending = false
+      root.closeMenu()
+    }
+  }
+
+  // "Ask this agent…": the Ask bar opens aimed at this bead's session.
+  function askAgent() {
+    var pane = menuPane
+    closeMenu()
+    if (rail) rail.openAsk(pane)
+  }
+
+  // Close agent: the first press arms it for Ask.CLOSE_MS, the second ends
+  // the agent (Sessions-1.3, AgentPopout-3.0).
+  function closeAgent() {
+    if (!rail || menuPane === "") return
+    if (rail.armClose(menuPane, null) !== "armed") closeMenu()
+  }
+
+  function glyphFor(kind) {
+    if (kind === "files") return "\uf07c"
+    if (kind === "shell") return "\uf120"
+    if (kind === "editor") return "\uf121"
+    return "\uf08e"
   }
 
   // KeyboardPanel's owner: the bar closes it this way when another panel
   // opens, and so does a click outside the card.
   property bool popoutSwitchClosing: false
   function close() {
+    closeMenu()
     if (rail && rail.peekScreen === screenName) rail.closePeek()
   }
   function closeForPopoutSwitch() {
@@ -89,6 +228,73 @@ BarWidget {
     onTriggered: root.attach()
   }
 
+  // A bead's menu: 28-px rows, a 16-px glyph slot, and the label.
+  component MenuRow: Item {
+    id: menuRow
+    property string glyph: ""
+    property string label: ""
+    property bool checked: false
+    property color tint: Commons.Color.popups.text
+    signal picked()
+    width: parent ? parent.width : 0
+    height: 28
+
+    Rectangle {
+      anchors.fill: parent
+      color: hit.containsMouse ? Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.08) : "transparent"
+    }
+
+    Text {
+      id: glyphText
+      x: 10
+      width: 16
+      anchors.verticalCenter: parent.verticalCenter
+      horizontalAlignment: Text.AlignHCenter
+      textFormat: Text.PlainText
+      text: menuRow.glyph
+      color: menuRow.tint
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Style.font.body
+    }
+
+    Text {
+      id: labelText
+      anchors.left: glyphText.right
+      anchors.leftMargin: 10
+      anchors.right: checkText.visible ? checkText.left : parent.right
+      anchors.rightMargin: 10
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      elide: Text.ElideRight
+      text: menuRow.label
+      color: menuRow.tint
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Style.font.body
+    }
+
+    // The place a plain click runs (the Mac's check on the chosen item).
+    Text {
+      id: checkText
+      visible: menuRow.checked
+      anchors.right: parent.right
+      anchors.rightMargin: 10
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: "\uf00c"
+      color: menuRow.tint
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    MouseArea {
+      id: hit
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: menuRow.picked()
+    }
+  }
+
   Component.onCompleted: attach()
   Component.onDestruction: if (rail && screenName !== "") rail.report(screenName, -1)
   onBeadsChanged: report()
@@ -100,6 +306,24 @@ BarWidget {
   readonly property real peekBeadX: peekIndex >= 0 ? row.x + beadRow.x + beadRow.leftPadding + peekIndex * 18 : -1
   property real peekX: 0
   onPeekBeadXChanged: if (peekBeadX >= 0) peekX = peekBeadX
+
+  // Where the bead menu hangs: over the bead it was asked from, 6 px under
+  // the bar, and centred on it.
+  readonly property int menuIndex: {
+    for (var i = 0; i < beads.length; i++) if (menuPane !== "" && beads[i].pane === menuPane) return i
+    return -1
+  }
+  readonly property real menuBeadX: menuIndex >= 0 ? row.x + beadRow.x + beadRow.leftPadding + menuIndex * 18 : -1
+  property real menuX: 0
+  onMenuBeadXChanged: if (menuBeadX >= 0) menuX = menuBeadX
+
+  Item {
+    id: menuAnchor
+    x: root.menuX
+    y: root.height + 6
+    width: 12
+    height: 12
+  }
 
   Item {
     id: peekAnchor
@@ -117,6 +341,175 @@ BarWidget {
     strings: strings
     fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
     open: !!root.rail && root.rail.peekPhase !== "" && root.rail.peekScreen === root.screenName && root.screenName !== ""
+  }
+
+  // The bead menu itself: a card under its bead, 280 wide (300 for another
+  // machine's bead), its rows 28 tall.
+  PopupCard {
+    id: menu
+    anchorItem: menuAnchor
+    bar: root.bar
+    owner: root
+    open: root.menuOpen && root.menuPane !== ""
+    contentWidth: menu.fittedContentWidth(root.menuMachine !== "" ? 300 : 280)
+    contentHeight: menu.fittedContentHeight(menuColumn.implicitHeight)
+
+    Column {
+      id: menuColumn
+      width: parent.width
+
+      // What the menu is about: its agent and state where it runs; the
+      // folder it opens is spelled in the section's own line below.
+      Item {
+        width: parent.width
+        height: 30
+
+        Bead {
+          id: menuMark
+          x: 10
+          anchors.verticalCenter: parent.verticalCenter
+          width: 12
+          height: 12
+          mark: root.menuBead ? root.menuBead.mark : "idle"
+          remote: root.menuMachine !== ""
+          foreground: root.popupText
+          ground: Commons.Color.popups.background
+        }
+
+        Text {
+          anchors.left: menuMark.right
+          anchors.leftMargin: 10
+          anchors.right: menuMeta.left
+          anchors.rightMargin: 8
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          // Board 8's header: the harness and the folder it runs in
+          // ("pi · reflex"), with its state on the right.
+          text: root.menuBead
+            ? (root.menuFolder !== "" ? root.menuBead.kind + " \u00b7 " + root.menuFolder : root.menuBead.kind)
+            : root.menuFolder
+          color: root.popupText
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.body
+          font.bold: true
+        }
+
+        Text {
+          id: menuMeta
+          anchors.right: parent.right
+          anchors.rightMargin: 10
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: root.menuMachine !== "" ? Rail.clip(root.menuMachine, 24) + " \u00b7 " + root.menuState : root.menuState
+          color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      // The place a plain click runs.
+      MenuRow {
+        glyph: "\uf120"
+        label: root.busy("attach") ? root.startingLabel("attach") : strings.t("menu.openTerminal")
+        checked: root.menuPreferred === "attach"
+        onPicked: root.pick("attach")
+      }
+
+      // Ask one named agent directly (ReflexApp-3.3).
+      MenuRow {
+        glyph: "\uf075"
+        label: strings.t("menu.ask")
+        onPicked: root.askAgent()
+      }
+
+      // Its folder, in every place this machine has. No folder known: the
+      // menu keeps to the terminal, Ask and Close.
+      Rectangle {
+        visible: root.menuFolder !== ""
+        width: parent.width
+        height: visible ? 24 : 0
+        color: "transparent"
+
+        Text {
+          x: 10
+          width: parent.width - 20
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          font.capitalization: Font.AllUppercase
+          font.letterSpacing: 0.9
+          text: root.menuMachine !== ""
+            ? Rail.fill(strings.t("menu.openOn"), { folder: root.menuFolder, machine: root.menuMachine })
+            : Rail.fill(strings.t("menu.openIn"), { folder: root.menuFolder })
+          color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+        }
+      }
+
+      Repeater {
+        model: root.menuFolder !== "" ? root.menuPlaces.filter(function (p) { return p.id !== "attach" }) : []
+
+        delegate: MenuRow {
+          required property var modelData
+          readonly property bool starting: root.busy(modelData.id)
+          glyph: root.glyphFor(modelData.kind)
+          label: starting
+            ? root.startingLabel(modelData.id)
+            : modelData.kind === "editor" && root.menuMachine !== ""
+              ? root.placeLabel(modelData) + " \u00b7 " + strings.t("menu.overSsh")
+              : root.placeLabel(modelData)
+          checked: root.menuPreferred === modelData.id
+          onPicked: root.pick(modelData.id)
+        }
+      }
+
+      // Another machine reached by a command rather than plain ssh: the shell
+      // through hc works, the editors over ssh do not (OpenIn.swift:95).
+      Text {
+        visible: root.menuFolder !== "" && root.menuMachine !== "" && !(root.menuList && root.menuList.ssh)
+        x: 36
+        width: parent.width - 46
+        topPadding: 2
+        bottomPadding: 6
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        text: Rail.fill(strings.t("menu.sshNote"), { machine: root.menuMachine })
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      Rectangle {
+        width: parent.width - 8
+        x: 4
+        height: 1
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.12)
+      }
+
+      // Close agent: armed, then closed (the board's two presses).
+      MenuRow {
+        glyph: "\uf00d"
+        label: root.menuArmed ? strings.t("menu.closeArmed") : strings.t("menu.close")
+        tint: root.menuArmed ? root.closeRed : root.popupText
+        onPicked: root.closeAgent()
+      }
+
+      Text {
+        visible: root.menuArmed
+        x: 36
+        width: parent.width - 46
+        bottomPadding: 8
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        text: strings.t("menu.closeNote")
+        color: root.closeRed
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+    }
   }
 
   Row {
@@ -147,6 +540,7 @@ BarWidget {
           height: width
           mark: modelData.mark
           remote: modelData.machine !== ""
+          plated: root.menuOpen && root.menuPane === modelData.pane
           bumpedAt: root.rail && !root.preview ? (root.rail.bumps[modelData.pane] || 0) : 0
           foreground: root.foreground
           ground: root.ground
@@ -157,9 +551,14 @@ BarWidget {
             anchors.fill: parent
             anchors.margins: -3
             hoverEnabled: true
-            acceptedButtons: Qt.LeftButton
+            // A right click is the bead's menu (board 8): where its folder
+            // opens, Ask this agent…, Close agent.
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.clicked(bead.modelData)
+            onClicked: function (mouse) {
+              if (mouse.button === Qt.RightButton) root.openMenu(bead.modelData)
+              else root.clicked(bead.modelData)
+            }
             onEntered: if (root.bar) root.bar.showTooltip(bead, root.tip(bead.modelData))
             onExited: if (root.bar) root.bar.hideTooltip(bead)
           }

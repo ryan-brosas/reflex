@@ -204,6 +204,12 @@ Item {
   onRowsChanged: {
     reorderedAt = Date.now()
     settle()
+    // "Ask this agent…": its row has landed, so the pick goes to that one.
+    if (pinTo !== "" && ids.indexOf("s:" + pinTo) >= 0) {
+      var p = pinTo
+      pinTo = ""
+      choose("s:" + p)
+    }
   }
 
   function settle() {
@@ -322,11 +328,33 @@ Item {
     pendingId = -1
   }
 
+  // A bead's "Ask this agent…" (board 8): the bar opens with that session
+  // picked, so what you type next goes to it, as the Mac's openBar(pinned:)
+  // does (ReflexApp.swift:1129). The rows may still be on their way, so the
+  // pick waits for its row (onRowsChanged, above) instead of landing on
+  // another one.
+  property string pinTo: ""
+
+  function openFor(pane) {
+    open()
+    if (!opened) return "closed"
+    if (ids.indexOf("s:" + pane) >= 0) {
+      choose("s:" + pane)
+      return "ok"
+    }
+    pinTo = pane
+    return "pinned"
+  }
+
   function open() {
     stopAll()
     naming = false
     frozen = null
     nameInput = null
+    // A pin belongs to one bar session: openFor sets it again after this
+    // returns, and a row that never lands (reflexd not listing yet, the
+    // agent ending in between) must not pick something on the next open.
+    pinTo = ""
     // The bar opens with what it was left holding (CommandBar.open): a
     // request waits until you send it or Esc lets it go, a lookup is worth
     // 90 s. What Esc let go is not in the field; ctrl+z brings that back.
@@ -357,6 +385,7 @@ Item {
     var was = opened
     if (was) keepDraft()
     opened = false
+    pinTo = ""
     stopAll()
     disarm()
     if (was && !keep) clearRequest()

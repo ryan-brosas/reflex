@@ -418,9 +418,11 @@ function age(ms) {
 }
 
 // A bead's tooltip: "pi · herdr · vps · waiting 2m". words holds the
-// translated state words; sinceMs is the time since the state arrived. Plain
-// text: the bar's tooltip draws it as PlainText, and every part is clipped.
-function tooltip(bead, words, sinceMs) {
+// translated state words; sinceMs is the time since the state arrived; hint is
+// the line a click's place earns ("click: open Files · right-click: more").
+// Plain text: the bar's tooltip draws it as PlainText, and every part is
+// clipped.
+function tooltip(bead, words, sinceMs, hint) {
   if (!bead) return ""
   var w = words || {}
   var parts = [clip(bead.kind, 24)]
@@ -429,6 +431,8 @@ function tooltip(bead, words, sinceMs) {
   var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark)
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
+  var h = clip(hint, 96)
+  if (h) parts.push(h)
   return parts.join(" \u00b7 ")
 }
 
@@ -469,12 +473,86 @@ function redact(text, token) {
   return token ? s.split(token).join("***") : s
 }
 
+// Open in (slice C1)
+// ------------------
+// A bead's menu (BarWidget.qml) lists what linux/bin/reflex-open-in --list
+// says this machine has; the place picked last is what a plain click opens.
+// The script does the opening and keeps the choice in <data>/open-in.json;
+// these only read what it says and refuse what it must not be given.
+
+var OPEN_IN_DEFAULT = "attach"
+var OPEN_PLACE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+var OPEN_KINDS = ["herdr", "files", "shell", "editor"]
+var MAX_PLACES = 32
+
+// The place to run, or "" for one that is not a plain id (an id is one argv
+// word to the script, so it can't be an option or hold a space, and a number
+// or an object is no id at all).
+function openPlace(place) {
+  if (typeof place !== "string") return ""
+  return OPEN_PLACE.test(place) ? place : ""
+}
+
+// reflex-open-in --list as the menu needs it: {preferred, machine, ssh,
+// targets: [{id, name, kind}]}, or null for anything else. Every field is
+// clipped and checked, since the menu draws whatever lands here.
+function openList(text) {
+  var v
+  try { v = JSON.parse(String(text === undefined || text === null ? "" : text)) } catch (e) { return null }
+  if (!v || typeof v !== "object" || !Array.isArray(v.targets)) return null
+  var targets = []
+  for (var i = 0; i < v.targets.length && targets.length < MAX_PLACES; i++) {
+    var t = v.targets[i]
+    if (!t || typeof t !== "object") continue
+    var id = openPlace(t.id)
+    if (!id || OPEN_KINDS.indexOf(t.kind) < 0) continue
+    targets.push({ id: id, name: clip(t.name === undefined ? id : t.name, 48) || id, kind: t.kind })
+  }
+  if (targets.length === 0) return null
+  return {
+    preferred: openPlace(v.preferred) || OPEN_IN_DEFAULT,
+    machine: clip(v.machine === undefined ? "" : v.machine, 64),
+    ssh: v.ssh === true,
+    targets: targets
+  }
+}
+
+// Ending an agent in two presses (the Mac's CloseSessionButton, Sessions-1.3,
+// AgentPopout-3.0): the first arms for CLOSE_MS, a second inside it fires,
+// and anything else arms afresh. armed is {pane, at} or null; a new step
+// returns {armed, fire}.
+var CLOSE_MS = 3000
+
+function closeStep(armed, pane, now) {
+  if (!validPane(pane)) return { armed: null, fire: false }
+  if (armed && armed.pane === pane && typeof armed.at === "number" &&
+      now >= armed.at && now - armed.at <= CLOSE_MS) {
+    return { armed: null, fire: true }
+  }
+  return { armed: { pane: pane, at: now }, fire: false }
+}
+
+// Closing a pane reflexd says is already gone counts as success: an agent
+// that ended a moment ago closes quietly instead of answering "not_found"
+// (Client.swift:187).
+var GONE = ["not_found", "no terminal", "not found"]
+
+function alreadyGone(error) {
+  var s = String(error === undefined || error === null ? "" : error).toLowerCase()
+  for (var i = 0; i < GONE.length; i++) {
+    if (s.indexOf(GONE[i]) !== -1) return true
+  }
+  return false
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
-    fill: fill, arrivals: arrivals, notice: notice
+    fill: fill, arrivals: arrivals, notice: notice,
+    OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
+    CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone
   }
 }

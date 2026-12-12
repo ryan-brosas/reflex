@@ -61,20 +61,183 @@ Item {
 
   readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts))
 
-  // A bead's terminal: reflex-attach focuses the window showing
-  // it, or opens one. An argv, never a shell; the pane is checked here and
-  // again there. Clicks and `omarchy-shell reflex.rail open <pane>` both
-  // come here.
-  readonly property string attachBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-attach"
+  // A bead's terminal and every other place: reflex-attach focuses the window
+  // showing a pane, or opens one, and reflex-open-in runs it for the terminal
+  // a click means. An argv, never a shell; the pane is checked here and again
+  // there. Clicks, the Ask bar's Enter and `omarchy-shell reflex.rail open
+  // <pane>` all come here.
+  // "Open in": the helper beside reflex-attach opens a bead's folder in the
+  // file manager, an editor or a shell (a shell there, for another machine).
+  // It keeps the place you picked last in <data>/open-in.json, and that is
+  // what a plain click runs (the Mac's split button, OpenIn.swift:58).
+  readonly property string openInBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-open-in"
+  // machine ("" for this one) -> what `reflex-open-in --list` said
+  property var openLists: ({})
+  property string openInPreferred: Rail.OPEN_IN_DEFAULT
+  property int opens: 0
   property int opened: 0
+  property var openings: []
+  property var opening: null
+  // What an open is doing right now, for a bead menu's busy row (board 8's
+  // "Shell · starting on vps…"): its pane, and the place that will run
+  // (an empty place in the queue is the one picked last).
+  readonly property bool openingRunning: opener.running
+  readonly property string openingPane: opening ? String(opening[0]) : ""
+  readonly property string openingPlace: opening ? String(opening[1] === "" ? openInPreferred : opening[1]) : ""
 
+  // The agent's terminal, whatever was picked last: what the Ask bar's
+  // Enter ("Open terminal", Ask.js:845), Peek's terminal fallback and
+  // `omarchy-shell reflex.rail open <pane>` all mean. --no-remember leaves
+  // the place kept alone, as the Mac keeps those on the terminal and lets
+  // the preference feed only the split button (CommandBar.swift:893,
+  // EdgeStrip.swift:1758).
   function open(pane) {
+    return openWith(pane, "attach", false)
+  }
+
+  // A bead's plain click runs the place picked last, whatever it is (board
+  // 8's "the last place picked becomes the bead's plain click"). The helper
+  // keeps that in open-in.json, so it is asked for it (--preferred) rather
+  // than guessed here: guessing would write the terminal back over a choice
+  // made in an earlier shell.
+  function openPreferred(pane) {
+    return openWith(pane, "", false)
+  }
+
+  // target "" (or missing) is the place picked last; anything else is one
+  // place from the listing, and becomes the place a click runs. The helper
+  // is asked and answers at once: it exits as soon as the window is asked
+  // for, and says why in its first line if it could not.
+  function openIn(pane, target) {
+    var t = String(target === undefined || target === null ? "" : target)
+    if (t === "") return openPreferred(pane)
+    var place = Rail.openPlace(t)
+    if (place === "") return false
+    return openWith(pane, place, true)
+  }
+
+  // place "" is the place picked last; remember true means this pick is now
+  // the answer to "where do a bead's clicks go".
+  function openWith(pane, place, remember) {
     if (!Rail.validPane(pane)) return false
-    Util.execArgv([attachBin, pane])
+    openings = openings.concat([[pane, place, remember === true]])
+    if (place !== "" && remember === true) openInPreferred = place
+    pumpOpen()
     opened++
     touch(pane)
     return true
   }
+
+  // One at a time, in order, so a second click never waits on the first.
+  function pumpOpen() {
+    if (opener.running || openings.length === 0) return
+    var next = openings[0]
+    openings = openings.slice(1)
+    opening = next
+    opener.command = next[1] === ""
+      ? [openInBin, "--preferred", next[0]]
+      : next[2]
+        ? [openInBin, "--target", next[1], next[0]]
+        : [openInBin, "--no-remember", "--target", next[1], next[0]]
+    opener.running = true
+  }
+
+  Process {
+    id: opener
+    stderr: StdioCollector { id: openerErr }
+    onExited: function (code) {
+      var what = root.opening
+      root.opening = null
+      if (code === 0) root.opens++
+      else if (what) {
+        var why = String(openerErr.text || "").trim().split("\n")[0]
+        // The terminal speaks for itself: reflex-attach notifies about a pane
+        // that finished or a herdr-core that is down, and it is where a
+        // remembered pick with no folder falls back to. Its line, and the
+        // terminal itself, are not repeated here.
+        var place = what[1] || root.openInPreferred
+        if (place !== "attach" && why.indexOf("reflex-attach:") !== 0) {
+          // On another machine the toast says where (board 8: "Couldn't open
+          // a shell on vps"), because the same place works here.
+          var where = Rail.machineOf(String(what[0]))
+          root.notify(
+            where !== ""
+              ? Rail.fill(strings.t("menu.couldNotOpenMachine"), { name: root.placeName(place), machine: where })
+              : Rail.fill(strings.t("menu.couldNotOpen"), { name: root.placeName(place) }),
+            Rail.clip(why || ("exited " + code), 160))
+        }
+      }
+      Qt.callLater(root.pumpOpen)
+    }
+  }
+
+  // The name a place is listed under, from the last listing that had it.
+  function placeName(place) {
+    for (var m in openLists) {
+      var l = openLists[m]
+      if (!l || !l.targets) continue
+      for (var i = 0; i < l.targets.length; i++) if (l.targets[i].id === place) return l.targets[i].name
+    }
+    return place
+  }
+
+  // The places a machine has ({preferred, ssh, targets}), or null before the
+  // listing lands. Asked again when a bead's menu opens, so an editor
+  // installed since it started shows up.
+  function openListFor(machine) {
+    return openLists[String(machine || "")] || null
+  }
+
+  // One listing at a time. A machine asked while another listing is in
+  // flight is kept, and asked again when it exits: dropping it left that
+  // machine's menu on the terminal-only fallback for the rest of the shell
+  // (right after startup, or a second machine's bead while the first is
+  // still being listed), with no ssh note either.
+  property string pendingOpenIn: ""
+
+  function refreshOpenIn(machine) {
+    var m = String(machine || "")
+    if (openListProc.running) {
+      pendingOpenIn = m
+      return
+    }
+    pendingOpenIn = ""
+    openListProc.machine = m
+    openListProc.command = m === "" ? [openInBin, "--list"] : [openInBin, "--list", "--machine", m]
+    openListProc.running = true
+  }
+
+  Process {
+    id: openListProc
+    property string machine: ""
+    stdout: StdioCollector { id: openListOut }
+    onExited: function (code) {
+      if (code === 0) {
+        var v = Rail.openList(openListOut.text)
+        if (v) {
+          var next = {}
+          for (var k in root.openLists) next[k] = root.openLists[k]
+          next[openListProc.machine] = v
+          root.openLists = next
+          // Only this machine's listing says where a click goes everywhere
+          // else; another machine's answering "attach" is about that machine.
+          if (openListProc.machine === "") root.openInPreferred = v.preferred
+        }
+      }
+      // The machine that could not be asked while this ran (see
+      // refreshOpenIn) is asked now, once.
+      if (root.pendingOpenIn !== "") {
+        var queued = root.pendingOpenIn
+        root.pendingOpenIn = ""
+        Qt.callLater(function () { root.refreshOpenIn(queued) })
+      }
+    }
+  }
+
+  // The place picked last survives a shell restart (OpenIn-1.4): ask the
+  // helper once at startup, so the menu's check and a plain click agree
+  // before any menu has been opened in this shell.
+  Component.onCompleted: refreshOpenIn("")
 
   // Panes most recently switched to, first (the Mac's Recents), for the
   // Ask bar's order: touched when Reflex opens a terminal and when a
@@ -408,10 +571,60 @@ Item {
       if (status === 200 && v && v.ok === true) {
         closed++
         done(true, "")
-      } else {
-        done(false, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 120))
+        return
       }
+      var err = status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status)
+      // A pane that ended a moment ago is not a failure (the Mac's Client,
+      // Client.swift:187): the click did what it asked.
+      if (Rail.alreadyGone(err)) {
+        closed++
+        done(true, "")
+        return
+      }
+      done(false, Rail.clip(Rail.redact(err, token), 120))
     })
+  }
+
+  // Ending an agent takes two presses: the first arms for Ask.CLOSE_MS (the
+  // Mac's CloseSessionButton, Sessions-1.3), the second inside it closes, and
+  // otherwise it arms afresh. Only Peek's footer and a bead's menu arm it;
+  // the Ask bar keeps its own (AskBar.closeSelected).
+  property var closeArmed: null
+  property int arms: 0
+
+  function armClose(pane, done) {
+    if (!Rail.validPane(pane)) return "refused"
+    var step = Rail.closeStep(closeArmed, pane, Date.now())
+    if (!step.fire) {
+      closeArmed = step.armed
+      arms++
+      disarming.restart()
+      return "armed"
+    }
+    closeArmed = null
+    closeAgent(pane, function (ok, error) {
+      // Both placeholders: Rail.fill leaves what it was not given as it is,
+      // so a missing one reaches the toast as "{error}" (ask.couldNotClose is
+      // the same sentence the Ask bar shows, one key rather than two).
+      if (!ok) notify(Rail.fill(strings.t("ask.couldNotClose"), { label: pane, error: Rail.redact(error, token) }), error)
+      if (done) done(ok, error)
+    })
+    return "closing"
+  }
+
+  Timer {
+    id: disarming
+    interval: Ask.CLOSE_MS
+    onTriggered: root.closeArmed = null
+  }
+
+  // One line to the desktop, in an argv (never a shell).
+  function notify(title, body) {
+    notices = notices.concat([[
+      "omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient",
+      Rail.argText(title), Rail.argText(Rail.clip(body, 300))
+    ]])
+    sendNotice()
   }
 
   // Peek: one card at a time, drawn by the bar copy on
@@ -736,6 +949,9 @@ Item {
 
   function toggleAsk() { return askBar.toggle() }
 
+  // A bead's "Ask this agent…": the Ask bar, aimed at that session.
+  function openAsk(pane) { return askBar.openFor(pane) }
+
   function arrive(s) {
     var r = Rail.arrivals(s, waits, !settled)
     waits = r.known
@@ -850,6 +1066,10 @@ Item {
       stale: view.stale,
       holding: hold.running,
       opened: opened,
+      opens: opens,
+      preferred: openInPreferred,
+      closeArmed: closeArmed ? closeArmed.pane : "",
+      arms: arms,
       answered: answered,
       peeked: peeked,
       waits: Object.keys(waits),
@@ -959,6 +1179,18 @@ Item {
 
     function dump(): string { return root.dump() }
     function open(pane: string): string { return root.open(pane) ? "ok" : "refused" }
+    // Open in: one place on a pane's folder, and the places a machine's
+    // bead menu lists (reflex-open-in --list). The menu reads the same.
+    function openIn(pane: string, place: string): string { return root.openIn(pane, place) ? "ok" : "refused" }
+    function openPlaces(machine: string): string { return JSON.stringify(root.openListFor(machine)) }
+    function openRefresh(machine: string): string {
+      root.refreshOpenIn(machine)
+      return "asked"
+    }
+    // The armed close (Peek's footer, a bead's menu), for the e2e.
+    function closeArm(pane: string): string { return root.armClose(pane, null) }
+    // The Ask bar aimed at one session (a bead's "Ask this agent…").
+    function askFor(pane: string): string { return root.openAsk(pane) }
     // Peek on a monitor ("" for the focused one), and a key on it, for the
     // notification action (slice 5) and the e2e test.
     function peek(pane: string, screen: string): string {

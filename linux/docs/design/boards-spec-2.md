@@ -118,7 +118,9 @@ OpenIn-1.3, OpenIn-1.4, OpenIn-1.5, OpenIn-1.6, OpenIn-1.7, EdgeStrip-3.6,
 Settings-1.8, AgentPopout-3.0, AgentPopout-3.4, Client-1.7, Sessions-1.3.
 Not shown: the Ask bar after "Ask this agent…" (board 6's bar with the agent
 as a token; ReflexApp-3.3 has only its menu entry here); Client-1.7 is a note
-(an already-gone agent just leaves the rail), not a drawn state.
+(an already-gone agent just leaves the rail), not a drawn state; EdgeStrip-3.6's
+reveal on the web agent row (rail-only here: the bead's menu opens the folder
+in Files, web/ is shared with the Mac app and stays as it is).
 
 ## Board 9: Ask bar image chips
 
