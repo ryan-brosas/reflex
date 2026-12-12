@@ -170,6 +170,8 @@
   "peek.pickWhere": "Pick where your request goes",
   "peek.sent": "Sent {key} \u00b7 {label}",
   "peek.step": "Question {n} of {of}",
+  "peek.nextQuestion": "\u21e5 next question",
+  "peek.nextQuestionShift": "shift+tab \u00b7 next question",
   "peek.preview": "Preview in terminal",
   "peek.moved": "{kind} moved on before your answer arrived.",
   "peek.nothingSent": "Nothing was sent.",

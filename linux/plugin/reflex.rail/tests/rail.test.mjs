@@ -423,9 +423,23 @@ test("question: the line above the choices, numbered, marked or pi's arrow", () 
   expect(Rail.questionOf(claudeBody)).toBe("Do you want to proceed?")
   expect(Rail.questionOf(piBody)).toBe("Allow edit to daemon/src/main.ts?")
   expect(Rail.questionOf("\u2502 Trust this folder? \u2502\n\u2502 1. Yes \u2502\n\u2502 2. No \u2502")).toBe("Trust this folder?")
+  // A choice at the very top has no line above it (the Mac returns nil there),
+  // and a rule above one is a divider, not the question.
   expect(Rail.questionOf(rule + "\n \u276f 1. Yes\n   2. No")).toBe("")
-  expect(Rail.questionOf("just output\nno prompt here")).toBe("")
+  expect(Rail.questionOf(" \u276f 1. Yes\n   2. No")).toBe("")
+  // With no marked or numbered choice on screen the last line still captions
+  // it (EdgeStrip.swift:1776, `return lines.last`), skipping a divider or a
+  // hotkey bar: the card is never blank about an agent that asked.
+  expect(Rail.questionOf("just output\nno prompt here")).toBe("no prompt here")
+  expect(Rail.questionOf("Question: what now?\n" + rule)).toBe("Question: what now?")
+  expect(Rail.questionOf("Which way?\n \u2191\u2193 navigate \u00b7 enter select \u00b7 esc cancel")).toBe("Which way?")
+  // Capitalized harness hotkey bars (Claude/Codex) are skipped too, while a
+  // line with only one non-empty side of a separator is kept as the caption.
+  expect(Rail.questionOf("Allow this command?\n Enter to confirm \u00b7 Esc to cancel")).toBe("Allow this command?")
+  expect(Rail.questionOf("Pick one\n Enter to select \u00b7 \u2191/\u2193 to navigate \u00b7 Esc to cancel")).toBe("Pick one")
+  expect(Rail.questionOf("Auth\nEnter your password | ")).toBe("Enter your password |")
   expect(Rail.questionOf("")).toBe("")
+  expect(Rail.questionOf(rule)).toBe("")
 })
 
 test("pi's arrow list: arrows from the selected line, then enter", () => {
@@ -471,8 +485,10 @@ test("peek: pi with no options from reflexd gets its arrow list, answered with k
 })
 
 test("peek: nothing to press, the latest question, other machines, and none", () => {
+  // Nothing to press: no keys to send, and the last line still captions the
+  // card (the Mac's fallback), never a blank question.
   const none = Rail.peek(stateWith([ask({ body: "working on it", options: [] })]), "t7")
-  expect([none.via, none.options.length, none.question]).toEqual(["", 0, ""])
+  expect([none.via, none.options.length, none.question]).toEqual(["", 0, "working on it"])
   // reflexd puts the newest item first.
   const two = Rail.peek(stateWith([ask({ id: 9, body: piBody, options: [] }), ask({ id: 5 })]), "t7")
   expect(two.itemId).toBe(9)
@@ -482,6 +498,45 @@ test("peek: nothing to press, the latest question, other machines, and none", ()
   expect(Rail.peek(stateWith([{ ...ask(), kind: "ready" }]), "t7")).toBe(null)
   expect(Rail.peek(stateWith([ask({ pane: "-x" })]), "-x")).toBe(null)
   expect(Rail.peek(null, "t7")).toBe(null)
+})
+
+test("queue: the waiting questions, where the card sits, and one step either way", () => {
+  // Three agents asking at once, reflexd listing the newest first.
+  const st = stateWith([ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 5 })],
+    [agent("t1", "blocked"), agent("t2", "blocked"), agent("t7", "blocked")])
+  expect(plain(Rail.questions(st.inbox)).map((q) => q.pane)).toEqual(["t2", "t1", "t7"])
+  expect(["t2", "t1", "t7"].map((p) => Rail.questionIndex(st.inbox, p))).toEqual([0, 1, 2])
+  expect(Rail.questionIndex(st.inbox, "t8")).toBe(-1)
+  // ⇥ walks them and wraps, the way the Mac's cardIndex does.
+  let p = "t2"
+  const walked = []
+  for (let i = 0; i < 4; i++) { p = Rail.stepQuestion(st.inbox, p, 1); walked.push(p) }
+  expect(walked).toEqual(["t1", "t7", "t2", "t1"])
+  expect(Rail.stepQuestion(st.inbox, "t2", -1)).toBe("t7")
+  // A card with no pane (a route pick) steps to the first question, or the
+  // last one going back.
+  expect([Rail.stepQuestion(st.inbox, "", 1), Rail.stepQuestion(st.inbox, "", -1)]).toEqual(["t2", "t7"])
+  // One question waiting: no other card to move to, so ⇥ keeps its own answer.
+  expect(Rail.stepQuestion([ask()], "t7", 1)).toBe("")
+  expect(Rail.stepQuestion([ask()], "t7", -1)).toBe("")
+  expect(Rail.stepQuestion(null, "", 1)).toBe("")
+  // A pane whose second ask replaced its first, an item that is not an ask,
+  // and a pane id that is not one: no extra cards.
+  expect(plain(Rail.questions([ask({ id: 9 }), ask({ id: 8 }), { ...ask({ id: 7 }), kind: "ready" }, ask({ id: 6, pane: "-x" })])).map((q) => q.id)).toEqual([9])
+  // A pi arrow list has no reflexd options and is still a card to page to.
+  expect(Rail.questions([ask({ body: piBody, options: [] })]).length).toBe(1)
+})
+
+test("dots: one per waiting question, at most five, the one on screen wide", () => {
+  expect(Rail.dots(1, 0)).toEqual([])
+  expect(Rail.dots(0, 0)).toEqual([])
+  expect(Rail.dots(3, 1)).toEqual([false, true, false])
+  expect(Rail.dots(9, 2)).toEqual([false, false, true, false, false])
+  // Past the five marks drawn the Mac's capsules fill none of them; a card
+  // with no place in the list (a route pick) highlights the first.
+  expect(Rail.dots(9, 7)).toEqual([false, false, false, false, false])
+  expect(Rail.dots(3, -1)).toEqual([true, false, false])
+  expect(Rail.dots(4, Rail.questionIndex([], "t7"))).toEqual([true, false, false, false])
 })
 
 test("peek: keys and labels are checked and clipped, at most nine", () => {

@@ -33,6 +33,12 @@ KeyboardPanel {
   readonly property bool routeCard: !!v && v.route === true
   // Clear (× / del): only while the card is asking on a reflexd inbox item.
   readonly property bool canClear: !!v && !onBus && phase === "ask"
+  // The dots under the title: one per question waiting on you, this one wide
+  // (the Mac's "⇥ next question" row, EdgeStrip.swift:1831). Empty for a
+  // single question, on route or bus cards, or once the card leaves "ask".
+  readonly property var dotMarks: rail && v && !routeCard && !onBus && phase === "ask" && rail.peekIndex >= 0
+    ? Rail.dots(rail.peekCount, rail.peekIndex) : []
+  readonly property bool hasTabChoice: !!v && !!Rail.choice(v, "\u21e5")
   readonly property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.75)
   // Warnings are amber (this theme's urgent is grey) and an armed Dismiss is
   // red, as the board draws them.
@@ -198,7 +204,7 @@ KeyboardPanel {
     onActiveFocusChanged: if (panel.rail) panel.rail.peekFocused = activeFocus
     onCloseRequested: panel.key("esc")
     onReturnRequested: panel.key("enter")
-    onTabRequested: function (direction) { if (direction > 0) panel.key("tab") }
+    onTabRequested: function (direction) { panel.key(direction > 0 ? "tab" : "backtab") }
     // Arrows (or h j k l) move the stopped card's selection without resuming
     // the row, so every row can be reached and its × pressed.
     onMoveRequested: function (dx, dy) {
@@ -620,7 +626,7 @@ KeyboardPanel {
         Item {
           id: headBox
           width: parent.width
-          height: 20 + (routeSub.visible ? routeSub.implicitHeight + 1 : 0)
+          height: 20 + (routeSub.visible ? routeSub.implicitHeight + 1 : 0) + (dotsBox.visible ? dotsBox.height + 6 : 0)
 
           Bead {
             id: mark
@@ -668,6 +674,68 @@ KeyboardPanel {
             color: panel.secondary
             font.family: panel.fontFamily
             font.pixelSize: Style.font.bodySmall
+          }
+
+          // One dot per question waiting, this one wide, and "⇥ next question"
+          // beside them: with several agents asking, ⇥ moves the card to the
+          // next question without closing it (EdgeStrip.swift:1831). Placed on
+          // its own row under the title so the agent name keeps its width;
+          // clicking steps too. When the card offers its own ⇥ choice,
+          // shift+tab steps instead.
+          Item {
+            id: dotsBox
+            visible: panel.dotMarks.length > 0
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: headText.bottom
+            anchors.topMargin: 6
+            height: Math.max(16, dotText.implicitHeight)
+
+            MouseArea {
+              id: dotsHit
+              anchors.left: parent.left
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              width: Math.min(parent.width, dotRow.width + 8 + dotText.implicitWidth)
+              acceptedButtons: Qt.LeftButton
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: if (panel.rail) panel.rail.nextPeek(1)
+            }
+
+            Row {
+              id: dotRow
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: 4
+
+              Repeater {
+                model: panel.dotMarks
+
+                Rectangle {
+                  required property var modelData
+                  width: modelData ? 14 : 5
+                  height: 5
+                  radius: 2.5
+                  color: modelData ? Rail.colour("working")
+                    : Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.25)
+                }
+              }
+            }
+
+            Text {
+              id: dotText
+              anchors.left: dotRow.right
+              anchors.leftMargin: 8
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              text: panel.t(panel.hasTabChoice ? "peek.nextQuestionShift" : "peek.nextQuestion")
+              color: dotsHit.containsMouse ? panel.foreground : panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
           }
 
           Item {

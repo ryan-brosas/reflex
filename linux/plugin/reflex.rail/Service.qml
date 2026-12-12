@@ -1763,6 +1763,14 @@ Item {
   // Peeks opened, by what opened them: a bead click, a notification's
   // Answer, or `omarchy-shell reflex.rail peek`.
   property var peeked: ({ click: 0, notice: 0, ipc: 0 })
+
+  // The waiting queue the card pages through (the Mac's dots row,
+  // EdgeStrip.swift:1831): every question waiting on you, newest first, and
+  // where the card's own sits among them. Rail.questions keeps one per pane,
+  // so a route pick (keyed by item id, no pane) never counts here.
+  readonly property var peekQuestions: Rail.questions(agentState ? agentState.inbox : null)
+  readonly property int peekCount: peekQuestions.length
+  readonly property int peekIndex: Rail.questionIndex(agentState ? agentState.inbox : null, peekPane)
   readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane) : null)
   // Claude's own transcript for the waiting pane, read once per question:
   // the calls it is still waiting on, with the whole question, each choice's
@@ -1895,6 +1903,7 @@ Item {
     peekDetail = ""
     peekSent = null
     peekDispatch = -1
+    busShown = ""
     peekShown = peekLive || Question.view(v, "")
     peekPhase = "ask"
     // The card's guard line and its hook chips, read as it opens: a mode
@@ -2195,7 +2204,9 @@ Item {
   }
 
   // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
-  // del clears the question (the card's ×, POST /api/dismiss), esc closes.
+  // del clears the question (the card's ×, POST /api/dismiss), esc closes, and
+  // ⇥ on a card with no ⇥ of its own walks to the next waiting question
+  // (backtab, shift+tab, to the one before).
   // The card and `omarchy-shell reflex.rail peekKey` both come here.
   function peekKey(key) {
     if (peekPhase === "") return "closed"
@@ -2213,8 +2224,30 @@ Item {
       closePeek()
       return open(pane) ? "ok" : "refused"
     }
-    if (key === "tab") return answer("\u21e5")
+    if (key === "tab") {
+      // reflexd's ⇥ ("Next", after a checkbox list's choices) is the agent's
+      // own answer, so it keeps the key while the card offers one; a card
+      // with none steps to the next waiting question instead (the Mac's Tab
+      // when several ask, EdgeStrip.swift:534).
+      if (Rail.choice(peekShown, "\u21e5")) return answer("\u21e5")
+      return nextPeek(1)
+    }
+    if (key === "backtab") return nextPeek(-1)
     return /^[1-9]$/.test(key) ? answer(key) : "no such key"
+  }
+
+  // ⇥ on a card that offers no ⇥ of its own: the same card, now on the next
+  // agent asking, without closing the one you are on (EdgeStrip.swift:535,
+  // shift+tab goes back). The dots beside the title say where you are, and
+  // answers pressed on the card land in the agent now shown.
+  function nextPeek(dir) {
+    if (peekPhase !== "ask") return "closed"
+    if (peekShown && peekShown.via === "bus") return "refused"
+    var p = Rail.stepQuestion(agentState ? agentState.inbox : null, peekPane, dir)
+    if (p === "") return "no other question"
+    // Opened like any other card, on the monitor this one is already on, so
+    // the reader (peekText, peekCalls) goes to the question now shown.
+    return openPeek(p, peekScreen, "") ? "ok" : "no other question"
   }
 
   // The card's × : clear the question from the inbox without answering it
@@ -3032,6 +3065,8 @@ Item {
         failure: peekFailure,
         detail: peekDetail,
         focused: peekFocused,
+        count: peekCount,
+        index: peekIndex,
         sent: peekSent,
         view: peekShown ? {
           itemId: peekShown.itemId,
@@ -3251,6 +3286,9 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
+    // Tab and shift+tab on the card: the next or previous waiting question,
+    // the way the card's own ⇥ steps through them.
+    function nextPeek(dir: int): string { return root.nextPeek(dir) }
     // A route item (reflexd asking where a request should go): Peek on it by
     // item id, and the Answer of its notice. No pane, so no terminal behind it.
     function peekRoute(item: string): string {

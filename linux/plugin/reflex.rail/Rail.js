@@ -222,6 +222,63 @@ function routeOf(inbox, itemId) {
   return null
 }
 
+// The waiting queue (EdgeStrip-4.5, 2.1, MenuBar-1.3)
+// ---------------------------------------------------
+// The Mac counts the inbox's questions and indexes the card among them
+// (EdgeStrip.swift:474), so with three agents asking the card can say which
+// one you are on and Tab walks them. Here one question per pane, newest
+// first, the way asksOf reads them. A route pick is keyed by item id and is
+// not a pane's question, so it is not one of these dots.
+
+// Every question waiting on you, one per pane, in the inbox's own order.
+function questions(inbox) {
+  var asks = asksOf(inbox)
+  var list = Array.isArray(inbox) ? inbox : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (it && it.kind === "ask" && validPane(it.pane) && typeof it.id === "number" && asks[it.pane] === it) out.push(it)
+  }
+  return out
+}
+
+// Where `pane` sits among them, 0-based; -1 when it is not one of them (a
+// route card has no pane, and a question just answered is gone).
+function questionIndex(inbox, pane) {
+  var qs = questions(inbox)
+  for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) return i
+  return -1
+}
+
+// The pane one step from `pane`, wrapping, as the Mac's cardIndex arithmetic
+// does (EdgeStrip.swift:534, (index + 1) % count). "" when there is no other
+// question, so a lone wait keeps ⇥ for its own answer. A card with no pane (a
+// route pick) steps to the first question, or to the last going back.
+function stepQuestion(inbox, pane, dir) {
+  var qs = questions(inbox)
+  if (qs.length < 2) return ""
+  var d = dir < 0 ? -1 : 1
+  var at = -1
+  for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) at = i
+  if (at < 0) return qs[d < 0 ? qs.length - 1 : 0].pane
+  return qs[(at + d + qs.length) % qs.length].pane
+}
+
+// One mark per waiting question beside the card's title, at most five, the one
+// on screen wide (the Mac's capsules, EdgeStrip.swift:1831). [] for a single
+// question: there is nothing to page through.
+var MAX_DOTS = 5
+function dots(count, index) {
+  var n = Math.floor(Number(count))
+  if (!(n > 1)) return []
+  var shown = Math.min(n, MAX_DOTS)
+  var at = Math.floor(Number(index))
+  if (!(at >= 0) || at >= n) at = 0
+  var out = []
+  for (var i = 0; i < shown; i++) out.push(i === at)
+  return out
+}
+
 // Peek (slice 4)
 // --------------
 // An ask item's body is the screen's last 24 non-empty lines
@@ -249,9 +306,30 @@ function isRule(line) {
   return /^[\s\u2500-\u257f]+$/.test(line)
 }
 
+// A hotkey bar ("↑↓ navigate · enter select · esc cancel"): key hints only,
+// never a question. Every part the bars separate must be a short run naming a
+// key, and a line with a question mark is always a question.
+var KEY_WORD = /\b(?:esc|escape|enter|return|tab|space|up|down|left|right|ctrl\+\S*|alt\+\S*|shift\+\S+|y|n)\b|[\u2190-\u2193]/i
+function isHotkeys(line) {
+  var s = String(line)
+  if (/\?/.test(s)) return false
+  var parts = s.split(/[\u00b7\u2022|]/)
+  var count = 0
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i].trim()
+    if (p === "") continue
+    if (!KEY_WORD.test(p)) return false
+    if (p.split(/\s+/).length > 4) return false
+    count++
+  }
+  return count >= 2
+}
+
 // What it asks: the line just above the active choices, as the Mac reads it
-// (EdgeStrip.swift questionLine), also after pi's "→" marker. "" when there
-// is no prompt on screen (Peek then says to answer in the terminal).
+// (EdgeStrip.swift questionLine), also after pi's "→" marker. With no marked
+// or numbered choice on screen the screen's last line still captions it (the
+// Mac's `return lines.last`, EdgeStrip.swift:1776), so the card is never blank
+// about an agent that asked; "" only for an empty screen.
 function questionOf(body) {
   var ls = bodyLines(body).map(bare).filter(function (l) { return l !== "" })
   function last(re) {
@@ -261,7 +339,13 @@ function questionOf(body) {
   var at = last(/^[\u276f>\u203a\u25b6\u25cf]\s*1[.)]\s/)
   if (at < 0) at = last(/^1[.)]\s/)
   if (at < 0) at = last(/^[\u276f>\u203a\u25b6\u2192]\s+\S/)
-  if (at <= 0) return ""
+  if (at < 0) {
+    for (var i = ls.length - 1; i >= 0; i--) if (!isRule(ls[i]) && !isHotkeys(ls[i])) return ls[i]
+    return ""
+  }
+  // A choice at the very top has no line above it (the Mac returns nil there),
+  // and a rule just above one is a divider, not the question.
+  if (at === 0) return ""
   return isRule(ls[at - 1]) ? "" : ls[at - 1]
 }
 
@@ -1865,6 +1949,7 @@ if (typeof module !== "undefined") {
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, peekRoute: peekRoute, routeOf: routeOf, choice: choice,
+    questions: questions, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
     LINE_KEYS: LINE_KEYS,
     fill: fill, arrivals: arrivals, notice: notice, routeArrivals: routeArrivals, routeNotice: routeNotice,
     stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, keyList: keyList,
