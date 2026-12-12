@@ -116,11 +116,14 @@ function view(state, ord, connected, held, starting) {
   var out = live(state, ord, connected, starting)
   if (out.beads.length > 0 || out.more > 0) return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
-  return { beads: held.beads, more: held.more || 0, down: out.down, stale: true, inboxCount: out.inboxCount }
+  return {
+    beads: held.beads, more: held.more || 0, down: out.down, stale: true,
+    inboxCount: out.inboxCount, asks: out.asks, posts: out.posts, urgent: out.urgent
+  }
 }
 
 function live(state, ord, connected, starting) {
-  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0 }
+  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0 }
   if (!connected || !state || !Array.isArray(state.agents)) return out
 
   var byPane = Object.create(null)
@@ -130,11 +133,13 @@ function live(state, ord, connected, starting) {
   }
 
   var asks = asksOf(state.inbox)
-  var inbox = Array.isArray(state.inbox) ? state.inbox : []
-  for (var k = 0; k < inbox.length; k++) {
-    var it = inbox[k]
-    if (it && (it.kind === "reply" || it.kind === "ready" || it.kind === "note")) out.inboxCount++
-  }
+  // What waits for you, as the Mac counts it (Client.inboxBadgeCount,
+  // Client.swift:643): live questions plus open For You posts.
+  var badge = badgeOf(state)
+  out.inboxCount = badge.count
+  out.asks = badge.asks
+  out.posts = badge.posts
+  out.urgent = badge.urgent
 
   var all = []
   var starts = Array.isArray(starting) ? starting : []
@@ -338,6 +343,68 @@ function choice(view, key) {
     return o
   }
   return null
+}
+
+// The count on the Ask glyph (board 10)
+// -------------------------------------
+// The Mac's inboxBadgeCount (Client.swift:643): every inbox item that offers
+// answers (a live ask, a route pick waiting in the Ask bar) plus the open
+// posts in your For You feed. reflexd sends the feed's own count in its state
+// (daemon/src/main.ts:605, feed.summary), so the rail needs no second call; a
+// reply or a note is not counted until you open it, and an answer's arrival on
+// the pane whose terminal has the keys is dismissed on the next state
+// (Service.qml onAgentStateChanged), so looking at an agent keeps the number
+// quiet. The Mac draws the urgent count apart; board 10 draws one number, so
+// urgent is kept here for the caller and not drawn.
+function badgeOf(state) {
+  var inbox = state && Array.isArray(state.inbox) ? state.inbox : []
+  var asks = 0
+  for (var i = 0; i < inbox.length; i++) {
+    var it = inbox[i]
+    if (it && Array.isArray(it.options) && it.options.length > 0) asks++
+  }
+  var feed = state && state.feed && typeof state.feed === "object" ? state.feed : null
+  var posts = feed && typeof feed.open === "number" && feed.open > 0 ? Math.floor(feed.open) : 0
+  var urgent = feed && typeof feed.urgent === "number" && feed.urgent > 0 ? Math.floor(feed.urgent) : 0
+  if (posts > 9999) posts = 9999
+  if (urgent > posts) urgent = posts
+  return { asks: asks, posts: posts, urgent: urgent, count: asks + posts }
+}
+
+// At most 99 on the bar, as the Mac's label has it (EdgeStrip.swift:696), and
+// nothing at all when nothing waits: the glyph then draws no number.
+var MAX_COUNT = 99
+
+function badgeLabel(count) {
+  var n = Math.floor(Number(count))
+  if (!(n > 0)) return ""
+  return String(Math.min(n, MAX_COUNT))
+}
+
+// A part of the count in words: "1 question" for one, "2 questions" for any
+// other number, from that language's pair (question.one / question.many). A
+// catalog that ships no pair still reads as the bare number, never as an
+// empty gap or an exception.
+function countPart(n, one, many) {
+  var c = Math.max(0, Math.floor(Number(n)) || 0)
+  var t = c === 1 ? one : many
+  if (typeof t !== "string" || t === "") return String(c)
+  return fill(t, { n: c })
+}
+
+// The glyph's tooltip with the count (board 10): "3 for you: 1 question, 2
+// posts · click the 3 for the inbox". words holds one whole sentence per
+// shape of the count, with {n}, {questions} and {posts} filled here, so no
+// language has to glue fragments together; each part is named by its own
+// count, so one open post reads "1 post", not "1 posts".
+function badgeTip(count, asks, posts, words) {
+  var n = Math.floor(Number(count))
+  if (!(n > 0)) return ""
+  var a = Math.max(0, Math.floor(Number(asks)) || 0)
+  var p = Math.max(0, Math.floor(Number(posts)) || 0)
+  var w = words || {}
+  var t = (a > 0 && p > 0 ? w.both : a > 0 ? w.questions : p > 0 ? w.posts : w.both) || w.both || w.questions || w.posts || ""
+  return fill(t, { n: n, questions: countPart(a, w.questionOne, w.questionMany), posts: countPart(p, w.postOne, w.postMany) })
 }
 
 // Waits
@@ -584,6 +651,7 @@ if (typeof module !== "undefined") {
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
     fill: fill, arrivals: arrivals, notice: notice,
+    badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf
   }
 }

@@ -52,16 +52,22 @@ test("view: beads, machine, ask id, wait, inbox count", () => {
     now: 100000,
     agents: [agent("t1", "working"), agent("t2", "blocked"), agent("vps/t3", "done", { kind: "hermes", cwd: "/home/u/jev" })],
     inbox: [
-      { id: 41, kind: "ask", pane: "t2", opts: [], at: 40000 },
-      { id: 42, kind: "reply", pane: "t1" },
-      { id: 43, kind: "note", pane: "t1" },
-      { id: 44, kind: "route", pane: "t1" },
+      { id: 41, kind: "ask", pane: "t2", options: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], at: 40000 },
+      { id: 42, kind: "reply", pane: "t1", options: [] },
+      { id: 43, kind: "note", pane: "t1", options: [] },
+      { id: 44, kind: "route", pane: "", options: [{ key: "1", label: "Yes" }] },
     ],
+    feed: { rev: 4, open: 2, urgent: 1 },
   }
   const v = plain(Rail.view(state, Rail.order([], state.agents), true))
   expect(v.down).toBe(false)
   expect(v.more).toBe(0)
-  expect(v.inboxCount).toBe(2)
+  // Items with answers (the ask and the route pick) plus the open posts; a
+  // reply and a note are not counted until you look at them.
+  expect(v.inboxCount).toBe(4)
+  expect(v.asks).toBe(2)
+  expect(v.posts).toBe(2)
+  expect(v.urgent).toBe(1)
   expect(v.beads).toEqual([
     { pane: "t1", machine: "", kind: "pi", folder: "herdr", mark: "working", askId: null, waitedMs: null },
     { pane: "t2", machine: "", kind: "pi", folder: "herdr", mark: "waiting", askId: 41, waitedMs: 60000 },
@@ -82,9 +88,9 @@ test("view: over 12, idle and done fold into +N; working and waiting stay", () =
   expect(w.more).toBe(0)
 })
 
-test("view: down or empty state draws nothing", () => {
-  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0 })
-  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0 })
+test("view: down or empty state draws nothing, and no count", () => {
+  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0 })
+  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0 })
 })
 
 test("starting sessions draw first, as working beads with no pane, and never fold", () => {
@@ -139,6 +145,62 @@ test("tooltip: kind, folder, machine, state, wait", () => {
   expect(evil.split(" \u00b7 ")[1].length).toBe(48)
   expect([0, 12000, 59999, 60000, 150000, 3600000, 7300000, -5, NaN].map(Rail.age))
     .toEqual(["0s", "12s", "59s", "1m", "2m", "1h", "2h", "0s", "0s"])
+})
+
+test("the count on the Ask glyph: asks with answers plus open For You posts", () => {
+  const opts = [{ key: "1", label: "Yes" }]
+  // No feed in the state (an older reflexd): only the answers count.
+  expect(plain(Rail.badgeOf({ inbox: [{ id: 1, kind: "ask", options: opts }] })))
+    .toEqual({ asks: 1, posts: 0, urgent: 0, count: 1 })
+  // A reply, a note and an ask reflexd could read no options for are not asks.
+  const asked = { inbox: [{ id: 1, kind: "reply", options: [] }, { id: 2, kind: "note", options: [] }, { id: 3, kind: "ask", options: [] }] }
+  expect(plain(Rail.badgeOf(asked))).toEqual({ asks: 0, posts: 0, urgent: 0, count: 0 })
+  // Anything with options is something you can answer: a route pick too.
+  expect(Rail.badgeOf({ inbox: [{ id: 4, kind: "route", options: opts }] }).count).toBe(1)
+  // The feed's own count, as reflexd sends it; urgent never exceeds open.
+  expect(plain(Rail.badgeOf({ inbox: [], feed: { rev: 9, open: 2, urgent: 1 } })))
+    .toEqual({ asks: 0, posts: 2, urgent: 1, count: 2 })
+  expect(plain(Rail.badgeOf({ feed: { open: 1, urgent: 4 } }))).toEqual({ asks: 0, posts: 1, urgent: 1, count: 1 })
+  // Junk in either place counts as nothing.
+  expect(plain(Rail.badgeOf(null))).toEqual({ asks: 0, posts: 0, urgent: 0, count: 0 })
+  expect(plain(Rail.badgeOf({ inbox: "x", feed: { open: -3, urgent: "2" } }))).toEqual({ asks: 0, posts: 0, urgent: 0, count: 0 })
+  expect(plain(Rail.badgeOf({ inbox: [{ kind: "ask", options: "no" }, null], feed: [] }))).toEqual({ asks: 0, posts: 0, urgent: 0, count: 0 })
+})
+
+test("the count's label: nothing at 0, capped at 99 on the bar", () => {
+  expect([0, -1, null, "", "x"].map(Rail.badgeLabel)).toEqual(["", "", "", "", ""])
+  expect([1, 3, 99, 100, 1500].map(Rail.badgeLabel)).toEqual(["1", "3", "99", "99", "99"])
+  expect(Rail.MAX_COUNT).toBe(99)
+})
+
+test("the count's tooltip names both parts, one whole sentence per shape", () => {
+  const words = {
+    both: "{n} for you: {questions}, {posts} \u00b7 click the {n} for the inbox",
+    questions: "{n} for you: {questions} \u00b7 click the {n} for the inbox",
+    posts: "{n} for you: {posts} \u00b7 click the {n} for the inbox",
+    questionOne: "1 question",
+    questionMany: "{n} questions",
+    postOne: "1 post",
+    postMany: "{n} posts",
+  }
+  expect(Rail.badgeTip(3, 1, 2, words)).toBe("3 for you: 1 question, 2 posts \u00b7 click the 3 for the inbox")
+  // Each part is named by its own count: one of a part is singular, however
+  // large the other part is (board 10's "1 question, 2 posts").
+  expect(Rail.badgeTip(3, 2, 1, words)).toBe("3 for you: 2 questions, 1 post \u00b7 click the 3 for the inbox")
+  expect(Rail.badgeTip(2, 2, 0, words)).toBe("2 for you: 2 questions \u00b7 click the 2 for the inbox")
+  expect(Rail.badgeTip(1, 1, 0, words)).toBe("1 for you: 1 question \u00b7 click the 1 for the inbox")
+  expect(Rail.badgeTip(2, 0, 2, words)).toBe("2 for you: 2 posts \u00b7 click the 2 for the inbox")
+  expect(Rail.badgeTip(1, 0, 1, words)).toBe("1 for you: 1 post \u00b7 click the 1 for the inbox")
+  // Nothing waiting: no tooltip line at all.
+  expect(Rail.badgeTip(0, 0, 0, words)).toBe("")
+  // A count with neither part named still reads as both, never as posts alone.
+  expect(Rail.badgeTip(1, 0, 0, words)).toBe("1 for you: 0 questions, 0 posts \u00b7 click the 1 for the inbox")
+  // A language that ships only the both-shaped sentence still reads, its
+  // parts as bare numbers.
+  expect(Rail.badgeTip(1, 1, 0, { both: "{n} for you ({questions}+{posts})" })).toBe("1 for you (1+0)")
+  expect(Rail.badgeTip(3, 1, 2, { both: "{questions} / {posts}" })).toBe("1 / 2")
+  // A missing catalog leaves words empty, never an exception.
+  expect(Rail.badgeTip(4, 1, 3, null)).toBe("")
 })
 
 test("markup-shaped names stay text, clipped", () => {

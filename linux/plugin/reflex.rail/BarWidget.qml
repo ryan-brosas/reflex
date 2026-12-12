@@ -21,6 +21,13 @@ BarWidget {
   readonly property int more: railView ? railView.more : 0
   readonly property bool down: !railView || railView.down
   readonly property bool stale: !!railView && railView.stale === true
+  // The count on the Ask glyph (board 10): things waiting for you, live asks
+  // with answers plus open For You posts, as reflexd's state has them
+  // (Rail.badgeOf). Capped for the bar, and gone while reflexd is down.
+  readonly property int inboxCount: railView && typeof railView.inboxCount === "number" ? railView.inboxCount : 0
+  readonly property int askCount: railView && typeof railView.asks === "number" ? railView.asks : 0
+  readonly property int postCount: railView && typeof railView.posts === "number" ? railView.posts : 0
+  readonly property string countLabel: down ? "" : Rail.badgeLabel(inboxCount)
   readonly property color ground: bar ? bar.background : Commons.Color.bar.background
   readonly property string screenName: QsWindow.window && QsWindow.window.screen ? QsWindow.window.screen.name : ""
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
@@ -55,6 +62,33 @@ BarWidget {
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     rail.open(bead.pane)
   }
+
+  // The count's own click: the question it counts, or the web app's inbox
+  // (For You, replies, notes, settings) when only posts wait.
+  function clickedCount() {
+    if (!rail || preview) return
+    if (rail.openFirstWait(screenName)) return
+    openWeb()
+  }
+
+  function openWeb() {
+    Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
+  }
+
+  // The count in words, for the glyph's tooltip: "3 for you: 1 question, 2
+  // posts \u00b7 click the 3 for the inbox" (board 10). Each part is named by
+  // its own count from the question/post singular/plural pairs, so one open
+  // post reads "1 post". A binding, not a function, so a language switch
+  // re-renders it.
+  readonly property string countTip: countLabel !== "" ? Rail.badgeTip(inboxCount, askCount, postCount, {
+    both: strings.t("count.both"),
+    questions: strings.t("count.questions"),
+    posts: strings.t("count.posts"),
+    questionOne: strings.t("question.one"),
+    questionMany: strings.t("question.many"),
+    postOne: strings.t("post.one"),
+    postMany: strings.t("post.many")
+  }) : ""
 
   // KeyboardPanel's owner: the bar closes it this way when another panel
   // opens, and so does a click outside the card.
@@ -194,11 +228,40 @@ BarWidget {
       bar: root.bar
       text: "\uf08e"
       dimmed: root.down
-      tooltipText: root.down ? strings.t("down") : strings.t("askTip")
+      tooltipText: root.down ? strings.t("down") : (root.countTip !== "" ? strings.t("askTip") + " \u00b7 " + root.countTip : strings.t("askTip"))
       // The Ask bar; a right click, the web app (inbox, feed, settings).
       onPressed: function (mouseButton) {
-        if (mouseButton === Qt.RightButton || !root.rail || root.preview) Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
+        if (mouseButton === Qt.RightButton || !root.rail || root.preview) root.openWeb()
         else root.rail.toggleAsk()
+      }
+    }
+
+    // The number itself, 3 px after the glyph on the bead line: amber
+    // 11/700, no circle, so nothing leaves the bar's 26 px (board 10).
+    Text {
+      id: countBadge
+      readonly property bool tooltipHovered: countHover.containsMouse
+      anchors.verticalCenter: parent.verticalCenter
+      visible: root.countLabel !== ""
+      textFormat: Text.PlainText
+      text: root.countLabel
+      color: Rail.colour("waiting")
+      leftPadding: 3
+      opacity: root.stale ? 0.4 : 1
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: 11
+      font.bold: true
+
+      MouseArea {
+        id: countHover
+        anchors.fill: parent
+        anchors.leftMargin: 3
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: root.clickedCount()
+        onEntered: if (root.bar) root.bar.showTooltip(countBadge, root.countTip)
+        onExited: if (root.bar) root.bar.hideTooltip(countBadge)
       }
     }
   }
