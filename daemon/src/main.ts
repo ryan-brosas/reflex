@@ -34,10 +34,13 @@ import type {Action, Agent, Dispatch, Folder, Msg, Opt, Reply, State} from './mo
 import {emptyState, showStatus, spec} from './model.ts'
 import * as P from './past.ts'
 import * as R from './route.ts'
+import {isLocalRequest, readSettings, writeSettings} from './settings-store.ts'
 import {isEmpty, lines, orElse, readU32, showU32, trim} from './str.ts'
 import * as Term from './term.ts'
 import {TermWsSession} from './term-ws.ts'
 import {LOCAL_DESKTOP_ID, normalizeMachineId, VOXL_PRESETS, VoxlManager, type VoxlWsBridge} from './voxl.ts'
+
+export {isLocalRequest} from './settings-store.ts'
 
 // Config
 // ------
@@ -1533,7 +1536,7 @@ export class Daemon {
   sendText = (pane: string, text: string): Promise<Res<J>> =>
     Term.core(pane) ? Link.typed(this.cfg.link, pane, text) : Herdr.sendText(at(this.cfg, pane), Term.bare(pane), text)
 
-  async endpoint(ep: string, req: Http.Req, body: J): Promise<string | Buffer> {
+  async endpoint(ep: string, req: Http.Req, body: J, local = false): Promise<string | Buffer> {
     const c = this.cfg
     const t = (k: string) => Js.textAt(body, k)
     const ok = (json: string) => Http.json(200, json)
@@ -1545,6 +1548,31 @@ export class Daemon {
       case '/api/config':
         await this.refreshConfigMachines()
         return ok(JSON.stringify({ok: true, ...this.getClientConfig()}))
+      case '/api/settings': {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          return ok(JSON.stringify({ok: true, settings: readSettings(c.data), local}))
+        }
+        if (req.method !== 'POST') {
+          return Http.json(405, '{"ok":false,"error":"method not allowed"}')
+        }
+        let patch: unknown
+        if (trim(req.body)) {
+          try {
+            patch = JSON.parse(req.body) as unknown
+          } catch {
+            return Http.json(400, '{"ok":false,"error":"invalid JSON body"}')
+          }
+        } else {
+          patch = body.t === 'obj' && body.fields.length > 0 ? jToUnknown(body) : {}
+        }
+        const res = writeSettings(c.data, patch, local)
+        if (!res.ok) {
+          const status = res.forbidden ? 403 : 400
+          const errObj = res.key !== undefined ? {ok: false, error: res.error, key: res.key} : {ok: false, error: res.error}
+          return Http.json(status, JSON.stringify(errObj))
+        }
+        return ok(JSON.stringify(res))
+      }
       case '/api/route': {
         const clientCfg = this.getClientConfig()
         const reqSpec = R.splitSpec(t('harness'))
@@ -2067,8 +2095,9 @@ export class Daemon {
     url.searchParams.forEach((value, name) => query.push({name, value}))
     const parsedReq: Http.Req = {method: req.method, path: pathname, query, headers, body: bodyText}
     const parsedBody = Js.read(bodyText)
+    const local = isLocalRequest(req, server.requestIP(req))
 
-    const rawResp = await this.endpoint(ep, parsedReq, parsedBody.ok ? parsedBody.v : Js.EMPTY_OBJ)
+    const rawResp = await this.endpoint(ep, parsedReq, parsedBody.ok ? parsedBody.v : Js.EMPTY_OBJ, local)
     const respStr = typeof rawResp === 'string' ? rawResp : rawResp.toString('utf8')
     const splitAt = respStr.indexOf('\r\n\r\n')
     const head = splitAt >= 0 ? respStr.slice(0, splitAt) : ''
@@ -2193,7 +2222,7 @@ export class Daemon {
     const open = ep === 'static' || ep === '/api/health' || ep === '/api/pair'
     if (!open && Http.token(req) !== this.cfg.token) return Http.json(401, '{"ok":false,"error":"bad token"}')
     const b = Js.read(req.body)
-    return this.endpoint(ep, req, b.ok ? b.v : Js.EMPTY_OBJ)
+    return this.endpoint(ep, req, b.ok ? b.v : Js.EMPTY_OBJ, false)
   }
 
   conn(s: Socket) {
@@ -2259,6 +2288,7 @@ function contentLength(head: string): number {
 const ENDPOINTS = new Set([
   '/api/state',
   '/api/config',
+  '/api/settings',
   '/api/route',
   '/api/candidates',
   '/api/explain',
@@ -2310,6 +2340,28 @@ const ENDPOINTS = new Set([
 ])
 
 const isTrue = (s: string) => s === 'true' || s === '1'
+
+function jToUnknown(v: J): unknown {
+  switch (v.t) {
+    case 'null':
+      return null
+    case 'bool':
+      return v.v
+    case 'num':
+      return Number(v.lex)
+    case 'str':
+      return v.v
+    case 'arr':
+      return v.items.map(jToUnknown)
+    case 'obj': {
+      const out: Record<string, unknown> = {}
+      for (const [k, val] of v.fields) {
+        Object.defineProperty(out, k, {value: jToUnknown(val), enumerable: true, writable: true, configurable: true})
+      }
+      return out
+    }
+  }
+}
 
 const safeName = (s: string) => /^[a-zA-Z0-9._-]*$/.test(s)
 
