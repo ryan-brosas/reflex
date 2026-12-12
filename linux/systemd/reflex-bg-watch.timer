@@ -1,0 +1,16 @@
+# Look at Claude's background sessions every 30 s (see
+# linux/bin/reflex-bg-watch). A run that finds one working looks again every
+# 8 s inside itself, so a finish is noticed about as quickly as the Mac's own
+# watcher notices it (BackgroundWatch.swift: 8 s while one works, 30 s
+# otherwise).
+[Unit]
+Description=Reflex: watch Claude's background sessions
+
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=30s
+# A minute of accuracy would swallow the 30 s it asks for.
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

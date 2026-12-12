@@ -1,0 +1,13 @@
+# Ask the Omarchy shell for the rail's state every 5 s, as the Mac's StallWatch
+# asks its main thread every 50 ms; a slow answer means the bar is frozen, and
+# reflex-stall samples it (at most once a minute).
+[Unit]
+Description=Reflex: time the shell's answer, every 5 s
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

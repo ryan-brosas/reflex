@@ -1,0 +1,5 @@
+Stray file, safe to delete: rm .probe-mode-check
+
+The E3-core-watch repair worker wrote this while checking whether a shell tool
+was available in its session (it was not: read, grep, find, ls, edit and write
+only). Nothing reads it, and it is not part of the package.

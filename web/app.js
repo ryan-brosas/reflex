@@ -37,10 +37,33 @@
   if (pairCode) history.replaceState(null, '', location.pathname + location.hash)
 
   let authed = !!token
+  let sessionCookieReady = false
   let offline = false
   let state = null
   let stateWs = null
   let stateWsRetry = null
+
+  // Some rows name commands only a Linux hub has (reflex-pair). linux/install.sh
+  // drops linux-hub.json beside the web UI; the Mac app ships web/ without it,
+  // so those rows stay off a Mac. Probed before the first render (boot) and
+  // failed closed: an unreadable marker means "not a Linux hub".
+  let linuxHub = false
+  async function probeLinuxHub() {
+    try {
+      const r = await fetch('/linux-hub.json', {cache: 'no-store'})
+      linuxHub = r.ok
+    } catch {
+      linuxHub = false
+    }
+  }
+
+  // Where a fresh pairing code comes from, named for this hub's own platform
+  // (a code is minted on the hub, whichever computer the browser is on). The
+  // caller may be a phone that has no token (render()'s lock branch), so name
+  // the machine -- the glossary's word is Hub -- never "this computer".
+  function pairWhere() {
+    return linuxHub ? 'on the hub: run reflex-pair' : 'on a Mac: Desktops on the rail → Pair QR'
+  }
 
   async function api(path, body) {
     const headers = {'content-type': 'application/json'}
@@ -59,7 +82,8 @@
   async function ensureSessionCookie() {
     if (!token) return
     try {
-      await api('/api/auth/cookie', {})
+      const r = await api('/api/auth/cookie', {})
+      if (r && r.ok !== false) sessionCookieReady = true
     } catch {}
   }
 
@@ -119,6 +143,21 @@
   let optimisticEcho = store.get('reflex.echo', '1') !== '0'
   let scaleObserver = store.get('reflex.scaleObs', '1') !== '0'
 
+  // Settings › Routing: the test and the dry run are reflexd's own endpoints.
+  // The model, the key and the credential command are lines in reflexd.env,
+  // which this page cannot write and reflexd only reads at start, so those
+  // rows hand you the one command instead — and only on Linux, because only
+  // the Linux install ships reflex-route, secret-tool and systemctl. This page
+  // also ships inside the Mac app, so its words have to be true there too.
+  const ROUTE_BIN = '~/.local/share/reflex/bin/reflex-route'
+  let routePing = null
+  let routeProbeText = ''
+  let routeProbeBusy = false
+  let routeProbeResult = null
+  let routeProbeError = ''
+  let moveFromMachine = '.'
+  let moveToMachine = ''
+
   const mq = matchMedia('(prefers-color-scheme: dark)')
   const isDark = () => appearance === 'dark' || (appearance === 'system' && mq.matches)
   const termTheme = () => THEMES[themeName === 'Auto' ? (isDark() ? 'Tokyo Night' : 'Tokyo Night Day') : themeName]
@@ -137,6 +176,34 @@
   let filtersPendingHtml = null
   let agentsMounted = false
   let searchQuery = ''
+
+  // The Permission Guard's page (board 13, Models-1.1). Linux is the only place
+  // its settings live here: the Mac app has its own RoutingPane, and this page is
+  // shipped to both, so every row below hangs off this one check.
+  const isLinuxHost = /Linux/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`)
+  // Rail.js's own pane pattern, checked here as well so nothing but a pane id
+  // ever reaches a Veto body.
+  const GATE_PANE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$/
+  // A pane on another machine opens in this page's terminal, where keystrokes
+  // are predicted before the echo returns (OptimisticEcho-1.0): linux/bin/
+  // reflex-attach calls `reflex-web --pane`, which opens this page on its
+  // single-use grant with pane=<pane> beside it. Only a pane the rail would
+  // accept is opened, and the parameter leaves the URL once it is read, as ?g=
+  // and ?t= do, so a reload stays where the user went.
+  const paneQS = qs.get('pane') || ''
+  const paneLink = GATE_PANE.test(paneQS) ? paneQS : ''
+  let gateStatus = null
+  let gateLog = null
+  let gateBusy = false
+  let gateNote = ''
+  let gateNoteIsReadErr = false
+  // The decisions list's own state, after the Mac's deferredOnly,
+  // showAllDecisions and expandedDecisionID (RoutingPane.swift:741).
+  let gateDeferredOnly = false
+  let gateShowAll = false
+  let gateExpanded = ''
+  // The 4 s re-read, alive only while the guard is on and this tab is open.
+  let gateTimer = null
 
   // Harness logo assets served from /logos/<kind>.png (exact match to macOS HarnessLogo)
   const KNOWN_LOGOS = new Set(['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'amp', 'grok', 'opencode'])
@@ -268,6 +335,7 @@
   let feedDrafts = {}
   let feedAttachments = {} // draftKey -> Array<{path, url, name}>
   let feedSending = new Set()
+  let feedUploading = new Set() // draftKey -> its attached images are still being copied
   let feedExpanded = new Set()
   let feedRepliesOpen = new Set()
   let feedCarouselIdx = new Map() // postId -> active horizontal slide index
@@ -287,6 +355,24 @@
   let feedFsPendingTimer = null
   let feedFsRestoreTimers = []
   let feedRenderDeferredAfterFs = false
+  // G-feed-reel: the per-post "Sent on …" pill (feedBanners), the reply each
+  // live prompt card reads from its agent's session file (feedLiveReplies,
+  // keyed by item id, with the file time it was read at), and the comments
+  // sheet's scroll-to-newest request (feedCommentsScrollTo).
+  let feedBanners = new Map()
+  let feedBannerTimers = new Map()
+  let feedLiveReplies = new Map()
+  let feedLiveReplyAt = new Map()
+  let feedLiveReplyTimer = null
+  let feedLiveReplyBusy = false
+  let feedLiveReplyOff = false
+  let feedLiveSaidOpen = new Set()
+  let feedLiveCmdOpen = new Set()
+  let feedLiveLeaving = new Set()
+  let feedOptPressed = new Map()
+  let feedCommentsScrollTo = new Set()
+  let feedCommentFlashTimers = new Map()
+  let feedReplyCounts = new Map()
 
   function loadFeedPosition() {
     try {
@@ -350,6 +436,46 @@
   let startingMachines = new Set()
   let desktopListTimer = null
 
+  // Keep awake: what the rail's helper (linux/bin/reflex-awake) last decided,
+  // read from awake.json. Read-only here: the mode, the floor and the display
+  // toggle live in reflexd.env, which the helper re-reads every 20 s, so no
+  // daemon change is needed to show or change them (ADR 0002).
+  let awakeState = null
+  let awakeTimer = null
+  // The installed CLI versions linux/bin/reflex-updates wrote to updates.tsv,
+  // which install.sh serves beside this page: null until read, [] where there
+  // is no such file (a Mac). Nothing Linux-only is drawn when it is empty.
+  let toolUpdates = null
+  const VENDOR_UPDATE = {
+    'herdr-core': 'hc update',
+    herdr: 'herdr update',
+    'jev-fabric': 'curl -fsSL https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh | sh',
+  }
+
+  // Remote Access: what linux/bin/reflex-remote last wrote, in remote.json
+  // ($REFLEX_DATA, linked into $REFLEX_DATA/web, the only folder reflexd
+  // serves, by install.sh: ADR 0002). Read-only
+  // here, and absent on a Mac: a browser can neither restart reflexd nor
+  // rewrite reflexd.env, so Settings says what is on, how a phone reaches it,
+  // and the command that changes it. No secrets are in that file.
+  let remoteState = null
+  let remoteTimer = null
+
+  // Tailscale: what linux/bin/reflex-tailscale last found, read from
+  // tailscale.json (like awake.json) and shown in Settings. Turning HTTPS on
+  // runs `tailscale serve`, which is your command, so the row shows the exact
+  // one; reflexd has no route that runs a program and ADR 0002 keeps the
+  // daemon unchanged.
+  let tailscaleState = null
+
+  // The Machines card's rows: machines.json, which linux/bin/reflex-machines-ui
+  // writes (herdr's saved machines, reflex-machines-tunnel's link words, hc's
+  // state/why/version) and install.sh links beside the page like awake.json.
+  // reflexd serves the web folder and nothing else (ADR 0002), so the file is
+  // the one way the page hears a tunnel's reason. Nothing from it reaches a
+  // screen unchecked; a link word this list does not name reads as off.
+  let machinesState = null
+
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
   let serverConfig = {
@@ -361,6 +487,30 @@
     machineStates: {},
   }
   let lastConfigRefreshAt = 0
+
+  // Settings › Profiles (the Mac's ProfilesPane): the harness profiles here and
+  // on the machines hc reaches, each machine's default, and which logins work.
+  // `reflex profiles` writes profiles.json into the web folder and the page
+  // reads it as /profiles.json, because a browser cannot run `reflex profile`
+  // itself: every change the page offers is one line to copy.
+  const HARNESS_ORDER = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
+  // A harness's tint, as HarnessLook.tint on the Mac.
+  const HARNESS_TINT = {
+    claude: '#d97857',
+    codex: '#6b73fa',
+    agy: '#4285f5',
+    pi: '#8c5cf5',
+    'pi-fabric': '#3d8fba',
+    opencode: '#ed9e29',
+    amp: '#f2543d',
+    grok: '#8c8c8c',
+  }
+  let profilesSnap = null
+  let profilesReadAt = 0
+  let profilesReading = false
+  let profilesDraft = ''
+  let profilesCopied = ''
+  let profilesCopiedTimer = null
 
   function splitHarnessSpec(specStr) {
     const s = String(specStr || '').trim()
@@ -380,7 +530,10 @@
   function effectiveHarnessChoices() {
     const base = serverConfig.choices.length ? serverConfig.choices : DEFAULT_HARNESS_CHOICES
     const dflt = effectiveDefaultHarness()
-    return base.includes(dflt) ? base : [dflt, ...base]
+    // A profile whose login is gone is never offered; a bare harness is your
+    // own login and stays.
+    const kept = base.filter((spec) => startableSpec(spec))
+    return kept.includes(dflt) ? kept : [dflt, ...kept]
   }
 
   function effectiveDefaultMachineScope() {
@@ -430,6 +583,24 @@
   let armedMenuCloseTimer = null
   const closingPanes = new Set()
 
+  // The open agent list keeps its rows steady (Mac EdgeStrip SteadyRows): the
+  // order is set when the list first has rows, then only extended; a pane a
+  // slow poll left out stays dimmed for a moment instead of vanishing.
+  const AGENT_GONE_GRACE = 6000
+  let agentRowOrder = []
+  let agentRowInfo = Object.create(null)
+  const agentGoneAt = new Map()
+  let agentGoneTimer = null
+
+  // The list sorts afresh each time it opens.
+  function forgetAgentRows() {
+    agentRowOrder = []
+    agentRowInfo = Object.create(null)
+    agentGoneAt.clear()
+    clearTimeout(agentGoneTimer)
+    agentGoneTimer = null
+  }
+
   const seen = new Set()
   const fresh = (k) => (seen.has(k) ? '' : (seen.add(k), ' new'))
   const leaf = (p) => {
@@ -440,10 +611,12 @@
   const norm = (s) => (word[s] ? s : 'idle')
   const asks = (i) => i.options && i.options.length > 0
   const ago = (ms) => {
-    const s = Math.max(0, Math.round(((state?.now ?? Date.now()) - ms) / 1000))
-    return s < 10 ? 'now' : s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'
+    // Mac InboxView agoString: whole seconds, "now" only under five, then 5m, 3h, 2d.
+    const s = Math.max(0, Math.floor(((state?.now ?? Date.now()) - ms) / 1000))
+    return s < 5 ? 'now' : s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'
   }
   const glyph = (s) => `<span class="g ${s}"><i></i></span>`
+  const capFirstLetter = (s) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '')
   const chev = `<svg class="chev" viewBox="0 0 8 13" fill="none"><path d="m1.5 1.5 5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
   const xIcon = `<svg width="11" height="11" viewBox="0 0 11 11"><path d="m1.5 1.5 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`
   const machineOf = (a) => a.machine || (a.pane && a.pane.includes('/') ? a.pane.split('/')[0] : '')
@@ -574,7 +747,46 @@
       }
     }
     flush()
-    return out.slice(-2).join(' ')
+    // Mac InboxText.gist: the last three paragraphs, one per line.
+    return out.slice(-3).join('\n')
+  }
+
+  // Markdown as prose (Mac Replies.plain, Replies.swift:271): no code fences,
+  // tables, rules or emphasis marks; a list item on a line of its own, a
+  // paragraph joined, the text capped at 1200 characters. A session-file
+  // reply is markdown, so the card flattens it before it shows it.
+  function prose(md) {
+    const out = []
+    let para = ''
+    let code = false
+    const flush = () => {
+      if (para !== '') out.push(para)
+      para = ''
+    }
+    for (const raw of String(md ?? '').split('\n')) {
+      let t = raw.trim()
+      if (t.startsWith('```')) {
+        code = !code
+        flush()
+        continue
+      }
+      if (code) continue
+      if (!t || t.startsWith('|') || /^[-*_=]+$/.test(t)) {
+        flush()
+        continue
+      }
+      while (t.startsWith('#') || t.startsWith('>')) t = t.slice(1).trim()
+      for (const mark of ['**', '__', '`']) t = t.split(mark).join('')
+      const bullet = t.startsWith('- ') || t.startsWith('* ') || t.startsWith('• ')
+      if (bullet || (/^\d/.test(t) && t.includes('. ') && t.slice(0, 4).includes('.'))) {
+        flush()
+        para = bullet ? (t.startsWith('• ') ? t : `• ${t.slice(2)}`) : t
+        continue
+      }
+      para += para === '' ? t : ` ${t}`
+    }
+    flush()
+    return out.join('\n').slice(0, 1200)
   }
 
   function setThemeColor() {
@@ -744,6 +956,8 @@
     stateWs = ws
     ws.addEventListener('open', () => {
       offline = false
+      void refreshConfig()
+      if (activeTab === 'settings' && linuxHubHere()) void refreshSetup()
     })
     ws.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string') return
@@ -753,6 +967,8 @@
         if (Array.isArray(msg.agents)) {
           state = applyIncomingState(msg)
           offline = false
+          reconcileStarts()
+          void refreshStopped()
           const nextRev = msg.feed && typeof msg.feed.rev === 'number' ? msg.feed.rev : -1
           if (nextRev >= 0 && nextRev !== lastFeedRev) {
             lastFeedRev = nextRev
@@ -776,6 +992,8 @@
       authed = true
       state = applyIncomingState(next)
       offline = false
+      reconcileStarts()
+      void refreshStopped()
       const nextRev = next?.feed && typeof next.feed.rev === 'number' ? next.feed.rev : -1
       if (nextRev >= 0 && nextRev !== lastFeedRev) {
         lastFeedRev = nextRev
@@ -799,6 +1017,8 @@
     try {
       const res = await api('/api/config')
       if (res && res.ok) {
+        const prevHarness = serverConfig.harness
+        const prevChoices = (serverConfig.choices || []).join(',')
         lastConfigRefreshAt = Date.now()
         serverConfig = {
           harness: typeof res.harness === 'string' && res.harness.trim() ? res.harness.trim() : serverConfig.harness,
@@ -824,6 +1044,12 @@
         const typingInNewSheet =
           activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl.closest?.('#newSheet')
         if (!$('newSheet').hidden && !typingInNewSheet) renderNewSheet()
+        if (
+          activeTab === 'settings' &&
+          (serverConfig.harness !== prevHarness || (serverConfig.choices || []).join(',') !== prevChoices)
+        ) {
+          render()
+        }
       }
     } catch {}
   }
@@ -832,6 +1058,35 @@
     if (Date.now() - lastConfigRefreshAt > 10_000) {
       void refreshConfig()
     }
+  }
+
+  // ---------- CLI tool updates (Linux) ----------
+  // updates.tsv: <tool> <installed> <latest> <behind|current|unknown>, one row
+  // per installed herdr-core, herdr or jev-fabric (linux/bin/reflex-updates).
+  // A line that is not a tool and its versions is dropped, so a half-written
+  // file says nothing instead of something wrong.
+  function parseToolUpdates(text) {
+    const rows = []
+    for (const line of String(text || '').split('\n')) {
+      const f = line.split('\t')
+      if (f.length !== 4) continue
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f[0])) continue
+      if (f[1] && !/^\d+\.\d+\.\d+$/.test(f[1])) continue
+      if (f[2] && !/^\d+\.\d+\.\d+$/.test(f[2])) continue
+      if (!/^(behind|current|unknown)$/.test(f[3])) continue
+      rows.push({tool: f[0], installed: f[1], latest: f[2], state: f[3]})
+    }
+    return rows
+  }
+
+  async function refreshToolUpdates() {
+    try {
+      const r = await fetch('/updates.tsv', {cache: 'no-store'})
+      toolUpdates = r.ok ? parseToolUpdates(await r.text()) : []
+    } catch {
+      toolUpdates = []
+    }
+    if (activeTab === 'settings') render()
   }
 
   // ---------- For You Feed API ----------
@@ -844,11 +1099,16 @@
     return 0
   }
 
-  function feedMediaUrl(item, fallbackMachine) {
+  function feedMediaPathUrl(item, fallbackMachine) {
     const p = String(item?.path || '')
     const mach = String(item?.machine || fallbackMachine || '')
     let url = `/api/media?path=${encodeURIComponent(p)}`
     if (mach) url += `&machine=${encodeURIComponent(mach)}`
+    return url
+  }
+
+  function feedMediaUrl(item, fallbackMachine) {
+    let url = feedMediaPathUrl(item, fallbackMachine)
     if (token) url += `&t=${encodeURIComponent(token)}`
     return url
   }
@@ -898,6 +1158,7 @@
       if (idx >= 0) {
         const p = feedData[key][idx]
         p.status = status
+        if ((status === 'resolved' || status === 'dismissed') && !p.resolvedBy) p.resolvedBy = 'you'
         p.updatedAt = Date.now()
         moved = p
         if (key !== 'posts') feedData[key].splice(idx, 1)
@@ -937,30 +1198,106 @@
     }
   }
 
+  function feedDraftReadyAttachments(dKey) {
+    return (Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []).filter((a) => a && !a.pending && !a.failed && a.path)
+  }
+
+  function feedDraftHasPending(dKey) {
+    return feedUploading.has(dKey) || (Array.isArray(feedAttachments[dKey]) && feedAttachments[dKey].some((a) => a && a.pending))
+  }
+
+  function syncReelSendButtons(reel, postId) {
+    if (!reel || !postId) return
+    const dKey = feedReelDraftKey(postId)
+    const uploading = feedDraftHasPending(dKey) || feedUploading.has(postId)
+    const sending = feedSending.has(postId)
+    const draftVal = String(feedDrafts[dKey] ?? feedDrafts[postId] ?? '')
+    const empty = !draftVal.trim() && feedDraftReadyAttachments(dKey).length === 0
+    for (const btn of reel.querySelectorAll?.('.reel-reply-send') || []) {
+      const busy = uploading || sending
+      const idleTitle = btn.getAttribute?.('data-send-title') || 'Send reply'
+      btn.disabled = busy || empty
+      btn.classList?.toggle('uploading', uploading)
+      btn.classList?.toggle('sending', sending)
+      btn.innerHTML = busy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send
+      btn.setAttribute?.('title', uploading ? 'Adding your image…' : idleTitle)
+    }
+  }
+
+  // A reel whose image upload is still running shows a busy send button. Done
+  // in place so a repaint never eats what the user has typed.
+  function syncFeedUploadingUi(postId) {
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    if (!track || typeof track.querySelectorAll !== 'function') return
+    for (const reel of track.querySelectorAll('.reel[data-post-id]') || []) {
+      const pid = reel.dataset?.postId
+      if (!pid || (postId && pid !== postId)) continue
+      syncReelSendButtons(reel, pid)
+    }
+    // Mac InboxView.swift:751 also holds the media while images copy.
+    updateFeedPlayback(track)
+  }
+
   async function attachImagesToFeedReply(postId, files) {
     const imgs = Array.from(files || []).filter((f) => f && (!f.type || f.type.startsWith('image/')))
     if (!postId || !imgs.length) return
-    const slideIdx = feedCarouselIdx.get(postId) || 0
-    const key = feedDraftKey(postId, slideIdx)
-    const cur = Array.isArray(feedAttachments[key]) ? feedAttachments[key] : []
-    toast(imgs.length === 1 ? 'Uploading image…' : `Uploading ${imgs.length} images…`, {sticky: true})
-    let added = 0
-    for (const file of imgs) {
-      if (cur.length >= 8) break
-      try {
-        const path = await uploadImageFile(file)
-        if (path) {
-          cur.push({path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
-          added++
-        }
-      } catch (err) {
-        toast(err.message || 'Image upload failed', {bad: true})
-      }
+    const key = feedReelDraftKey(postId)
+    if (feedDraftHasPending(key)) {
+      toast('Your image is still being added. Send again in a moment.', {bad: true})
+      return
     }
-    if (added > 0) {
-      feedAttachments[key] = cur
-      toast(added === 1 ? `Attached ${cur[cur.length - 1].name}` : `Attached ${added} images`)
+    const cur = Array.isArray(feedAttachments[key]) ? feedAttachments[key] : []
+    const slots = Math.max(0, 8 - cur.length)
+    if (slots <= 0) return
+    const batch = imgs.slice(0, slots)
+    const entries = batch.map((file) => {
+      let localUrl = ''
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          localUrl = URL.createObjectURL(file)
+        }
+      } catch {}
+      return {
+        file,
+        entry: {pending: true, name: file.name || 'image.png', localUrl},
+      }
+    })
+    for (const item of entries) cur.push(item.entry)
+    feedAttachments[key] = cur
+    // Mac InboxView.swift:1701 — send stays busy until the last image lands.
+    feedUploading.add(key)
+    render(true)
+    syncFeedUploadingUi(postId)
+    const replaceEntry = (entry, nextObj) => {
+      if (entry.localUrl) {
+        try {
+          if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(entry.localUrl)
+        } catch {}
+      }
+      const list = feedAttachments[key]
+      const idx = Array.isArray(list) ? list.indexOf(entry) : -1
+      if (idx >= 0) list[idx] = nextObj
+    }
+    try {
+      for (let i = 0; i < entries.length; i++) {
+        const {file, entry} = entries[i]
+        try {
+          const path = await uploadImageFile(file)
+          if (path) {
+            replaceEntry(entry, {path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
+          } else {
+            replaceEntry(entry, {failed: true, name: entry.name})
+          }
+        } catch {
+          replaceEntry(entry, {failed: true, name: entry.name})
+        }
+        if (i + 1 < entries.length) render(true)
+      }
+    } finally {
+      feedUploading.delete(key)
       render(true)
+      const track = $('shell')?.querySelector?.('#feedTrack')
+      if (track) updateFeedPlayback(track)
     }
   }
 
@@ -970,8 +1307,13 @@
     const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
     const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
     const dKey = feedDraftKey(postId, slideIdx)
-    const attached = !choiceKey && Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
-    const imagePaths = Array.isArray(opts.images) ? opts.images : attached.map((a) => a.path)
+    // Mac InboxView.swift:1701 — nothing goes out before its images are copied.
+    if (feedDraftHasPending(dKey)) {
+      toast('Your image is still being added. Send again in a moment.', {bad: true})
+      return
+    }
+    const readyAttached = !choiceKey ? feedDraftReadyAttachments(dKey) : []
+    const imagePaths = Array.isArray(opts.images) ? opts.images : readyAttached.map((a) => a.path)
     if (!postId || (!body && imagePaths.length === 0) || feedSending.has(postId)) return
     const activeSlide = !choiceKey && visuals.length > 0 ? visuals[slideIdx] : null
     const mediaPath = opts.mediaPath !== undefined ? opts.mediaPath : activeSlide?.path
@@ -983,6 +1325,19 @@
     const isPostOpen = !post || post.status === 'open'
     const shouldResolve = opts.resolve !== undefined ? Boolean(opts.resolve) : Boolean(choiceKey) || (isPostOpen && visuals.length === 0 && !inSheet)
 
+    const prevDraft = feedDrafts[dKey] ?? feedDrafts[postId] ?? (!choiceKey ? String(text || '') : '')
+    const prevAttachments = !choiceKey && Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey].slice() : null
+    const restoreFailedSend = () => {
+      if (prevDraft && !feedDrafts[dKey]) feedDrafts[dKey] = prevDraft
+      if (prevAttachments && prevAttachments.length) feedAttachments[dKey] = prevAttachments
+      clearTimeout(feedBannerTimers.get(postId))
+      feedBannerTimers.delete(postId)
+      feedBanners.set(postId, {text: "Couldn't send. Your words are back in the box.", bad: true})
+    }
+
+    clearTimeout(feedBannerTimers.get(postId))
+    feedBannerTimers.delete(postId)
+    feedBanners.delete(postId)
     feedSending.add(postId)
     delete feedDrafts[dKey]
     delete feedDrafts[postId]
@@ -1003,10 +1358,15 @@
       })
       feedSending.delete(postId)
       if (!res?.ok) {
-        toast(res?.error || 'Could not send reply', {bad: true})
-      } else if (shouldResolve) {
+        restoreFailedSend()
+        render(true)
+        return
+      }
+      if (shouldResolve) {
+        const lists = feedLists()
+        const holdIdx = (feedSubTab === 'all' ? lists.all : lists.forYou).findIndex((x) => x.id === postId)
         applyLocalPostStatus(postId, 'resolved')
-        toast(res.delivered ? 'Reply sent to agent' : 'Reply saved')
+        showFeedBanner(postId, 'Sent and marked done', {holdVisible: true, holdIdx: holdIdx >= 0 ? holdIdx : 0})
       } else {
         appendLocalPostReply(postId, {
           id: `r_local_${Date.now()}`,
@@ -1025,13 +1385,17 @@
           ? `${mediaCount && mediaCount > 1 && mediaIndex ? `${mediaIndex}/${mediaCount} · ` : ''}${leaf(mediaDisplayPath)}`
           : ''
         const imgNote = imagePaths.length > 0 ? ` (+${imagePaths.length} ${imagePaths.length === 1 ? 'image' : 'images'})` : ''
-        toast(slideLbl ? `Sent on ${slideLbl}${imgNote}` : res.delivered ? `Reply sent to agent${imgNote}` : `Reply saved${imgNote}`)
+        // Mac InboxView.swift:1885 — a comment's confirmation is the post's own
+        // pill, and the comments sheet scrolls to the comment just added.
+        showFeedBanner(postId, slideLbl ? `Sent on ${slideLbl}${imgNote}` : `Reply sent${imgNote}`)
+        feedCommentsScrollTo.add(postId)
       }
       await refreshFeed(true)
       render(true)
+      if (feedCommentsScrollTo.delete(postId) && feedRepliesOpen.has(postId)) scrollFeedCommentsToEnd(postId)
     } catch {
       feedSending.delete(postId)
-      toast('Could not send reply', {bad: true})
+      restoreFailedSend()
       render(true)
     }
   }
@@ -1076,6 +1440,63 @@
       toast('Could not dismiss post', {bad: true})
       void refreshFeed(true)
     }
+  }
+
+  function flashReelOpt(opt) {
+    if (!opt) return
+    opt.classList?.add('pressed')
+    const key = opt.dataset?.item
+      ? `live:${opt.dataset.item}:${opt.dataset.key || ''}`
+      : opt.dataset?.feedChoice
+        ? `post:${opt.dataset.feedChoice}:${opt.dataset.choiceKey || ''}`
+        : ''
+    if (!key) {
+      setTimeout(() => opt.classList?.remove('pressed'), 160)
+      return
+    }
+    clearTimeout(feedOptPressed.get(key))
+    const itemId = opt.dataset?.item || ''
+    const itemKey = opt.dataset?.key || ''
+    const postId = opt.dataset?.feedChoice || ''
+    const choiceKey = opt.dataset?.choiceKey || ''
+    const t = setTimeout(() => {
+      feedOptPressed.delete(key)
+      opt.classList?.remove('pressed')
+      const escSel = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : v)
+      const sel = itemId
+        ? `.reel-opt[data-item="${escSel(itemId)}"][data-key="${escSel(itemKey)}"]`
+        : `.reel-opt[data-feed-choice="${escSel(postId)}"][data-choice-key="${escSel(choiceKey)}"]`
+      $('shell')?.querySelector?.(sel)?.classList?.remove('pressed')
+    }, 160)
+    feedOptPressed.set(key, t)
+  }
+
+  // A live prompt leaves the feed the same way whether you click Skip or press
+  // `e` (Mac InboxView .e → store.dismiss([item.id])).
+  async function dismissLivePrompt(id) {
+    if (!Number.isFinite(id) || feedLiveLeaving.has(id)) return
+    const finish = () => {
+      feedLiveLeaving.delete(id)
+      feedLiveSaidOpen.delete(id)
+      feedLiveCmdOpen.delete(id)
+      if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
+      render()
+    }
+    const reel = activeTab === 'feed' ? $('shell')?.querySelector?.(`.reel[data-reel-id="live_${id}"]`) : null
+    const reduceMotion = typeof window.matchMedia === 'function' && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches)
+    if (reel && !reduceMotion) {
+      feedLiveLeaving.add(id)
+      reel.classList?.add('leaving')
+      const apiDone = api('/api/dismiss', {item: id}).catch(() => {})
+      await new Promise((r) => setTimeout(r, 180))
+      finish()
+      await apiDone
+      void refreshState()
+      return
+    }
+    finish()
+    await api('/api/dismiss', {item: id}).catch(() => {})
+    void refreshState()
   }
 
   // ---------- Media Lightbox (Pinch-to-Zoom, Double-Tap Zoom, Pan & Wheel Zoom) ----------
@@ -1294,7 +1715,10 @@
     img.alt = caption || ''
     if (cap) cap.textContent = caption || ''
     lb.hidden = false
-    if (activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      syncNavHistory()
+      syncFeedKeys()
+    }
   }
 
   function closeMediaLightbox(opts = {}) {
@@ -1304,7 +1728,10 @@
     resetLightboxZoom(false)
     lb.hidden = true
     if (img) img.src = ''
-    if (!opts.fromPop && activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      if (!opts.fromPop) syncNavHistory()
+      syncFeedKeys()
+    }
   }
 
   let docReaderSeq = 0
@@ -1314,6 +1741,16 @@
   function isReadableDocPath(rawPath) {
     const clean = String(rawPath || '').split('?')[0].split('#')[0]
     return /\.(?:md|markdown|mdx|txt|tsv|csv|json|yaml|yml|log)$/i.test(clean)
+  }
+
+  // Matches daemon/src/feed-runtime.ts isMediaPathAllowed(): /api/media only
+  // serves image, video, audio, and readable text extensions (rejecting others with 403).
+  function isServableMediaPath(rawPath) {
+    const clean = String(rawPath || '').split('?')[0].split('#')[0]
+    return (
+      isReadableDocPath(clean) ||
+      /\.(?:png|jpe?g|webp|gif|heic|avif|bmp|svg|mp4|mov|m4v|webm|mkv|mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf)$/i.test(clean)
+    )
   }
 
   function isMarkdownDocPath(rawPath) {
@@ -1363,7 +1800,10 @@
     docReaderOpen = true
     modal.hidden = false
     modal.dataset.docMachine = machine || ''
-    if (activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      syncNavHistory()
+      syncFeedKeys()
+    }
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => modal.classList?.add('open'))
     } else {
@@ -1413,7 +1853,10 @@
       modal.hidden = true
       docReaderCloseTimer = null
     }, 280)
-    if (!opts.fromPop && activeTab === 'feed') syncNavHistory()
+    if (activeTab === 'feed') {
+      if (!opts.fromPop) syncNavHistory()
+      syncFeedKeys()
+    }
   }
 
   // ---------- Desktops (Voxl) API ----------
@@ -1452,6 +1895,9 @@
     renderAskControls()
     if (askPickerMode === 'machine' || (askAcTrigger && askAcTrigger.type === 'machine')) renderAskAutocomplete()
     if (activeTab === 'desktops') render()
+    // Settings › Routing shows the Linux-only command rows, and which host this
+    // page is served by arrives with this payload (os per device).
+    else if (activeTab === 'settings') render()
   }
 
   function openDesktopTab(tabWin, url) {
@@ -1562,18 +2008,193 @@
     }
   }
 
+  // ---------- Agent groups (Mac EdgeStrip AgentList.projects / rows) ----------
+
+  // Home and the folders reflex-scan reads — and anything above them — hold
+  // projects, so an agent working there is not the project of every folder
+  // below it (AgentList.holdsProjects). reflexd's scan roots are not on
+  // /api/state, so this reads the folders both platforms put them in: a home,
+  // and the mounts reflex-scan discovers. A path on another machine keeps its
+  // "machine:" prefix for grouping; only the path decides here.
+  function holdsProjects(p) {
+    const path = pathOnMachine(String(p || '')).replace(/\/+$/, '')
+    if (!path || path === '/') return true
+    if (/^\/(?:root|(?:Users|home)(?:\/[^/]+)?)$/.test(path)) return true
+    if (/^\/mnt(?:\/[^/]+)?$/.test(path)) return true
+    if (/^\/media(?:\/[^/]+){0,2}$/.test(path)) return true
+    if (/^\/run\/media(?:\/[^/]+){0,2}$/.test(path)) return true
+    return false
+  }
+
+  // Each agent's folder → the folder it is listed under: its own, or the
+  // outermost folder above it that another agent is working in, so a project's
+  // sub-folders stay with the project (AgentList.projects).
+  function agentProjects(list) {
+    const cwds = [...new Set((list || []).map((a) => String((a && a.cwd) || '')).filter(Boolean))]
+    const tops = cwds.filter((c) => !holdsProjects(c))
+    const out = {}
+    for (const c of cwds) {
+      let best = ''
+      for (const t of tops) {
+        if (c !== t && c.startsWith(t + '/') && (!best || t.length < best.length)) best = t
+      }
+      out[c] = best || c
+    }
+    return out
+  }
+
+  // Where in its project an agent is, when not at its top: "coralbricks-web",
+  // or "" at the top (EdgeStrip inside).
+  function insideProject(a, projects) {
+    const cwd = String((a && a.cwd) || '')
+    const p = projects[cwd]
+    if (!p || p === cwd) return ''
+    return cwd.slice(p.length + 1)
+  }
+
+  // The whole fleet in one line (AgentList.summary): "4 agents · 1 starting ·
+  // 2 working · 1 waiting · 3 stopped".
+  function fleetSummary(n) {
+    const parts = []
+    if (n.agents) parts.push(n.agents === 1 ? '1 agent' : `${n.agents} agents`)
+    else if (!n.starting) parts.push('No agents running')
+    if (n.starting) parts.push(`${n.starting} starting`)
+    if (n.working) parts.push(`${n.working} working`)
+    if (n.waiting) parts.push(`${n.waiting} waiting`)
+    if (n.stopped) parts.push(`${n.stopped} stopped`)
+    return parts.join(' · ')
+  }
+
+  // ---------- Starting sessions (Mac Client.beginStarting, StartingRow) ----------
+
+  // A session this browser just started, shown at the top of the Agents tab
+  // until a pane at its folder appears (or ten minutes pass): reflexd lists
+  // its agent a few seconds after /api/spawn answers.
+  let pendingStarts = []
+  let pendingStartSeq = 0
+  let startSettleTimer = null
+  const START_KEEP_MS = 600000
+  const START_SETTLE_MS = 6000
+
+  // One spelling per folder, machine prefix kept ("vps:/home/me/app").
+  function placeOf(cwd) {
+    const m = pathMachine(cwd)
+    const p = pathOnMachine(String(cwd || '')).replace(/\/+$/, '')
+    return (m ? m + ':' : '') + p
+  }
+
+  function beginStarting(cwd, kind, profile, dispatchId) {
+    const before = new Set(((state && state.agents) || []).map((a) => a.pane))
+    pendingStarts.push({
+      id: 'start:' + ++pendingStartSeq,
+      at: Date.now(),
+      cwd: String(cwd || ''),
+      kind: String(kind || ''),
+      profile: String(profile || ''),
+      machine: pathMachine(cwd),
+      stage: 'starting…',
+      dispatchId: typeof dispatchId === 'number' ? dispatchId : null,
+      before,
+    })
+  }
+
+  // Mac Client.reconcileStarting: a start leaves once a pane it did not have
+  // before shows at its folder, or after ten minutes. A pane's machine is the
+  // state's own when it has one, else the one its folder carries.
+  function placeOfAgent(a) {
+    const m = machineOf(a) || pathMachine(a && a.cwd)
+    const p = pathOnMachine(String((a && a.cwd) || '')).replace(/\/+$/, '')
+    return (m ? m + ':' : '') + p
+  }
+
+  function reconcileStarts() {
+    if (!pendingStarts.length) {
+      clearTimeout(startSettleTimer)
+      startSettleTimer = null
+      return
+    }
+    const now = Date.now()
+    const agents = (state && Array.isArray(state.agents) && state.agents) || []
+    const receipts = (state && Array.isArray(state.receipts) && state.receipts) || []
+    const keep = []
+    for (const s of pendingStarts) {
+      if (now - s.at > START_KEEP_MS) continue
+      // Its dispatch receipt: a failure ends it, a success naming a listed
+      // pane ends it too (that pane may be spelled another way), and an ok
+      // receipt whose pane never appears gets a 6 s grace window (Mac
+      // Client.reconcileStarting).
+      const r = s.dispatchId == null ? null : receipts.find((x) => x && String(x.id) === String(s.dispatchId))
+      if (r && !r.ok) continue
+      if (agents.some((a) => a && !s.before.has(a.pane) && placeOfAgent(a) === placeOf(s.cwd))) continue
+      if (r && r.ok) {
+        const d = String(r.detail || '')
+        const at = d.lastIndexOf(' in ')
+        const pane = at >= 0 ? d.slice(at + 4).trim() : ''
+        if (pane && agents.some((a) => a && a.pane === pane)) continue
+        if (s.settledAt) {
+          if (now - s.settledAt > START_SETTLE_MS) continue
+        } else {
+          s.settledAt = now
+        }
+      }
+      keep.push(s)
+    }
+    if (keep.length !== pendingStarts.length) pendingStarts = keep
+    clearTimeout(startSettleTimer)
+    startSettleTimer = null
+    const settled = pendingStarts.filter((s) => s.settledAt)
+    if (settled.length) {
+      const nextAt = Math.min(...settled.map((s) => s.settledAt + START_SETTLE_MS))
+      startSettleTimer = setTimeout(() => {
+        startSettleTimer = null
+        const before = pendingStarts.length
+        reconcileStarts()
+        if (pendingStarts.length !== before) render()
+      }, Math.max(50, nextAt - Date.now() + 25))
+    }
+  }
+
+  // The stopped agents count (the Mac's store.stopped): /api/stopped is a live
+  // ask to the core, so it is read on the poll, not on every state tick.
+  let lastStoppedAt = 0
+  let stoppedLoading = false
+  async function refreshStopped() {
+    if (!authed || stoppedLoading || Date.now() - lastStoppedAt < 15000) return
+    stoppedLoading = true
+    try {
+      const res = await api('/api/stopped')
+      const prev = stoppedSessions.length
+      stoppedSessions = (res && (res.stopped || res.terminals)) || []
+      lastStoppedAt = Date.now()
+      if (stoppedSessions.length !== prev) render()
+    } catch {
+      // Offline or refused: the last count stands until the next read.
+    } finally {
+      stoppedLoading = false
+    }
+  }
+
   function renderTopBar() {
     const qsCount = state ? state.inbox.filter(asks).length : 0
     const feedCount = feedOpenCount() + qsCount
     const working = state ? state.agents.filter((a) => a.status === 'working').length : 0
     const liveDesktops = desktops.filter((d) => d.phase === 'running').length
+    const summary = state
+      ? fleetSummary({
+          agents: state.agents.length,
+          starting: pendingStarts.length,
+          working,
+          waiting: qsCount,
+          stopped: stoppedSessions.length,
+        })
+      : ''
     const statusChip = !state
       ? `<span class="chip">${offline ? 'Offline' : 'Connecting…'}</span>`
       : offline
         ? `<span class="chip bad">Offline</span>`
         : !state.herdr
           ? `<span class="chip bad">Core offline</span>`
-          : `<span class="chip">${glyph(working ? 'working' : state.agents.length ? 'done' : 'idle')}${working ? `${working} working` : `${state.agents.length} agent${state.agents.length === 1 ? '' : 's'}`}</span>`
+          : `<span class="chip sum" title="${esc(summary)}">${glyph(working || pendingStarts.length ? 'working' : state.agents.length ? 'done' : 'idle')}<span class="chip-text">${esc(summary)}</span></span>`
 
     return `<header class="top">
       <span class="brand"><img src="/favicon.png" alt=""><h1>Reflex</h1></span>
@@ -1697,6 +2318,9 @@
     const harnesses = [...new Set(s.agents.map((a) => baseHarness(a.kind)).filter(Boolean))].sort()
     if (filterHarness !== 'all' && !harnesses.includes(filterHarness)) filterHarness = 'all'
     if (filterMachine !== 'all' && filterMachine !== 'local' && !machines.includes(filterMachine)) filterMachine = 'all'
+    // The state chips only exist past eight agents (Mac EdgeStrip dotLimit);
+    // never leave a filter on that has no chip left to clear it.
+    if (filterStatus !== 'all' && (s.agents.length <= 8 || !s.agents.some((a) => norm(a.status) === filterStatus))) filterStatus = 'all'
 
     const profileOf = (a) => {
       if (a.profile) return a.profile
@@ -1707,7 +2331,9 @@
     // Agents list (hierarchical)
     const order = {blocked: 0, working: 1, done: 2, idle: 3}
     const qLower = searchQuery.trim().toLowerCase()
-    const filtered = s.agents.filter((a) => {
+    // One predicate for the live agents and for one last seen in a poll, so a
+    // row kept a moment after the poll dropped it obeys the same filter.
+    const matches = (a) => {
       const m = machineOf(a)
       const hk = baseHarness(a.kind)
       if (filterHarness !== 'all' && hk !== filterHarness) return false
@@ -1719,7 +2345,8 @@
         if (!hay.includes(qLower)) return false
       }
       return true
-    })
+    }
+    const filtered = s.agents.filter(matches)
 
     const hasActiveFilter = !!qLower || filterHarness !== 'all' || filterMachine !== 'all' || filterStatus !== 'all'
     const showSearch = s.agents.length > 0
@@ -1739,19 +2366,52 @@
           filtersHtml += `<button type="button" class="pill" data-fmachine="${esc(m)}" aria-pressed="${filterMachine === m}">${esc(m)}</button>`
         }
       }
-      if (s.agents.length > 2) {
-        for (const [k, lbl] of [
-          ['working', 'Working'],
-          ['blocked', 'Needs you'],
-          ['done', 'Done'],
-        ]) {
-          filtersHtml += `<button type="button" class="pill" data-fstatus="${k}" aria-pressed="${filterStatus === k}">${lbl}</button>`
+      // Mac EdgeStrip: past eight agents the strip narrows the list by state,
+      // each chip counted ("All 14", "Working 3", "Needs you 1", "Idle 8").
+      if (s.agents.length > 8) {
+        filtersHtml += `<button type="button" class="pill" data-fstatus="all" aria-pressed="${filterStatus === 'all'}">All ${s.agents.length}</button>`
+        for (const k of ['blocked', 'working', 'done', 'idle']) {
+          const n = s.agents.filter((a) => norm(a.status) === k).length
+          if (n > 0) filtersHtml += `<button type="button" class="pill" data-fstatus="${k}" aria-pressed="${filterStatus === k}">${word[k]} ${n}</button>`
         }
       }
     }
 
-    const sorted = [...filtered].sort((a, b) => order[norm(a.status)] - order[norm(b.status)])
-    const listed = new Set(sorted.map((a) => a.pane))
+    // The open list keeps its rows where they are (Mac EdgeStrip SteadyRows):
+    // sorted when it first has rows, then left alone except for new rows going
+    // last, and a pane the poll left out stays dimmed for a few seconds rather
+    // than disappearing under the pointer. Panes you closed leave at once.
+    const now = Date.now()
+    const live = new Map()
+    for (const a of s.agents) if (!live.has(a.pane)) live.set(a.pane, a)
+    for (const pane of agentRowOrder) {
+      if (live.has(pane) || closingPanes.has(pane)) agentGoneAt.delete(pane)
+      else if (!agentGoneAt.has(pane)) agentGoneAt.set(pane, now)
+    }
+    const held = new Set()
+    for (const [pane, at] of [...agentGoneAt]) {
+      if (now - at > AGENT_GONE_GRACE) agentGoneAt.delete(pane)
+      else held.add(pane)
+    }
+    const ranked = [...live.values()].sort((a, b) => order[norm(a.status)] - order[norm(b.status)])
+    const rowPanes = agentRowOrder.filter((p) => live.has(p) || held.has(p))
+    if (!rowPanes.length) rowPanes.push(...ranked.map((a) => a.pane))
+    else for (const a of ranked) if (!rowPanes.includes(a.pane)) rowPanes.push(a.pane)
+    agentRowOrder = rowPanes.slice()
+    for (const p of Object.keys(agentRowInfo)) if (!rowPanes.includes(p)) delete agentRowInfo[p]
+    for (const [p, a] of live) agentRowInfo[p] = a
+    clearTimeout(agentGoneTimer)
+    agentGoneTimer = null
+    if (held.size) {
+      const nextAt = Math.min(...[...held].map((p) => (agentGoneAt.get(p) || now) + AGENT_GONE_GRACE))
+      agentGoneTimer = setTimeout(() => {
+        agentGoneTimer = null
+        if (activeTab === 'agents') render()
+      }, Math.max(200, nextAt - Date.now() + 25))
+    }
+
+    const shown = rowPanes.map((p) => agentRowInfo[p]).filter((a) => a && matches(a))
+    const listed = new Set(shown.map((a) => a.pane))
     const up = (a) => (a.parent && a.parent !== a.pane && listed.has(a.parent) ? a.parent : null)
     const agents = []
     const depth = {}
@@ -1761,46 +2421,108 @@
       placed.add(a.pane)
       agents.push(a)
       depth[a.pane] = Math.min(d, 3)
-      sorted.filter((c) => up(c) === a.pane).forEach((c) => put(c, d + 1))
+      shown.filter((c) => up(c) === a.pane).forEach((c) => put(c, d + 1))
     }
-    sorted.filter((a) => !up(a)).forEach((a) => put(a, 0))
-    sorted.forEach((a) => put(a, 0))
+    shown.filter((a) => !up(a)).forEach((a) => put(a, 0))
+    shown.forEach((a) => put(a, 0))
 
-    let bodyHtml = `<div class="section"><div class="label">Agents ${agents.length ? `<span class="n">${agents.length}</span>` : ''}<button type="button" class="act" data-new-session>+ New / Resume</button></div>`
-    bodyHtml += agents.length
-      ? `<div class="group">` +
-        agents
-          .map((a) => {
-            const m = machineOf(a)
-            const prof = profileOf(a)
-            const hk = baseHarness(a.kind) || a.kind
-            const armed = armedClosePane === a.pane
-            return `<div class="row agent-row${fresh('a' + a.pane)}${depth[a.pane] ? ' sub' : ''}" data-open="${esc(a.pane)}" role="button" tabindex="0"${depth[a.pane] ? ` style="--in:${14 + 22 * depth[a.pane]}px"` : ''}>
+    // Projects (Mac AgentList.projects → AgentList.rows): a folder holding two
+    // or more agents gets a header; one-agent projects stay a flat list that
+    // names each folder on its row, under "Other" when real groups are above.
+    const projects = agentProjects(s.agents)
+    const folderOf = (a) => leaf(projects[a.cwd] || a.cwd)
+    const placeOfRow = (a) => insideProject(a, projects) || folderOf(a)
+    // A row an agent above started stays in that agent's group, as on the Mac.
+    const byPane = new Map(agents.map((a) => [a.pane, a]))
+    const groupKey = new Map()
+    for (const a of agents) {
+      const par = a.parent && a.parent !== a.pane ? byPane.get(a.parent) : null
+      groupKey.set(a.pane, par && groupKey.has(par.pane) ? groupKey.get(par.pane) : folderOf(a) || '\u0000' + a.pane)
+    }
+    const byFolder = new Map()
+    for (const a of agents) {
+      const f = groupKey.get(a.pane)
+      if (!byFolder.has(f)) byFolder.set(f, [])
+      byFolder.get(f).push(a)
+    }
+    const multi = [...byFolder].filter(([f, list]) => !f.startsWith('\u0000') && list.length > 1)
+    const singles = [...byFolder].filter(([f, list]) => f.startsWith('\u0000') || list.length === 1).flatMap(([, list]) => list)
+
+    const rowHtml = (a) => {
+      const m = machineOf(a)
+      const prof = profileOf(a)
+      const hk = baseHarness(a.kind) || a.kind
+      const armed = armedClosePane === a.pane
+      const gone = held.has(a.pane)
+      const rowAttrs = gone ? ' aria-disabled="true"' : ` data-open="${esc(a.pane)}" role="button" tabindex="0"`
+      const rowClose = gone
+        ? ''
+        : `<button type="button" class="row-close${armed ? ' armed' : ''}" data-close-pane="${esc(a.pane)}" aria-label="${armed ? 'Confirm close session' : 'Close session'}" title="${armed ? 'Tap again to close session' : 'Close session'}">${armed ? 'Close' : xIcon}</button>
+              ${chev}`
+      return `<div class="row agent-row${gone ? ' gone' : fresh('a' + a.pane)}${depth[a.pane] ? ' sub' : ''}"${rowAttrs}${depth[a.pane] ? ` style="--in:${14 + 22 * depth[a.pane]}px"` : ''}>
               ${glyph(norm(a.status))}
               ${harnessLogoTile(a.kind)}
               <div class="text">
                 <div class="t1"><span>${esc(a.title || `${hk} · ${leaf(a.cwd)}`)}</span>${prof ? `<span class="pchip">${esc(prof)}</span>` : ''}${m ? `<span class="mchip">${esc(m)}</span>` : ''}</div>
-                <div class="t2">${esc(hk)} · ${esc(leaf(a.cwd))} · ${word[norm(a.status)]}</div>
+                <div class="t2">${esc(hk)} · ${esc(placeOfRow(a))} · ${word[norm(a.status)]}</div>
               </div>
-              <button type="button" class="row-close${armed ? ' armed' : ''}" data-close-pane="${esc(a.pane)}" aria-label="${armed ? 'Confirm close session' : 'Close session'}" title="${armed ? 'Tap again to close session' : 'Close session'}">${armed ? 'Close' : xIcon}</button>
-              ${chev}
+              ${rowClose}
             </div>`
+    }
+
+    // The starts with no agent yet, filtered the way their rows are (Mac
+    // startingShown: a state other than working hides them).
+    const starts =
+      filterStatus !== 'all' && filterStatus !== 'working'
+        ? []
+        : pendingStarts.filter((st) => {
+            if (filterHarness !== 'all' && baseHarness(st.kind) !== filterHarness) return false
+            if (filterMachine === 'local' && st.machine) return false
+            if (filterMachine !== 'all' && filterMachine !== 'local' && st.machine !== filterMachine) return false
+            if (qLower) {
+              const hay = `${st.kind} ${st.profile} ${leaf(st.cwd)} ${st.cwd} ${st.stage} starting ${st.machine}`.toLowerCase()
+              if (!hay.includes(qLower)) return false
+            }
+            return true
           })
-          .join('') +
-        `</div>`
-      : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Try clearing your search or filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
-    bodyHtml += `</div>`
+    const startRowHtml = (st) =>
+      `<div class="row starting">
+        ${glyph('working')}
+        ${harnessLogoTile(st.kind)}
+        <div class="text">
+          <div class="t1"><span>${esc(leaf(st.cwd))}</span>${st.profile ? `<span class="pchip">${esc(st.profile)}</span>` : ''}${st.machine ? `<span class="mchip">${esc(st.machine)}</span>` : ''}</div>
+          <div class="t2">${esc(st.kind)} · ${esc(st.stage)}</div>
+        </div>
+      </div>`
+
+    let bodyHtml = starts.length
+      ? `<div class="section"><div class="label">Starting <span class="n">${starts.length}</span></div><div class="group">${starts.map(startRowHtml).join('')}</div></div>`
+      : ''
+    // Live agents get their section unless every agent is a start still in
+    // the air (then "Starting" is the list).
+    if (agents.length || !starts.length) {
+      const listHtml =
+        multi.map(([f, list]) => `<div class="phead">${esc(f)}</div><div class="group">${list.map(rowHtml).join('')}</div>`).join('') +
+        (singles.length
+          ? `${multi.length ? '<div class="phead">Other</div>' : ''}<div class="group">${singles.map(rowHtml).join('')}</div>`
+          : '')
+      bodyHtml += `<div class="section"><div class="label">Agents ${agents.length ? `<span class="n">${agents.length}</span>` : ''}<button type="button" class="act" data-new-session>+ New / Resume</button></div>`
+      bodyHtml += agents.length
+        ? listHtml
+        : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Try clearing your search or filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
+      bodyHtml += `</div>`
+    }
 
     // Updates
     if (ups.length) {
       bodyHtml += `<div class="section"><div class="label">Updates <span class="n">${ups.length}</span><button type="button" class="act" data-clearall>Clear</button></div><div class="group">`
       bodyHtml += ups
         .map((i) => {
-          const g = gist(i.body)
+          const g = feedLiveReplies.get(i.id) || gist(i.body)
           const bg = i.pane.startsWith('bg:')
           const ag = s.agents.find((a) => a.pane === i.pane)
           const uLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((i.agent || '').split(' · ')[0], true)
-          return `<div class="row${fresh('u' + i.id)}"${bg ? '' : ` data-open="${esc(i.pane)}" role="button"`}>
+          return `<div class="row${fresh('u' + i.id)}"${bg ? ` data-open-bg="${esc(i.pane)}" role="button" tabindex="0"` : ` data-open="${esc(i.pane)}" role="button"`}>
             ${glyph(bg ? (i.title.startsWith('needs') ? 'blocked' : 'done') : i.kind === 'ready' || i.kind === 'reply' ? 'done' : 'idle')}
             ${uLogo}
             <div class="text"><div class="t1">${esc(i.agent)}</div><div class="t2">${esc(i.title)}</div>${g ? `<div class="gist">${esc(g)}</div>` : ''}</div>
@@ -1841,6 +2563,7 @@
       shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? 'Cannot reach your Mac' : 'Connecting to reflexd…'}</b>${offline ? 'Check Tailscale or Wi-Fi and pull to refresh.' : 'Loading live agents and inbox.'}</div></div></div>`
       return
     }
+    syncFeedLiveReplyTick()
     const q = (sel) => shell.querySelector(sel)
     const parts = renderAgentsParts()
     // Mount stable regions once so live /ws/state ticks never destroy #agentSearch
@@ -1936,7 +2659,15 @@
     let h = renderTopBar()
 
     if (!isSecure) {
-      h += `<div class="callout">
+      h += linuxHubHere()
+        ? `<div class="callout">
+        <div>
+          <b>Enable Tailscale HTTPS for desktop streaming</b>
+          Browsers require HTTPS (or localhost) for WebCodecs hardware video decoding, clipboard sync, and Fullscreen Keyboard Lock. On this machine, serve reflexd over your tailnet with <code>reflex-tailscale --on</code> (Settings → Tailscale): it takes a free Serve port and leaves other services’ ports alone.
+          <div style="margin-top:8px"><button type="button" class="btn sm" data-tailscale="on">Copy command</button></div>
+        </div>
+      </div>`
+        : `<div class="callout">
         <div>
           <b>Enable Tailscale HTTPS for Mac desktop streaming</b>
           Browsers require HTTPS (or localhost) for WebCodecs hardware video decoding, clipboard sync, and Fullscreen Keyboard Lock. Turn on HTTPS in <b>Reflex → Settings → Phone → Enable HTTPS</b>.
@@ -1950,7 +2681,12 @@
     }
 
     if (desktops.length === 0) {
-      h += `<div class="section"><div class="group"><div class="empty"><b>No Macs found</b>Add Macs in Reflex → Settings → Machines to stream their screens here.</div></div></div>`
+      // DesktopsPanel-1.1: the panel's "All Settings…" lands where machines to
+      // stream from are listed. On Linux that is this app's Settings › Machines
+      // (the #machines link opens that pane); on a Mac it is the app's pane.
+      h += linuxHubHere()
+        ? `<div class="section"><div class="group"><div class="empty"><b>No machine is streaming yet</b>Settings › Machines lists the machines hc reaches and the agents on them. <a href="#machines" data-open-settings-pane="machines">All Settings…</a></div></div></div>`
+        : `<div class="section"><div class="group"><div class="empty"><b>No Macs found</b>Add Macs in Reflex → Settings → Machines to stream their screens here.</div></div></div>`
       return h
     }
 
@@ -2253,13 +2989,1424 @@
     return h
   }
 
+  // awake.json, as linux/bin/reflex-awake writes it. Nothing from that file
+  // reaches a screen unchecked, and a missing file is "not reporting". A file
+  // the helper stopped rewriting (it died, the rail died, the shell stopped
+  // it) is not reporting either: the helper writes every 20 s, so three ticks
+  // missed means its last words are no longer true.
+  const AWAKE_STALE = 90
+
+  function parseAwake(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const num = (x, lo, hi, d) => (typeof x === 'number' && x >= lo && x <= hi ? Math.floor(x) : d)
+    const at = typeof v.at === 'number' && v.at > 0 ? v.at : null
+    if (at !== null && Date.now() / 1000 - at > AWAKE_STALE) return null
+    return {
+      holding: v.holding === true,
+      why: typeof v.why === 'string' ? v.why.slice(0, 120) : '',
+      mode: ['off', 'agents', 'always'].includes(v.mode) ? v.mode : 'agents',
+      floor: num(v.floor, 0, 100, 20),
+      display: v.display === 1 || v.display === true,
+      what: v.what === 'sleep:idle' ? 'sleep:idle' : v.what === 'sleep' ? 'sleep' : '',
+      working: num(v.working, 0, 999, 0),
+      battery: v.battery === true,
+      percent: num(v.percent, 0, 100, null),
+    }
+  }
+
+  function awakeText(s) {
+    if (!s) return ''
+    if (s.holding) return `Awake — ${s.why || 'holding'}`
+    return `Not holding: ${s.why || (s.mode === 'off' ? 'keep awake is off' : 'no agent is working')}`
+  }
+
+  async function refreshAwake() {
+    let next = null
+    try {
+      const r = await fetch('awake.json', {cache: 'no-store'})
+      if (r.ok) next = parseAwake(await r.json())
+    } catch {}
+    const before = awakeText(awakeState)
+    awakeState = next
+    if (activeTab === 'settings' && awakeText(awakeState) !== before) render()
+  }
+
+  // RoutingPane.pingHeadline: what the last live test said.
+  function routeTestLine() {
+    if (!routePing) return 'Not tested yet.'
+    if (routePing.state === 'testing') return 'Asking…'
+    if (routePing.state === 'ok') return `Answering · ${routePing.ms} ms`
+    if (routePing.state === 'failed') return `Isn't answering: ${routePing.error}`
+    return 'reflexd is not answering yet.'
+  }
+
+  function setupLatencyLabel() {
+    if (!routePing) return 'untested'
+    if (routePing.state === 'testing') return 'asking…'
+    if (routePing.state === 'ok') return `${routePing.ms} ms`
+    return 'not answering'
+  }
+
+  function paintRouteTest() {
+    const el = $('routeTest')
+    if (el) el.textContent = routeTestLine()
+    const lat = $('setupLatency')
+    if (lat) lat.textContent = setupLatencyLabel()
+  }
+
+  // One tiny typed call through reflexd, to prove the credentials and read
+  // the latency. The Mac retests whenever Settings › Routing opens.
+  async function testRouting() {
+    routePing = {state: 'testing'}
+    paintRouteTest()
+    try {
+      const res = await api('/api/decision/ping')
+      routePing =
+        res && res.ok === true
+          ? {state: 'ok', ms: Number(res.ms) || 0}
+          : {state: 'failed', error: String((res && res.error) || 'no answer')}
+    } catch {
+      routePing = {state: 'failed', error: 'reflexd is not answering yet.'}
+    }
+    paintRouteTest()
+  }
+
+  // The Mac's actionSymbol (RoutingPane.swift:1158): a row leads with a mark
+  // for what would happen, and its title says the word.
+  function routeActionSymbol(type) {
+    if (type === 'prompt') return {sym: '▮', what: 'Send'}
+    if (type === 'spawn') return {sym: '⊞', what: 'New agent'}
+    if (type === 'resume') return {sym: '↺', what: 'Resume'}
+    return {sym: '→', what: 'Run'}
+  }
+
+  // ProbeResultCard: "Would route" or "Would ask you", the pick and why, the
+  // top four with their weight, the latency, and a way to dismiss it. A dry
+  // run: /api/candidates weighs your live agents and folders and sends nothing.
+  function routeCardHtml() {
+    if (routeProbeError) return `<div class="route-err">${esc(routeProbeError)}</div>`
+    if (!routeProbeResult) return ''
+    const dec = routeProbeResult.decision || {}
+    const unsure = dec.decision !== 'go'
+    const threshold = Number(routeProbeResult.threshold) || 6000
+    // A dash when the model could not be reached (Onboarding.swift:2117).
+    const msText = typeof routeProbeResult.ms === 'number' && Number.isFinite(routeProbeResult.ms) ? `${Math.max(0, Math.round(routeProbeResult.ms))} ms` : '—'
+    const label = String(dec.label || '').replace(/^→\s*/, '')
+    const why = String(dec.why || '')
+    const rows = (routeProbeResult.ranked || [])
+      .slice(0, 4)
+      .map((c, idx) => {
+        const pct = Math.max(0, Math.min(100, Math.round((c.bp || 0) / 100)))
+        const ahead = idx === 0 && (c.bp || 0) >= threshold
+        const sym = routeActionSymbol(c.action && c.action.type)
+        return `<div class="route-row${ahead ? ' lead' : ''}"><span class="route-what" title="${esc(sym.what)}" aria-label="${esc(sym.what)}">${sym.sym}</span><span class="route-lbl">${esc(String(c.label || '').replace(/^→\s*/, ''))}</span><span class="route-bar"><i style="width:${pct}%"></i></span><span class="route-pct">${pct}%</span></div>`
+      })
+      .join('')
+    return `<div class="route-card-head"><span class="route-verdict${unsure ? ' ask' : ''}">${unsure ? 'Would ask you' : 'Would route'}</span><span class="route-ms">${esc(msText)}</span><button type="button" class="route-x" data-route-dismiss aria-label="Dismiss result">×</button></div>${
+      label || why
+        ? `<div class="route-dec">${label ? `<b>${esc(label)}</b>` : ''}${why ? `<span>${esc(why)}</span>` : ''}</div>`
+        : ''
+    }${rows ? `<div class="route-rows">${rows}</div>` : ''}<div class="route-dry">Dry run · nothing sent</div>`
+  }
+
+  function paintRouteCard(html) {
+    const btn = $('shell')?.querySelector?.('[data-route-run]')
+    if (btn) {
+      btn.textContent = routeProbeBusy ? 'Routing…' : 'Route'
+      btn.classList.toggle('primary', !routeProbeBusy)
+    }
+    const el = $('routeCard')
+    if (!el) return
+    el.innerHTML = html
+    el.hidden = !html
+  }
+
+  async function runRouteProbe() {
+    const input = $('routeText')
+    const text = String(input ? input.value : routeProbeText).trim()
+    if (!text || routeProbeBusy) return
+    routeProbeText = text
+    routeProbeBusy = true
+    routeProbeResult = null
+    routeProbeError = ''
+    paintRouteCard('<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>')
+    try {
+      const res = await api('/api/candidates', {text})
+      const err = (res && res.ok === false && (res.error || 'Routing unavailable')) || (res && res.decision && res.decision.error) || ''
+      if (!res || res.ok === false || err) routeProbeError = String(err || 'Routing unavailable')
+      else routeProbeResult = res
+    } catch {
+      routeProbeError = 'reflexd is not answering yet.'
+    }
+    routeProbeBusy = false
+    paintRouteCard(routeCardHtml())
+  }
+
+  function clearRouteProbe() {
+    routeProbeResult = null
+    routeProbeError = ''
+    paintRouteCard('')
+  }
+
+  // ---------- Settings › Profiles ----------
+
+  async function refreshProfiles(force = false) {
+    if (profilesReading) return
+    if (!force && profilesSnap && Date.now() - profilesReadAt < 20_000) return
+    profilesReading = true
+    try {
+      const res = await fetch('profiles.json', {cache: 'no-store'})
+      if (res.ok) {
+        const snap = await res.json()
+        if (snap && typeof snap === 'object' && !Array.isArray(snap)) profilesSnap = snap
+      }
+    } catch {
+      // No snapshot yet: the section shows the line that writes one.
+    } finally {
+      profilesReading = false
+      profilesReadAt = Date.now()
+      if (activeTab === 'settings') render()
+    }
+  }
+
+  function profileLoginRows() {
+    const rows = profilesSnap && profilesSnap.logins ? profilesSnap.logins.rows : null
+    return Array.isArray(rows) ? rows.filter((r) => r && typeof r.profile === 'string') : []
+  }
+
+  function keysHere() {
+    return Boolean(profilesSnap && profilesSnap.keys && profilesSnap.keys.available)
+  }
+
+  // What reflex-keys says about one profile's login: true, false, or null
+  // while nothing is known (the Mac's ProfilesModel.signedIn).
+  function loginWorks(row) {
+    if (!row) return null
+    if (row.error) return false
+    // reflex-keys' four states (keys/src/ops.ts, Status.login): "usable" is a
+    // login this machine can start, and "placeholder" is a rotating login kept
+    // fresh on another machine, which every receiver has and which works here
+    // (no Linux box can be a holder). Only "none" and "unreadable" cannot
+    // start a session; the Mac hides it only when its login is "missing".
+    const state = String(row.login || '')
+    if (!state) return null
+    return state !== 'none' && state !== 'unreadable'
+  }
+
+  // One that is not known to work is never offered to start a session; one the
+  // status never mentioned, or a bare harness (your own login), stays.
+  function startableSpec(spec) {
+    const parts = splitHarnessSpec(spec)
+    if (!parts.profile) return true
+    const row = profileLoginRows().find((r) => r.profile === spec)
+    return loginWorks(row) !== false
+  }
+
+  function harnessRank(spec) {
+    const at = HARNESS_ORDER.indexOf(splitHarnessSpec(spec).kind)
+    return at < 0 ? HARNESS_ORDER.length : at
+  }
+
+  function specHtml(spec) {
+    const parts = splitHarnessSpec(spec)
+    if (!parts.profile) return esc(parts.kind)
+    const tint = HARNESS_TINT[parts.kind] || ''
+    const style = tint ? ' style="color:' + tint + '"' : ''
+    return esc(parts.kind) + '<span class="prof-name"' + style + '>[' + esc(parts.profile) + ']</span>'
+  }
+
+  function localProfileSpecs() {
+    const out = new Set()
+    for (const spec of serverConfig.choices || []) if (splitHarnessSpec(spec).profile) out.add(spec)
+    for (const r of profileLoginRows()) if (splitHarnessSpec(r.profile).profile) out.add(r.profile)
+    return [...out].sort((a, b) => harnessRank(a) - harnessRank(b) || a.localeCompare(b))
+  }
+
+  // What `reflex profiles` wrote for the machines hc reaches, by name.
+  function snapshotPlaces() {
+    const out = new Map()
+    const places = profilesSnap && Array.isArray(profilesSnap.places) ? profilesSnap.places : []
+    for (const p of places) if (p && typeof p.name === 'string' && p.name && !out.has(p.name)) out.set(p.name, p)
+    return out
+  }
+
+  // This desktop first, then every machine hc reaches; an away machine keeps
+  // its row and says so instead of dropping out (ProfilesModel.places).
+  function machinePlaces() {
+    const snap = snapshotPlaces()
+    const rows = [{name: '', title: 'This desktop', connected: true, read: true}]
+    for (const m of knownMachines()) rows.push(snap.get(m) || {name: m, title: m, connected: false, read: false})
+    for (const [name, p] of snap) if (!rows.some((r) => r.name === name)) rows.push(p)
+    return rows
+  }
+
+  // A machine's defaults: this desktop's come from /api/config (the daemon
+  // reads ~/.reflex/profiles/defaults), another machine's from hc.
+  function placeDefaults(place) {
+    const d = place.name ? place.defaults : serverConfig.defaults
+    return d && typeof d === 'object' ? d : {}
+  }
+
+  function placeNames(place, harness) {
+    const specs = place.name ? place.profiles : serverConfig.choices || []
+    return (Array.isArray(specs) ? specs : [])
+      .map((s) => splitHarnessSpec(s))
+      .filter((s) => s.kind === harness && s.profile)
+      .map((s) => s.profile)
+      .sort()
+  }
+
+  function tokenLeft(ms) {
+    const s = (ms - Date.now()) / 1000
+    if (s <= 0) return 'expired'
+    if (s < 3600) return Math.floor(s / 60) + 'm left'
+    if (s < 86400 * 2) return Math.floor(s / 3600) + 'h left'
+    return Math.floor(s / 86400) + 'd left'
+  }
+
+  function daysLeft(ms) {
+    const d = Math.floor((ms - Date.now()) / 86400000)
+    return d <= 0 ? 'under a day' : d === 1 ? '1 day' : d + ' days'
+  }
+
+  function profileCommandRow(cmd) {
+    return (
+      '<div class="prof-cmd"><code>' +
+      esc(cmd) +
+      '</code><button type="button" class="btn sm" data-prof-copy="' +
+      esc(cmd) +
+      '">' +
+      (profilesCopied === cmd ? 'Copied' : 'Copy') +
+      '</button></div>'
+    )
+  }
+
+  // A control's line: copied, and echoed below, because the page cannot run it
+  // (reflexd starts no commands; the settings file is written by the line).
+  function pickProfileCommand(cmd) {
+    if (!cmd) return
+    profilesDraft = cmd
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(cmd).catch(() => {})
+    profilesCopied = cmd
+    clearTimeout(profilesCopiedTimer)
+    profilesCopiedTimer = setTimeout(() => {
+      profilesCopied = ''
+      if (activeTab === 'settings') render()
+    }, 1600)
+    toast(`Copied: ${cmd}`)
+    if (activeTab === 'settings') render()
+  }
+
+  function profileCard(spec) {
+    const parts = splitHarnessSpec(spec)
+    const kind = parts.kind
+    const login = profileLoginRows().find((r) => r.profile === spec) || null
+    const works = loginWorks(login)
+    const isDefault = placeDefaults({name: ''})[kind] === parts.profile
+    const missing = works === false
+    const tone = works === false ? (login && login.error ? 'dead' : 'bad') : works === true ? 'ok' : 'off'
+    let line
+    if (login && login.error) {
+      line = String(login.error)
+    } else if (missing) {
+      line = 'Not signed in: it is never offered to start a session'
+    } else if (!login) {
+      line = keysHere() ? 'No login is kept here yet: sign it in again (below).' : 'Signed in'
+    } else {
+      // A rotating login is a placeholder on every machine but the holder: no
+      // token of its own here, refreshed by the machine that keeps it.
+      const placeholder = String(login.login || '') === 'placeholder'
+      const says = [placeholder ? `Kept fresh by ${login.holder || 'the machine that holds it'}` : 'Signed in']
+      if (isDefault) says.push(`a bare ${kind} here starts as ${spec}`)
+      if (login.holder && !placeholder) {
+        says.push(login.here === 'holder' ? 'kept fresh here' : `kept fresh by ${login.holder}`)
+      }
+      if (Number.isFinite(login.expires)) says.push(`token ${tokenLeft(login.expires)}`)
+      if (Number.isFinite(login.loginEnds)) says.push(`sign-in ends in ${daysLeft(login.loginEnds)}`)
+      line = says.join(' · ')
+    }
+    const warnings = login && Array.isArray(login.warnings) ? login.warnings : []
+    const behind = login && Array.isArray(login.behind) ? login.behind : []
+    // Nothing here acts: reflexd serves no endpoint that writes a profile
+    // (ENDPOINTS in daemon/src/main.ts) and a page cannot open a terminal, so
+    // each control copies the line that does it and its label says Copy.
+    // ProfilesPane-1.6's "applies at once, rolls back with an alert" and the
+    // board's armed Remove / busy Sign in need that writer; until one exists,
+    // a label promising the act would lie (the profile would still be there).
+    const acts = []
+    if (missing) {
+      acts.push(
+        `<button type="button" class="btn sm" data-prof-run="reflex profile login '${esc(spec)}'" title="Copy: reflex profile login '${esc(spec)}'">Copy · sign in</button>`,
+      )
+    } else if (!isDefault) {
+      // The chip above is this machine's default for a bare harness, which
+      // `reflex profile default` writes (~/.reflex/profiles/defaults, read back
+      // as /api/config defaults); `reflex settings harness` is a different
+      // setting (what new sessions start as, the tiles above).
+      acts.push(
+        `<button type="button" class="btn sm" data-prof-run="reflex profile default '${esc(spec)}'" title="Copy: reflex profile default '${esc(spec)}'">Copy · make default</button>`,
+      )
+    }
+    // `reflex profile rm` refuses a line without --yes, so the copy keeps it;
+    // its consequence is in the title, not in a red button that does nothing.
+    acts.push(
+      `<button type="button" class="btn sm" data-prof-run="reflex profile rm '${esc(spec)}' --yes" title="Copy: reflex profile rm '${esc(spec)}' --yes (its login and sessions here are deleted)">Copy · remove</button>`,
+    )
+    return (
+      '<div class="prof-card"><div class="prof-top"><span class="prof-spec">' +
+      specHtml(spec) +
+      '</span>' +
+      (isDefault ? '<span class="prof-chip">default here</span>' : '') +
+      '<span class="prof-acts">' +
+      acts.join('') +
+      '</span></div><div class="prof-line"><i class="prof-dot ' +
+      tone +
+      '"></i><span>' +
+      esc(line) +
+      '</span></div>' +
+      warnings.map((w) => `<div class="prof-warn">${esc(String(w))}</div>`).join('') +
+      (behind.length ? `<div class="prof-warn">Behind on ${esc(behind.join(', '))}</div>` : '') +
+      '</div>'
+    )
+  }
+
+  function machinePlaceRow(place) {
+    const here = !place.name
+    const title = here ? 'This desktop' : place.name
+    const detail = here
+      ? 'Connected'
+      : !place.connected
+        ? "Away: its defaults show once it's back"
+        : place.read
+          ? 'Connected · read over hc'
+          : 'Reading…'
+    const harnesses = HARNESS_ORDER.filter((h) => placeNames(place, h).length > 0)
+    const picks = harnesses
+      .map((h) => {
+        const current = placeDefaults(place)[h] || ''
+        const options = [''].concat(placeNames(place, h))
+        const tint = HARNESS_TINT[h] || ''
+        const opts = options
+          .map((n) => `<option value="${esc(n)}"${n === current ? ' selected' : ''}>${esc(n || 'your own')}</option>`)
+          .join('')
+        const box = tint ? ` style="border-color:${tint}66"` : ''
+        const head = tint ? ` style="color:${tint}"` : ''
+        const tip = `Copy the line that makes a bare ${h} on ${title} start as another profile`
+        return (
+          `<span class="prof-pick" title="${esc(tip)}"${box}>` +
+          `<span class="prof-pick-h"${head}>${esc(h)}</span>` +
+          `<select data-prof-pick="${esc(place.name)}|${esc(h)}">${opts}</select></span>`
+        )
+      })
+      .join('')
+    const blank = place.read && harnesses.length === 0 ? '<span class="prof-none">No profiles there yet</span>' : ''
+    return (
+      '<div class="prof-place' +
+      (place.connected ? '' : ' away') +
+      '"><span class="prof-place-main"><span class="prof-place-name">' +
+      esc(place.title || title) +
+      '</span><span class="prof-place-state"><i class="prof-dot ' +
+      (place.connected ? 'ok' : 'off') +
+      '"></i>' +
+      esc(detail) +
+      '</span></span><span class="prof-picks">' +
+      picks +
+      blank +
+      '</span></div>'
+    )
+  }
+
+  function renderProfilesSection() {
+    // The Mac ships this page too (scripts/build-app.sh copies web/ into the
+    // app) and has none of the commands it prints (reflex profile default,
+    // reflex settings …, reflex profiles): profiles.json is written only by
+    // this desktop's reflex-profiles, which install.sh runs once, so no
+    // snapshot means no section.
+    if (!profilesSnap) return ''
+    const choices = effectiveHarnessChoices()
+    const dflt = effectiveDefaultHarness()
+    const specs = localProfileSpecs()
+    const here = keysHere()
+
+    let h = '<div class="section"><div class="label">New sessions start as</div><div class="group">'
+    h +=
+      '<div class="prof-tiles">' +
+      (choices
+        .map((spec) => {
+          const on = spec === dflt
+          const cmd = `reflex settings harness '${spec}'`
+          const tip = (on ? `New sessions start as ${spec}. ` : '') + `Copy: ${cmd}`
+          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-run="${esc(cmd)}" aria-pressed="${on}" title="${esc(tip)}">${specHtml(spec)}</button>`
+        })
+        .join('') || '<span class="prof-none">No harness is offered yet.</span>') +
+      '</div>'
+    h +=
+      '<div class="prof-detail">A tile copies the line that changes this: run it in a terminal and open Settings again. It applies when routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks one for one session.</div></div></div>'
+
+    const cards = specs.map((spec) => profileCard(spec))
+    if (!specs.length) {
+      cards.push(
+        '<div class="prof-none">' +
+          (profilesReadAt ? 'No profile is kept here yet. Sign one in (below).' : 'Reading…') +
+          '</div>',
+      )
+    } else if (!here) {
+      cards.push(
+        '<div class="prof-none">Logins are not read here yet: run the line below once and they show with their state. Until then no profile is hidden.</div>',
+      )
+    }
+    h += '<div class="section"><div class="label">Accounts'
+    h +=
+      '<button type="button" class="prof-refresh" data-prof-run="reflex profiles" title="Copy: reflex profiles — writes the file this page reads; open Settings again to see it">Copy · refresh</button>'
+    h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div></div></div>'
+
+    h += '<div class="section"><div class="label">Default on each machine</div><div class="group">'
+    for (const place of machinePlaces()) h += machinePlaceRow(place)
+    h +=
+      '<div class="prof-detail">A picker copies the line that sets that machine’s default: run it in a terminal and open Settings again. A bare agent on that machine (claude, codex, agy…) starts in its default. A session stays in the profile it started in.</div></div></div>'
+
+    const signIn = "reflex profile login 'claude[work]'"
+    const seed = "reflex keys seed 'claude[work]'"
+    h += '<div class="section"><div class="label">Add a profile</div><div class="group">'
+    h += here
+      ? '<div class="prof-detail">In a terminal: sign it in, then hand it to this desktop to keep fresh and share.</div>'
+      : '<div class="prof-detail">In a terminal: sign it in. It is kept under ~/.reflex/profiles on this desktop; a Mac that keeps logins fresh hands it out (there: reflex keys seed).</div>'
+    h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
+    h += '</div></div>'
+
+    const current = effectiveDefaultMachineScope()
+    const spots = [{name: '', label: 'This desktop'}]
+    for (const m of knownMachines()) spots.push({name: m, label: machineOnlineState(m) === 'offline' ? `${m} (away)` : m})
+    h += '<div class="section"><div class="label">Start new sessions on</div><div class="group" style="padding:14px">'
+    h +=
+      '<div class="seg">' +
+      spots
+        .map((p) => {
+          const on = p.name === current
+          const cmd = p.name ? `reflex settings machine ${p.name}` : 'reflex settings machine -'
+          const tip = 'Copy: ' + cmd
+          return `<button type="button" data-prof-run="${esc(cmd)}" aria-pressed="${on}" title="${esc(tip)}">${esc(p.label)}</button>`
+        })
+        .join('') +
+      '</div>'
+    h +=
+      '<div class="prof-detail" style="padding:10px 0 0">A button copies the line that changes this: run it in a terminal and open Settings again. It applies when routing or the Ask bar starts a session and you named no machine; @vps in the Ask bar picks another for one session.</div>'
+    h += '</div></div>'
+
+    h += '<div class="section"><div class="label">In a terminal</div><div class="group">'
+    h +=
+      '<div class="prof-detail">Every control above says Copy and hands over one line: run it in a terminal and open Settings again. A page cannot run it: reflexd starts no commands and writes no profile, so what is on screen changes only when that line runs.</div>'
+    h += profileCommandRow(profilesDraft || 'reflex profiles')
+    h += '</div></div>'
+    return h
+  }
+
+  // ---------- Permission Guard (Linux) ----------
+  // What reflexd is running, in the ranges it keeps: awayIdleSec at least 30,
+  // undoMs at most 10000 (daemon/src/gate-runtime.ts updateConfig). A field it
+  // does not answer falls back to reflexd's own default.
+  function gateKnobs(source) {
+    const s = source && typeof source === 'object' ? source : {}
+    const idle = Number(s.awayIdleSec)
+    const undo = Number(s.undoMs)
+    return {
+      mode: ['off', 'harmless', 'intent'].includes(s.mode) ? s.mode : 'off',
+      away: ['auto', 'on', 'off'].includes(s.away) ? s.away : 'auto',
+      awayIdleSec: Number.isFinite(idle) && idle >= 30 && idle <= 86400 ? Math.floor(idle) : 600,
+      undoMs: Number.isFinite(undo) && undo >= 0 && undo <= 10000 ? Math.floor(undo) : 0,
+      shadow: s.shadow === true,
+    }
+  }
+
+  // The body POSTed to /api/gate/config, Rail.gateConfigBody's fields minus
+  // idleSec: this page cannot read how long the screen has been idle, and
+  // sending 0 would tell reflexd you are here every time a tile is clicked.
+  function gateConfigBody(source) {
+    const k = gateKnobs(source)
+    return {mode: k.mode, away: k.away, awayIdleSec: k.awayIdleSec, undoMs: k.undoMs, shadow: k.shadow}
+  }
+
+  // The Mac's formatDuration (RoutingPane.swift:907), for the idle time beside
+  // Present or Away.
+  function gateIdle(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0))
+    if (s < 60) return `${s}s`
+    if (s < 3600) return `${Math.floor(s / 60)}m`
+    return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+  }
+
+  // The Mac's Memory.relative (Memory.swift:141), for how old a decision is.
+  function gateAgo(at) {
+    const t = Number(at)
+    if (!(t >= 1e12)) return ''
+    const s = Math.max(0, Math.floor((Date.now() - t) / 1000))
+    if (s < 60) return 'just now'
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+    return `${Math.floor(s / 86400)}d ago`
+  }
+
+  // A decision's stable key: reflexd's own id, or the same fallback the Mac's
+  // GateEventInfo.id builds, so an expanded row stays open across re-reads.
+  function gateKey(e) {
+    const id = String((e && e.id) || '')
+    if (id) return id
+    return `${String((e && e.at) || '')}-${String((e && e.pane) || '')}-${String((e && e.command) || '').slice(0, 24)}`
+  }
+
+  function gatePaneVisible() {
+    if (!authed || activeTab !== 'settings') return false
+    const rx = settingsRegistry()
+    if (!rx) return true
+    const pane = rx.paneById(settingsNav.pane) || rx.PANES[0]
+    return pane.id === 'routing'
+  }
+
+  function gateSnapshot() {
+    const st = gateStatus && typeof gateStatus === 'object' ? gateStatus : null
+    const k = gateKnobs(st)
+    const c = st && st.counts && typeof st.counts === 'object' ? st.counts : {}
+    const events = gateLog && Array.isArray(gateLog.events) ? gateLog.events.slice(0, 50) : []
+    return JSON.stringify({
+      hasStatus: Boolean(st),
+      mode: k.mode,
+      away: k.away,
+      awayIdleSec: k.awayIdleSec,
+      undoMs: k.undoMs,
+      shadow: k.shadow,
+      isAway: Boolean(st && st.isAway),
+      idle: st ? gateIdle(st.idleSec) : '',
+      counts: [
+        Number(c.total) || 0,
+        Number(c.approve) || 0,
+        Number(c.defer) || 0,
+        Number(c.reject_hard) || 0,
+        Number(c.ask) || 0,
+      ],
+      events: events.map((e) => [
+        gateKey(e),
+        String((e && e.rawVerdict) || (e && e.verdict) || 'ask'),
+        Boolean(e && e.shadow),
+        String((e && e.pane) || ''),
+        String((e && e.cwd) || ''),
+        String((e && e.harness) || ''),
+        String((e && e.command) || ''),
+        String((e && e.reason) || ''),
+        String((e && e.source) || ''),
+        Number(e && e.jevMs) || 0,
+        gateAgo(e && e.at),
+      ]),
+      note: gateNote,
+    })
+  }
+
+  // Status and the last 50 decisions in one pass. Deferred only is the log's
+  // own verdict filter (main.ts /api/gate/log), so it narrows the whole log and
+  // not just the rows already in hand.
+  async function loadGate(opts = {}) {
+    if (!authed) {
+      gateLoop()
+      return
+    }
+    const before = gateSnapshot()
+    if (opts.clearNote) {
+      gateNote = ''
+      gateNoteIsReadErr = false
+    }
+    const q = gateDeferredOnly ? '&verdict=defer,reject_hard' : ''
+    try {
+      const [s, l] = await Promise.all([api('/api/gate/status'), api(`/api/gate/log?limit=50${q}`)])
+      if (s && typeof s === 'object') gateStatus = s
+      if (l && Array.isArray(l.events)) gateLog = l
+      if (gateNoteIsReadErr) {
+        gateNote = ''
+        gateNoteIsReadErr = false
+      }
+    } catch (e) {
+      if (!gateNote || gateNoteIsReadErr) {
+        gateNote = e && e.message === 'token' ? 'Sign in again to read the Permission Guard.' : 'Could not reach the Permission Guard.'
+        gateNoteIsReadErr = true
+      }
+    }
+    if (gatePaneVisible() && gateSnapshot() !== before) render()
+    gateLoop()
+  }
+
+  // The Mac's Permission Guard pane re-reads reflexd every 4 s while the guard
+  // is on (RoutingPane.swift:171), and its header pills follow that read
+  // (RoutingPane.swift:741). The Mac's loop also re-pushes its own knobs and
+  // idle time each time; on Linux the idle clock is the rail's (the bar pushes
+  // it every 15 s) and reflexd.env is shared with the bar, so re-pushing this
+  // page's knobs would fight a change made there. A change is pushed at once by
+  // saveGate, and a tick here only re-reads.
+  function gateLoop() {
+    const want =
+      isLinuxHost && gatePaneVisible() && Boolean(gateStatus) && gateKnobs(gateStatus).mode !== 'off'
+    if (want && !gateTimer) gateTimer = setInterval(() => void loadGate(), 4000)
+    else if (!want && gateTimer) {
+      clearInterval(gateTimer)
+      gateTimer = null
+    }
+  }
+
+  // A card, a picker or a switch: reflexd applies it now, and the bar writes
+  // the same knobs into reflexd.env, so a restart comes back with what was
+  // picked here.
+  async function saveGate(patch) {
+    if (gateBusy) return
+    gateBusy = true
+    gateNote = ''
+    gateNoteIsReadErr = false
+    try {
+      const out = await api('/api/gate/config', gateConfigBody({...gateKnobs(gateStatus), ...patch}))
+      if (out && typeof out === 'object') gateStatus = out
+    } catch (e) {
+      gateNote =
+        e && e.message === 'token'
+          ? 'Sign in again to change the Permission Guard.'
+          : "Could not change the Permission Guard; the bar's Peek writes reflexd.env directly."
+    }
+    gateBusy = false
+    if (gatePaneVisible()) render()
+    void loadGate()
+  }
+
+  // "Veto: never run it": reflexd stops the deferred command from running when
+  // the turn settles (POST /api/gate/veto {pane}).
+  async function vetoGateDecision(pane) {
+    const p = String(pane || '')
+    if (gateBusy || !GATE_PANE.test(p) || p.includes('..')) return
+    gateBusy = true
+    gateNote = ''
+    gateNoteIsReadErr = false
+    try {
+      await api('/api/gate/veto', {pane: p})
+      gateNote = 'Vetoed: that command will not run when the turn settles.'
+    } catch {
+      gateNote = 'Could not veto that command.'
+    }
+    gateBusy = false
+    if (gatePaneVisible()) render()
+    void loadGate()
+  }
+
+  // The Mac's Permission Guard section (RoutingPane.swift:558-800): three mode
+  // cards each with its own words, the When away picker with the presence it
+  // decided on, every TUI undo step, the shadow switch, and the decisions list
+  // with its total, its Deferred only filter, expandable rows and a refresh.
+  // reflexd answers all of it and this page writes no file.
+  function renderGateSection() {
+    const k = gateKnobs(gateStatus)
+    const st = gateStatus || {}
+    const counts = st.counts && typeof st.counts === 'object' ? st.counts : {}
+    const n = (v) => Number(v) || 0
+    const deferredCount = n(counts.defer) + n(counts.reject_hard)
+    const total = n(counts.total) > 0 ? n(counts.total) : 0
+    const off = gateBusy ? ' disabled' : ''
+    const seg = (attr, current, items) =>
+      `<div class="seg">${items
+        .map(([v, l]) => `<button type="button" ${attr}="${esc(v)}" aria-pressed="${current === v}"${off}>${l}</button>`)
+        .join('')}</div>`
+
+    // The three cards, with the Mac's own words under each (GateModeInfo).
+    const cards = [
+      ['off', 'Off', 'Every permission prompt asks you directly.'],
+      ['harmless', 'Harmless', 'Approves clearly safe checks and read commands.'],
+      ['intent', 'Intent-aligned', 'Approves safe progress & workflow actions; overrides cautious harness blocks.'],
+    ]
+      .map(
+        ([v, title, detail]) =>
+          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"${off}><b>${title}</b><span>${detail}</span></button>`,
+      )
+      .join('')
+
+    // The header's pills (RoutingPane.swift:573, 987): Off, Active or Shadow,
+    // and Present or Away with the idle time that decided it.
+    const awayTip =
+      k.away === 'on'
+        ? 'Overnight mode forced on.'
+        : k.away === 'off'
+          ? 'Away steering disabled (Always active).'
+          : `Auto presence \u00b7 idle ${gateIdle(st.idleSec)} (away at ${Math.round(k.awayIdleSec / 60)}m)`
+    const presence =
+      k.mode === 'off' || !gateStatus
+        ? ''
+        : `<span class="gate-pill" title="${esc(awayTip)}">${st.isAway ? 'Away' : 'Present'} \u00b7 idle ${esc(gateIdle(st.idleSec))}</span>`
+    const pills =
+      k.mode === 'off'
+        ? '<span class="gate-pill">Off</span>'
+        : `${k.shadow ? '<span class="gate-pill shadow">Shadow</span>' : '<span class="gate-pill on">Active</span>'}${presence}`
+
+    // The Mac's awayDetail (RoutingPane.swift:660).
+    const awayDetail =
+      k.away === 'on'
+        ? 'Forced Away: catastrophic commands are auto-blocked (max 2\u00d7 per turn); safe progress runs uninterrupted.'
+        : k.away === 'off'
+          ? 'Always Present: unapproved commands always wait for you directly.'
+          : gateStatus
+            ? `Currently ${st.isAway ? 'Away' : 'Present'} (idle ${gateIdle(st.idleSec)}). Switches to Away after ${Math.round(k.awayIdleSec / 60)}m; only catastrophic commands are auto-blocked (max 2\u00d7 per turn).`
+            : `While you are away (after ${Math.round(k.awayIdleSec / 60)}m idle), only catastrophic commands are auto-blocked (max 2\u00d7 per turn); safe progress keeps running.`
+
+    const words = {approve: 'Approved', defer: 'Deferred', reject_hard: 'Blocked', ask: 'Escalated'}
+    const events = gateLog && Array.isArray(gateLog.events) ? gateLog.events.slice(0, 50) : []
+    const shown = gateShowAll ? events : events.slice(0, 5)
+    const rows = shown
+      .map((e) => {
+        const raw = String((e && e.rawVerdict) || (e && e.verdict) || 'ask')
+        const badge = `${e && e.shadow ? 'Shadow \u00b7 ' : ''}${words[raw] || 'Escalated'}`
+        const pane = String((e && e.pane) || '')
+        const folder = String((e && e.cwd) || '').split('/').filter(Boolean).pop() || ''
+        const where = [String((e && e.harness) || ''), pane, folder].filter(Boolean).join(' \u00b7 ')
+        const key = gateKey(e)
+        const open = gateExpanded === key
+        const command = String((e && e.command) || '')
+        const reason = String((e && e.reason) || '')
+        const detail = command || reason
+        const canVeto = (raw === 'defer' || raw === 'reject_hard') && GATE_PANE.test(pane) && !pane.includes('..')
+        const tail = canVeto
+          ? `<button type="button" class="btn sm danger" data-gate-veto="${esc(pane)}"${off}>Veto</button>`
+          : ''
+        const meta = [String((e && e.source) || ''), Number(e && e.jevMs) ? `${Number(e.jevMs)}ms` : '', gateAgo(e && e.at)]
+          .filter(Boolean)
+          .join(' \u00b7 ')
+        return `<div class="pref-row gate-decision"><button type="button" class="gate-open" data-gate-expand="${esc(
+          key,
+        )}" aria-expanded="${open}"${off}><b>${esc(badge)}</b>${where ? `<span>${esc(where)}</span>` : ''}${
+          detail && !open ? `<span class="gate-cmd">${esc(detail)}</span>` : ''
+        }${meta ? `<span class="gate-when">${esc(meta)}</span>` : ''}</button>${
+          open && detail ? `<div class="gate-detail">${command ? `<code>${esc(command)}</code>` : ''}${reason ? `<span>${esc(reason)}</span>` : ''}</div>` : ''
+        }${tail}</div>`
+      })
+      .join('')
+
+    const countsLine = gateDeferredOnly
+      ? `Showing deferred and blocked decisions only (${deferredCount}).`
+      : `${n(counts.approve)} approved \u00b7 ${n(counts.defer)} deferred \u00b7 ${n(counts.reject_hard)} blocked \u00b7 ${n(counts.ask)} escalated`
+    const empty = gateDeferredOnly
+      ? 'No deferred or blocked decisions in the recent log.'
+      : 'No permission prompts evaluated yet. Decisions appear here live and persist for running sessions (reflex gate log).'
+
+    return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group" data-gate>
+      <div class="gate-modes">${cards}</div>
+      ${
+        k.mode === 'off'
+          ? ''
+          : `<div class="pref-row gate-stack">
+        <div><b>When away</b><span>${esc(awayDetail)}</span></div>
+        ${seg('data-gate-away', k.away, [
+          ['auto', `Auto (after ${Math.round(k.awayIdleSec / 60)}m idle)`],
+          ['on', 'Overnight (Away now)'],
+          ['off', 'Always active'],
+        ])}
+      </div>
+      <div class="pref-row gate-stack">
+        <div><b>TUI undo delay</b><span>Wait before pressing one-time Yes on terminal prompts (Codex and unhooked panes). Hooked harnesses answer immediately.</span></div>
+        ${seg('data-gate-undo', String(k.undoMs), [
+          ['0', 'Instant (0 s)'],
+          ['500', '0.5 s'],
+          ['1000', '1 s'],
+          ['2000', '2 s'],
+          ['3000', '3 s'],
+          ['5000', '5 s'],
+        ])}
+      </div>
+      <div class="pref-row">
+        <div><b>Shadow mode</b><span>Log the verdict and answer nothing.</span></div>
+        <button type="button" class="btn sm" data-gate-shadow="${k.shadow ? 'off' : 'on'}"${off}>${k.shadow ? 'On' : 'Off'}</button>
+      </div>
+      <div class="pref-row">
+        <div><b>Harness hooks</b><span>Installed per harness from the bar: Peek's chips, or <code class="md-code">reflex gate install</code>. reflexd does not report which hooks exist, so this page does not guess.</span></div>
+      </div>
+      <div class="pref-row">
+        <div><b>Recent decisions</b><span>${countsLine}</span></div>
+        <div class="gate-tools">
+          <span class="gate-count">${total || events.length}</span>
+          <button type="button" class="gate-chip" data-gate-filter="1" aria-pressed="${gateDeferredOnly}"${off}>${
+            gateDeferredOnly ? `Deferred (${deferredCount})` : 'Deferred only'
+          }</button>
+          <button type="button" class="btn sm" data-gate-refresh="1"${off}>Refresh</button>
+        </div>
+      </div>
+      ${rows || `<div class="pref-row"><div><span>${esc(empty)}</span></div></div>`}
+      ${
+        events.length > 5
+          ? `<div class="pref-row"><div><button type="button" class="gate-more" data-gate-showall="1"${off}>${gateShowAll ? 'Show fewer' : `Show all ${events.length}`}</button></div></div>`
+          : ''
+      }`
+      }
+      ${gateNote ? `<div class="pref-row"><div><span>${esc(gateNote)}</span></div></div>` : ''}
+      <div class="prof-detail">Hard-blocked destructive commands (rm -rf /, force-push, DB drops, secret exfiltration) and open design questions always escalate to you.</div>
+    </div></div>`
+  }
+
+  // remote.json, as linux/bin/reflex-remote writes it: the bind, the address a
+  // phone would use, and whether a pairing code is live. Nothing from that file
+  // reaches a screen unchecked, and a file that is not this shape is null, so
+  // a Mac - where install.sh makes no link to it - shows none of this.
+  function parseRemote(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    if (typeof v.bind !== 'string' || !/^[0-9a-zA-Z.:]{1,64}$/.test(v.bind)) return null
+    const port = typeof v.port === 'number' && v.port > 0 && v.port < 65536 ? Math.floor(v.port) : null
+    if (port === null) return null
+    return {
+      on: v.on === true,
+      bind: v.bind,
+      port,
+      url: typeof v.url === 'string' && /^http:\/\/[0-9a-zA-Z.:]{1,64}:\d{1,5}$/.test(v.url) ? v.url : '',
+      tailnet: v.tailnet === true,
+      pairing: v.pairing === true,
+      at: typeof v.at === 'number' && v.at > 0 ? Math.floor(v.at) : null,
+    }
+  }
+
+  function remoteKey(s) {
+    return s ? `${s.on}:${s.bind}:${s.url}:${s.tailnet}:${s.pairing}` : ''
+  }
+
+  async function refreshRemote() {
+    let next = null
+    try {
+      const r = await fetch('remote.json', {cache: 'no-store'})
+      if (r.ok) next = parseRemote(await r.json())
+    } catch {}
+    const before = remoteKey(remoteState)
+    remoteState = next
+    if (activeTab === 'settings' && remoteKey(remoteState) !== before) render()
+  }
+
+  // The Connection rows that turn the phone and other browsers on: the switch,
+  // the on-this-Wi-Fi warning when there is no Tailscale, the pairing code and
+  // the sign-out that makes every paired browser ask for a code again
+  // (SettingsView.swift:1588, 1703). Empty unless reflex-remote has written its
+  // state (install.sh runs it once, so on Linux it always has), so a Mac never
+  // sees it.
+  function renderRemoteRows() {
+    const r = remoteState
+    if (!r) return ''
+    const cmd = (c) => `<code>${esc(c)}</code>`
+    const copy = (command, label) =>
+      `<button type="button" class="btn sm" data-copy-cmd="${esc(command)}" data-copy-label="${esc(label)}">${esc(label)}</button>`
+    const when = r.at ? new Date(r.at * 1000).toLocaleString() : ''
+    let h = `<div class="pref-row">
+        <div><b>${r.on ? 'Your phone and browsers can reach Reflex' : 'Reflex is on this machine only'}</b><span>${
+          r.on
+            ? `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env, so ${esc(r.url || 'this network')} answers.`
+            : `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env: only this machine reaches it.`
+        } Reflex restarts to take the change, so it is a command, not a click here: ${cmd(r.on ? 'reflex-remote off' : 'reflex-remote on')}${when ? ` (last changed ${esc(when)})` : ''}.</span></div>
+        ${copy(r.on ? 'reflex-remote off' : 'reflex-remote on', r.on ? 'Stop' : 'Allow')}
+      </div>`
+    if (r.on && !r.tailnet) {
+      h += `<div class="pref-row">
+        <div><b>Allow on this Wi-Fi</b><span>No Tailscale on this machine, so that address is plain HTTP on your network, unencrypted: a phone on the same Wi-Fi can reach Reflex, and so can anyone else on it. Fine on your own network, not on a shared one.</span></div>
+      </div>`
+    } else if (r.on) {
+      h += `<div class="pref-row">
+        <div><b>Over Tailscale</b><span>Tailscale is up, so that address works wherever your tailnet is; on this Wi-Fi it is plain HTTP.</span></div>
+      </div>`
+    }
+    h += `<div class="pref-row">
+        <div><b>Pair a phone</b><span>${cmd('reflex-remote pair')} turns the remote on if it is off, then prints a one-time code and the URL to open or scan. The code pairs one phone or browser, and goes by itself after ten minutes.</span></div>
+        ${copy('reflex-remote pair', 'Pair')}
+      </div>
+      <div class="pref-row">
+        <div><b>Sign out every browser</b><span>${cmd('reflex-remote sign-out')} writes a new token and restarts Reflex, so every paired phone and browser needs a pairing code again.${
+          r.pairing ? ' A pairing code is live now.' : ''
+        }</span></div>
+        ${copy('reflex-remote sign-out', 'Sign out all')}
+      </div>`
+    return h
+  }
+
+  // tailscale.json, as linux/bin/reflex-tailscale writes it: a state, this
+  // machine's tailnet name, and the base URL a phone can open. Nothing from
+  // that file reaches a screen unchecked, and the base may only be a plain
+  // http(s) host and port.
+  // Every `kind=` linux/bin/reflex-tailscale can write belongs here, because a
+  // state this list does not name is dropped by parseTailscale and the row
+  // falls to "—" with the generic note, so the fix never reaches the screen
+  // (Tailnet-1.4, SettingsView-3.5). 'off' is the fresh box: installed, not
+  // running. linux/tests/test-web.sh compares the two lists.
+  const TAILSCALE_STATES = ['on', 'serve-off', 'serve-unreadable', 'no-cli', 'no-magicdns', 'no-https', 'ports-taken', 'off']
+
+  function parseTailscale(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const state = TAILSCALE_STATES.includes(v.state) ? v.state : ''
+    if (!state) return null
+    const plain = (x, max) => (typeof x === 'string' && x.length <= max && /^[A-Za-z0-9.-]+$/.test(x) ? x : '')
+    return {
+      at: typeof v.at === 'number' && v.at > 0 ? v.at : null,
+      state,
+      host: plain(v.host, 253),
+      ip: typeof v.ip === 'string' && /^[0-9A-Fa-f:.]{2,45}$/.test(v.ip) ? v.ip : '',
+      base: typeof v.base === 'string' && /^https?:\/\/[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(v.base) ? v.base : '',
+      port: typeof v.port === 'number' && v.port > 0 && v.port <= 65535 ? Math.floor(v.port) : 0,
+      userspace: v.mode === 'userspace',
+      message: typeof v.message === 'string' ? v.message.slice(0, 240) : '',
+    }
+  }
+
+  function tailscaleValue(s) {
+    if (!s) return '—'
+    if (s.state === 'on') return s.port ? `On · port ${s.port}` : 'On'
+    if (s.state === 'serve-off') return 'Off'
+    if (s.state === 'off') return 'Not running'
+    if (s.state === 'no-cli') return 'Not installed'
+    return 'Needs a fix'
+  }
+
+  function tailscaleSignature(s) {
+    return s ? `${s.state}|${s.base}|${s.message}|${s.port}` : ''
+  }
+
+  async function refreshTailscale() {
+    let next = null
+    try {
+      const r = await fetch('tailscale.json', {cache: 'no-store'})
+      if (r.ok) next = parseTailscale(await r.json())
+    } catch {}
+    const before = tailscaleSignature(tailscaleState)
+    tailscaleState = next
+    if (activeTab === 'settings' && tailscaleSignature(tailscaleState) !== before) render()
+  }
+
+  // The link words reflex-machines-tunnel writes to machines/<key>.link and
+  // reflex-machines-ui passes on (Machines.publish): connected, connecting,
+  // off, or down with the tunnel's reason beside it.
+  const MACHINE_LINKS = ['connected', 'connecting', 'off', 'down']
+
+  function parseMachines(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const word = (x, max) => (typeof x === 'string' ? x.slice(0, max) : '')
+    const rows = Array.isArray(v.rows) ? v.rows : []
+    const out = []
+    const seen = new Set()
+    for (const r of rows) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue
+      const id = word(r.id, 64)
+      const label = word(r.label, 64)
+      const key = word(r.key, 24)
+      if (!id && !label && !key) continue
+      if (seen.has(id || label || key)) continue
+      seen.add(id || label || key)
+      out.push({
+        id,
+        key,
+        label,
+        target: word(r.target, 128),
+        session: word(r.session, 64),
+        enabled: r.enabled !== false,
+        link: MACHINE_LINKS.includes(r.link) ? r.link : 'off',
+        reason: word(r.reason, 240),
+        state: word(r.state, 24),
+        why: word(r.why, 64),
+        version: word(r.version, 32),
+      })
+      if (out.length >= 40) break
+    }
+    return {at: typeof v.at === 'number' && v.at > 0 ? v.at : null, rows: out}
+  }
+
+  function machinesSignature(s) {
+    return s
+      ? `ok:${s.rows.map((r) => `${r.id}|${r.key}|${r.enabled ? 1 : 0}|${r.link}|${r.reason}|${r.state}|${r.why}|${r.version}`).join(';')}`
+      : ''
+  }
+
+  async function refreshMachines() {
+    let next = null
+    try {
+      const r = await fetch('machines.json', {cache: 'no-store'})
+      if (r.ok) next = parseMachines(await r.json())
+    } catch {}
+    const before = machinesSignature(machinesState)
+    machinesState = next
+    if (activeTab === 'settings' && machinesSignature(machinesState) !== before) render()
+  }
+
+  // ---------- the Ask bar's chord (Linux) ----------
+  // install.sh binds one chord in ~/.config/hypr/bindings.lua and records what
+  // it did in ~/.local/share/reflex/ask-key, which install.sh links into web/
+  // so this page reads it as /ask-key. One line: the chord it bound
+  // ("SUPER+R", "SUPER+ALT+R"), or "taken" (both are another bind's),
+  // "unasked" (Hyprland never answered: a TTY, SSH), "missing" (there is no
+  // bindings.lua), "unread" (the line is there but names no chord this reads).
+  // There is no Accessibility permission on Linux, so this row is the bind
+  // state, never a trust prompt (SettingsView-1.4, Hotkey-1.1/1.2). No Mac
+  // app has that file, so the row stays away there (ADR 0001).
+  const ASK_CHORD = /^(?:SUPER|ALT|CTRL|SHIFT)(?:\+(?:SUPER|ALT|CTRL|SHIFT))*\+[A-Z0-9][A-Z0-9_]*$/
+  const ASK_STATES = ['taken', 'unasked', 'missing', 'unread']
+  let askBound = null
+  let askReadAt = 0
+
+  function parseAskKey(text) {
+    const line = String(text || '').trim().split('\n')[0].trim()
+    if (!line) return null
+    if (ASK_CHORD.test(line)) return {chord: line, state: 'bound'}
+    return {chord: '', state: ASK_STATES.includes(line) ? line : ''}
+  }
+
+  const askSignature = (b) => (b ? `${b.state}|${b.chord}` : '')
+
+  async function refreshAskKey(force) {
+    if (!force && Date.now() - askReadAt < 20_000) return
+    let next = null
+    try {
+      const r = await fetch('ask-key', {cache: 'no-store'})
+      if (r.ok) next = parseAskKey(await r.text())
+    } catch {}
+    askReadAt = Date.now()
+    const before = askSignature(askBound)
+    askBound = next
+    if (activeTab === 'settings' && askSignature(askBound) !== before) render()
+  }
+
+  // linux-hub.json sits beside the page only in Reflex's Linux install, so
+  // Linux-only rows never appear in the Mac app's copy of web/ (ADR 0001).
+  // It is kept on <html data-hub-os>, not in a binding of this scope: another
+  // Linux wave probes the same marker in this same scope, and two `let` of one
+  // name there is a SyntaxError that blanks the whole shared page.
+  function linuxHubHere() {
+    return document.documentElement.dataset.hubOs === 'linux'
+  }
+
+  async function refreshHubMarker() {
+    let os = ''
+    try {
+      const r = await fetch('linux-hub.json', {cache: 'no-store'})
+      if (r.ok) os = (await r.json())?.os === 'linux' ? 'linux' : ''
+    } catch {}
+    document.documentElement.dataset.hubOs = os
+  }
+
+  // Linux setup snapshot (linux/bin/reflex-roots -> setup.json): account name,
+  // roots, installed harnesses on PATH, default harness, and decision provider.
+  // Gated strictly on linuxHubHere(), never browser UA.
+  const SETUP_BIN = 'reflex-roots'
+  const SETUP_HARNESSES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
+  const REPORTING_HARNESSES = ['claude', 'pi', 'pi-fabric']
+  const SETUP_PROVIDERS = {
+    typesafe: 'TypeSafe Jev',
+    gemini: 'Gemini Decision',
+    openai: 'OpenAI Decisions',
+    subq: 'SubQ Snap',
+    openrouter: 'OpenRouter',
+    vercel: 'Vercel',
+  }
+  let setupState = null
+  let rootsAddPath = ''
+  let renderedSetupKey = ''
+
+  function parseSetup(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const harnesses = Array.isArray(raw.harnesses)
+      ? raw.harnesses.filter((x) => typeof x === 'string' && x.trim())
+      : []
+    const installed = Array.isArray(raw.installed)
+      ? raw.installed.filter((x) => typeof x === 'string' && x.trim())
+      : []
+    const roots = Array.isArray(raw.roots)
+      ? raw.roots.filter((x) => typeof x === 'string' && /^(\/|~)/.test(x.trim()))
+      : []
+    const provider = typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : 'typesafe'
+    return {
+      user: typeof raw.user === 'string' ? raw.user.trim() : '',
+      rootsMode: raw.rootsMode === 'explicit' ? 'explicit' : 'auto',
+      rootsRaw: typeof raw.rootsRaw === 'string' ? raw.rootsRaw.trim() : 'auto',
+      roots,
+      harness: typeof raw.harness === 'string' && raw.harness.trim() ? raw.harness.trim() : 'pi',
+      harnesses: harnesses.length ? harnesses : SETUP_HARNESSES,
+      installed,
+      provider,
+      providerName:
+        typeof raw.providerName === 'string' && raw.providerName.trim()
+          ? raw.providerName.trim()
+          : SETUP_PROVIDERS[provider] || provider,
+    }
+  }
+
+  function setupSignature(s) {
+    if (!s) return ''
+    return [
+      s.user,
+      s.rootsMode,
+      s.rootsRaw,
+      s.roots.join(','),
+      s.harness,
+      s.harnesses.join(','),
+      s.installed.join(','),
+      s.provider,
+      s.providerName,
+    ].join('|')
+  }
+
+  async function refreshSetup() {
+    if (!linuxHubHere()) return
+    let next = null
+    try {
+      const r = await fetch('setup.json', {cache: 'no-store'})
+      if (r.ok) next = parseSetup(await r.json())
+    } catch {
+      return
+    }
+    const before = setupSignature(setupState)
+    setupState = next
+    const sig = setupSignature(setupState)
+    const changed = sig !== before
+    const renderKey = setupRenderKey()
+    if ((changed || renderKey !== renderedSetupKey) && activeTab === 'settings') render()
+    const setupSpecReachable =
+      !serverConfig.choices.length ||
+      serverConfig.choices.includes(setupState?.harness) ||
+      (!setupState?.harness?.includes('[') &&
+        serverConfig.choices.some((c) => splitHarnessSpec(c).kind === setupState.harness))
+    const setupHarnessMismatch =
+      setupSpecReachable &&
+      Boolean(setupState?.harness && serverConfig.harness) &&
+      (setupState.harness.includes('[')
+        ? setupState.harness !== serverConfig.harness
+        : splitHarnessSpec(setupState.harness).kind !== splitHarnessSpec(serverConfig.harness).kind)
+    if (changed || setupHarnessMismatch) {
+      await refreshConfig()
+    }
+  }
+
+  function indexedFolderCount() {
+    return typeof state?.folders === 'number' && Number.isFinite(state.folders)
+      ? Math.max(0, Math.floor(state.folders))
+      : null
+  }
+
+  function repoCountText(n) {
+    if (n === null) return ''
+    if (n === 0) return 'indexing…'
+    return n === 1 ? '1 repository' : `${n} repositories`
+  }
+
+  function effectiveSetupHarness() {
+    return String(serverConfig?.harness || setupState?.harness || 'pi')
+  }
+
+  function setupHarnessChoices() {
+    const raw =
+      Array.isArray(serverConfig.choices) && serverConfig.choices.length
+        ? serverConfig.choices
+        : setupState?.harnesses?.length
+          ? setupState.harnesses
+          : SETUP_HARNESSES
+    const out = []
+    const seen = new Set()
+    for (const item of raw) {
+      const s = String(item || '').trim()
+      if (!s || seen.has(s)) continue
+      seen.add(s)
+      out.push(s)
+    }
+    return out.length ? out : SETUP_HARNESSES
+  }
+
+  function setupRenderKey() {
+    return `${setupSignature(setupState)}|${effectiveSetupHarness()}|${setupHarnessChoices().join(',')}`
+  }
+
+  function setupStatusDetail(installed) {
+    const list = Array.isArray(installed) ? installed : []
+    const seen = new Set()
+    const quiet = []
+    for (const raw of list) {
+      const kind = String(raw || '').split('[')[0].trim()
+      if (!kind || REPORTING_HARNESSES.includes(kind) || seen.has(kind)) continue
+      seen.add(kind)
+      quiet.push(kind)
+    }
+    quiet.sort()
+    if (!quiet.length) return 'Claude Code, pi and pi-fabric report working, done and questions themselves.'
+    const few = quiet.length === 1
+    return `Claude Code, pi and pi-fabric report working, done and questions themselves; ${quiet.join(', ')} ${
+      few ? "doesn't" : "don't"
+    } yet, so ${few ? 'it shows' : 'they show'} without a status.`
+  }
+
+  function shQuote(s) {
+    return `'${String(s).replace(/'/g, "'\\''")}'`
+  }
+
+  function isValidRootInput(raw) {
+    const t = String(raw || '').trim()
+    if (!t || !/^(\/|~($|\/))/.test(t)) return false
+    if (/[\\:'"\u0000-\u001f\u007f]/.test(t)) return false
+    return true
+  }
+
+  function rootsAddCommand(raw) {
+    const t = String(raw || '').trim()
+    return t ? `${SETUP_BIN} add ${shQuote(t)}` : `${SETUP_BIN} add /path/to/folder`
+  }
+
+  function copyRootsAdd(btn) {
+    const t = String(rootsAddPath || '').trim()
+    if (!isValidRootInput(t)) {
+      toast('Enter an absolute path starting with / or ~ (no colons, quotes, or backslashes)', {bad: true})
+      return
+    }
+    const cmd = rootsAddCommand(t)
+    const say = (label) => {
+      if (!btn) return
+      const was = btn.dataset.copyLabel || btn.textContent
+      btn.textContent = label
+      setTimeout(() => {
+        if (btn.isConnected) btn.textContent = was
+      }, 1200)
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(cmd).then(
+        () => {
+          say('Copied')
+          toast(`Copied: ${cmd}`)
+        },
+        () => {
+          say('Copy failed')
+          toast(`Run in a terminal: ${cmd}`, {bad: true})
+        },
+      )
+    } else {
+      say('Clipboard unavailable')
+      toast(`Run in a terminal: ${cmd}`, {bad: true})
+    }
+  }
+
+  // ---------- Settings: a pane window ----------
+  // SettingsView.swift (6-145) lays Settings out like System Settings: a
+  // searchable sidebar of ten panes and a detail pane, with back and forward.
+  // web/settings-panes.js holds the registry, the keyword match and the
+  // history rules; this file keeps where you are and draws each pane from the
+  // sections below, so a later wave adds a card to one pane, not to a page.
+  let settingsNav = {pane: 'general', back: [], forward: []}
+  let settingsQuery = ''
+
+  function settingsRegistry() {
+    const r = typeof window !== 'undefined' ? window.ReflexSettingsPanes : null
+    return r && Array.isArray(r.PANES) && r.PANES.length ? r : null
+  }
+
+  // The Mac's identity row: Reflex itself, and whether its daemon is up
+  // (SettingsView.swift:222).
+  function settingsIdentityHtml() {
+    const n = state && Array.isArray(state.agents) ? state.agents.length : 0
+    const line = !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
+    const tone = state && !offline ? 'done' : 'idle'
+    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span></div>`
+  }
+
+  function renderSettingsSidebar(rx) {
+    const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
+    const row = (p) =>
+      `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === settingsNav.pane}"${ids.has(p.id) ? '' : ' hidden'}>
+        <span class="set-ico" style="background:${esc(p.tint)}" aria-hidden="true">${esc(p.glyph)}</span>
+        <span class="set-row-title">${esc(p.title)}</span>
+      </button>`
+    return `<aside class="set-side" aria-label="Settings">
+      <label class="set-search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m16.5 16.5 4.5 4.5"/></svg>
+        <input type="search" id="setSearch" data-set-search placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false" value="${esc(settingsQuery)}">
+      </label>
+      ${settingsIdentityHtml()}
+      <nav class="set-list" id="setList" role="tablist" aria-label="Settings panes">
+        ${rx.PANES.map(row).join('')}
+        <div class="set-none" id="setNoMatch"${ids.size ? ' hidden' : ''}>No settings match “${esc(settingsQuery)}”</div>
+      </nav>
+    </aside>`
+  }
+
+  function settingsShell(rx, pane, body) {
+    const backOff = settingsNav.back.length ? '' : ' disabled'
+    const fwdOff = settingsNav.forward.length ? '' : ' disabled'
+    return `<div class="settings" data-settings data-pane="${esc(pane.id)}">
+      ${renderSettingsSidebar(rx)}
+      <section class="set-pane" role="tabpanel" aria-labelledby="setPaneTitle">
+        <div class="set-head">
+          <div class="set-steps">
+            <button type="button" class="set-step back" data-set-back aria-label="Back" title="Back"${backOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+            <button type="button" class="set-step" data-set-forward aria-label="Forward" title="Forward"${fwdOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+          </div>
+          <div class="set-heading">
+            <h2 id="setPaneTitle">${esc(pane.title)}</h2>
+            <p class="set-blurb">${esc(pane.blurb)}</p>
+          </div>
+        </div>
+        <div class="set-body">${body}</div>
+      </section>
+    </div>`
+  }
+
+  // The search narrows the sidebar as you type, without re-rendering (a
+  // re-render would drop the field's focus); the open pane stays open, as the
+  // Mac's List keeps its selection while its rows filter.
+  function filterSettingsRows() {
+    const rx = settingsRegistry()
+    const shell = $('shell')
+    const list = shell && shell.querySelector ? shell.querySelector('#setList') : null
+    if (!rx || !list) return
+    const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
+    for (const row of list.querySelectorAll('[data-set-pane]')) row.hidden = !ids.has(row.dataset.setPane)
+    const none = shell.querySelector('#setNoMatch')
+    if (none) {
+      none.hidden = ids.size > 0
+      none.textContent = `No settings match “${settingsQuery}”`
+    }
+  }
+
+  // The Ask hotkey (SettingsView-1.4, Hotkey-1.1): the chord install.sh bound,
+  // said as the bind it is (there is no Accessibility permission on Linux to
+  // grant: the bind is the whole story), and the exact line to add to
+  // ~/.config/hypr/bindings.lua when none is. b is what ask-key holds, from
+  // parseAskKey.
+  function renderAskHotkeySection(b) {
+    const cmd = (c) => `<code>${esc(c)}</code>`
+    const bindLine = (chord) => `o.bind("${chord.split('+').join(' + ')}", "Reflex Ask", { ipc = "reflex.rail.ask" })`
+    const copy = (command, label) =>
+      `<button type="button" class="btn sm" data-copy-cmd="${esc(command)}" data-copy-label="${esc(label)}">${esc(label)}</button>`
+    // The line to print: the chord that is bound, else the one to try first.
+    const line = bindLine(b.chord || 'SUPER+R')
+    const openIt = cmd('omarchy-shell reflex.rail ask')
+    const state =
+      b.state === 'bound'
+        ? `${cmd(b.chord)} opens the Ask bar: ${cmd(line)} is in ~/.config/hypr/bindings.lua. There is no Accessibility permission on Linux, so the bind is the whole story.`
+        : b.state === 'taken'
+          ? `SUPER+R and SUPER+ALT+R are another bind's, so nothing is bound. Open it with ${openIt}, or add your own line: ${cmd(line)}`
+          : b.state === 'unasked'
+            ? `Hyprland did not answer when Reflex was installed (a TTY or SSH cannot ask it), so nothing was bound. Run ${cmd('linux/install.sh')} inside Hyprland, or open it with ${openIt}.`
+            : b.state === 'missing'
+              ? `There is no ~/.config/hypr/bindings.lua, so nothing was bound. Create it with ${cmd(line)}, or open it with ${openIt}.`
+              : b.state === 'unread'
+                ? 'Your bindings.lua has the Reflex Ask line, but its chord could not be read here: it is whatever that line says.'
+                : `The Ask bar's chord is not recorded yet. Run ${cmd('linux/install.sh')} again, or open it with ${openIt}.`
+    return `<div class="section"><div class="label">Ask hotkey</div><div class="group">
+      <div class="pref-row"><div><b>Ask bar</b><span>${state}</span></div>${
+        b.state === 'bound' ? '' : copy(line, 'Copy bind')
+      }</div>
+    </div></div>`
+  }
+
   function renderSettingsTab() {
+    const rx = settingsRegistry()
+    // A stale index.html without settings-panes.js: draw the one page, as
+    // before, rather than an empty window.
+    if (!rx) return renderSettingsSections()
+    const pane = rx.paneById(settingsNav.pane) || rx.PANES[0]
+    return renderTopBar() + settingsShell(rx, pane, renderSettingsSections(pane.id))
+  }
+
+  // Every section below names the pane it belongs to. With `only` set it draws
+  // just that pane (the window's detail); with none it draws the whole page,
+  // which is the fallback when a stale index.html has no settings-panes.js.
+  function renderSettingsSections(only) {
+    const wants = (id) => !only || only === id
     const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
     const themeTile = (name, t, label) =>
       `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${themeName === name}"><span class="swatch" style="background:${t[0]};color:${t[2].split(' ')[4]}">Aa</span><span>${esc(label)}</span></button>`
 
-    let h = renderTopBar()
-    h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
+    let h = only ? '' : renderTopBar()
+    if (wants('general')) h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
       <div class="seg">${[
         ['system', 'System'],
         ['light', 'Light'],
@@ -2269,13 +4416,29 @@
         .join('')}</div>
     </div></div>`
 
-    h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
+    if (wants('rail')) h += renderRailSection()
+
+    if (wants('profiles')) {
+      const prof = renderProfilesSection()
+      const linux = linuxHubHere()
+      h +=
+        prof ||
+        `<div class="section"><div class="label">Profiles</div><div class="group"><div class="pref-row"><div><b>${
+          linux ? 'No profiles are listed yet' : 'Managed in the Reflex app'
+        }</b><span>${
+          linux
+            ? 'Run <code>reflex profiles</code> in a terminal on this desktop to write <code>profiles.json</code>.'
+            : 'Settings › Profiles in the Reflex app manages harness profiles.'
+        }</span></div></div></div></div>`
+    }
+
+    if (wants('terminal')) h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
       <div class="themes">${themeTile('Auto', autoTheme, 'Auto')}${Object.keys(THEMES)
         .map((n) => themeTile(n, THEMES[n], n))
         .join('')}</div>
     </div></div>`
 
-    h += `<div class="section"><div class="label">Mobile Terminal & Code Keyboard</div><div class="group">
+    if (wants('terminal')) h += `<div class="section"><div class="label">Mobile Terminal & Code Keyboard</div><div class="group">
       <div class="pref-row">
         <div><b>Font size</b><span>Pinch to zoom inside any terminal.</span></div>
         <div style="display:flex;align-items:center;gap:8px">
@@ -2320,10 +4483,112 @@
       </div>
     </div></div>`
 
-    h += `<div class="section"><div class="label">Connection</div><div class="group">
+    if (linuxHubHere() && wants('general')) h += `<div class="section"><div class="label">Keep awake</div><div class="group">
+      <div class="pref-row"><div><b>${esc(awakeText(awakeState) || 'Keep awake is not reporting')}</b><span>${
+        awakeState
+          ? (awakeState.battery ? `Battery at ${awakeState.percent}%` : 'No battery on this machine')
+          : 'Reflex starts reflex-awake when the rail connects to reflexd; a helper that stopped rewrites nothing, so its last state is not shown.'
+      }</span></div></div>
+      <div class="pref-row"><div><b>Mode</b><span>REFLEX_AWAKE_MODE in ~/.local/share/reflex/reflexd.env: off, agents, or always. Applied within 20 s, no restart.</span></div><div style="font:600 13px var(--mono)">${esc(
+        awakeState ? { off: 'Off', agents: 'While agents work', always: 'Always' }[awakeState.mode] : '—',
+      )}</div></div>
+      <div class="pref-row"><div><b>Battery floor</b><span>REFLEX_AWAKE_BATTERY: lets go at or below this charge, 0 = never. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${
+        awakeState ? (awakeState.floor === 0 ? 'Never' : `${awakeState.floor}%`) : '—'
+      }</div></div>
+      <div class="pref-row"><div><b>Also block idle</b><span>REFLEX_AWAKE_DISPLAY=1 adds logind's idle lock, not only sleep. Your compositor (Hypridle) may still dim the screen. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${awakeState ? (awakeState.display ? 'On' : 'Off') : '—'}</div></div>
+    </div></div>`
+
+    if (wants('phone')) {
+      if (linuxHub)
+        h += `<div class="section"><div class="label">Phone</div><div class="group">
+      <div class="pref-row"><div><b>Pair a phone</b><span>In a terminal on the hub: <code style="font-family:var(--mono)">reflex-pair</code> — a QR and a one-time link, good for ten minutes, over Tailscale HTTPS, or plain http on this Wi-Fi with <code style="font-family:var(--mono)">reflex-pair --lan</code> (unencrypted, so only on networks you trust). It waits for the phone, then says “Your phone is in”. <code style="font-family:var(--mono)">reflex-pair --off</code> takes the link down.</span></div></div>
+    </div></div>`
+    }
+
+    // Settings › Routing: the decision model the Ask bar routes with
+    // (app/Sources/Reflex/RoutingPane.swift). The test and the dry run are
+    // reflexd's endpoints, so they answer on both platforms. The model, the
+    // key and the credential command are reflexd.env lines that reflexd reads
+    // at start, written by the Linux wrapper alone: a web page can reach
+    // neither secret-tool nor systemctl, and the Mac app has the pane itself.
+    const routeLocal = (desktops || []).find((d) => d && d.local)
+    const routeLinux = Boolean(routeLocal && routeLocal.os === 'linux')
+    const routeRow = (title, detail, cmd) =>
+      `<div class="pref-row"><div><b>${esc(title)}</b><span>${esc(detail)}</span><code class="route-cmd">${esc(cmd)}</code></div><button type="button" class="btn sm" data-route-copy="${esc(cmd)}">Copy</button></div>`
+    const routeCmdRows = routeLinux
+      ? routeRow(
+          'Pick a model',
+          'TypeSafe Jev, Gemini Decision, OpenAI Decisions, SubQ Snap, OpenRouter, Vercel — with the one the Ask bar routes with marked and every model that already has a key saved. This page cannot read that, so the command prints it; switching is a line in reflexd.env and a restart, and so happens in a terminal.',
+          `${ROUTE_BIN} providers`,
+        ) +
+        routeRow('Switch model', 'One of the six in place of gemini: written to reflexd.env, then reflexd restarts.', `${ROUTE_BIN} use gemini`) +
+        routeRow('Extended context', 'TypeSafe’s opt-in 262k window, for large routing or gate states; slower than the default. Off is the same command with off.', `${ROUTE_BIN} long-context on`) +
+        routeRow('Credential command', 'A JSON argv that prints the key; it outranks the keyring, and - goes back to the keyring.', `${ROUTE_BIN} credential '["op","read","op://Vault/Jev/credential"]'`) +
+        routeRow('Save a key', 'Stores this model’s key in your keyring, hidden as you paste it; reflexd restarts and the test above runs.', `${ROUTE_BIN} key`) +
+        routeRow('Remove the key', 'Deletes that key from your keyring and restarts reflexd.', `${ROUTE_BIN} key --remove`)
+      : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe’s extended-context switch; on Linux, ~/.local/share/reflex/bin/reflex-route in a terminal.</span></div></div>'
+
+    const routeCard = routeProbeBusy
+      ? '<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>'
+      : routeCardHtml()
+
+    if (wants('routing')) h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
+      <div class="pref-row">
+        <div><b>Test the model</b><span id="routeTest">${esc(routeTestLine())}</span></div>
+        <button type="button" class="btn sm" data-route-test>Test</button>
+      </div>
+      <div class="pref-row route-probe">
+        <div><b>Try routing</b><span>Dry run · nothing sent: the model ranks your live agents and folders, and nothing goes to one.</span>
+          <input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="fix the flaky test in reflex" value="${esc(routeProbeText)}" />
+        </div>
+        <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
+      </div>
+      <div id="routeCard" class="route-card"${routeCard ? '' : ' hidden'}>${routeCard}</div>
+      ${routeCmdRows}
+    </div></div>`
+
+    // Linux only: the Mac app has this page too (scripts/build-app.sh ships
+    // web/), and its Permission Guard lives in RoutingPane.
+    if (wants('routing')) {
+      if (isLinuxHost) h += renderGateSection()
+    }
+
+    // Tailscale, Linux only: how a phone or another browser reaches this
+    // machine over HTTPS (SettingsView-3.5; the Mac's row says Host/Enable).
+    if (linuxHubHere() && wants('phone')) {
+      const ts = tailscaleState
+      const on = ts?.state === 'on'
+      const tsCmd = on ? 'reflex-tailscale --off' : 'reflex-tailscale --on'
+      const tsNote =
+        ts?.message ||
+        'HTTPS is what lets phones and other browsers stream a desktop, read the clipboard and lock the keyboard.'
+      const hostLine = ts && ts.host ? ts.host + (ts.ip ? ' · ' + ts.ip : '') : ''
+      // Only an address a phone could open: reflex-tailscale keeps loopback as
+      // its base when reflexd holds 127.0.0.1, and copying that to a phone is a
+      // link that cannot connect (Pairing-1.2, Pairing-1.3).
+      const remoteBase = !!ts?.base && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(ts.base)
+      h += `<div class="section"><div class="label">Tailscale</div><div class="group">
+        <div class="pref-row"><div><b>Tailscale HTTPS</b><span>${esc(tsNote)}</span></div><div style="font:600 13px var(--mono)">${esc(tailscaleValue(ts))}</div></div>
+        ${hostLine ? `<div class="pref-row"><div><b>This machine</b><span>${esc(hostLine)}${ts.userspace ? ' · tailscaled in userspace mode: no interface, tailnet traffic arrives on localhost' : ''}</span></div></div>` : ''}
+        ${remoteBase ? `<div class="pref-row"><div><b>Address</b><span>${esc(ts.base)}</span></div><button type="button" class="btn sm" data-tailscale="copy">Copy URL</button></div>` : ''}
+        <div class="pref-row"><div><b>${on ? 'Turn off' : 'Enable HTTPS'}</b><span>Serves reflexd over your tailnet on the first free port (443, 8443, 10000) and leaves other services’ ports alone. Run it in a terminal: <code>${esc(tsCmd)}</code></span></div><button type="button" class="btn sm" data-tailscale="${on ? 'off' : 'on'}">${on ? 'Copy Turn Off' : 'Copy Enable'}</button></div>
+      </div></div>`
+    }
+
+    // The Ask bar's chord, Linux only: the Mac registers its hotkey in-process
+    // and needs none of this, while here it is a line in your Hyprland config
+    // that install.sh writes and records in ask-key.
+    if (wants('general')) {
+      if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)
+    }
+
+    if (wants('phone')) h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
+      ${renderRemoteRows()}
       <div class="pref-row signout-row">
-        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on your Mac to pair again.</span></div>
+        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).${
+          remoteState ? ' On Linux, reflex-remote pair prints the URL to open instead.' : ''
+        }</span></div>
         <button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign Out" title="Sign Out">
           <svg class="signout-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           <span class="signout-label">Sign Out</span>
@@ -2331,7 +4596,342 @@
       </div>
     </div></div>`
 
+    // The CLI tools that update themselves, and which of them is behind
+    // (linux/bin/reflex-updates on a daily timer). Only drawn where the server
+    // serves those rows: no Mac has that file, and no Linux path shows there.
+    const hasToolUpdates = Boolean(toolUpdates && toolUpdates.length > 0)
+    if (wants('setup') && hasToolUpdates) {
+      const behindCount = toolUpdates.filter((t) => t.state === 'behind').length
+      const line = (t) =>
+        t.state === 'behind'
+          ? `This is ${esc(t.installed)}; ${esc(t.latest)} is out.`
+          : t.state === 'current'
+            ? `${esc(t.installed)} is the newest release.`
+            : t.installed
+              ? `Installed ${esc(t.installed)}; no newer release to compare yet.`
+              : 'Installed; it did not say which version.'
+      const btn = (cmd, label) => `<button type="button" class="btn sm" data-copy-cmd="${esc(cmd)}">${esc(label)}</button>`
+      h += `<div class="section"><div class="label">Tool updates${
+        behindCount ? ` <span class="n">${behindCount}</span>` : ''
+      }</div><div class="group">
+        <div class="pref-row"><div><b>How these update</b><span>Reflex asks each vendor once a day. Copy a command and run it in a terminal, or press the down arrow on the bar.</span></div></div>`
+      h += toolUpdates
+        .map((t) => {
+          const vendor = Object.prototype.hasOwnProperty.call(VENDOR_UPDATE, t.tool) ? VENDOR_UPDATE[t.tool] : ''
+          const own = `~/.local/share/reflex/bin/reflex-updates --update ${t.tool}`
+          return `<div class="pref-row">
+            <div><b>${esc(t.tool)}</b><span>${line(t)}</span></div>
+            ${
+              t.state === 'behind'
+                ? `<div style="display:flex;align-items:center;gap:8px">${btn(own, 'Copy Command')}${vendor ? btn(vendor, vendor) : ''}</div>`
+                : ''
+            }
+          </div>`
+        })
+        .join('')
+      h += `</div></div>`
+    }
+    if (wants('setup')) {
+      h += renderSetupSection(hasToolUpdates)
+    }
+
+    // Machines (Linux): the machines hc dials, and the one command that adds
+    // another. Adding one is a command here, not a daemon feature (ADR 0002).
+    if (linuxHubHere()) {
+      if (wants('machines')) h += renderMachinesSection()
+    } else if (wants('machines')) {
+      h += renderMachinesNoteSection()
+    }
+
+    if (wants('projects')) h += renderProjectsSection()
+    if (wants('about')) h += renderAboutSection()
+
     return h
+  }
+
+  // The Machines card: SettingsView's machines pane, in the web app (ADR 0001
+  // keeps settings here). The rows are linux/bin/reflex-machines-ui's
+  // machines.json — herdr's saved machines with the live link word and, when
+  // one is down, why; hc's state, why and version; and how many agents are
+  // there — and /api/config's machines/machineStates are the fallback before
+  // that file exists. A browser cannot run a program on this desktop and
+  // reflexd has no route that runs one (ADR 0002), so a row's Try again and
+  // Remove carry the command the helper runs, and say so. Adding one is still
+  // `reflex machine add` in a terminal (MachineSetup.swift's steps).
+  // Then Move a machine's sessions (SettingsView-2.2): a command to copy, not
+  // a click, like the rest of the card (ADR 0002).
+  function renderMachinesSection() {
+    ensureFreshConfigForMachines()
+    const mono = 'font-family:var(--mono)'
+    const helper = '~/.local/share/reflex/bin/reflex-machines-ui'
+    const MACHINE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+    const pickArg = (...xs) => xs.find((x) => typeof x === 'string' && MACHINE_ARG_RE.test(x)) || ''
+    const rows = machinesState ? machinesState.rows : []
+    const countWord = (n) => (n === 0 ? 'No agents' : n === 1 ? '1 agent' : `${n} agents`)
+    const namesOf = (r) => [r.key, r.id, r.label, String(r.target || '').split('@').pop(), r.target].filter(Boolean)
+    const agentsOn = (r) => (state?.agents || []).filter((a) => namesOf(r).includes(machineOf(a))).length
+    const here = (state?.agents || []).filter((a) => !machineOf(a)).length
+    const hcNote = (r) => {
+      const st = r.state && r.state !== 'connected' && r.state !== 'disconnected' ? r.state : ''
+      if (st && r.why && r.why !== st) return `${st}: ${r.why}`
+      return r.why || st || (r.state && r.state !== 'connected' ? r.state : '')
+    }
+    // SettingsView's MachineRow.state: the link word, with the machine's agents
+    // in it when it is connected, and the tunnel's or hc's own reason when it is not.
+    const details = (r) => {
+      const note = hcNote(r)
+      let primary
+      let extra = ''
+      if (r.enabled === false) {
+        primary = 'Disabled in herdr'
+      } else if (r.link === 'connected') {
+        primary = `Connected · ${countWord(agentsOn(r))}`
+        if (note) extra = `hc says ${note}`
+      } else if (r.link === 'connecting') {
+        primary = 'Connecting…'
+        if (r.why) extra = `hc says ${r.why}`
+      } else if (r.link === 'down') {
+        if (r.reason) {
+          primary = r.reason
+          if (note && note !== r.reason) extra = `hc says ${note}`
+        } else {
+          primary = note || 'Off: its tunnel is down'
+        }
+      } else {
+        primary = note || 'Not connected'
+      }
+      return [primary, extra, r.version ? `version ${r.version}` : ''].filter(Boolean).join(' · ')
+    }
+    const rowOf = (r) => {
+      const name = r.label || r.id || r.key
+      const chip = r.key && r.key !== name ? `<span class="machine-chip">${esc(r.key)}</span>` : ''
+      const sess = r.session && r.session !== 'default' ? ` · session ${r.session}` : ''
+      const ssh = r.target ? `ssh ${r.target}${sess}` : 'reached through hc, not ssh'
+      const retryArg = pickArg(r.key, r.id)
+      const removeArg = pickArg(r.id, r.key)
+      const retry =
+        r.enabled === false || !retryArg
+          ? ''
+          : `<button type="button" class="btn sm" data-copy-cmd="${esc(`${helper} --retry ${retryArg}`)}" title="Copies the command that reconnects this machine now (reopens its tunnel or dials it in hc). A web page cannot run it.">Copy Try Again</button>`
+      const remove = removeArg
+        ? `<button type="button" class="btn sm danger" data-copy-cmd="${esc(`${helper} --remove ${removeArg}`)}" title="Copies the command that forgets this machine and drops only its tunnel. Its agents and terminals keep running on that machine.">Copy Remove…</button>`
+        : ''
+      return `<div class="pref-row machine-row">
+        <div><b>${esc(name)}</b> ${chip}<span class="machine-ssh" style="${mono}">${esc(ssh)}</span><span class="machine-link ${esc(r.link || 'off')}">${esc(details(r))}</span></div>
+        <div class="machine-actions">${retry}${remove}</div>
+      </div>`
+    }
+    // Before the helper has published machines.json: what /api/config knows,
+    // which is the machine's name and the core's word for it, nothing more.
+    const fromConfig = (m) => {
+      const raw = String(serverConfig.machineStates?.[m] || '') || machineOnlineState(m) || 'not connected'
+      const word = raw === 'connected' || raw === 'online' ? 'Connected' : raw === 'connecting' ? 'Connecting…' : raw === 'disconnected' ? 'Off' : raw
+      return `<div class="pref-row machine-row">
+        <div><b>${esc(m)}</b><span class="machine-ssh" style="${mono}">ssh ${esc(m)}</span><span class="machine-link">${esc(word)}</span></div>
+      </div>`
+    }
+    const emptyRow = `<div class="pref-row"><div><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div></div>`
+    const body = machinesState
+      ? rows.length
+        ? rows.map(rowOf).join('')
+        : emptyRow
+      : knownMachines().map(fromConfig).join('') || emptyRow
+    // Settings → Machines → Sessions (SettingsView-2.2): every session on one
+    // machine moves to another, each with its project and conversation, a busy
+    // one going when its turn ends. It is a command, not a click here (the
+    // Linux end answers no daemon endpoint of its own, ADR 0002).
+    const moveTargets = [...new Set((serverConfig.machines || []).filter(
+      (m) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m) && serverConfig.machineStates?.[m] === 'connected',
+    ))]
+    const validMoveOpts = ['.', ...moveTargets]
+    const fromVal = validMoveOpts.includes(moveFromMachine) ? moveFromMachine : '.'
+    const toVal = validMoveOpts.includes(moveToMachine) && moveToMachine !== fromVal
+      ? moveToMachine
+      : validMoveOpts.find((m) => m !== fromVal) || ''
+    moveFromMachine = fromVal
+    moveToMachine = toVal
+    const moveRow = moveTargets.length
+      ? `<div class="pref-row" data-move-settings>
+        <div><b>Move a machine’s sessions</b><span>Every session on one machine to another, each with its project and conversation; a busy one goes when its turn ends. Nothing here runs it: this copies the command.</span></div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <select id="moveFrom" title="Move sessions from"><option value="."${fromVal === '.' ? ' selected' : ''}>This machine</option>${moveTargets.map((m) => `<option value="${esc(m)}"${fromVal === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <select id="moveTo" title="Move sessions to">${moveTargets.map((m) => `<option value="${esc(m)}"${toVal === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}<option value="."${toVal === '.' ? ' selected' : ''}>This machine</option></select>
+          <button type="button" class="btn sm" data-move-command="1">Copy Command</button>
+        </div>
+      </div>`
+      : ''
+    return `<div class="section"><div class="label">Machines</div><div class="group">
+      <div class="pref-row machine-row">
+        <div><b>This desktop</b><span class="machine-link connected">Connected · ${esc(countWord(here))}</span></div>
+      </div>
+      ${body}
+      ${moveRow}
+      <div class="pref-row">
+        <div><b>Add a machine</b><span>On it, turn sshd on (<span style="${mono}">sudo systemctl enable --now sshd</span>), then here, once, install this machine’s key (<span style="${mono}">ssh-copy-id &lt;host&gt;</span>). Then add it: <span style="${mono}">reflex machine add &lt;host&gt;</span> — it checks the ssh route first and says in plain words what stands in the way. hc keeps a tunnel to it from then on.</span></div>
+      </div>
+    </div></div>`
+  }
+
+  // Machines on a page that is not the serving desktop: the Mac app has the
+  // pane, and a phone's browser cannot add a machine anyway.
+  function renderMachinesNoteSection() {
+    return `<div class="section"><div class="label">Machines</div><div class="group">
+      <div class="pref-row"><div><b>This page cannot add one</b><span>Only the desktop that serves this page lists the machines hc reaches; on a Mac, Settings › Machines in the Reflex app has them with their agents.</span></div></div>
+    </div></div>`
+  }
+
+  // Edge & Rail: what this page can state without claiming to own the bar. The
+  // rail is native QML that draws reflexd's state (ADR 0001); a browser can
+  // neither enable a plugin nor reload it, so the rows hand over real Omarchy
+  // commands.
+  function renderRailSection() {
+    const linux = linuxHubHere()
+    const enable = 'omarchy plugin enable reflex.rail --section right --index 0'
+    const reload = 'omarchy-restart-shell'
+    let h = '<div class="section"><div class="label">Rail</div><div class="group">'
+    h += `<div class="pref-row"><div><b>Where it lives</b><span>${
+      linux
+        ? 'The rail is an Omarchy bar plugin (reflex.rail) that draws one bead per agent; reflexd owns the state it shows.'
+        : 'On a Mac the rail is the tab at the right edge of the screen, set in the Reflex app; this page cannot change it.'
+    }</span></div></div>`
+    h += `<div class="pref-row"><div><b>Ask bar</b><span>${
+      linux
+        ? 'SUPER+R opens the Ask bar: a task in a sentence, or a folder to start an agent in.'
+        : 'The Ask bar opens from the Reflex menu bar on a Mac.'
+    }</span></div></div>`
+    if (linux) {
+      h += `<div class="pref-row"><div><b>Enable on the bar</b><span>Turns the rail plugin back on in the Omarchy bar if it was disabled.</span><code class="route-cmd">${esc(enable)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(enable)}">Copy</button></div>`
+      h += `<div class="pref-row"><div><b>Reload the plugin</b><span>Restarts the Omarchy shell so the enabled rail plugin reloads.</span><code class="route-cmd">${esc(reload)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(reload)}">Copy</button></div>`
+    }
+    return h + '</div></div>'
+  }
+
+  // Projects: the folders new sessions can start in. Search lives in the New
+  // Session sheet; Scan now triggers reflexd's /api/reindex, and on Linux
+  // reflex-roots manages REFLEX_ROOTS and REFLEX_HARNESS in reflexd.env.
+  function renderProjectsSection() {
+    const linux = linuxHubHere()
+    const count = indexedFolderCount()
+    const countText = repoCountText(count)
+    let h = '<div class="section"><div class="label">Folders</div><div class="group">'
+    h += `<div class="pref-row"><div><b>Pick a folder</b><span>New Session (+) and the Ask bar search the folders ${
+      linux ? 'this desktop has indexed' : 'this machine has indexed'
+    }; any path you type is used as it is.</span></div></div>`
+    h += `<div class="pref-row"><div><b>Scan now</b><span>Re-indexes your folders in reflexd so newly added folders appear in New Session (+) and the Ask bar.</span></div><div class="setup-scan-act">${
+      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
+    }<button type="button" class="btn sm" data-reindex>Scan now</button></div></div>`
+    h += '</div></div>'
+    if (!linux) return h
+
+    const refreshBtn = `<button type="button" class="prof-refresh" data-copy-cmd="${esc(`${SETUP_BIN} --refresh`)}" data-copy-label="Copy · refresh" title="Copy: ${esc(`${SETUP_BIN} --refresh`)}">Copy · refresh</button>`
+    const roots = setupState && setupState.rootsMode === 'explicit' ? setupState.roots : []
+    h += `<div class="section" data-roots><div class="label setup-label-row"><span>Roots</span>${
+      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
+    }${refreshBtn}</div><div class="group">`
+    if (roots.length > 0) {
+      for (const r of roots) {
+        const rmCmd = `${SETUP_BIN} remove ${shQuote(r)}`
+        h += `<div class="pref-row"><div><b>${esc(r)}</b><span>Indexed root in reflexd.env</span></div><button type="button" class="btn sm" data-copy-cmd="${esc(rmCmd)}" data-copy-label="Copy Remove" title="Copy: ${esc(rmCmd)}">Copy Remove</button></div>`
+      }
+      h += `<div class="pref-row"><div><b>Use Auto</b><span>Switch back to REFLEX_ROOTS=auto (home and mounted drives).</span><code class="route-cmd">${esc(`${SETUP_BIN} auto`)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(`${SETUP_BIN} auto`)}" data-copy-label="Copy Use Auto">Copy Use Auto</button></div>`
+    } else {
+      h += '<div class="pref-row"><div><b>Auto</b><span>REFLEX_ROOTS=auto scans your home folder and mounted drives under /mnt, /media and /run/media.</span></div></div>'
+    }
+    h += `<div class="pref-row roots-add"><div><b>Add folder</b><span>Adds a folder to REFLEX_ROOTS in reflexd.env (mode 0600) and restarts reflexd.</span><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" /><code id="rootsAddCmd" class="route-cmd">${esc(rootsAddCommand(rootsAddPath))}</code></div><button type="button" class="btn sm primary" data-roots-add data-copy-label="Copy Add">Copy Add</button></div>`
+    h += '</div></div>'
+
+    const activeSpec = effectiveSetupHarness()
+    const harnessChoices = setupHarnessChoices()
+    const hasExactActive = harnessChoices.includes(activeSpec)
+    h += `<div class="section" data-setup-harness><div class="label setup-label-row"><span>New sessions start with</span>${refreshBtn}</div><div class="group">`
+    if (setupState) {
+      const inst = new Set(setupState.installed)
+      h +=
+        '<div class="setup-tiles">' +
+        harnessChoices
+          .map((spec) => {
+            const kind = splitHarnessSpec(spec).kind
+            const have = inst.has(kind)
+            const on = hasExactActive
+              ? activeSpec === spec
+              : !spec.includes('[') && splitHarnessSpec(activeSpec).kind === kind
+            if (!have) {
+              return `<button type="button" class="setup-tile off" disabled aria-disabled="true" title="${esc(`${kind} is not installed`)}">${esc(spec)}</button>`
+            }
+            const arg = /^[A-Za-z0-9._-]+$/.test(spec) ? spec : shQuote(spec)
+            const cmd = `${SETUP_BIN} harness ${arg}`
+            return `<button type="button" class="setup-tile${on ? ' on' : ''}" data-copy-cmd="${esc(cmd)}" data-copy-label="${esc(spec)}" aria-pressed="${on}" title="${esc(`Copy: ${cmd}`)}">${esc(spec)}</button>`
+          })
+          .join('') +
+        '</div>'
+      h += `<div class="prof-detail">A tile copies <code>${esc(`${SETUP_BIN} harness <agent>`)}</code>: writes REFLEX_HARNESS in reflexd.env (mode 0600) and restarts reflexd. Kinds not installed on PATH are greyed out.</div>`
+    } else {
+      h += `<div class="pref-row"><div><b>Default harness: ${esc(activeSpec)}</b><span>Run <code>${esc(`${SETUP_BIN} --refresh`)}</code> to list installed kinds on PATH.</span></div><button type="button" class="btn sm" data-copy-cmd="${esc(`${SETUP_BIN} --refresh`)}" data-copy-label="Copy">Copy</button></div>`
+    }
+    return h + '</div></div>'
+  }
+
+  // Setup: live checks live in reflex-doctor on Linux and in the Reflex app on
+  // a Mac. When updates.tsv has not been written yet on Linux, note where the
+  // Tool updates section comes from; never show Linux CLI details on a Mac.
+  function renderSetupSection(hasToolUpdates) {
+    const linux = linuxHubHere()
+    let h = ''
+    if (linux) {
+      const count = indexedFolderCount()
+      const reposVal = count === null ? '—' : String(count)
+      const reposLabel = count === 1 ? 'repo' : 'repos'
+      const agentsCount = state && Array.isArray(state.agents) ? state.agents.length : null
+      const agentsVal = agentsCount === null ? '—' : String(agentsCount)
+      const agentsLabel = agentsCount === 1 ? 'agent' : 'agents'
+      const harnessVal = effectiveSetupHarness()
+      const providerName = setupState?.providerName || SETUP_PROVIDERS[setupState?.provider || 'typesafe'] || 'TypeSafe Jev'
+      const userLabel = setupState?.user || 'This desktop'
+      h += `<div class="section" data-your-setup><div class="label">Your setup</div><div class="group"><div class="setup-card">
+        <div class="setup-card-head"><span class="setup-wordmark">REFLEX</span><span class="setup-dots" aria-hidden="true"><i class="setup-dot working"></i><i class="setup-dot waiting"></i><i class="setup-dot done"></i></span></div>
+        <div class="setup-name">${esc(userLabel)}</div>
+        <div class="setup-stats">
+          <div class="setup-stat"><b>${esc(reposVal)}</b><span>${esc(reposLabel)}</span></div>
+          <div class="setup-stat"><b>${esc(agentsVal)}</b><span>${esc(agentsLabel)}</span></div>
+          <div class="setup-stat"><b>${esc(harnessVal)}</b><span>starts new</span></div>
+          <div class="setup-stat"><b id="setupLatency">${esc(setupLatencyLabel())}</b><span>${esc(providerName)}</span></div>
+        </div>
+      </div></div></div>`
+      h += `<div class="section" data-agent-status><div class="label">Agent status</div><div class="group">
+        <div class="pref-row"><div><b>Status reporting</b><span>${esc(setupStatusDetail(setupState?.installed))}</span></div></div>
+      </div></div>`
+    }
+    const doctor = '~/.local/share/reflex/bin/reflex-doctor'
+    const title = linux ? 'Check this machine' : 'Where the checks are'
+    const note = linux
+      ? 'One line per thing Reflex needs: hc, your decision key, reflexd and its token, the agents on PATH, the folders it found, the guard hooks and the rail. A missing piece prints the command that fixes it.'
+      : 'On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.'
+    const cmd = linux ? `<code class="route-cmd">${esc(doctor)}</code>` : ''
+    const copy = linux ? `<button type="button" class="btn sm" data-copy-cmd="${esc(doctor)}">Copy</button>` : ''
+    const versions =
+      linux && !hasToolUpdates
+        ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
+        : ''
+    return `${h}<div class="section"><div class="label">Checks</div><div class="group">
+      <div class="pref-row"><div><b>${esc(title)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
+      ${versions}
+    </div></div>`
+  }
+
+  // About: what this page is and where its parts live. No app version is
+  // served to it, so it names the command that prints the installed CLIs
+  // rather than guessing a number.
+  function renderAboutSection() {
+    const linux = linuxHubHere()
+    const versions = '~/.local/share/reflex/bin/reflex-updates --versions'
+    let h = '<div class="section"><div class="label">Reflex</div><div class="group">'
+    h += '<div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>'
+    h += '<div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents\u2019 terminals, on this machine and the machines hc reaches.</span></div></div>'
+    h += '<div class="pref-row"><div><b>Decision model</b><span>A System 1 model routes requests and can guard agent permissions; its provider and key are set in Routing.</span></div><button type="button" class="btn sm" data-set-pane="routing">Open Routing</button></div>'
+    h += linux
+      ? `<div class="pref-row"><div><b>Tool versions</b><span>The installed herdr-core, herdr and jev-fabric, read by running them.</span><code class="route-cmd">${esc(versions)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(versions)}">Copy</button></div>`
+      : '<div class="pref-row"><div><b>Version</b><span>On a Mac, Reflex → About has the app, herdr-core and decision-model versions.</span></div></div>'
+    return h + '</div></div>'
   }
 
   function isMdNoiseDivider(text) {
@@ -2683,6 +5283,13 @@
     open: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>`,
     reply: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`,
     check: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    // The same check-circle, warning triangle, pause stroke, and minus at pill/bar size.
+    checkSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>`,
+    warnSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    warn14: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    pauseSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>`,
+    minus: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`,
+    clockSm: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     clock: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     thumbsDown: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>`,
     dismiss: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
@@ -2695,6 +5302,8 @@
     photo: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/></svg>`,
     audio: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 8v8M16 7v10M4 11v2M20 10v4"/></svg>`,
     doc: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+    extLink: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+    copy: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     bubbleFill: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6.2l-3.6 3.2A.8.8 0 0 1 9 20.6V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>`,
     imageAdd: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>`,
     send: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
@@ -2704,6 +5313,9 @@
     chevR: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
     chevUp: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
     chevDown: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+    keyReturn: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5V6.5a1 1 0 0 1-1 1H2.5"/><path d="M5 5 2.5 7.5 5 10"/></svg>`,
+    keyUp: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5v-7"/><path d="M3 5.5 6 2.5l3 3"/></svg>`,
+    keyDown: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5v7"/><path d="M3 6.5 6 9.5l3-3"/></svg>`,
   }
 
   const isRichMedia = (m) => m && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio')
@@ -2721,6 +5333,15 @@
     const visuals = media.filter(isRichMedia)
     const mach = post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : '')
     return JSON.stringify(visuals.map((m) => [m.kind, m.path, m.machine || mach]))
+  }
+
+  // The draft key a reel's composer writes and its tray reads, clamped the way
+  // replyToFeedPost clamps it.
+  function feedReelDraftKey(postId) {
+    const post = findFeedPostById(postId)
+    const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+    const idx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
+    return feedDraftKey(postId, idx)
   }
 
   function postMetaSig(post) {
@@ -2743,13 +5364,20 @@
       userReason: post.userReason,
       source: post.source,
       resolvedBy: post.resolvedBy,
+      snoozedUntil: post.snoozedUntil || 0,
+      snoozed: Boolean(post.status === 'open' && Number(post.snoozedUntil || 0) > Date.now()),
       expanded: feedExpanded.has(post.id),
       sending: feedSending.has(post.id),
+      uploading: feedDraftHasPending(feedReelDraftKey(post.id)) || feedUploading.has(post.id),
+      banner: (() => {
+        const b = feedBanners.get(post.id)
+        return b ? [b.text || '', Boolean(b.bad)] : ''
+      })(),
       visualCount: visuals.length,
       hasPlayable: visuals.some((m) => m.kind === 'video' || m.kind === 'audio'),
       files: files.map((f) => f.path),
-      options: options.map((o) => [o.key, o.label]),
-      attachments: (feedAttachments[feedDraftKey(post.id, feedCarouselIdx.get(post.id) || 0)] || []).map((a) => a.path),
+      options: options.map((o) => [o.key, o.label, o.detail || '']),
+      attachments: (feedAttachments[feedReelDraftKey(post.id)] || []).map((a) => [a?.path || '', Boolean(a?.pending), Boolean(a?.failed), a?.name || '']),
       replies: replies.map((r) => [r.id || r.at, r.authorLabel || r.author, r.body || r.text, r.mediaIndex || 0, r.mediaDisplayPath || '', (r.images || []).join(',')]),
     })
   }
@@ -2847,6 +5475,34 @@
     return `<div class="feed-carousel" data-feed-carousel="${esc(post.id)}" aria-label="Media previews">${slidesHtml}</div>${storiesHtml}`
   }
 
+  function renderChipNameHtml(label) {
+    const s = String(label || '')
+    const chars = Array.from(s)
+    if (chars.length <= 16) return `<span class="reel-file-name">${esc(s)}</span>`
+    const dot = s.lastIndexOf('.')
+    const extLen = dot > 0 && s.length - dot <= 8 ? Array.from(s.slice(dot)).length : 0
+    const tailLen = Math.min(12, Math.max(8, extLen ? extLen + 4 : 8), Math.floor(chars.length / 2))
+    const head = chars.slice(0, chars.length - tailLen).join('')
+    const tail = chars.slice(chars.length - tailLen).join('')
+    return `<span class="reel-file-name mid"><span class="reel-file-head">${esc(head)}</span><span class="reel-file-tail">${esc(tail)}</span></span>`
+  }
+
+  function byWord(post) {
+    const raw = String(post?.resolvedBy || '').trim()
+    if (!raw || raw === 'user' || raw === 'you') return 'you'
+    if (raw === 'terminal') return 'the terminal'
+    if (post?.authorPane && raw === post.authorPane) {
+      const h = baseHarness(post.authorKind || String(post.authorName || post.author || '').split(' · ')[0])
+      if (h) return h
+    }
+    const ag = (state?.agents || []).find((a) => a && a.pane === raw)
+    if (ag) {
+      const h = baseHarness(ag.kind || '')
+      if (h) return h
+    }
+    return raw
+  }
+
   function renderReelChromeHtml(post) {
     const km = feedKindMeta(post.kind)
     const urgent = post.userUrgency === 'urgent' || post.urgency === 'urgent' || post.userTier === 'urgent' || post.kind === 'blocker'
@@ -2873,7 +5529,7 @@
 
     const railBtns = []
     if (post.authorPane) {
-      railBtns.push(`<button type="button" class="reel-rbtn avatar" data-open="${esc(post.authorPane)}" title="Open terminal" aria-label="Open terminal">
+      railBtns.push(`<button type="button" class="reel-rbtn avatar" data-open="${esc(post.authorPane)}" title="Open terminal (⏎)" aria-label="Open terminal">
         <span class="reel-ricon">${authorLogo || `<span class="reel-av-char">${esc(authorName.slice(0, 1).toUpperCase())}</span>`}<span class="reel-open-pip">${REEL_ICONS.open}</span></span>
         <span class="reel-rlabel">Open</span>
       </button>`)
@@ -2912,9 +5568,14 @@
       ? `<div class="reel-mtools-cap" data-reel-mtools${activePlayable || activeExpandable ? '' : ' hidden'}>${mediaTools.join('')}</div>`
       : ''
 
+    const dKey = feedDraftKey(post.id, savedIdx)
+    const draftVal = feedDrafts[dKey] ?? feedDrafts[post.id] ?? ''
+    const attached = Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
+    const uploading = feedDraftHasPending(dKey) || feedUploading.has(post.id)
+    const initialHeld = expanded || repliesOpen || uploading
     const vbarHtml = visuals.some((m) => m.kind === 'video' || m.kind === 'audio')
-      ? `<div class="reel-vbar" data-reel-vbar="${esc(post.id)}"${activePlayable ? '' : ' hidden'}>
-          <span class="reel-vbar-time" data-reel-vtime>0:00 / --:--</span>
+      ? `<div class="reel-vbar${initialHeld ? ' held' : ''}" data-reel-vbar="${esc(post.id)}"${activePlayable ? '' : ' hidden'}>
+          <span class="reel-vbar-time" data-reel-vtime data-base-time="0:00 / --:--">${initialHeld ? `${REEL_ICONS.pauseSm}<span>0:00 / --:-- · paused while you write</span>` : '0:00 / --:--'}</span>
           <div class="reel-vbar-track"><div class="reel-vbar-fill" data-reel-vfill></div></div>
           <input type="range" class="reel-seek" min="0" max="1000" value="0" aria-label="Seek media">
         </div>`
@@ -2929,23 +5590,31 @@
           <span class="reel-media-name" data-reel-mname>${esc(activeLabel)}</span>${
             visuals.length > 1 ? `<span class="reel-counter" data-reel-counter>${savedIdx + 1}/${visuals.length}</span>` : ''
           }
-        </button>${
-          slideNotes > 0
-            ? `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes title="Notes on this slide" aria-label="${slideNotes} ${slideNotes === 1 ? 'note' : 'notes'} on this slide">${REEL_ICONS.bubbleFill}<span>${slideNotes}</span></button>`
-            : `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes hidden></button>`
-        }`
+        </button>`
+      : ''
+    const slideNotesHtml = activeSlide
+      ? slideNotes > 0
+        ? `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes title="Notes on this slide" aria-label="${slideNotes} ${slideNotes === 1 ? 'note' : 'notes'} on this slide">${REEL_ICONS.bubbleFill}<span>${slideNotes}</span></button>`
+        : `<button type="button" class="reel-slide-notes" data-reel-thread="${esc(post.id)}" data-reel-slide-notes hidden></button>`
+      : ''
+    // Board 16: the side button beside the media chip opens the file in a new tab.
+    const mediaOpenHtml = activeSlide
+      ? `<button type="button" class="reel-file-open" data-open-file="${esc(activeSlide.path || '')}" data-file-machine="${esc(activeSlide.machine || mach)}" data-file-label="${esc(activeLabel)}" title="Open ${esc(activeLabel)} in a new tab" aria-label="Open ${esc(activeLabel)} in a new tab">${REEL_ICONS.extLink}</button>`
       : ''
 
     const filesHtml =
-      mediaChipHtml || files.length
-        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${files
+      mediaChipHtml || mediaOpenHtml || files.length
+        ? `<div class="reel-files-wrap"><div class="reel-files" data-reel-files>${mediaChipHtml}${mediaOpenHtml}${slideNotesHtml}${files
             .map((f) => {
               const label = f.displayPath || f.label || leaf(f.path) || f.path
               const fMach = f.machine || mach
               if (isReadableDocPath(f.path)) {
-                return `<button type="button" class="reel-file-chip reel-doc-chip" data-read-doc="${esc(f.path)}" data-doc-machine="${esc(fMach)}" data-doc-label="${esc(label)}" title="Read ${esc(f.path)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span><span class="reel-file-name">${esc(label)}</span></button>`
+                return `<button type="button" class="reel-file-chip reel-doc-chip" data-read-doc="${esc(f.path)}" data-doc-machine="${esc(fMach)}" data-doc-label="${esc(label)}" title="Read ${esc(f.path)}"><span class="reel-media-ico">${REEL_ICONS.doc}</span>${renderChipNameHtml(label)}</button>`
               }
-              return `<span class="reel-file-chip" title="${esc(f.path)}"><span class="reel-file-name">${esc(label)}</span></span>`
+              if (isServableMediaPath(f.path)) {
+                return `<button type="button" class="reel-file-chip reel-open-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="Open ${esc(label)} in a new tab"><span class="reel-media-ico">${REEL_ICONS.extLink}</span>${renderChipNameHtml(label)}</button>`
+              }
+              return `<button type="button" class="reel-file-chip reel-open-chip reel-copy-chip" data-open-file="${esc(f.path)}" data-file-machine="${esc(fMach)}" data-file-label="${esc(label)}" title="Copy where ${esc(label)} is"><span class="reel-media-ico">${REEL_ICONS.copy}</span>${renderChipNameHtml(label)}</button>`
             })
             .join('')}</div></div>`
         : ''
@@ -2953,36 +5622,62 @@
     const optsHtml =
       isOpen && options.length
         ? `<div class="reel-opts">${options
-            .map(
-              (o) =>
-                `<button type="button" class="reel-opt" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span><span>${esc(o.label)}</span></button>`,
-            )
+            .map((o) => {
+              // The key, the label, and under it the rest of Claude's wording
+              // when the option carried a description (InboxView.swift:1157).
+              const label = `<span>${esc(o.label)}</span>`
+              const detail = o.detail ? `<span class="detail">${esc(o.detail)}</span>` : ''
+              return `<button type="button" class="reel-opt${feedOptPressed.has(`post:${post.id}:${o.key}`) ? ' pressed' : ''}" data-feed-choice="${esc(post.id)}" data-choice-key="${esc(o.key)}" data-choice-label="${esc(o.label)}"${isSending ? ' disabled' : ''}><span class="key">${esc(o.key)}</span>${detail ? `<span class="reel-opt-body">${label}${detail}</span>` : label}</button>`
+            })
             .join('')}</div>`
         : ''
 
-    const dKey = feedDraftKey(post.id, savedIdx)
-    const draftVal = feedDrafts[dKey] ?? feedDrafts[post.id] ?? ''
-    const attached = Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
+    const sendTitle = !isOpen || hasVisuals ? 'Send comment (keeps status unchanged)' : 'Send reply and resolve'
+    const isEmpty = !String(draftVal || '').trim() && feedDraftReadyAttachments(dKey).length === 0
+    const isBusy = isSending || uploading
     const attachTrayHtml = attached.length
       ? `<div class="reel-attach-tray" data-reel-attach-tray="${esc(post.id)}">${attached
-          .map(
-            (a, i) =>
-              `<div class="reel-attach-item"><img src="${esc(a.url)}" alt="${esc(a.name)}"><button type="button" class="reel-attach-rm" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" aria-label="Remove image">×</button></div>`,
-          )
+          .map((a, i) => {
+            if (a.pending) {
+              return `<div class="reel-attach-item pending" title="${esc(`Adding ${a.name}…`)}"><span class="reel-attach-spin" aria-hidden="true"><span class="reel-spin"></span></span></div>`
+            }
+            if (a.failed) {
+              return `<button type="button" class="reel-attach-item failed" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" title="${esc(`Couldn't add ${a.name}.`)}" aria-label="${esc(`Couldn't add ${a.name}. Click to remove`)}">${REEL_ICONS.warn14}</button>`
+            }
+            return `<div class="reel-attach-item"><img src="${esc(a.url)}" alt="${esc(a.name)}"><button type="button" class="reel-attach-rm" data-feed-rm-attach="${esc(post.id)}" data-attach-idx="${i}" aria-label="Remove image">×</button></div>`
+          })
           .join('')}</div>`
       : ''
     const placeholder = storyPlaceholderForSlide(authorName, activeSlide, savedIdx, visuals.length)
     const sheetPlaceholder = activeSlide
       ? `Add a comment on ${visuals.length > 1 ? `${savedIdx + 1}/${visuals.length} · ` : ''}${leaf(activeSlide.displayPath || activeSlide.label || activeSlide.path)}…`
       : `Add a comment for ${authorName}…`
+    const snoozedUntil = Number(post.snoozedUntil || 0)
+    const isSnoozed = isOpen && snoozedUntil > Date.now()
+    const snoozeTime = snoozedUntil > Date.now() ? new Date(snoozedUntil).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : ''
     const closedPillHtml = !isOpen
-      ? `<div class="reel-closed-pill">${esc(post.status)}${post.resolvedBy ? ` · by ${esc(post.resolvedBy)}` : ''}</div>`
-      : ''
-    const composerHtml = `${closedPillHtml}${attachTrayHtml}<form class="reel-reply-form" data-feed-reply-form="${esc(post.id)}">
+      ? post.status === 'snoozed'
+        ? `<div class="reel-closed-pill snoozed">${REEL_ICONS.clockSm}<span>${snoozeTime ? `Snoozed until ${esc(snoozeTime)}` : 'Snoozed'}</span></div>`
+        : `<div class="reel-closed-pill ${post.status === 'resolved' ? 'resolved' : 'dismissed'}">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}<span>${esc(capFirstLetter(post.status))} by ${esc(byWord(post))}</span></div>`
+      : isSnoozed
+        ? `<div class="reel-closed-pill snoozed">${REEL_ICONS.clockSm}<span>Snoozed until ${esc(snoozeTime)}</span></div>`
+        : ''
+    // Mac InboxView.swift:1188 — the post's own pill (adding, sent, or amber error).
+    const pendingCount = attached.filter((a) => a && a.pending).length
+    const banner = feedBanners.get(post.id)
+    const bannerHtml =
+      uploading || pendingCount > 0
+        ? `<div class="reel-sent-pill adding"><span class="reel-spin" aria-hidden="true"></span><span>${esc(pendingCount > 1 ? `Adding ${pendingCount} images…` : 'Adding image…')}</span></div>`
+        : banner && banner.text
+          ? banner.bad
+            ? `<div class="reel-sent-pill bad">${REEL_ICONS.warnSm}<span>${esc(banner.text)}</span></div>`
+            : `<div class="reel-sent-pill">${REEL_ICONS.checkSm}<span>${esc(banner.text)}</span></div>`
+          : ''
+    const composerHtml = `${bannerHtml}${closedPillHtml}${attachTrayHtml}<form class="reel-reply-form" data-feed-reply-form="${esc(post.id)}">
           <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
           <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
-          <input type="text" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" value="${esc(draftVal)}" placeholder="${esc(placeholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>
-          <button type="submit" class="reel-reply-send" title="${!isOpen || hasVisuals ? 'Send comment (keeps status unchanged)' : 'Send reply and resolve'}" aria-label="Send reply"${isSending ? ' disabled' : ''}>${isSending ? '…' : REEL_ICONS.send}</button>
+          <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(placeholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
+          <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}${isSending ? ' sending' : ''}" data-send-title="${esc(sendTitle)}" title="${uploading ? 'Adding your image…' : esc(sendTitle)}" aria-label="Send reply"${isBusy || isEmpty ? ' disabled' : ''}>${isBusy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send}</button>
         </form>`
 
     const commentsSheetHtml = `<div class="reel-comments-layer" aria-hidden="${!repliesOpen}">
@@ -2996,7 +5691,7 @@
           <div class="reel-sheet-top">
             <div class="reel-sheet-handle" data-close-comments="${esc(post.id)}" aria-hidden="true"></div>
             <div class="reel-sheet-head">
-              ${!isOpen ? `<span class="reel-sheet-status">${esc(post.status)}</span>` : '<span class="reel-sheet-spacer"></span>'}
+              ${!isOpen ? `<span class="reel-sheet-status ${post.status === 'resolved' ? 'resolved' : 'dismissed'}">${post.status === 'resolved' ? REEL_ICONS.checkSm : REEL_ICONS.minus}${esc(capFirstLetter(post.status))}</span>` : '<span class="reel-sheet-spacer"></span>'}
               <span class="reel-sheet-title">Comments${replies.length ? ` <em>${replies.length}</em>` : ''}</span>
               <button type="button" class="reel-sheet-close" data-close-comments="${esc(post.id)}" aria-label="Close comments">×</button>
             </div>
@@ -3041,17 +5736,18 @@
                     </div>`
                   })
                   .join('')
-              : `<div class="reel-comments-empty"><b>No comments yet</b><span>Add a follow-up note or attach an image below.</span></div>`
+              : `<div class="reel-comments-empty"><b>No comments yet</b><span>Write a note or add an image below.</span></div>`
           }</div>
           <div class="reel-sheet-dock">
+            ${bannerHtml}
             ${attachTrayHtml}
             <div class="reel-sheet-bar">
               <span class="ig-av user">Y</span>
               <form class="reel-reply-form sheet-form" data-feed-reply-form="${esc(post.id)}">
                 <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
-                <input type="text" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" value="${esc(draftVal)}" placeholder="${esc(sheetPlaceholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>
+                <textarea rows="1" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" placeholder="${esc(sheetPlaceholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>${esc(draftVal)}</textarea>
                 <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
-                <button type="submit" class="reel-reply-send" title="Send comment" aria-label="Send comment"${isSending ? ' disabled' : ''}>${isSending ? '…' : REEL_ICONS.send}</button>
+                <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}${isSending ? ' sending' : ''}" data-send-title="Send comment" title="${uploading ? 'Adding your image…' : 'Send comment'}" aria-label="Send comment"${isBusy || isEmpty ? ' disabled' : ''}>${isBusy ? '<span class="reel-spin" aria-hidden="true"></span>' : REEL_ICONS.send}</button>
               </form>
             </div>
           </div>
@@ -3104,32 +5800,93 @@
     const isCinema = activeKind === 'image' || activeKind === 'video'
     const isOpen = post.status === 'open'
     const commentsOpen = feedRepliesOpen.has(post.id)
-    return `<article class="reel${hasVisuals ? ' has-media' : ' text-only'}${isCinema ? ' cinema' : ' adaptive'}${visuals.length > 1 ? ' has-stories' : ''}${commentsOpen ? ' comments-open' : ''} kind-${km.cls}${urgent && isOpen ? ' urgent' : ''}" data-reel-id="${esc(post.id)}" data-post-id="${esc(post.id)}" data-post-machine="${esc(post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : ''))}" data-media-sig="${esc(postMediaSig(post))}" data-meta-sig="${esc(postMetaSig(post))}">
+    return `<article class="reel${hasVisuals ? ' has-media' : ' text-only'}${isCinema ? ' cinema' : ' adaptive'}${visuals.length > 1 ? ' has-stories' : ''}${commentsOpen ? ' comments-open' : ''} kind-${km.cls}${urgent && isOpen ? ' urgent' : ''}" data-reel-id="${esc(post.id)}" data-post-id="${esc(post.id)}" data-pane="${esc(post.authorPane || '')}" data-post-machine="${esc(post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : ''))}" data-media-sig="${esc(postMediaSig(post))}" data-meta-sig="${esc(postMetaSig(post))}">
       <div class="reel-media">${renderReelMediaHtml(post)}</div>
       <div class="reel-chrome">${renderReelChromeHtml(post)}</div>
     </article>`
   }
 
+  // The ask as the screen worded it (web/question.js, the rail's Question.js):
+  // its header, the question, and the command in its own block. null when the
+  // card cannot read its own screen, and gist() answers then.
+  function askViewOf(item) {
+    if (!item || item.kind === 'route') return null
+    const q = typeof ReflexQuestion !== 'undefined' ? ReflexQuestion : null
+    if (!q || typeof q.view !== 'function') return null
+    try {
+      return q.view(item.body, Array.isArray(item.options) ? item.options : [])
+    } catch {
+      return null
+    }
+  }
+
   function renderLivePromptReelHtml(item, s) {
     const pend = s.pending.find((p) => p.item === item.id)
-    const g = gist(item.body)
+    const ask = askViewOf(item)
+    const options = Array.isArray(item.options) ? item.options : []
+    // Board 16: the badge is the ask's own header (or "Waiting", never "Needs you"),
+    // what the agent said sits above a hair line before the question and command,
+    // and the command clamps to 8 lines with "Show all N lines".
+    const badge = (ask && ask.header) || 'Waiting'
+    const reply = feedLiveReplies.get(item.id) || ''
     const ag = s.agents.find((a) => a.pane === item.pane)
+    const harness = baseHarness(ag?.kind || (item.agent || '').split(' · ')[0]) || 'Agent'
+    const title = String(item.title || '').trim() || `${harness} is waiting`
     const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((item.agent || '').split(' · ')[0], true)
     const cls = item.kind === 'route' ? 'handoff' : 'decision'
-    const sig = JSON.stringify({id: item.id, title: item.title, body: g, pend: pend?.label || '', opts: item.options})
-    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent" data-reel-id="live_${item.id}" data-media-sig="live" data-meta-sig="${esc(sig)}">
+    const saidOpen = feedLiveSaidOpen.has(item.id)
+    const saidLong = reply ? reply.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 52)), 0) > 4 : false
+    const saidHtml = reply
+      ? `<div class="reel-said${saidOpen ? ' open' : ''}"><div class="reel-said-text">${esc(reply)}</div>${
+          saidLong || saidOpen
+            ? `<button type="button" class="reel-said-more" data-live-said-toggle="${item.id}" aria-expanded="${saidOpen}">${saidOpen ? 'Less' : 'More'}</button>`
+            : ''
+        }</div>`
+      : ''
+    const cmdOpen = feedLiveCmdOpen.has(item.id)
+    const cmdCode = ask && ask.code ? String(ask.code) : ''
+    const cmdLines = cmdCode ? cmdCode.split('\n').length : 0
+    const cmdLong = cmdLines > 8
+    const cmdHtml = cmdCode
+      ? `<div class="reel-cmd-box"><pre class="reel-cmd${cmdLong && !cmdOpen ? ' clamped' : ''}">${esc(cmdCode)}</pre>${
+          cmdLong
+            ? `<button type="button" class="reel-cmd-more" data-live-cmd-toggle="${item.id}" aria-expanded="${cmdOpen}">${cmdOpen ? 'Show less' : `Show all ${cmdLines} lines`}</button>`
+            : ''
+        }</div>`
+      : ''
+    const fallback = ask ? '' : gist(item.body).replace(/\n+/g, ' ').trim()
+    const askHtml = ask
+      ? `${ask.question ? `<div class="reel-question">${esc(ask.question)}</div>` : ''}${cmdHtml}`
+      : fallback
+        ? `<p class="reel-desc reel-gist">${esc(fallback)}</p>`
+        : ''
+    const sig = JSON.stringify({
+      id: item.id,
+      pane: item.pane || '',
+      agent: item.agent || '',
+      title,
+      reply,
+      saidOpen,
+      cmdOpen,
+      fallback,
+      badge,
+      pend: pend ? pend.label || '1' : '',
+      opts: options.map((o) => [o.key, o.label]),
+      ask: ask ? [ask.header, ask.question, ask.code, ask.choices] : null,
+    })
+    return `<article class="reel text-only adaptive reel-live kind-${cls} urgent${feedLiveLeaving.has(item.id) ? ' leaving' : ''}" data-reel-id="live_${item.id}" data-pane="${esc(item.pane || '')}" data-media-sig="live" data-meta-sig="${esc(sig)}">
       <div class="reel-media"><div class="reel-backdrop kind-${cls}" aria-hidden="true"></div></div>
       <div class="reel-chrome">
         <div class="reel-rail" aria-label="Prompt actions">
           ${
             item.pane
-              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open terminal" aria-label="Open terminal">
+              ? `<button type="button" class="reel-rbtn avatar" data-open="${esc(item.pane)}" title="Open its terminal (Enter)" aria-label="Open its terminal">
                   <span class="reel-ricon">${hLogo}<span class="reel-open-pip">${REEL_ICONS.open}</span></span>
                   <span class="reel-rlabel">Open</span>
                 </button>`
               : ''
           }
-          <button type="button" class="reel-rbtn" data-dismiss="${item.id}" title="Dismiss prompt" aria-label="Dismiss">
+          <button type="button" class="reel-rbtn" data-dismiss="${item.id}" title="Skip (E)" aria-label="Skip">
             <span class="reel-ricon">${REEL_ICONS.dismiss}</span>
             <span class="reel-rlabel">Skip</span>
           </button>
@@ -3138,20 +5895,27 @@
           <div class="reel-copy">
             <div class="reel-author-line">
               <span class="reel-handle">${esc(item.agent || 'Agent')}</span>
-              <span class="feed-kind ${cls}">Needs you</span>
+              <span class="feed-kind ${cls}">${esc(badge)}</span>
               <span class="feed-urgent-dot" title="Live prompt"></span>
             </div>
-            <h3 class="reel-title">${esc(item.title || item.agent || 'Waiting on you')}</h3>
-            ${g ? `<div class="reel-desc">${esc(g)}</div>` : ''}
+            <h3 class="reel-title">${esc(title)}</h3>
+            ${saidHtml}${askHtml}
           </div>
           ${
             pend
-              ? `<div class="reel-closed-pill">${glyph('working')} ${esc(pend.label.replace(/^→ /, ''))}</div>`
-              : `<div class="reel-opts">${item.options
-                  .map(
-                    (o) =>
-                      `<button type="button" class="reel-opt" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span><span>${esc(o.label)}</span></button>`,
-                  )
+              ? `<div class="reel-answering"><span class="reel-spin"></span>Answering ${esc(item.agent || 'agent')}</div>`
+              : `<div class="reel-opts">${options
+                  .map((o) => {
+                    // The short label read from the screen, the rest under it,
+                    // the key on screen in a badge (InboxView.swift:2124).
+                    const c = ask && ask.choices ? ask.choices[o.key] : null
+                    const label = c ? c.label : o.label
+                    const detail = c && c.detail ? c.detail : ''
+                    const body = detail
+                      ? `<span class="reel-opt-body"><span>${esc(label)}</span><span class="detail">${esc(detail)}</span></span>`
+                      : `<span>${esc(label)}</span>`
+                    return `<button type="button" class="reel-opt${feedOptPressed.has(`live:${item.id}:${o.key}`) ? ' pressed' : ''}" data-item="${item.id}" data-key="${esc(o.key)}" data-pane="${esc(item.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
+                  })
                   .join('')}</div>`
           }
         </div>
@@ -3163,7 +5927,17 @@
     const s = state
     const qs = s && feedSubTab === 'forYou' ? s.inbox.filter(asks) : []
     const {forYou: forYouPosts, all: openPosts, resolved: resolvedPosts} = feedLists()
-    const visible = feedSubTab === 'forYou' ? forYouPosts : feedSubTab === 'all' ? openPosts : resolvedPosts
+    const visible = [...(feedSubTab === 'forYou' ? forYouPosts : feedSubTab === 'all' ? openPosts : resolvedPosts)]
+    if (feedSubTab === 'forYou' || feedSubTab === 'all') {
+      const seen = new Set(visible.map((p) => p.id))
+      for (const p of resolvedPosts) {
+        const b = feedBanners.get(p.id)
+        if (!b || !b.holdVisible || seen.has(p.id)) continue
+        const idx = Math.max(0, Math.min(visible.length, Number.isFinite(b.holdIdx) ? b.holdIdx : 0))
+        visible.splice(idx, 0, p)
+        seen.add(p.id)
+      }
+    }
     const items = []
     for (const qItem of qs) items.push({type: 'live', id: `live_${qItem.id}`, item: qItem})
     for (const post of visible) items.push({type: 'post', id: post.id, post})
@@ -3204,10 +5978,202 @@
     }
   }
 
+  let feedKeyFlashId = ''
+  let feedKeyFlashTimer = null
+
+  function feedBackTabName() {
+    if (lastNonFeedTab === 'settings') return 'Settings'
+    if (lastNonFeedTab === 'desktops') return 'Desktops'
+    return 'Agents'
+  }
+
+  // Board 16: the side-column key list mirrors what is on screen right now
+  // (waiting agent, open/closed post, writing, comments, or dimmed behind an overlay).
+  function feedKeySet(opts = {}) {
+    const activeEl = document.activeElement
+    const focusedDraft = opts.enteringDraft
+      ? opts.enteringDraft.closest?.('[data-feed-draft]') || null
+      : opts.leavingDraft && activeEl === opts.leavingDraft
+        ? opts.nextFocus?.closest?.('[data-feed-draft]') || null
+        : activeEl?.closest?.('[data-feed-draft]') || null
+    const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
+    const overlayOpen = Boolean(docReaderOpen || lightboxOpen || isActiveFeedVideoFullscreen())
+    let rows = []
+    if (focusedDraft) {
+      const pid = focusedDraft.dataset?.feedDraft || activeFeedReel()?.dataset?.postId || ''
+      const post = findFeedPostById(pid)
+      const inSheet = Boolean(focusedDraft.closest?.('.sheet-form')) || feedRepliesOpen.has(pid)
+      const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+      const hasMedia = visuals.length > 0 || Boolean(focusedDraft.closest?.('.reel')?.classList?.contains?.('has-media'))
+      const isOpen = !post || post.status === 'open'
+      const modCap = /Mac|iPhone|iPad|iPod/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`) ? '⌘' : 'Ctrl'
+      if (isOpen && !hasMedia && !inSheet) {
+        rows = [
+          {caps: ['⏎'], words: 'send and mark done', id: 'send'},
+          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
+          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
+        ]
+      } else if (isOpen) {
+        rows = [
+          {caps: ['⏎'], words: 'send', id: 'send'},
+          {caps: [modCap, '⏎'], words: 'send and mark done', id: 'send-resolve'},
+          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
+          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
+        ]
+      } else {
+        rows = [
+          {caps: ['⏎'], words: 'send', id: 'send'},
+          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
+          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
+        ]
+      }
+    } else if (feedRepliesOpen.size > 0) {
+      rows = [
+        {caps: ['R'], words: 'write a comment', id: 'reply'},
+        {caps: ['Esc'], words: 'close comments', id: 'escape'},
+      ]
+    } else {
+      const reel = activeFeedReel()
+      const backLabel = `back to ${feedBackTabName()}`
+      if (!reel) {
+        rows = [{caps: ['Esc'], words: backLabel, id: 'escape'}]
+      } else if (reel.classList?.contains?.('reel-live') || String(reel.dataset?.reelId || '').startsWith('live_')) {
+        const keys = Array.from(reel.querySelectorAll?.('[data-item][data-key]') || [])
+          .map((b) => String(b.dataset?.key || ''))
+          .filter((k) => /^[1-9]$/.test(k))
+        if (keys.length === 1) rows.push({caps: [keys[0]], range: false, words: 'answer', id: 'digits'})
+        else if (keys.length > 1) rows.push({caps: [keys[0], keys[keys.length - 1]], range: true, words: 'answer', id: 'digits'})
+        if (reel.dataset?.pane || reel.querySelector?.('[data-open]')?.dataset?.open) {
+          rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+        }
+        rows.push({caps: ['E'], words: 'skip', id: 'skip'})
+        rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
+        rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
+      } else {
+        const pid = reel.dataset?.postId || ''
+        const post = findFeedPostById(pid)
+        const isOpen = post ? post.status === 'open' : Boolean(reel.querySelector?.('[data-feed-dismiss]'))
+        const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+        const slides = Array.from(reel.querySelectorAll?.('.feed-slide') || [])
+        const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(pid) || 0), Math.max(0, slides.length - 1))
+        const activeSlideKind = slides[slideIdx]?.dataset?.slideKind || visuals[slideIdx]?.kind || ''
+        const hasPlayable = activeSlideKind === 'video' || activeSlideKind === 'audio'
+        const hasPane = Boolean(reel.dataset?.pane || reel.querySelector?.('[data-open]')?.dataset?.open)
+        if (isOpen) {
+          const keys = Array.from(reel.querySelectorAll?.('[data-feed-choice][data-choice-key]') || [])
+            .map((b) => String(b.dataset?.choiceKey || ''))
+            .filter((k) => /^[1-9]$/.test(k))
+          if (keys.length === 1) rows.push({caps: [keys[0]], range: false, words: 'pick', id: 'digits'})
+          else if (keys.length > 1) rows.push({caps: [keys[0], keys[keys.length - 1]], range: true, words: 'pick', id: 'digits'})
+          rows.push({caps: ['R'], words: 'write a reply', id: 'reply'})
+          rows.push({caps: ['C'], words: 'comments', id: 'comments'})
+          if (hasPlayable) {
+            rows.push({caps: ['Space'], words: 'play', id: 'space'})
+            rows.push({caps: ['M'], words: 'sound', id: 'mute'})
+          }
+          if (hasPane) rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+          rows.push({caps: ['E'], words: 'skip', id: 'skip'})
+          rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
+          rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
+        } else {
+          rows.push({caps: ['C'], words: 'comments', id: 'comments'})
+          if (hasPlayable) {
+            rows.push({caps: ['Space'], words: 'play', id: 'space'})
+            rows.push({caps: ['M'], words: 'sound', id: 'mute'})
+          }
+          if (hasPane) rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+          rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
+          rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
+        }
+      }
+    }
+    if (overlayOpen) {
+      rows = rows.map((r) => (r.id === 'escape' ? {caps: ['Esc'], words: 'close', id: 'escape', lit: true} : {...r, dim: true}))
+      if (!rows.some((r) => r.id === 'escape')) rows.push({caps: ['Esc'], words: 'close', id: 'escape', lit: true})
+    }
+    return rows
+  }
+
+  function renderFeedKeyCapHtml(cap) {
+    if (cap === '⏎') return `<kbd class="feed-key-cap" data-cap="⏎" aria-label="Enter">${REEL_ICONS.keyReturn}</kbd>`
+    if (cap === '↑') return `<kbd class="feed-key-cap" data-cap="↑" aria-label="Up">${REEL_ICONS.keyUp}</kbd>`
+    if (cap === '↓') return `<kbd class="feed-key-cap" data-cap="↓" aria-label="Down">${REEL_ICONS.keyDown}</kbd>`
+    return `<kbd class="feed-key-cap" data-cap="${esc(cap)}">${esc(cap)}</kbd>`
+  }
+
+  function renderFeedKeysHtml(rows) {
+    if (!rows || !rows.length) return ''
+    const items = rows
+      .map((r) => {
+        const caps = Array.isArray(r.caps) ? r.caps : []
+        const capsHtml =
+          r.range && caps.length === 2
+            ? `${renderFeedKeyCapHtml(caps[0])}<span class="feed-key-dash" aria-hidden="true">–</span>${renderFeedKeyCapHtml(caps[1])}`
+            : caps.map(renderFeedKeyCapHtml).join('')
+        return `<div class="feed-key-row${r.lit ? ' lit' : ''}" data-key-id="${esc(r.id || '')}"><span class="feed-key-caps">${capsHtml}</span><span class="feed-key-words">${esc(r.words || '')}</span></div>`
+      })
+      .join('')
+    return `<div class="feed-keys-title">Keys</div>${items}`
+  }
+
+  function clearFeedKeyFlash() {
+    if (feedKeyFlashTimer) {
+      clearTimeout(feedKeyFlashTimer)
+      feedKeyFlashTimer = null
+    }
+    const prev = feedKeyFlashId
+    feedKeyFlashId = ''
+    if (prev) {
+      $('shell')?.querySelector?.(`#feedKeys [data-key-id="${prev}"]`)?.classList?.remove?.('hit')
+    }
+  }
+
+  function syncFeedKeys(opts = {}) {
+    if (activeTab !== 'feed') return
+    const keysEl = $('shell')?.querySelector?.('#feedKeys')
+    if (!keysEl) return
+    const rows = feedKeySet(opts)
+    const dimmed = rows.some((r) => r.dim)
+    if (feedKeyFlashId && !opts.force && !dimmed) {
+      const stillPresent = rows.some((r) => r.id === feedKeyFlashId)
+      const hitEl = keysEl.querySelector?.(`[data-key-id="${feedKeyFlashId}"]`)
+      if (!stillPresent && hitEl?.classList?.contains?.('hit')) return
+    }
+    keysEl.classList?.toggle?.('dimmed', dimmed)
+    setHtmlIfChanged(keysEl, renderFeedKeysHtml(rows))
+    if (feedKeyFlashId) {
+      keysEl.querySelector?.(`[data-key-id="${feedKeyFlashId}"]`)?.classList?.add?.('hit')
+    }
+  }
+
+  function flashFeedKey(id) {
+    if (!id || activeTab !== 'feed') return
+    const keysEl = $('shell')?.querySelector?.('#feedKeys')
+    if (!keysEl) return
+    if (feedKeyFlashId && feedKeyFlashId !== id) {
+      clearFeedKeyFlash()
+      syncFeedKeys({force: true})
+    } else {
+      clearFeedKeyFlash()
+    }
+    const row = keysEl.querySelector?.(`[data-key-id="${id}"]`)
+    if (!row) return
+    feedKeyFlashId = id
+    row.classList?.add?.('hit')
+    feedKeyFlashTimer = setTimeout(() => {
+      feedKeyFlashTimer = null
+      const finished = feedKeyFlashId
+      feedKeyFlashId = ''
+      $('shell')?.querySelector?.(`#feedKeys [data-key-id="${finished}"]`)?.classList?.remove?.('hit')
+      syncFeedKeys()
+    }, 300)
+  }
+
   function syncFeedCommentsUi(opts = {}) {
     const shell = $('shell')
     const track = shell?.querySelector?.('#feedTrack')
     syncFeedHudClass()
+    syncFeedKeys()
     if (!opts.fromPop && activeTab === 'feed') syncNavHistory()
     if (!track || typeof track.querySelectorAll !== 'function') {
       render(true)
@@ -3226,7 +6192,213 @@
       const draftVal = feedDrafts[feedDraftKey(pid, idx)] ?? feedDrafts[pid] ?? ''
       for (const inp of reel.querySelectorAll?.('[data-feed-draft]') || []) {
         if (document.activeElement !== inp) inp.value = draftVal
+        autosizeFeedDraft(inp)
       }
+      if (isOpen && feedCommentsScrollTo.delete(pid)) scrollFeedCommentsToEnd(pid)
+    }
+    // Opening or closing a comments sheet starts or holds the reel's media.
+    updateFeedPlayback(track)
+  }
+
+  // Mac Replies: the finished reply read from the agent's own session file, not
+  // its screen, and asked again every 1.5 s while the feed is open
+  // (Replies.swift:95), because a reply can reach the file a moment after the
+  // agent reports done. reflexd reads it itself (replies.ts, Replies-1.0 to
+  // 1.9), so the card asks GET /api/session-reply?pane=&since= and takes
+  // {path, modified, reply} (the upstream half of Replies-1.2). A reflexd
+  // without the route answers 404 and the read is off for this visit, so the
+  // card keeps the words the screen left behind (gist(item.body)).
+  function liveReplyWants() {
+    const s = state
+    if (!s || !Array.isArray(s.inbox)) return []
+    const kinds = new Set(['claude', 'pi', 'pi-fabric'])
+    const out = []
+    for (const item of s.inbox) {
+      if (!item || !item.pane || (!asks(item) && item.kind !== 'ready')) continue
+      const a = (s.agents || []).find((x) => x.pane === item.pane)
+      if (!a || !kinds.has(baseHarness(a.kind))) continue
+      out.push({item, agent: a})
+    }
+    return out
+  }
+
+  async function refreshFeedLiveReplies() {
+    if (feedLiveReplyOff || feedLiveReplyBusy || (activeTab !== 'feed' && activeTab !== 'agents') || openPane) return
+    const wants = liveReplyWants()
+    if (!wants.length) return
+    const liveIds = new Set(wants.map((w) => w.item.id))
+    for (const id of [...feedLiveReplies.keys()]) {
+      if (!liveIds.has(id)) {
+        feedLiveReplies.delete(id)
+        feedLiveReplyAt.delete(id)
+        feedLiveSaidOpen.delete(id)
+        feedLiveCmdOpen.delete(id)
+      }
+    }
+    feedLiveReplyBusy = true
+    let changed = false
+    try {
+      for (const {item} of wants) {
+        const q = new URLSearchParams({pane: item.pane || ''})
+        const seen = feedLiveReplyAt.get(item.id)
+        if (seen) q.set('since', seen)
+        const headers = {}
+        if (token) headers.authorization = 'Bearer ' + token
+        let res = null
+        try {
+          const r = await fetch(`/api/session-reply?${q.toString()}`, {
+            method: 'GET',
+            headers,
+            credentials: 'same-origin',
+            cache: 'no-store',
+          })
+          if (r.status === 404 || r.status === 405 || r.status === 501) {
+            // No reader in this reflexd yet: stop polling and keep gist(item.body).
+            feedLiveReplyOff = true
+            stopFeedLiveReplyTick()
+            break
+          }
+          if (!r.ok) continue
+          res = await r.json()
+        } catch {
+          feedLiveReplyOff = true
+          stopFeedLiveReplyTick()
+          break
+        }
+        if (!res || typeof res !== 'object') continue
+        if (res.ok === false) {
+          if (res.error === 'no such endpoint') {
+            feedLiveReplyOff = true
+            stopFeedLiveReplyTick()
+            break
+          }
+          continue
+        }
+        if (typeof res.modified === 'string' && res.modified) feedLiveReplyAt.set(item.id, res.modified)
+        if (typeof res.reply !== 'string') continue
+        const next = res.reply ? prose(res.reply) : ''
+        if ((feedLiveReplies.get(item.id) || '') !== next) {
+          feedLiveReplies.set(item.id, next)
+          changed = true
+        }
+      }
+    } finally {
+      feedLiveReplyBusy = false
+    }
+    if (changed) render()
+  }
+
+  function syncFeedLiveReplyTick() {
+    if (!authed || (activeTab !== 'feed' && activeTab !== 'agents')) {
+      stopFeedLiveReplyTick()
+      return
+    }
+    if (feedLiveReplyOff) return
+    if (!liveReplyWants().length) {
+      stopFeedLiveReplyTick()
+      return
+    }
+    if (feedLiveReplyTimer !== null) return
+    feedLiveReplyTimer = setInterval(() => void refreshFeedLiveReplies(), 1500)
+    void refreshFeedLiveReplies()
+  }
+
+  function stopFeedLiveReplyTick() {
+    if (feedLiveReplyTimer !== null) clearInterval(feedLiveReplyTimer)
+    feedLiveReplyTimer = null
+  }
+
+  // The post's own "Sent on 1/3 · clip.mp4 (+1 image)" pill, inside the card and
+  // gone after 2.2 s (InboxView.swift:1188 showBanner), not the page toast.
+  function showFeedBanner(postId, text, opts = {}) {
+    if (!postId || !text) return
+    clearTimeout(feedBannerTimers.get(postId))
+    const holdVisible = Boolean(opts.holdVisible)
+    const holdIdx = Number.isFinite(opts.holdIdx) ? opts.holdIdx : 0
+    feedBanners.set(postId, {text, bad: false, holdVisible, holdIdx})
+    const timer = setTimeout(() => {
+      const hadHold = Boolean(feedBanners.get(postId)?.holdVisible)
+      feedBannerTimers.delete(postId)
+      feedBanners.delete(postId)
+      const track = $('shell')?.querySelector?.('#feedTrack')
+      if (track) {
+        const id = CSS.escape ? CSS.escape(postId) : postId
+        const reel = track.querySelector?.(`[data-post-id="${id}"]`)
+        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill') || []) {
+          if (!pill.classList?.contains('adding') && !pill.classList?.contains('bad')) pill.remove?.()
+        }
+      }
+      render(hadHold)
+    }, 2200)
+    feedBannerTimers.set(postId, timer)
+  }
+
+  // A file or media chip: authenticates the new tab via the HttpOnly session
+  // cookie (never putting REFLEX_TOKEN in the opened URL), and respects
+  // reflexd's isMediaPathAllowed() allowlist instead of sending users to a 403.
+  async function openFeedFile(path, machine, label) {
+    const p = String(path || '')
+    if (!p) return
+    const name = label || leaf(p) || p
+    if (!isServableMediaPath(p)) {
+      const full = machine ? `${machine}:${p}` : p
+      let copied = false
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(full)
+          copied = true
+        }
+      } catch {}
+      toast(
+        copied
+          ? `Copied where ${name} is. This page can only open pictures, video, sound and text.`
+          : `This page can't open ${name}. It's at ${p}${machine ? ` on ${machine}` : ''}.`,
+      )
+      return
+    }
+    if (token && !sessionCookieReady) await ensureSessionCookie()
+    const url = feedMediaPathUrl({path: p, machine}, machine)
+    if (typeof window.open === 'function') window.open(url, '_blank', 'noopener')
+    else toast(`Opening ${name}`)
+  }
+
+  // The composer grows with its text, from one line to four (the Mac's
+  // lineLimit(1...4)), so Shift+Return can start another line. Resetting
+  // height to 'auto' first lets it shrink when lines are deleted; with 6px
+  // top/bottom padding and 18px line-height, 1 line is 30px and 4 lines is 84px.
+  function autosizeFeedDraft(el) {
+    if (!el || el.tagName !== 'TEXTAREA') return
+    el.style.height = 'auto'
+    const minH = 30
+    const maxH = 84
+    const sh = typeof el.scrollHeight === 'number' ? el.scrollHeight : 0
+    el.style.height = `${Math.min(maxH, Math.max(minH, sh || minH))}px`
+  }
+
+  // Mac InboxView.swift:1525 — an added comment scrolls the sheet to it, and
+  // Board 16 flashes it blue 10% for 1.2 s.
+  function scrollFeedCommentsToEnd(postId) {
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    if (!track || !postId) return
+    const id = CSS.escape ? CSS.escape(postId) : postId
+    const reel = track.querySelector?.(`[data-post-id="${id}"]`)
+    const list = reel?.querySelector?.('.reel-comments-list')
+    if (!list) return
+    list.scrollTop = list.scrollHeight || 0
+    const comments = list.querySelectorAll?.('.ig-comment') || []
+    const last = comments.length ? comments[comments.length - 1] : null
+    last?.scrollIntoView?.({block: 'end'})
+    if (last) {
+      for (const c of comments) if (c !== last) c.classList?.remove('flash')
+      last.classList?.add('flash')
+      clearTimeout(feedCommentFlashTimers.get(postId))
+      const timer = setTimeout(() => {
+        feedCommentFlashTimers.delete(postId)
+        last.classList?.remove('flash')
+        const curList = $('shell')?.querySelector?.(`#feedTrack [data-post-id="${id}"] .reel-comments-list`)
+        for (const c of curList?.querySelectorAll?.('.ig-comment.flash') || []) c.classList?.remove('flash')
+      }, 1200)
+      feedCommentFlashTimers.set(postId, timer)
     }
   }
 
@@ -3252,12 +6424,18 @@
     if (feedLoading && !feedData) {
       return `<div class="reel-empty"><b>Loading your feed…</b><span>Fetching decisions, reviews, and media from your agents.</span></div>`
     }
-    const emptyTitle = feedSubTab === 'resolved' ? 'No resolved items yet' : 'All caught up'
-    const emptySub =
-      feedSubTab === 'resolved'
-        ? 'Answered decisions and completed reviews show up here.'
-        : 'When an agent needs a decision or shares an image/video preview via reflex post, it appears here.'
-    return `<div class="reel-empty"><b>${esc(emptyTitle)}</b><span>${esc(emptySub)}</span></div>`
+    // Mac InboxView emptyStage: a title and a hint per tab.
+    const forYouHint =
+      isLinuxHost || linuxHubHere()
+        ? 'When an agent asks or posts, it shows here. Press SUPER+R to give one a task.'
+        : 'When an agent asks or posts, it shows here.'
+    const emptyCopy =
+      feedSubTab === 'forYou'
+        ? ['Nothing is waiting for you', forYouHint]
+        : feedSubTab === 'all'
+          ? ['No board posts yet', 'Posts across your sessions, projects, and machines appear here.']
+          : ['Nothing resolved yet', 'Posts across your sessions, projects, and machines appear here.']
+    return `<div class="reel-empty"><b>${esc(emptyCopy[0])}</b><span>${esc(emptyCopy[1])}</span></div>`
   }
 
   function updateStoryBar(reel, idx, fraction) {
@@ -3432,6 +6610,7 @@
       const activeIndex = Math.max(0, reels.findIndex((r) => r.dataset?.reelId === feedActiveReelId))
       if (posEl && reels.length) posEl.textContent = `${activeIndex + 1}/${reels.length}`
     }
+    if (activeTab === 'feed') syncFeedKeys()
   }
 
   function onFeedVideoFullscreenExited(vid) {
@@ -3449,6 +6628,7 @@
       syncFeedMuteUi()
     }
     syncViewport()
+    if (activeTab === 'feed') syncFeedKeys()
     const track = $('shell')?.querySelector?.('#feedTrack')
     if (track) {
       track.classList?.remove('video-fs')
@@ -3488,6 +6668,7 @@
         feedFsPendingTimer = null
         feedFullscreen = null
         $('shell')?.querySelector?.('#feedTrack')?.classList?.remove('video-fs')
+        if (activeTab === 'feed') syncFeedKeys()
       }
     }
     feedFsPendingTimer = setTimeout(releaseIfNotFullscreen, 1500)
@@ -3531,7 +6712,7 @@
     if ($('mediaLightbox') && !$('mediaLightbox').hidden) return true
     if (docReaderOpen || ($('docReader') && !$('docReader').hidden)) return true
     const postId = reel?.dataset?.postId || ''
-    if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId))) return true
+    if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId) || feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId))) return true
     if (document.activeElement?.closest?.('[data-feed-reply-form]')) return true
     return false
   }
@@ -3608,6 +6789,15 @@
     if (mname && label) mname.textContent = label
     const mico = reel.querySelector?.('[data-reel-mico]')
     if (mico) mico.innerHTML = kind === 'video' ? REEL_ICONS.film : kind === 'audio' ? REEL_ICONS.audio : REEL_ICONS.photo
+    // The open-file chip follows the slide you are on (InboxView.swift:1352).
+    const openFileBtn = reel.querySelector?.('.reel-file-open')
+    if (openFileBtn && active?.dataset?.slidePath) {
+      const openLabel = label || leaf(active.dataset.slidePath)
+      openFileBtn.dataset.openFile = active.dataset.slidePath
+      openFileBtn.dataset.fileLabel = openLabel
+      openFileBtn.setAttribute('title', `Open ${openLabel} in a new tab`)
+      openFileBtn.setAttribute('aria-label', `Open ${openLabel} in a new tab`)
+    }
     const postObj = findFeedPostById(postId)
     const visuals = Array.isArray(postObj?.media) ? postObj.media.filter(isRichMedia) : []
     const noted = postObj ? repliedSlideIndicesForPost(postObj, visuals) : new Set()
@@ -3636,6 +6826,7 @@
       if (document.activeElement !== draftInp) {
         draftInp.value = feedDrafts[feedDraftKey(postId, clamped)] ?? ''
       }
+      autosizeFeedDraft(draftInp)
     }
     if (postId && Object.keys(feedAttachments).some((k) => k.startsWith(`${postId}::`))) {
       const tray = reel.querySelector?.('[data-reel-attach-tray]')
@@ -3657,8 +6848,13 @@
     const overlay = reel.querySelector?.('.reel-overlay')
     if (overlay) overlay.classList.toggle('has-vbar', isPlayable)
 
-    // Pause non-active slide videos/audio; play active video if this reel is active without restarting on UI updates
+    // Sync bottom hairline scrubber to active slide's current progress
+    const seek = reel.querySelector?.('.reel-seek')
+    const fill = reel.querySelector?.('[data-reel-vfill]')
+    const activeMedia = active?.querySelector?.('video, audio')
+    if (postId) syncReelSendButtons(reel, postId)
     const isReelActive = !feedActiveReelId || feedActiveReelId === reel.dataset.reelId
+    const held = isReelActive && feedPlaybackHeld(reel, postId)
     const fsVid = feedFullscreen?.vid || getNativeFullscreenVideo()
     if (!preservePlayback) {
       slides.forEach((s, i) => {
@@ -3668,7 +6864,7 @@
             if (vid !== fsVid) vid.pause?.()
           } else {
             vid.muted = feedMuted
-            if (i === clamped && isReelActive) {
+            if (i === clamped && isReelActive && !held) {
               if (slides.length > 1 && slideChanged && prevSlideIdx >= 0) vid.currentTime = 0
               if (vid.paused) vid.play?.()?.catch?.(() => {})
             } else vid.pause?.()
@@ -3676,30 +6872,28 @@
         }
         const aud = s.querySelector?.('audio')
         if (aud) {
-          if (fsVid || i !== clamped || !isReelActive) aud.pause?.()
+          if (fsVid || i !== clamped || !isReelActive || held) aud.pause?.()
           else aud.muted = feedMuted
         }
       })
     }
-    // Sync bottom hairline scrubber to active slide's current progress
-    const seek = reel.querySelector?.('.reel-seek')
-    const fill = reel.querySelector?.('[data-reel-vfill]')
-    const vtime = reel.querySelector?.('[data-reel-vtime]')
-    const activeMedia = active?.querySelector?.('video, audio')
     if (seek && activeMedia && activeMedia.duration && Number.isFinite(activeMedia.duration)) {
       const pct = Math.max(0, Math.min(100, (activeMedia.currentTime / activeMedia.duration) * 100))
       seek.value = String(Math.round(pct * 10))
       if (fill) fill.style.width = `${pct}%`
-      if (vtime) vtime.textContent = `${fmtMediaTime(activeMedia.currentTime)} / ${fmtMediaTime(activeMedia.duration)}`
+      syncReelVbarTime(reel, `${fmtMediaTime(activeMedia.currentTime)} / ${fmtMediaTime(activeMedia.duration)}`, held)
       updateStoryBar(reel, clamped, pct / 100)
     } else if (seek) {
       seek.value = '0'
       if (fill) fill.style.width = '0%'
-      if (vtime) vtime.textContent = '0:00 / --:--'
+      syncReelVbarTime(reel, '0:00 / --:--', held)
+    } else {
+      syncReelVbarTime(reel, undefined, held)
     }
     if (isReelActive) {
       const track = $('shell')?.querySelector?.('#feedTrack')
       if (track) startStoryTimerForActiveReel(track)
+      if (activeTab === 'feed') syncFeedKeys()
     }
   }
 
@@ -3755,12 +6949,11 @@
       if (!med || !med.duration || !Number.isFinite(med.duration)) return
       const seek = reel.querySelector?.('.reel-seek')
       const fill = reel.querySelector?.('[data-reel-vfill]')
-      const vtime = reel.querySelector?.('[data-reel-vtime]')
       if (!seek || seek._scrubbing) return
       const pct = Math.max(0, Math.min(100, (med.currentTime / med.duration) * 100))
       seek.value = String(Math.round(pct * 10))
       if (fill) fill.style.width = `${pct}%`
-      if (vtime) vtime.textContent = `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`
+      syncReelVbarTime(reel, `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`)
       const slideIdx = Number(med.closest?.('.feed-slide')?.dataset?.slideIdx ?? 0)
       updateStoryBar(reel, slideIdx, pct / 100)
     }
@@ -3920,14 +7113,46 @@
         const med = getActiveMedia()
         const pct = Number(seek.value) / 10
         const fill = reel.querySelector?.('[data-reel-vfill]')
-        const vtime = reel.querySelector?.('[data-reel-vtime]')
         if (fill) fill.style.width = `${pct}%`
         if (med && med.duration && Number.isFinite(med.duration)) {
           med.currentTime = (pct / 100) * med.duration
-          if (vtime) vtime.textContent = `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`
+          syncReelVbarTime(reel, `${fmtMediaTime(med.currentTime)} / ${fmtMediaTime(med.duration)}`)
         }
       })
     }
+  }
+
+  function syncReelVbarTime(reel, timeLabel, held) {
+    const vbar = reel?.querySelector?.('[data-reel-vbar]')
+    if (!vbar) return
+    const isHeld = held === undefined ? Boolean(vbar.classList?.contains('held')) : Boolean(held)
+    if (held !== undefined) vbar.classList?.toggle('held', isHeld)
+    const vtime = vbar.querySelector?.('[data-reel-vtime]') || reel.querySelector?.('[data-reel-vtime]')
+    if (!vtime) return
+    const base =
+      timeLabel !== undefined && timeLabel !== null
+        ? String(timeLabel)
+        : vtime.dataset?.baseTime || String(vtime.textContent || '').replace(/\s*·\s*paused while you write$/, '').trim() || '0:00 / --:--'
+    if (vtime.dataset) vtime.dataset.baseTime = base
+    if (isHeld) {
+      vtime.innerHTML = `${REEL_ICONS.pauseSm}<span>${esc(base)} · paused while you write</span>`
+    } else {
+      vtime.innerHTML = ''
+      vtime.textContent = base
+    }
+  }
+
+  // Mac InboxView.swift:751 — a reel's own media holds still while you write in
+  // its reply box, while its comments sheet is open, and while its body is
+  // expanded. Closing the sheet or blurring the box starts it again.
+  function feedPlaybackHeld(reel, postId) {
+    if (feedRepliesOpen.has(postId)) return true
+    if (feedExpanded.has(postId)) return true
+    if (feedDraftHasPending(feedReelDraftKey(postId)) || feedUploading.has(postId)) return true
+    for (const draft of reel?.querySelectorAll?.('[data-feed-draft]') || []) {
+      if (draft && document.activeElement === draft) return true
+    }
+    return false
   }
 
   function updateFeedPlayback(track) {
@@ -3957,23 +7182,33 @@
     for (const r of reels) {
       const active = r.dataset.reelId === feedActiveReelId
       const postId = r.dataset.postId || ''
+      const held = active && feedPlaybackHeld(r, postId)
       const slideIdx = feedCarouselIdx.get(postId) || 0
       const slides = r.querySelectorAll?.('.feed-slide') || []
+      let activeTimeLabel
       slides.forEach((s, i) => {
         const vid = s.querySelector?.('video')
         if (vid) {
           vid.muted = feedMuted
-          if (active && i === slideIdx) vid.play?.()?.catch?.(() => {})
-          else vid.pause?.()
+          if (active && i === slideIdx) {
+            if (vid.duration && Number.isFinite(vid.duration)) activeTimeLabel = `${fmtMediaTime(vid.currentTime || 0)} / ${fmtMediaTime(vid.duration)}`
+            if (!held) vid.play?.()?.catch?.(() => {})
+            else vid.pause?.()
+          } else vid.pause?.()
         }
         const aud = s.querySelector?.('audio')
         if (aud) {
-          if (!active || i !== slideIdx) aud.pause?.()
+          if (active && i === slideIdx && aud.duration && Number.isFinite(aud.duration)) {
+            activeTimeLabel = `${fmtMediaTime(aud.currentTime || 0)} / ${fmtMediaTime(aud.duration)}`
+          }
+          if (!active || i !== slideIdx || held) aud.pause?.()
           else aud.muted = feedMuted
         }
       })
+      syncReelVbarTime(r, activeTimeLabel, held)
     }
     startStoryTimerForActiveReel(track)
+    syncFeedKeys()
   }
 
   function setupFeedObserver(track) {
@@ -4052,6 +7287,24 @@
     feedFsPendingTimer = null
     clearTimeout(feedScrollSettleTimer)
     feedScrollSettleTimer = null
+    feedLiveSaidOpen.clear()
+    feedLiveCmdOpen.clear()
+    feedLiveLeaving.clear()
+    for (const t of feedOptPressed.values()) clearTimeout(t)
+    feedOptPressed.clear()
+    clearFeedKeyFlash()
+    // Reply polling lives across both For You and Agents tabs; only stop and
+    // reset it when leaving both tabs or signing out.
+    if (!authed || (activeTab !== 'feed' && activeTab !== 'agents')) {
+      stopFeedLiveReplyTick()
+      feedLiveReplies.clear()
+      feedLiveReplyAt.clear()
+      feedLiveReplyOff = false
+    }
+    feedReplyCounts.clear()
+    for (const t of feedBannerTimers.values()) clearTimeout(t)
+    feedBannerTimers.clear()
+    feedBanners.clear()
     cancelFeedFullscreenGrace()
     cancelFeedScrollRestore()
     feedFullscreen = null
@@ -4069,13 +7322,13 @@
   }
 
   function stepReel(delta) {
-    if (isActiveFeedVideoFullscreen()) return
+    if (isActiveFeedVideoFullscreen()) return false
     cancelFeedFullscreenGrace()
     cancelFeedScrollRestore()
     const track = $('shell')?.querySelector?.('#feedTrack')
-    if (!track) return
+    if (!track) return false
     const reels = Array.from(track.querySelectorAll('.reel'))
-    if (reels.length < 2) return
+    if (reels.length < 2) return false
     const curIdx = Math.max(0, reels.findIndex((r) => r.dataset.reelId === feedActiveReelId))
     const nextIdx = Math.max(0, Math.min(reels.length - 1, curIdx + delta))
     const target = reels[nextIdx]
@@ -4083,10 +7336,13 @@
       recordActiveFeedReel(target.dataset.reelId || '')
       target.scrollIntoView?.({behavior: 'smooth', block: 'start'})
       updateFeedPlayback(track)
+      return nextIdx !== curIdx
     }
+    return false
   }
 
   function renderFeedInto(shell, force = false) {
+    syncFeedLiveReplyTick()
     const {items, counts} = buildFeedItems()
     const topHtml = renderTopBar()
     const headerHtml = renderFeedHeaderHtml(counts, items.length)
@@ -4100,7 +7356,15 @@
       counts,
       items: items.map((x) =>
         x.type === 'live'
-          ? [x.id, x.item.title, gist(x.item.body), state?.pending?.find((p) => p.item === x.item.id)?.label || '']
+          ? [
+              x.id,
+              x.item.title,
+              gist(x.item.body),
+              feedLiveReplies.get(x.item.id) || '',
+              feedLiveSaidOpen.has(x.item.id),
+              feedLiveCmdOpen.has(x.item.id),
+              Boolean(state?.pending?.find((p) => p.item === x.item.id)),
+            ]
           : [x.id, postMediaSig(x.post), postMetaSig(x.post)],
       ),
     })
@@ -4120,6 +7384,7 @@
           <div class="feed-desk-nav" aria-label="Scroll feed">
             <button type="button" class="feed-nav-btn" data-reel-step="-1" title="Previous (↑)" aria-label="Previous">${REEL_ICONS.chevUp}</button>
             <button type="button" class="feed-nav-btn" data-reel-step="1" title="Next (↓)" aria-label="Next">${REEL_ICONS.chevDown}</button>
+            <div class="feed-keys" id="feedKeys" aria-label="Keyboard shortcuts"></div>
           </div>
         </div>`
       feedMounted = true
@@ -4132,10 +7397,23 @@
       if (liveTrack) {
         liveTrack.dataset.emptySig = emptyHtml
         for (const r of liveTrack.querySelectorAll?.('.reel') || []) bindReelInteractions(r)
+        for (const entry of items) {
+          if (entry.type !== 'post') continue
+          const reps = Array.isArray(entry.post.replies) ? entry.post.replies : []
+          const last = reps.length ? reps[reps.length - 1] : null
+          const cur = {count: reps.length, lastKey: last ? String(last.id || last.at || '') : ''}
+          const prev = feedReplyCounts.get(entry.post.id)
+          feedReplyCounts.set(entry.post.id, cur)
+          const grew = prev !== undefined && (cur.count > prev.count || (cur.count > 0 && cur.lastKey !== prev.lastKey))
+          if (feedRepliesOpen.has(entry.post.id) && (feedCommentsScrollTo.delete(entry.post.id) || grew)) {
+            scrollFeedCommentsToEnd(entry.post.id)
+          }
+        }
         if (feedNeedsScrollRestore || feedActiveReelId) restoreFeedScrollPosition(liveTrack)
         setupFeedObserver(liveTrack)
         updateFeedPlayback(liveTrack)
       }
+      syncFeedKeys()
       return
     }
 
@@ -4144,6 +7422,7 @@
     setHtmlIfChanged(shell.querySelector?.('#feedHeader'), headerHtml)
     if (isFeedVideoFullscreen()) {
       feedRenderDeferredAfterFs = true
+      syncFeedKeys()
       return
     }
     syncFeedHudClass()
@@ -4155,6 +7434,7 @@
         track.innerHTML = emptyHtml
         track.dataset.emptySig = emptyHtml
       }
+      syncFeedKeys()
       return
     }
     if (track.dataset.emptySig) {
@@ -4174,10 +7454,12 @@
         for (const vid of el.querySelectorAll?.('video') || []) vid.pause?.()
         el.remove()
         existing.delete(rid)
+        feedReplyCounts.delete(rid)
       }
     }
 
     let topologyChanged = false
+    const scrollPosts = []
     const focusedForm = document.activeElement?.closest?.('[data-feed-reply-form]')
     const focusedPostId = focusedForm?.dataset?.feedReplyForm || ''
 
@@ -4193,6 +7475,7 @@
           topologyChanged = true
         } else if (el.dataset.metaSig !== freshEl.dataset.metaSig) {
           el.dataset.metaSig = freshEl.dataset.metaSig
+          el.dataset.pane = freshEl.dataset.pane || ''
           const chrome = el.querySelector('.reel-chrome')
           const nextChrome = freshEl.querySelector('.reel-chrome')
           if (chrome && nextChrome) chrome.innerHTML = nextChrome.innerHTML
@@ -4201,6 +7484,11 @@
         const post = entry.post
         const mSig = postMediaSig(post)
         const metaSig = postMetaSig(post)
+        const reps = Array.isArray(post.replies) ? post.replies : []
+        const lastRep = reps.length ? reps[reps.length - 1] : null
+        const curRep = {count: reps.length, lastKey: lastRep ? String(lastRep.id || lastRep.at || '') : ''}
+        const prevRep = feedReplyCounts.get(post.id)
+        const repliesGrew = prevRep !== undefined && (curRep.count > prevRep.count || (curRep.count > 0 && curRep.lastKey !== prevRep.lastKey))
         if (!el || el.dataset.mediaSig !== mSig) {
           const tmp = document.createElement('div')
           tmp.innerHTML = renderPostReelElHtml(post)
@@ -4211,18 +7499,42 @@
           }
           el = freshEl
           bindReelInteractions(el)
+          feedReplyCounts.set(post.id, curRep)
+          if (feedRepliesOpen.has(post.id) && (repliesGrew || feedCommentsScrollTo.delete(post.id))) scrollPosts.push(post.id)
           topologyChanged = true
         } else {
           // Media is untouched! Only patch .reel-chrome if metadata changed and user isn't typing in this post.
           if (el.dataset.metaSig !== metaSig && (force || focusedPostId !== post.id)) {
+            const wasFocusedHere = focusedPostId === post.id
+            const wasSheet = Boolean(focusedForm?.classList?.contains?.('sheet-form'))
+            const selStart = wasFocusedHere ? document.activeElement?.selectionStart : null
+            const selEnd = wasFocusedHere ? document.activeElement?.selectionEnd : null
             el.dataset.metaSig = metaSig
+            el.dataset.pane = post.authorPane || ''
             const chrome = el.querySelector('.reel-chrome')
             el.classList?.toggle('comments-open', feedRepliesOpen.has(post.id))
             if (chrome) {
               chrome.innerHTML = renderReelChromeHtml(post)
               bindReelInteractions(el)
               syncReelActiveSlideUi(el, feedCarouselIdx.get(post.id) || 0, {preservePlayback: true})
+              for (const d of el.querySelectorAll?.('[data-feed-draft]') || []) autosizeFeedDraft(d)
+              if (wasFocusedHere) {
+                const nextDraft = Array.from(el.querySelectorAll?.('[data-feed-draft]') || []).find(
+                  (d) => Boolean(d.closest?.('.sheet-form')) === wasSheet && !d.disabled,
+                )
+                if (nextDraft) {
+                  nextDraft.focus?.()
+                  if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                    nextDraft.setSelectionRange?.(selStart, selEnd)
+                  }
+                }
+              }
             }
+            feedReplyCounts.set(post.id, curRep)
+            if (feedRepliesOpen.has(post.id) && (repliesGrew || feedCommentsScrollTo.delete(post.id))) scrollPosts.push(post.id)
+          } else {
+            if (prevRep === undefined) feedReplyCounts.set(post.id, curRep)
+            if (feedRepliesOpen.has(post.id) && feedCommentsScrollTo.delete(post.id)) scrollPosts.push(post.id)
           }
           // Update relative timestamp cleanly in place without touching media or carousel
           const ageEl = el.querySelector('.reel-age')
@@ -4239,6 +7551,7 @@
         topologyChanged = true
       }
     })
+    for (const pid of scrollPosts) scrollFeedCommentsToEnd(pid)
 
     if (topologyChanged) {
       if (feedNeedsScrollRestore) restoreFeedScrollPosition(track)
@@ -4248,18 +7561,21 @@
       restoreFeedScrollPosition(track)
       updateFeedPlayback(track)
     }
+    syncFeedKeys()
   }
 
   function render(force = false) {
     syncNavChrome()
+    if (activeTab !== 'agents' && agentRowOrder.length) forgetAgentRows()
     const shell = $('shell')
     if (!authed) {
       agentsMounted = false
+      gateLoop()
       teardownFeed()
-      shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with your Mac'}</b>${
+      shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with Reflex'}</b>${
         pairError
-          ? 'Each code works once, for ten minutes. Make a new one on your Mac: open Desktops on the rail → Pair QR.'
-          : 'On your Mac, open Desktops on the rail → Pair QR, and scan the QR code.'
+          ? `Each code works once, for ten minutes. Make a new one on the computer running Reflex (${pairWhere()}).`
+          : `On the computer running Reflex, scan a fresh QR code to pair (${pairWhere()}).`
       }</div></div>`
       return
     }
@@ -4279,7 +7595,16 @@
       shell.innerHTML = renderDesktopsTab()
     } else {
       teardownFeed()
+      // A routing test and the machine move pickers keep their words and picks
+      // while state pushes re-render the page, as the desktops settings do; the
+      // settings search and Roots path input keep their focus while actively
+      // editing, without blocking refreshes after clicking a Roots button or
+      // switching windows.
+      const activeEl = document.activeElement
+      const editingRoots = activeEl?.id === 'rootsAddPath' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      if (!force && (editingRoots || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
       shell.innerHTML = renderSettingsTab()
+      renderedSetupKey = setupRenderKey()
     }
   }
 
@@ -4288,6 +7613,11 @@
   })
 
   function switchTab(next, opts = {}) {
+    if (next !== 'settings' && (location.hash === '#machines' || location.hash === '#settings')) {
+      try {
+        history.replaceState(history.state, '', location.pathname + location.search)
+      } catch {}
+    }
     if (activeTab !== 'feed' && next === 'feed') {
       lastNonFeedTab = activeTab || 'agents'
     } else if (next !== 'feed') {
@@ -4295,6 +7625,12 @@
     }
     activeTab = next
     clearInterval(desktopListTimer)
+    clearInterval(awakeTimer)
+    awakeTimer = null
+    clearInterval(remoteTimer)
+    remoteTimer = null
+    clearInterval(gateTimer)
+    gateTimer = null
     if (next === 'feed') {
       feedActiveReelId = feedActiveReelByTab[feedSubTab] || feedActiveReelId || ''
       feedNeedsScrollRestore = Boolean(feedActiveReelId)
@@ -4302,6 +7638,30 @@
     } else if (next === 'desktops') {
       void refreshDesktops()
       desktopListTimer = setInterval(() => void refreshDesktops(true), 4000)
+    } else if (next === 'settings') {
+      void refreshConfig()
+      void refreshAwake()
+      void refreshTailscale()
+      void refreshMachines()
+      if (linuxHubHere()) void refreshSetup()
+      awakeTimer = setInterval(() => {
+        void refreshAwake()
+        void refreshTailscale()
+        void refreshMachines()
+        if (linuxHubHere()) void refreshSetup()
+      }, 5000)
+      void refreshToolUpdates()
+      // The Ask bar's chord: install.sh records it in ask-key, so the row is
+      // there on the first settings open and again after a reinstall.
+      void refreshAskKey(true)
+      // Settings › Routing retests the decision model each time it opens.
+      void testRouting()
+      void refreshProfiles()
+      // The Permission Guard's knobs and verdicts come from reflexd, not from
+      // this page's own storage.
+      if (isLinuxHost) void loadGate()
+      void refreshRemote()
+      remoteTimer = setInterval(() => void refreshRemote(), 15000)
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()
@@ -4551,6 +7911,41 @@
     setTimeout(() => ctrl.refit(), 280)
   }
 
+  // A background note is Claude's own session, not a pane: opening it
+  // attaches that session, as the Mac's BackgroundWatch.open does (mode
+  // attach). The folder comes from the session index when it knows the id;
+  // without one the core starts the agent in its own home, which is the
+  // Mac's fallback too. Opening a note reads it: its inbox items go.
+  async function openBackground(pane) {
+    if (!pane || !pane.startsWith('bg:')) return
+    const id = pane.slice(3)
+    if (!id) return
+    let cwd = ''
+    try {
+      const r = await api('/api/sessions')
+      const rows = Array.isArray(r?.sessions) ? r.sessions : []
+      const hit = rows.find((s) => s && (s.id === id || s.session === id) && s.cwd)
+      if (hit) cwd = hit.cwd
+    } catch {}
+    const body = {cwd, kind: 'claude', session: id, mode: 'attach', label: 'background session'}
+    let res = null
+    try {
+      res = await api('/api/resume', body)
+    } catch {
+      res = null
+    }
+    if (!res || res.ok === false) {
+      toast((res && res.error) || 'Could not open that background session', {bad: true})
+      return
+    }
+    const ids = (state?.inbox || []).filter((i) => i.pane === pane).map((i) => i.id)
+    if (state) state.inbox = (state.inbox || []).filter((i) => i.pane !== pane)
+    render()
+    for (const item of ids) await api('/api/dismiss', {item}).catch(() => {})
+    toast('Attaching that background session…')
+    void refreshState()
+  }
+
   function closeSession(opts = {}) {
     if (!openPane) return
     openPane = ''
@@ -4773,7 +8168,8 @@
           $('newSheet').hidden = true
           toast(`Starting ${displaySpec} in ${leaf(selectedFolder)}${fm ? ` on @${fm}` : ''}…`)
           try {
-            await api('/api/spawn', {cwd: selectedFolder, kind, ...(profile ? {profile} : {}), text})
+            const res = await api('/api/spawn', {cwd: selectedFolder, kind, ...(profile ? {profile} : {}), text})
+            beginStarting(selectedFolder, kind, profile, res && res.id)
             await refreshState()
           } catch {
             toast('Could not start session', {bad: true})
@@ -4897,6 +8293,9 @@
   let askCandLoading = false
   let askCandIdx = 0
   let askCandManualPick = false
+  // A dry run in the composer: the line it printed, and it never sends
+  // (Try routing, RoutingPane.swift:1080).
+  let askDryLine = ''
 
   const autosizeAsk = () => {
     askText.style.height = 'auto'
@@ -4942,6 +8341,7 @@
     askCandLoading = false
     askCandIdx = 0
     askCandManualPick = false
+    askDryLine = ''
     if (!askPickerMode && askAcItems.length === 0) {
       askLive.hidden = true
       askLive.innerHTML = ''
@@ -5169,7 +8569,7 @@
     } else {
       body = `<div class="ask-live-empty">${
         mode === 'machine'
-          ? 'No matching machines — check Reflex → Settings → Machines on your Mac.'
+          ? 'No matching machines — add one with `hc machine add <host>` in a terminal.'
           : 'No matching agents.'
       }</div>`
     }
@@ -5282,6 +8682,21 @@
     return {kind, machine, sub}
   }
 
+  // A dry run in the composer: where Enter would send these words, the
+  // model's latency, and that nothing went. The same words as the card in
+  // Settings › Routing (Try routing, RoutingPane.swift:1080).
+  function askDryLineOf(res) {
+    if (!res) return ''
+    if (res.ok === false) return 'No ranking · — · dry run, nothing sent'
+    const dec = res.decision || {}
+    const go = dec.decision === 'go'
+    const ms = typeof res.ms === 'number' && Number.isFinite(res.ms) ? `${Math.max(0, Math.round(res.ms))} ms` : '—'
+    const bare = (s) => String(s || '').replace(/^→\s*/, '')
+    const top = Array.isArray(res.ranked) && res.ranked[0] ? bare(res.ranked[0].label) : ''
+    const target = bare(dec.label) || top || 'nothing to route to yet'
+    return `${go ? 'Would route' : 'Would ask you'} → ${target} · ${ms} · dry run, nothing sent`
+  }
+
   function renderAskCandidates() {
     if (askPickerMode || askAcItems.length > 0) return
     const text = askText.value.trim()
@@ -5324,8 +8739,13 @@
     } else {
       body = `<div class="ask-live-empty">${esc(askCandData?.error || 'Keep typing or tap + New / Resume.')}</div>`
     }
-
-    askLive.innerHTML = `<div class="ask-live-head"><span>${esc(headText)}</span><button type="button" class="ask-live-close" data-ask-close aria-label="Dismiss suggestions">×</button></div>${body}`
+    // The dry run's line, under the rows: it says where Enter would send these
+    // words and that nothing went, and stays until the words change.
+    if (askDryLine) body += `<div class="ask-live-dry">${esc(askDryLine)}</div>`
+    const canDry = !askCandLoading && Boolean(askCandData) && ranked.length > 0
+    askLive.innerHTML = `<div class="ask-live-head"><span>${esc(headText)}</span>${
+      canDry ? '<button type="button" class="ask-live-dry-btn" data-ask-dry>Dry run</button>' : ''
+    }<button type="button" class="ask-live-close" data-ask-close aria-label="Dismiss suggestions">×</button></div>${body}`
     askLive.hidden = false
   }
 
@@ -5340,6 +8760,7 @@
       askCandQuery = cacheKey
       askCandIdx = 0
       askCandManualPick = false
+      askDryLine = ''
       renderAskCandidates()
       return res
     } catch {
@@ -5353,6 +8774,8 @@
 
   function scheduleAskCandidates() {
     clearTimeout(askCandTimer)
+    // New words: the last dry run's line was about the old ones.
+    askDryLine = ''
     if (askPickerMode || askAcItems.length > 0) return
     const rawText = askText.value.trim()
     const {text} = resolveAskPayload(rawText)
@@ -5393,12 +8816,13 @@
         const kind = sp.kind || dflt.kind
         const remote = Boolean(pathMachine(action.cwd))
         const profile = action.profile || sp.profile || (!sp.kind && !remote ? dflt.profile : '')
-        await api('/api/spawn', {
+        const res = await api('/api/spawn', {
           cwd: action.cwd,
           kind,
           ...(profile ? {profile} : {}),
           text: action.text || '',
         })
+        beginStarting(action.cwd, kind, profile, res && res.id)
         toast(clean ? `Starting ${clean}` : `Starting ${formatHarnessSpec(kind, profile)} in ${leaf(action.cwd)}`)
       } else if (action.type === 'resume' && action.cwd) {
         await api('/api/resume', {
@@ -5501,6 +8925,13 @@
   })
 
   askLive.addEventListener('click', (e) => {
+    if (e.target.closest('[data-ask-dry]')) {
+      // A dry run: where Enter would send these words, and nothing is sent.
+      // The words stay in the field, so Enter still sends them.
+      askDryLine = askDryLineOf(askCandData)
+      renderAskCandidates()
+      return
+    }
     if (e.target.closest('[data-ask-close]')) {
       if (askPickerMode || askAcItems.length > 0) {
         closeAskAutocomplete(true)
@@ -5831,6 +9262,27 @@
       const pid = e.target.dataset.feedDraft
       const sidx = feedCarouselIdx.get(pid) || 0
       feedDrafts[feedDraftKey(pid, sidx)] = e.target.value
+      autosizeFeedDraft(e.target)
+      const reel = e.target.closest?.('.reel[data-post-id]')
+      if (reel) {
+        for (const d of reel.querySelectorAll?.('[data-feed-draft]') || []) {
+          if (d !== e.target && d.value !== e.target.value) {
+            d.value = e.target.value
+            autosizeFeedDraft(d)
+          }
+        }
+      }
+      if (feedBanners.get(pid)?.bad) {
+        clearTimeout(feedBannerTimers.get(pid))
+        feedBannerTimers.delete(pid)
+        feedBanners.delete(pid)
+        for (const pill of reel?.querySelectorAll?.('.reel-sent-pill.bad') || []) pill.remove?.()
+      }
+      if (reel) syncReelSendButtons(reel, pid)
+      if (activeTab === 'feed' && feedKeyFlashId === 'reply') {
+        clearFeedKeyFlash()
+        syncFeedKeys({enteringDraft: e.target})
+      }
     }
   })
 
@@ -5843,36 +9295,83 @@
     fileInp.value = ''
   })
 
+  // The reel you are on: the open one, else the first.
+  function activeFeedReel() {
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    return track?.querySelector?.(`.reel[data-reel-id="${CSS.escape ? CSS.escape(feedActiveReelId) : feedActiveReelId}"]`) || track?.querySelector?.('.reel') || null
+  }
+
+  // Where a drag or drop lands: anywhere on a post's card is that post's reply
+  // (Mac InboxView .onDrop covers the whole reel, reply field included).
+  function feedDropTarget(el) {
+    const reel = el?.closest?.('.reel[data-post-id]')
+    if (reel) return {el: reel, postId: reel.dataset.postId || ''}
+    return null
+  }
+
+  function clearFeedDropOver() {
+    for (const el of document.querySelectorAll('.reel.drop-over')) el.classList?.remove('drop-over')
+  }
+
+  // Mac InboxView.swift:751 — focusing a reply box holds a reel's media and
+  // blurring it starts the media again.
+  function syncFeedDraftFocusPlayback(e) {
+    if (!e.target?.closest?.('[data-feed-draft]')) return
+    if (activeTab !== 'feed') return
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    if (track) updateFeedPlayback(track)
+  }
+  document.addEventListener('focusin', (e) => {
+    syncFeedDraftFocusPlayback(e)
+    if (activeTab === 'feed') {
+      const draft = e.target?.closest?.('[data-feed-draft]') || null
+      syncFeedKeys(draft ? {enteringDraft: draft} : {})
+    }
+  })
+  document.addEventListener('focusout', (e) => {
+    syncFeedDraftFocusPlayback(e)
+    if (activeTab === 'feed') {
+      const draft = e.target?.closest?.('[data-feed-draft]') || null
+      if (draft && feedKeyFlashId === 'reply') clearFeedKeyFlash()
+      syncFeedKeys(draft ? {leavingDraft: draft, nextFocus: e.relatedTarget || null} : {})
+    }
+  })
+
   document.addEventListener('paste', (e) => {
     const inp = e.target?.closest?.('[data-feed-draft]')
-    if (!inp) return
     const items = Array.from(e.clipboardData?.items || [])
     const imgFiles = items.filter((it) => it.kind === 'file' && it.type?.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean)
     if (!imgFiles.length) return
+    // Mac: a pasted image goes to the reel you are looking at, no focus needed.
+    const postId = inp?.dataset?.feedDraft || activeFeedReel()?.dataset?.postId || ''
+    if (!postId) return
     e.preventDefault()
-    void attachImagesToFeedReply(inp.dataset.feedDraft, imgFiles)
+    void attachImagesToFeedReply(postId, imgFiles)
   })
 
   document.addEventListener('dragover', (e) => {
-    const form = e.target?.closest?.('[data-feed-reply-form]')
-    if (!form) return
+    const drop = feedDropTarget(e.target)
+    if (!drop) return
     e.preventDefault()
-    form.classList?.add('drop-over')
+    drop.el.classList?.add('drop-over')
   })
 
   document.addEventListener('dragleave', (e) => {
-    const form = e.target?.closest?.('[data-feed-reply-form]')
-    if (form) form.classList?.remove('drop-over')
+    const drop = feedDropTarget(e.target)
+    if (drop) drop.el.classList?.remove('drop-over')
+    if (!e.relatedTarget?.closest?.('.reel')) clearFeedDropOver()
   })
 
   document.addEventListener('drop', (e) => {
-    const form = e.target?.closest?.('[data-feed-reply-form]')
-    if (!form) return
-    form.classList?.remove('drop-over')
+    const drop = feedDropTarget(e.target)
+    if (!drop) return
+    // Take the drop before filtering: a non-image file is ignored, never
+    // handed to the browser to navigate to.
+    e.preventDefault()
+    clearFeedDropOver()
     const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type?.startsWith('image/'))
     if (!files.length) return
-    e.preventDefault()
-    void attachImagesToFeedReply(form.dataset.feedReplyForm, files)
+    void attachImagesToFeedReply(drop.postId, files)
   })
 
   document.addEventListener('submit', (e) => {
@@ -5882,34 +9381,127 @@
     const postId = form.dataset.feedReplyForm
     const inp = form.querySelector?.('[data-feed-draft]')
     const sidx = feedCarouselIdx.get(postId) || 0
-    const text = inp ? inp.value : feedDrafts[feedDraftKey(postId, sidx)] || feedDrafts[postId] || ''
-    if (inp && !form.classList?.contains('sheet-form')) inp.blur?.()
+    const dKey = feedDraftKey(postId, sidx)
+    const text = inp ? inp.value : feedDrafts[dKey] || feedDrafts[postId] || ''
+    if (inp && !form.classList?.contains('sheet-form') && !feedDraftHasPending(dKey)) inp.blur?.()
     void replyToFeedPost(postId, text)
   })
 
   document.addEventListener('keydown', (e) => {
+    // Mac InboxView.swift:1755 — in the composer Return sends, Shift+Return
+    // starts another line, and ⌘/Ctrl+Return sends and resolves even when the
+    // post has media or the comments sheet is open. Option+Return is left alone.
+    const draftEl = e.target?.closest?.('[data-feed-draft]')
+    if (draftEl && e.key === 'Enter' && !e.altKey) {
+      if (e.shiftKey) {
+        if (activeTab === 'feed') flashFeedKey('newline')
+        return
+      }
+      e.preventDefault()
+      const pid = draftEl.dataset?.feedDraft || ''
+      if (!pid) return
+      const text = String(draftEl.value || '')
+      const sidx = feedCarouselIdx.get(pid) || 0
+      const dKey = feedDraftKey(pid, sidx)
+      const isUploading = feedDraftHasPending(dKey)
+      const hasReadyAtt = feedDraftReadyAttachments(dKey).length > 0
+      if (!text.trim() && !hasReadyAtt && !isUploading) return
+      if (e.metaKey || e.ctrlKey) {
+        if (activeTab === 'feed') {
+          const hasResolve = Boolean($('shell')?.querySelector?.('#feedKeys [data-key-id="send-resolve"]'))
+          flashFeedKey(hasResolve ? 'send-resolve' : 'send')
+        }
+        const post = findFeedPostById(pid)
+        const canResolve = !post || post.status === 'open'
+        if (!isUploading) draftEl.blur?.()
+        void replyToFeedPost(pid, text, '', {resolve: canResolve})
+        return
+      }
+      if (activeTab === 'feed') flashFeedKey('send')
+      if (!draftEl.closest?.('.sheet-form') && !isUploading) draftEl.blur?.()
+      void replyToFeedPost(pid, text)
+      return
+    }
+    const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
     if (e.key === 'Escape' && docReaderOpen) {
       closeDocReader()
+      if (activeTab === 'feed') flashFeedKey('escape')
       return
     }
-    if (e.key === 'Escape' && !$('mediaLightbox').hidden) {
+    if (e.key === 'Escape' && lightboxOpen) {
       closeMediaLightbox()
+      if (activeTab === 'feed') flashFeedKey('escape')
       return
     }
+    // While the document reader or media lightbox is open, the obscured feed
+    // behind it does not steal keyboard shortcuts.
+    if (docReaderOpen || lightboxOpen) return
     const target = e.target
     const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-    if (authed && activeTab === 'feed' && !openPane && !typing) {
+    const modified = Boolean(e.metaKey || e.ctrlKey || e.altKey)
+    // Mac InboxView: Escape unwinds reply focus first (even while typing in the
+    // composer or comments sheet input), then comments, HUD, and leaving the feed.
+    if (authed && activeTab === 'feed' && !openPane && !modified && e.key === 'Escape') {
+      const replyEl = target?.closest?.('[data-feed-reply-form]')
+        ? target
+        : document.activeElement?.closest?.('[data-feed-reply-form]')
+          ? document.activeElement
+          : null
+      if (replyEl) {
+        e.preventDefault()
+        replyEl.blur?.()
+        clearFeedKeyFlash()
+        syncFeedKeys({leavingDraft: replyEl, force: true})
+        flashFeedKey('escape')
+        return
+      }
+    }
+    if (authed && activeTab === 'feed' && !openPane && !typing && !modified) {
+      // In a video fullscreen or modal overlay the feed does not own the keys.
+      const feedKeysFree = !isActiveFeedVideoFullscreen() && !docReaderOpen && $('mediaLightbox')?.hidden !== false
       if (e.key === 'Escape' && feedRepliesOpen.size > 0) {
         e.preventDefault()
         feedRepliesOpen.clear()
         syncFeedCommentsUi()
+        flashFeedKey('escape')
         return
       }
       if (e.key === 'Escape' && feedHudHidden) {
         e.preventDefault()
         feedHudHidden = false
         syncFeedHudClass()
+        flashFeedKey('escape')
         return
+      }
+      // Mac InboxView: after the comments sheet and the HUD are closed, Escape
+      // leaves the feed for the tab you came from. The fullscreen grace window
+      // keeps a video's own Escape from also leaving the feed.
+      if (e.key === 'Escape' && !isFeedVideoFullscreen()) {
+        e.preventDefault()
+        flashFeedKey('escape')
+        exitFeedToLastTab()
+        return
+      }
+      if ((e.key === 'r' || e.key === 'R') && feedKeysFree) {
+        const reel = activeFeedReel()
+        const pid = reel?.dataset?.postId || ''
+        if (pid) {
+          const draft = feedRepliesOpen.has(pid)
+            ? reel.querySelector?.('.reel-comments-sheet [data-feed-draft]') || reel.querySelector?.('[data-feed-draft]')
+            : reel.querySelector?.('.reel-overlay [data-feed-draft]') || reel.querySelector?.('[data-feed-draft]')
+          if (draft && !draft.disabled) {
+            e.preventDefault()
+            if (feedHudHidden) {
+              feedHudHidden = false
+              syncFeedHudClass()
+            }
+            flashFeedKey('reply')
+            draft.focus?.()
+            const track = $('shell')?.querySelector?.('#feedTrack')
+            if (track) updateFeedPlayback(track)
+            return
+          }
+        }
       }
       if (e.key === 'c' || e.key === 'C') {
         const track = $('shell')?.querySelector?.('#feedTrack')
@@ -5917,12 +9509,17 @@
         const pid = activeReel?.dataset?.postId
         if (pid) {
           e.preventDefault()
-          if (feedRepliesOpen.has(pid)) feedRepliesOpen.delete(pid)
-          else {
+          const wasOpen = feedRepliesOpen.has(pid)
+          if (wasOpen) {
+            feedRepliesOpen.delete(pid)
+            syncFeedCommentsUi()
+            flashFeedKey('comments')
+          } else {
+            flashFeedKey('comments')
             feedRepliesOpen.clear()
             feedRepliesOpen.add(pid)
+            syncFeedCommentsUi()
           }
-          syncFeedCommentsUi()
           return
         }
       }
@@ -5952,12 +9549,12 @@
       }
       if (e.key === 'ArrowDown' || e.key === 'j') {
         e.preventDefault()
-        stepReel(1)
+        if (stepReel(1)) flashFeedKey('nav')
         return
       }
       if (e.key === 'ArrowUp' || e.key === 'k') {
         e.preventDefault()
-        stepReel(-1)
+        if (stepReel(-1)) flashFeedKey('nav')
         return
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -5968,13 +9565,16 @@
           e.preventDefault()
           const dir = e.key === 'ArrowRight' ? 1 : -1
           const cur = Math.round((car.scrollLeft || 0) / car.clientWidth)
-          car.scrollTo?.({left: Math.max(0, cur + dir) * car.clientWidth, behavior: 'smooth'})
+          // The Mac reel wraps: past the last slide comes the first.
+          const n = car.children?.length || 0
+          car.scrollTo?.({left: (n > 0 ? (cur + dir + n) % n : Math.max(0, cur + dir)) * car.clientWidth, behavior: 'smooth'})
           return
         }
       }
       if (e.key === 'm' || e.key === 'M') {
         feedMuted = !feedMuted
         syncFeedMuteUi()
+        flashFeedKey('mute')
         return
       }
       if (e.key === ' ') {
@@ -5985,6 +9585,7 @@
         const med = activeReel?.querySelectorAll?.('.feed-slide')?.[idx]?.querySelector?.('video, audio')
         if (med) {
           e.preventDefault()
+          flashFeedKey('space')
           if (med.paused) {
             if (med.tagName === 'AUDIO') {
               feedMuted = false
@@ -5996,13 +9597,68 @@
           return
         }
       }
+      // Mac InboxView: ⏎ on the reel you are looking at opens that agent's
+      // terminal. A reel carries its pane (data-pane) for both a live prompt
+      // and a feed post; the avatar button is the same target.
+      if (e.key === 'Enter' && feedKeysFree) {
+        const interactive =
+          target?.closest?.('button, a, select, summary') ||
+          /^(BUTTON|A|SELECT|SUMMARY)$/.test(target?.tagName || '')
+        if (!interactive && !typing) {
+          const reel = activeFeedReel()
+          const pane = reel?.dataset?.pane || reel?.querySelector?.('[data-open]')?.dataset?.open || ''
+          if (pane) {
+            e.preventDefault()
+            flashFeedKey('enter')
+            openSession(pane)
+            return
+          }
+        }
+      }
+      // Mac InboxView: `e` skips the reel you are looking at, through the same
+      // handlers its Skip buttons use: dismiss a live prompt, dismiss an open
+      // post (a closed post renders no Skip button, so it stays put).
+      if ((e.key === 'e' || e.key === 'E') && feedKeysFree) {
+        const reel = activeFeedReel()
+        const liveBtn = reel?.querySelector?.('[data-dismiss]')
+        const postBtn = reel?.querySelector?.('[data-feed-dismiss]')
+        if (liveBtn?.dataset?.dismiss) {
+          e.preventDefault()
+          flashFeedKey('skip')
+          void dismissLivePrompt(Number(liveBtn.dataset.dismiss))
+          return
+        }
+        if (postBtn?.dataset?.feedDismiss) {
+          e.preventDefault()
+          flashFeedKey('skip')
+          void dismissFeedPost(postBtn.dataset.feedDismiss, false)
+          return
+        }
+      }
+      // Mac InboxView: 1-9 answers the live prompt, or picks the feed post's
+      // option with that key. Both are already buttons on the reel, so this
+      // clicks the one the digits name rather than a second code path.
+      if (/^[1-9]$/.test(e.key) && feedKeysFree) {
+        const reel = activeFeedReel()
+        const opt =
+          reel?.querySelector?.(`[data-item][data-key="${e.key}"]`) ||
+          reel?.querySelector?.(`[data-feed-choice][data-choice-key="${e.key}"]`) ||
+          null
+        if (opt && !opt.disabled) {
+          e.preventDefault()
+          flashFeedKey('digits')
+          opt.click?.()
+          return
+        }
+      }
     }
     if (e.key !== 'Enter' && e.key !== ' ') return
     if (!target || target.tagName === 'BUTTON' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
-    const row = target.closest?.('.row[data-open]')
+    const row = target.closest?.('.row[data-open], .row[data-open-bg]')
     if (row && row === target) {
       e.preventDefault()
-      openSession(row.dataset.open)
+      if (row.dataset.open) openSession(row.dataset.open)
+      else void openBackground(row.dataset.openBg)
     }
   })
 
@@ -6056,7 +9712,12 @@
       const idx = Number(fRmAttach.dataset.attachIdx)
       const key = feedDraftKey(pid, feedCarouselIdx.get(pid) || 0)
       if (Array.isArray(feedAttachments[key]) && Number.isFinite(idx)) {
-        feedAttachments[key].splice(idx, 1)
+        const [removed] = feedAttachments[key].splice(idx, 1)
+        if (removed?.localUrl) {
+          try {
+            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(removed.localUrl)
+          } catch {}
+        }
         if (feedAttachments[key].length === 0) delete feedAttachments[key]
         render(true)
       }
@@ -6204,6 +9865,14 @@
       syncFeedCommentsUi()
       return
     }
+    const openBtn = target.closest('[data-open-file]')
+    if (openBtn) {
+      e.stopPropagation?.()
+      const filePath = openBtn.dataset.openFile || ''
+      const fileMach = openBtn.dataset.fileMachine ?? openBtn.closest?.('.reel')?.dataset?.postMachine ?? ''
+      if (filePath) void openFeedFile(filePath, fileMach, openBtn.dataset.fileLabel || '')
+      return
+    }
     const docBtn = target.closest('[data-read-doc]')
     if (docBtn) {
       e.stopPropagation?.()
@@ -6225,6 +9894,28 @@
       if (feedExpanded.has(id)) feedExpanded.delete(id)
       else feedExpanded.add(id)
       render(true)
+      const expTrack = $('shell')?.querySelector?.('#feedTrack')
+      if (expTrack) updateFeedPlayback(expTrack)
+      return
+    }
+    const saidToggle = target.closest('[data-live-said-toggle]')
+    if (saidToggle) {
+      const id = Number(saidToggle.dataset.liveSaidToggle)
+      if (Number.isFinite(id)) {
+        if (feedLiveSaidOpen.has(id)) feedLiveSaidOpen.delete(id)
+        else feedLiveSaidOpen.add(id)
+        render(true)
+      }
+      return
+    }
+    const cmdToggle = target.closest('[data-live-cmd-toggle]')
+    if (cmdToggle) {
+      const id = Number(cmdToggle.dataset.liveCmdToggle)
+      if (Number.isFinite(id)) {
+        if (feedLiveCmdOpen.has(id)) feedLiveCmdOpen.delete(id)
+        else feedLiveCmdOpen.add(id)
+        render(true)
+      }
       return
     }
     const lbImg = target.closest('[data-lightbox-src]')
@@ -6234,6 +9925,7 @@
     }
     const fChoice = target.closest('[data-feed-choice]')
     if (fChoice) {
+      flashReelOpt(fChoice)
       const id = fChoice.dataset.feedChoice
       const key = fChoice.dataset.choiceKey || ''
       const label = fChoice.dataset.choiceLabel || key
@@ -6418,7 +10110,199 @@
       return
     }
 
+    // Settings › Routing: the live test, the dry run, and the commands it
+    // hands you (this page cannot write reflexd.env or reach your keyring).
+    const routeGo = target.closest('[data-route-test]')
+    if (routeGo) {
+      void testRouting()
+      return
+    }
+    const routeRun = target.closest('[data-route-run]')
+    if (routeRun) {
+      void runRouteProbe()
+      return
+    }
+    if (target.closest('[data-route-dismiss]')) {
+      clearRouteProbe()
+      return
+    }
+    const routeCopy = target.closest('[data-route-copy]')
+    if (routeCopy) {
+      const cmd = routeCopy.dataset.routeCopy || ''
+      const label = routeCopy.textContent
+      if (!navigator.clipboard?.writeText) {
+        routeCopy.textContent = 'Copy failed'
+        setTimeout(() => {
+          routeCopy.textContent = label
+        }, 1400)
+        return
+      }
+      navigator.clipboard.writeText(cmd).then(
+        () => {
+          routeCopy.textContent = 'Copied'
+          setTimeout(() => {
+            routeCopy.textContent = label
+          }, 1400)
+        },
+        () => {
+          routeCopy.textContent = 'Copy failed'
+          setTimeout(() => {
+            routeCopy.textContent = label
+          }, 1400)
+        },
+      )
+      return
+    }
+
+    // Settings › Profiles: every control hands over one line to run.
+    const profRun = target.closest('[data-prof-run]')
+    if (profRun) {
+      pickProfileCommand(profRun.dataset.profRun)
+      return
+    }
+    const profCopy = target.closest('[data-prof-copy]')
+    if (profCopy) {
+      pickProfileCommand(profCopy.dataset.profCopy)
+      return
+    }
+
+    // Permission Guard (Linux): a mode card, When away, the TUI undo delay,
+    // Shadow mode, the Deferred only filter, a refresh, Show all, an expanded
+    // decision row, or a Veto on a deferred one.
+    const gateMode = target.closest('[data-gate-mode]')
+    if (gateMode) {
+      void saveGate({mode: gateMode.dataset.gateMode})
+      return
+    }
+    const gateAway = target.closest('[data-gate-away]')
+    if (gateAway) {
+      void saveGate({away: gateAway.dataset.gateAway})
+      return
+    }
+    const gateUndo = target.closest('[data-gate-undo]')
+    if (gateUndo) {
+      void saveGate({undoMs: Number(gateUndo.dataset.gateUndo) || 0})
+      return
+    }
+    const gateShadow = target.closest('[data-gate-shadow]')
+    if (gateShadow) {
+      void saveGate({shadow: gateShadow.dataset.gateShadow === 'on'})
+      return
+    }
+    const gateFilter = target.closest('[data-gate-filter]')
+    if (gateFilter) {
+      gateDeferredOnly = !gateDeferredOnly
+      gateShowAll = false
+      gateExpanded = ''
+      render(true)
+      void loadGate()
+      return
+    }
+    const gateRefresh = target.closest('[data-gate-refresh]')
+    if (gateRefresh) {
+      void loadGate({clearNote: true})
+      return
+    }
+    const gateMore = target.closest('[data-gate-showall]')
+    if (gateMore) {
+      gateShowAll = !gateShowAll
+      render(true)
+      return
+    }
+    const gateExpand = target.closest('[data-gate-expand]')
+    if (gateExpand) {
+      const key = String(gateExpand.dataset.gateExpand || '')
+      gateExpanded = gateExpanded === key ? '' : key
+      render(true)
+      return
+    }
+    const gateVeto = target.closest('[data-gate-veto]')
+    if (gateVeto) {
+      void vetoGateDecision(gateVeto.dataset.gateVeto)
+      return
+    }
+
+    const openPaneLink = target.closest('[data-open-settings-pane]')
+    if (openPaneLink) {
+      e.preventDefault()
+      const paneId = openPaneLink.dataset.openSettingsPane
+      const rx = settingsRegistry()
+      switchTab('settings')
+      if (rx && paneId) {
+        settingsNav = rx.openPane(settingsNav, paneId)
+        render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+      }
+      window.scrollTo?.(0, 0)
+      return
+    }
+
+    // Settings: the pane window. A pane button, Back or Forward changes where
+    // you are and redraws one pane; the search field filters in place.
+    const setPaneBtn = target.closest('[data-set-pane]')
+    if (setPaneBtn) {
+      const rx = settingsRegistry()
+      if (rx) {
+        settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane)
+        render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
+    const setBackBtn = target.closest('[data-set-back]')
+    if (setBackBtn) {
+      const rx = settingsRegistry()
+      if (rx && settingsNav.back.length) {
+        settingsNav = rx.travel(settingsNav, 'back')
+        render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
+    const setFwdBtn = target.closest('[data-set-forward]')
+    if (setFwdBtn) {
+      const rx = settingsRegistry()
+      if (rx && settingsNav.forward.length) {
+        settingsNav = rx.travel(settingsNav, 'forward')
+        render(true)
+        gateLoop()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
+
     // Settings controls
+    // Tailscale row: enabling HTTPS is your command (a Serve port exposes
+    // reflexd on the tailnet), so the button copies it; reflexd has no route
+    // that runs a program and ADR 0002 keeps the daemon unchanged.
+    const tsBtn = target.closest('[data-tailscale]')
+    if (tsBtn) {
+      const what = tsBtn.dataset.tailscale
+      const cmd = what === 'copy' ? tailscaleState?.base || '' : what === 'on' ? 'reflex-tailscale --on' : 'reflex-tailscale --off'
+      if (!cmd) {
+        toast('No Tailscale address yet; enable HTTPS first')
+        return
+      }
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(cmd).then(
+          () => toast(what === 'copy' ? `Copied ${cmd}` : `Copied: run ${cmd} in a terminal`),
+          () => toast(`Run in a terminal: ${cmd}`, {bad: true}),
+        )
+      } else {
+        toast(`Run in a terminal: ${cmd}`, {bad: true})
+      }
+      return
+    }
     const setApp = target.closest('[data-set-appearance]')
     if (setApp) {
       appearance = setApp.dataset.setAppearance
@@ -6497,9 +10381,81 @@
       render()
       return
     }
+    const reindexBtn = target.closest('[data-reindex]')
+    if (reindexBtn) {
+      if (reindexBtn.disabled) return
+      const was = reindexBtn.textContent
+      reindexBtn.disabled = true
+      reindexBtn.textContent = 'Scanning…'
+      api('/api/reindex', {}).then(
+        () => {
+          toast('Folder scan started')
+          if (reindexBtn.isConnected) {
+            reindexBtn.textContent = 'Started'
+            setTimeout(() => {
+              if (reindexBtn.isConnected) {
+                reindexBtn.textContent = was
+                reindexBtn.disabled = false
+              }
+            }, 1600)
+          }
+        },
+        (err) => {
+          toast(`Could not scan folders: ${err?.message || err}`, {bad: true})
+          if (reindexBtn.isConnected) {
+            reindexBtn.textContent = was
+            reindexBtn.disabled = false
+          }
+        },
+      )
+      return
+    }
+    const rootsAddBtn = target.closest('[data-roots-add]')
+    if (rootsAddBtn) {
+      copyRootsAdd(rootsAddBtn)
+      return
+    }
+    // Settings → Machines → Sessions: the command for the two machines picked,
+    // copied like every other command row.
+    const moveBtn = target.closest('[data-move-command]')
+    if (moveBtn) {
+      const from = document.getElementById('moveFrom')?.value || '.'
+      const to = document.getElementById('moveTo')?.value || ''
+      const okName = (v) => v === '.' || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
+      const say = (label) => {
+        moveBtn.textContent = label
+        setTimeout(() => {
+          if (moveBtn.isConnected) moveBtn.textContent = 'Copy Command'
+        }, 1200)
+      }
+      if (!okName(from) || !okName(to)) return
+      if (from === to) {
+        say('Pick two machines')
+        return
+      }
+      const text = `~/.local/share/reflex/bin/reflex-move --machine ${from} --to ${to}`
+      if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
+      else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
+      return
+    }
+    const copyCmd = target.closest('[data-copy-cmd]')
+    if (copyCmd) {
+      const text = copyCmd.dataset.copyCmd || ''
+      const was = copyCmd.dataset.copyLabel || copyCmd.textContent
+      const say = (label) => {
+        copyCmd.textContent = label
+        setTimeout(() => {
+          if (copyCmd.isConnected) copyCmd.textContent = was
+        }, 1200)
+      }
+      if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
+      else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
+      return
+    }
     if (target.closest('[data-signout]')) {
       token = ''
       authed = false
+      gateLoop()
       store.set('reflex.token', '')
       stateWs?.close()
       render()
@@ -6507,16 +10463,13 @@
     }
 
     // Inbox & Agent actions
-    const act = target.closest('[data-dismiss],[data-item],[data-open],[data-clearall]')
+    const act = target.closest('[data-dismiss],[data-item],[data-open],[data-open-bg],[data-clearall]')
     if (!act) return
     if (act.dataset.dismiss) {
       e.stopPropagation()
-      const id = Number(act.dataset.dismiss)
-      if (state) state.inbox = state.inbox.filter((i) => i.id !== id)
-      render()
-      await api('/api/dismiss', {item: id}).catch(() => {})
-      void refreshState()
+      await dismissLivePrompt(Number(act.dataset.dismiss))
     } else if (act.dataset.item) {
+      flashReelOpt(act)
       await api('/api/answer', {item: Number(act.dataset.item), key: act.dataset.key, pane: act.dataset.pane || ''}).catch(() => {})
       void refreshState()
     } else if (act.hasAttribute('data-clearall')) {
@@ -6525,9 +10478,49 @@
       render()
       for (const id of ids) await api('/api/dismiss', {item: id}).catch(() => {})
       void refreshState()
+    } else if (act.dataset.openBg) {
+      await openBackground(act.dataset.openBg)
     } else if (act.dataset.open) {
       openSession(act.dataset.open)
     }
+  })
+
+  // The words of a routing dry run survive a re-render, Enter routes, and the
+  // settings search filters the sidebar in place.
+  $('shell').addEventListener('input', (e) => {
+    const el = e.target
+    if (!el) return
+    if (el.id === 'routeText') routeProbeText = el.value
+    else if (el.id === 'rootsAddPath') {
+      rootsAddPath = el.value
+      const preview = $('rootsAddCmd')
+      if (preview) preview.textContent = rootsAddCommand(rootsAddPath)
+    } else if (el.id === 'setSearch') {
+      settingsQuery = el.value
+      filterSettingsRows()
+    }
+  })
+  $('shell').addEventListener('keydown', (e) => {
+    const el = e.target
+    if (el && el.id === 'setSearch') {
+      // Esc clears the sidebar search and leaves every pane listed, as a
+      // searchable sidebar does; the open pane does not move.
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        settingsQuery = ''
+        el.value = ''
+        filterSettingsRows()
+      }
+      return
+    }
+    if (e.key === 'Enter' && el && el.id === 'rootsAddPath') {
+      e.preventDefault()
+      copyRootsAdd($('shell')?.querySelector('[data-roots-add]'))
+      return
+    }
+    if (e.key !== 'Enter' || !el || el.id !== 'routeText') return
+    e.preventDefault()
+    void runRouteProbe()
   })
 
   $('shell').addEventListener('change', (e) => {
@@ -6544,6 +10537,38 @@
     }
   })
 
+  // Settings › Profiles: a machine's picker hands over the line that sets it
+  // (this desktop's is the shared command; another machine's goes through hc).
+  $('shell').addEventListener('change', (e) => {
+    const pick = e.target
+    if (!pick || !pick.dataset || !pick.dataset.profPick) return
+    const pair = String(pick.dataset.profPick).split('|')
+    const cmd = pair[0] ? `reflex profiles default --on ${pair[0]}` : 'reflex profile default'
+    pickProfileCommand(`${cmd} '${pair[1]}[${pick.value}]'`)
+  })
+
+  $('shell').addEventListener('change', (e) => {
+    const el = e.target
+    if (!el) return
+    if (el.id === 'moveFrom') {
+      moveFromMachine = el.value
+      if (moveToMachine === moveFromMachine) {
+        const toEl = document.getElementById('moveTo')
+        const next = toEl ? [...toEl.options].find((o) => o.value !== moveFromMachine)?.value || '' : ''
+        moveToMachine = next
+        if (toEl && next) toEl.value = next
+      }
+    } else if (el.id === 'moveTo') {
+      moveToMachine = el.value
+      if (moveFromMachine === moveToMachine) {
+        const fromEl = document.getElementById('moveFrom')
+        const next = fromEl ? [...fromEl.options].find((o) => o.value !== moveToMachine)?.value || '' : ''
+        moveFromMachine = next
+        if (fromEl && next) fromEl.value = next
+      }
+    }
+  })
+
   // Hash routing (#feed, #foryou, #desktops, #desktop/<machine>)
   function handleHash() {
     if (!authed) return
@@ -6552,6 +10577,14 @@
       switchTab('feed')
     } else if (h === '#desktops') {
       switchTab('desktops')
+    } else if (h === '#machines' || h === '#settings') {
+      // A link straight to Settings, and the Machines card it now carries.
+      const rx = settingsRegistry()
+      switchTab('settings')
+      if (rx && h === '#machines') {
+        settingsNav = rx.openPane(settingsNav, 'machines')
+        render(true)
+      }
     } else if (h.startsWith('#desktop/')) {
       const m = decodeURIComponent(h.slice('#desktop/'.length))
       if (m) {
@@ -6570,12 +10603,18 @@
       connectStateWs()
       if (activeTab === 'feed') void refreshFeed(true)
       if (activeTab === 'desktops') void refreshDesktops(true)
+      if (activeTab === 'settings') {
+        void refreshProfiles(true)
+        if (linuxHubHere()) void refreshSetup()
+        if (isLinuxHost && gatePaneVisible()) void loadGate()
+      }
     }
   })
 
   // ---------- Boot ----------
   async function boot() {
     applyAppearance()
+    await probeLinuxHub()
     if (pairCode) {
       try {
         const r = await api('/api/pair', {code: pairCode})
@@ -6592,13 +10631,23 @@
     } else if (token) {
       await ensureSessionCookie()
     }
+    await refreshHubMarker()
     await refreshState()
     if (authed) {
       connectStateWs()
       void refreshConfig()
+      void refreshToolUpdates()
+      void refreshAskKey(false)
       void refreshFeed(true)
       void refreshDesktops(true)
+      void refreshProfiles()
+      void refreshTailscale()
+      if (linuxHubHere()) void refreshSetup()
       handleHash()
+      if (paneLink) {
+        history.replaceState(null, '', location.pathname + location.hash)
+        openSession(paneLink)
+      }
     }
     // Gentle fallback poll when WS is down
     setInterval(() => {

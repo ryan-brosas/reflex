@@ -73,6 +73,22 @@ grep -qx "reflex-rail-sync: running $h1" "$d/out" || fail "first install did not
 sync || fail "same code exited $?"
 [ "$(restarts)" = 0 ] || fail "restarted for unchanged code"
 
+# A bead click's binaries: reflex-open-in, which a click runs, and the
+# reflex-attach it runs for the terminal, both from this checkout (a click on
+# a missing file queues nothing and the rail looks dead).
+mkdir -p "$HOME/.local/share/reflex/bin"
+printf '#!/bin/sh\necho old\n' > "$HOME/.local/share/reflex/bin/reflex-attach"
+printf '#!/bin/sh\n' > "$repo/linux/bin/reflex-attach"
+printf '#!/bin/sh\necho open in\n' > "$repo/linux/bin/reflex-open-in"
+sync || fail "bin sync exited $?"
+[ -x "$HOME/.local/share/reflex/bin/reflex-open-in" ] || fail "reflex-open-in was not installed beside reflex-attach"
+cmp -s "$repo/linux/bin/reflex-attach" "$HOME/.local/share/reflex/bin/reflex-attach" || fail "reflex-attach was not updated"
+grep -qx 'reflex-rail-sync: installed reflex-open-in' "$d/out" || fail "the new binary was not reported"
+# Same again: neither is copied twice.
+sync || fail "second bin sync exited $?"
+grep -q 'installed reflex-' "$d/out" && fail "unchanged binaries were installed again"
+[ "$(restarts)" = 0 ] || fail "installing the binaries restarted the shell"
+
 # A change that loads: the new hash runs, nothing kept back.
 put 'good 2'
 sync || fail "good change exited $?"
@@ -117,5 +133,16 @@ grep -q 'nothing to put back' "$d/out" || fail "fresh broken build: message"
 put 'good 4'
 sync --no-wait || fail "--no-wait exited $?"
 [ "$(restarts)" = 0 ] && grep -qx 'good 4' "$plugin/Service.qml" || fail "--no-wait"
+
+# Installed layout ($share/bin/reflex-rail-sync + $share/plugin/reflex.rail, no linux/ checkout).
+inst=$d/share
+mkdir -p "$inst/bin" "$inst/plugin/reflex.rail"
+cp "$subject" "$inst/bin/reflex-rail-sync"
+cp "$repo/linux/plugin/reflex.rail/manifest.json" "$inst/plugin/reflex.rail/"
+printf 'installed build\n' > "$inst/plugin/reflex.rail/Service.qml"
+: > "$LOG"
+"$inst/bin/reflex-rail-sync" > "$d/out" 2>&1 || fail "installed layout sync exited $?"
+grep -qx 'installed build' "$plugin/Service.qml" || fail "installed layout did not copy plugin"
+[ "$(cat "$LIVE")" = "$(cat "$plugin/.build")" ] || fail "installed layout build not running"
 
 echo "test-rail-sync: ok"

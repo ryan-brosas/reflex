@@ -1,0 +1,313 @@
+#!/bin/sh
+# reflex-remote: let your phone and other browsers reach Reflex, or stop them.
+#
+# The Mac holds this switch in its own window: the Phone toggle sets
+# REFLEX_BIND through the app (app/Sources/Reflex/Daemon.swift:93), a pairing
+# starts with a one-time code (Pairing.swift) and Sign Out Phones rotates the
+# token (SettingsView.swift:1703). Linux has no window to hold it, so this
+# helper writes REFLEX_BIND and REFLEX_TOKEN in ~/.local/share/reflex/reflexd.env
+# (mode 0600) and restarts reflexd. The unit's 127.0.0.1 stays the default:
+# nothing here turns the network on until you ask for it.
+#
+#   reflex-remote              what is on now, and how a phone reaches it
+#   reflex-remote on           REFLEX_BIND=0.0.0.0: this machine's network
+#   reflex-remote off          REFLEX_BIND=127.0.0.1: this machine only
+#   reflex-remote pair         on, then a one-time code and the URL to open
+#   reflex-remote sign-out     a new token: every paired phone and browser
+#                              needs a code again (also: rotate-token)
+#
+# A new token goes straight into the env file: it never reaches an argument, a
+# URL or a log. The pairing code goes into pair.txt, which reflexd wipes as it
+# hands the token out (daemon/src/main.ts: pair()) and which this script takes
+# back after ten minutes, as Pairing.swift does. reflexd only compares the
+# file's contents, so the age of the file is what holds the ten minutes: every
+# run drops a code older than its life, and a closed terminal or a reboot
+# cannot leave one live. Every run also writes
+# $REFLEX_DATA/remote.json, the plain-words state the web Settings shows.
+# install.sh links it into $REFLEX_DATA/web, the only folder reflexd serves
+# (ADR 0002), as ../remote.json - the same link awake.json has - so an update
+# that recopies the web UI cannot lose it and the Settings rows always exist.
+# No secrets are in it.
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+pairfile=$data/pair.txt
+statefile=$data/remote.json
+# Pairing.swift:16 gives a code ten minutes. REFLEX_REMOTE_LIFE shortens it for
+# the test, as REFLEX_REMOTE_TRIES shortens the wait for reflexd.
+life=${REFLEX_REMOTE_LIFE:-600}
+case $life in '' | *[!0-9]*) life=600 ;; esac
+tries=${REFLEX_REMOTE_TRIES:-30}
+case $tries in '' | *[!0-9]*) tries=30 ;; esac
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1; }
+
+# The bind as one address: a value with anything else in it is not one, so it
+# never reaches a printed URL or the served state.
+bind_now() { printf '%s' "$(setting REFLEX_BIND)" | tr -cd '0-9a-zA-Z.:'; }
+
+port=$(setting REFLEX_PORT)
+case $port in '' | *[!0-9]*) port=47823 ;; esac
+base=http://127.0.0.1:$port
+
+die() {
+  printf 'reflex-remote: %s\n' "$1" >&2
+  exit 1
+}
+
+# One KEY=value line in reflexd.env, the way install.sh writes them: replaced
+# where it is (a second copy dropped) or added at the end, and the file stays
+# private. The value comes in on stdin, never in an argument: a token in argv
+# is a token in ps.
+rewrite() { # key; the value on stdin
+  key=$1
+  value=$(cat)
+  if [ ! -f "$envfile" ]; then
+    (umask 077 && : > "$envfile") || die "could not create $envfile"
+  fi
+  tmp=$envfile.new.$$
+  (
+    umask 077
+    seen=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      case $line in
+        "$key="*)
+          if [ "$seen" = 0 ]; then
+            printf '%s=%s\n' "$key" "$value"
+            seen=1
+          fi
+          ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$envfile"
+    if [ "$seen" = 0 ]; then printf '%s=%s\n' "$key" "$value"; fi
+  ) > "$tmp" || {
+    rm -f "$tmp"
+    die "could not write $envfile"
+  }
+  chmod 600 "$tmp" 2> /dev/null || true
+  mv "$tmp" "$envfile" || {
+    rm -f "$tmp"
+    die "could not write $envfile"
+  }
+}
+
+# reflexd restarts to pick up the new address or token, as the Mac's
+# Daemon.restart() does, and loopback is where we wait: it answers on both.
+restart() {
+  command -v systemctl > /dev/null 2>&1 ||
+    die "systemctl is missing: restart reflexd yourself after editing $envfile"
+  systemctl --user restart reflexd || die "systemctl --user restart reflexd failed"
+  i=0
+  until curl -fs -m 2 -o /dev/null "$base/api/health" 2> /dev/null; do
+    i=$((i + 1))
+    [ "$i" -lt "$tries" ] || die "reflexd did not come back; see: journalctl --user -u reflexd"
+    sleep 0.5
+  done
+}
+
+# The first address a phone on the same network could use: Tailscale's when the
+# tailnet is up, else this machine's first global IPv4 address.
+address() {
+  a=
+  if command -v tailscale > /dev/null 2>&1; then
+    a=$(tailscale ip -4 2> /dev/null | head -n 1)
+    case $a in
+      '' | *[!0-9.]*) a= ;;
+      *) printf '%s\n' "$a" && return 0 ;;
+    esac
+  fi
+  if command -v ip > /dev/null 2>&1; then
+    a=$(ip -4 -o addr show scope global 2> /dev/null |
+      awk '$3 == "inet" { split($4, p, "/"); if (p[1] != "") { print p[1]; exit } }')
+    case $a in
+      '' | *[!0-9.]*) a= ;;
+      *) printf '%s\n' "$a" && return 0 ;;
+    esac
+  fi
+  if command -v hostname > /dev/null 2>&1; then
+    a=$(hostname -I 2> /dev/null | awk '{ print $1 }')
+    case $a in
+      '' | *[!0-9.]*) a= ;;
+      *) printf '%s\n' "$a" && return 0 ;;
+    esac
+  fi
+  return 0
+}
+
+tailnet() {
+  command -v tailscale > /dev/null 2>&1 || return 1
+  tailscale status > /dev/null 2>&1
+}
+
+# The address a phone would use: the bind itself when it names one address,
+# else this machine's first reachable one.
+where() {
+  if [ "$1" != 0.0.0.0 ]; then
+    printf '%s\n' "$1"
+    return 0
+  fi
+  a=$(address)
+  printf '%s\n' "${a:-127.0.0.1}"
+}
+
+# The ten minutes belong to the file, not to a process that may be gone: a
+# terminal closed right after `pair`, a reboot or a reaped sleeper would leave
+# a code live forever, since reflexd never looks at its age. So a code past its
+# life is dropped here, and a code that cannot be dated is not trusted either.
+purge_code() {
+  [ -f "$pairfile" ] || return 0
+  m=$(stat -c %Y "$pairfile" 2> /dev/null) || m=
+  case $m in
+    '' | *[!0-9]*)
+      rm -f "$pairfile"
+      return 0
+      ;;
+  esac
+  now=$(date +%s)
+  if [ $((now - m)) -ge "$life" ]; then
+    rm -f "$pairfile"
+  fi
+  return 0
+}
+
+# Take the code back after its ten minutes. The same age test runs at the end,
+# so a sleeper that started late, or a code moved since, is judged by the file
+# and not by when this backgrounded shell happened to wake up.
+expire_code() {
+  (
+    sleep "$life"
+    purge_code
+  ) > /dev/null 2>&1 &
+}
+
+# $statefile, as web/app.js reads it (through the link install.sh makes in the
+# served web folder). A bind other than loopback is on; the address is the one a
+# phone would use.
+write_state() {
+  bind=$(bind_now)
+  on=false
+  case $bind in
+    '' | 127.0.0.1 | localhost) bind=127.0.0.1 ;;
+    *) on=true ;;
+  esac
+  url=http://127.0.0.1:$port
+  if [ "$on" = true ]; then
+    url=http://$(where "$bind"):$port
+  fi
+  net=false
+  if tailnet; then net=true; fi
+  pairing=false
+  if [ -s "$pairfile" ]; then pairing=true; fi
+  mkdir -p "$data" 2> /dev/null || return 0
+  tmp=$statefile.$$
+  if ! (umask 077 && printf '{"on":%s,"bind":"%s","url":"%s","port":%s,"tailnet":%s,"pairing":%s,"at":%s}\n' \
+    "$on" "$bind" "$url" "$port" "$net" "$pairing" "$(date +%s)" > "$tmp") 2> /dev/null; then
+    rm -f "$tmp"
+    return 0
+  fi
+  chmod 644 "$tmp" 2> /dev/null || true
+  mv "$tmp" "$statefile" 2> /dev/null || rm -f "$tmp"
+}
+
+status() {
+  bind=$(bind_now)
+  case $bind in
+    '' | 127.0.0.1 | localhost)
+      printf 'Remote Access is off: reflexd listens on 127.0.0.1, this machine only.\n'
+      printf 'Your phone and other browsers can reach it: reflex-remote on\n'
+      ;;
+    *)
+      printf 'Remote Access is on: your phone and other browsers reach Reflex at http://%s:%s\n' \
+        "$(where "$bind")" "$port"
+      if tailnet; then
+        printf 'Tailscale is up, so that address works off this network too; on this Wi-Fi it is plain HTTP.\n'
+      else
+        printf 'No Tailscale here: that address is plain HTTP on this Wi-Fi, unencrypted. Fine on your own network, not a shared one.\n'
+      fi
+      printf 'Turn it off again: reflex-remote off\n'
+      ;;
+  esac
+  if [ -s "$pairfile" ]; then
+    printf 'A pairing code is waiting in %s: it pairs one phone or browser, once.\n' "$pairfile"
+  fi
+  printf 'REFLEX_BIND=%s, port %s (from %s, else the unit default).\n' "${bind:-127.0.0.1}" "$port" "$envfile"
+  write_state
+}
+
+# Every command tells the truth about a code, including the ones that never
+# write one: a code whose sleeper never ran is still gone once its time is up.
+purge_code
+
+case ${1:-status} in
+  status) status ;;
+  on | lan)
+    if [ "$(bind_now)" = 0.0.0.0 ]; then
+      printf 'Remote Access was already on.\n'
+    else
+      printf '0.0.0.0\n' | rewrite REFLEX_BIND
+      restart
+      printf 'Remote Access is on: REFLEX_BIND=0.0.0.0 in %s, and reflexd restarted.\n' "$envfile"
+    fi
+    status
+    ;;
+  off)
+    if [ "$(bind_now)" = 127.0.0.1 ]; then
+      printf 'Remote Access was already off.\n'
+    else
+      printf '127.0.0.1\n' | rewrite REFLEX_BIND
+      rm -f "$pairfile"
+      restart
+      printf 'Remote Access is off: REFLEX_BIND=127.0.0.1 in %s, and reflexd restarted.\n' "$envfile"
+    fi
+    status
+    ;;
+  pair)
+    # A code is worth nothing if the phone cannot reach reflexd, so pairing
+    # turns the remote on first, as Pairing.swift:28 does.
+    if [ "$(bind_now)" != 0.0.0.0 ]; then
+      printf '0.0.0.0\n' | rewrite REFLEX_BIND
+      restart
+      printf 'Remote Access is on: REFLEX_BIND=0.0.0.0 in %s, and reflexd restarted.\n' "$envfile"
+    fi
+    code=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n' | cut -c1-32)
+    case $code in
+      '' | *[!0-9a-f]*) die "could not make a pairing code" ;;
+    esac
+    (umask 077 && printf '%s\n' "$code" > "$pairfile") || die "could not write $pairfile"
+    chmod 600 "$pairfile" 2> /dev/null || true
+    expire_code
+    printf 'Open this on your phone within ten minutes: it pairs one phone or browser, once.\n'
+    printf '  http://%s:%s/?p=%s\n' "$(where "$(bind_now)")" "$port" "$code"
+    if ! tailnet; then
+      printf 'No Tailscale here: that code travels over plain HTTP on this Wi-Fi, unencrypted.\n'
+    fi
+    write_state
+    ;;
+  sign-out | signout | rotate-token)
+    hex=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n' | cut -c1-32)
+    case $hex in
+      '' | *[!0-9a-f]*) die "could not make a token" ;;
+    esac
+    token=rx$hex
+    unset hex
+    printf '%s\n' "$token" | rewrite REFLEX_TOKEN
+    unset token
+    rm -f "$pairfile"
+    restart
+    printf 'Signed out every phone and browser: REFLEX_TOKEN in %s is new, so each one needs a pairing code again.\n' "$envfile"
+    write_state
+    ;;
+  -h | --help | help)
+    printf 'reflex-remote: your phone and other browsers reach Reflex, or they do not.\n'
+    printf '  reflex-remote           what is on now, and how a phone reaches it\n'
+    printf '  reflex-remote on        this machine and its network (REFLEX_BIND=0.0.0.0)\n'
+    printf '  reflex-remote off       this machine only (REFLEX_BIND=127.0.0.1)\n'
+    printf '  reflex-remote pair      on, then a one-time code and the URL to open\n'
+    printf '  reflex-remote sign-out  a new token: every paired browser needs a code again\n'
+    ;;
+  *)
+    printf 'usage: reflex-remote [status|on|off|pair|sign-out]\n' >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,119 @@
+{
+  "id": "phone-remote",
+  "model": "cliproxyapi/claude-sonnet-5-5",
+  "agent": "b11540569a584a888034c26800713251",
+  "status": "completed",
+  "result": {
+    "worker": "phone-remote",
+    "items": [
+      {
+        "feature": "Pair a phone with a one-time code (pair.txt and /api/pair)",
+        "macRef": "app/Sources/Reflex/Pairing.swift:35",
+        "macEvidence": "try? code.write(to: file, atomically: true, encoding: .utf8)",
+        "linuxStatus": "missing",
+        "linuxRef": "daemon/src/main.ts:1329",
+        "linuxEvidence": "async pair(given: string): Promise<string> {",
+        "target": "linux-bin",
+        "omarchyHook": "a new reflex-phone-pair script: write 32 hex chars to $REFLEX_DATA/pair.txt, then poll until the file is empty (paired) or 10 minutes pass",
+        "blocker": "deferred D9",
+        "effort": "M",
+        "value": "high",
+        "why": "reflexd and the web UI already trade a one-time code for the token (the web UI's /api/pair call is at web/app.js:6581), so only the script that writes the code and shows the link is missing. The token never goes in the QR."
+      },
+      {
+        "feature": "Expose reflexd over Tailscale Serve HTTPS (ensure, pick a free port, tear down)",
+        "macRef": "app/Sources/Reflex/Tailnet.swift:158",
+        "macEvidence": "let res = run(cli, [\"serve\", \"--bg\", \"--yes\", \"--https=\\(port)\", \"http://127.0.0.1:\\(localPort)\"])",
+        "linuxStatus": "missing",
+        "linuxRef": "linux/systemd/reflexd.service:20",
+        "linuxEvidence": "Environment=REFLEX_BIND=127.0.0.1",
+        "target": "linux-bin",
+        "omarchyHook": "tailscale status --json, tailscale serve status --json, tailscale serve --bg --https=<443|8443|10000> http://127.0.0.1:47823, and tailscale serve --https=<port> off to undo",
+        "blocker": "deferred D9. Needs the tailscale CLI, MagicDNS and HTTPS certificates enabled in the tailnet. Check the Omarchy install has the tailscale package.",
+        "effort": "M",
+        "value": "high",
+        "why": "Serve forwards to 127.0.0.1, so reflexd stays bound to loopback (no ADR 0002 change and no LAN exposure). The phone gets trusted TLS at https://<host>.ts.net. Port picking and the teardown that removes only Reflex's own port are the Mac logic to copy (Tailnet.swift:136-176)."
+      },
+      {
+        "feature": "Show the pairing QR (render the link, 10-minute expiry, New Code)",
+        "macRef": "app/Sources/Reflex/SettingsView.swift:2536",
+        "macEvidence": "static func qr(_ text: String) -> NSImage? {",
+        "linuxStatus": "missing",
+        "linuxRef": "",
+        "linuxEvidence": "",
+        "target": "linux-bin",
+        "omarchyHook": "qrencode -t ANSIUTF8 in the reflex-phone-pair terminal output. Optionally open it with xdg-terminal-exec. Check qrencode is installed, otherwise print the plain link.",
+        "blocker": "deferred D9. A graphical QR card would need a web Settings page, which is D49-adjacent. The terminal QR is the cheap path.",
+        "effort": "S",
+        "value": "medium",
+        "why": "A phone camera can scan the QR from the terminal, so no new UI surface is needed."
+      },
+      {
+        "feature": "Phone-remote on/off and LAN-bind choice (REFLEX_BIND from remote/remoteLAN/tailnet)",
+        "macRef": "app/Sources/Reflex/Daemon.swift:93",
+        "macEvidence": "env[\"REFLEX_BIND\"] = Daemon.bind(remote: s.remote, lan: s.remoteLAN, tailnet: s.remote ? Tailnet.detect() : nil)",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/systemd/reflexd.service:20",
+        "linuxEvidence": "Environment=REFLEX_BIND=127.0.0.1",
+        "target": "env-only",
+        "omarchyHook": "REFLEX_BIND in ~/.local/share/reflex/reflexd.env (mode 0600), then systemctl --user restart reflexd",
+        "blocker": "deferred D9. A LAN bind is plain HTTP. The Tailscale Serve route above doesn't need it.",
+        "effort": "S",
+        "value": "low",
+        "why": "A user who wants direct tailnet-IP or Wi-Fi access can set one line in the env file. The default route should stay Serve over loopback."
+      },
+      {
+        "feature": "Pair from the web UI (Pair phone button in Settings)",
+        "macRef": "app/Sources/Reflex/DesktopsPanel.swift:111",
+        "macEvidence": ".help(\"Pair Phone with QR\")",
+        "linuxStatus": "missing",
+        "linuxRef": "daemon/src/main.ts:1329",
+        "linuxEvidence": "async pair(given: string): Promise<string> {",
+        "target": "upstream-daemon",
+        "omarchyHook": "web/ Settings page. It needs a daemon endpoint that writes pair.txt, and ADR 0002 forbids editing daemon/.",
+        "blocker": "deferred D9 and D49. Needs an upstream endpoint. The page can't write $REFLEX_DATA/pair.txt itself.",
+        "effort": "L",
+        "value": "low",
+        "why": "A one-click pair button in the browser would be nice. The script covers the same need without touching the daemon."
+      }
+    ],
+    "skipped": [
+      {
+        "feature": "PhoneLink.swift screen sharing and AppLink (PhoneScreens, PhoneViewer, mac-app bridge)",
+        "reason": "Mac-app-only RPC bridge for the phone's desktop view. voxl streaming is out of scope, and I saw no cheap Linux path."
+      },
+      {
+        "feature": "AccessGuide.swift (System Settings Accessibility grant)",
+        "reason": "Mac TCC permission flow with no Wayland or Omarchy equivalent."
+      },
+      {
+        "feature": "DesktopsPanel.swift voxl install, camera extension and WebView mic/camera grants",
+        "reason": "voxl streaming and the camera extension are out of scope for v1."
+      },
+      {
+        "feature": "Tailnet.swift Mac CLI paths (/Applications/Tailscale.app, /opt/homebrew)",
+        "reason": "Mac-only paths. On Linux the tailscale CLI is on PATH, and /var/run/tailscale/tailscaled.sock is already in the socket list."
+      },
+      {
+        "feature": "Single-use auth grant for the local web UI",
+        "reason": "Done: linux/bin/reflex-web uses /api/auth/grant."
+      },
+      {
+        "feature": "Phone terminal (web/term.js, keyboard.js, optimistic-echo.js)",
+        "reason": "These are shared web files that reflexd serves. They need no Linux work once the phone can reach the URL."
+      }
+    ]
+  },
+  "error": null,
+  "turns": 7,
+  "toolCalls": 15,
+  "ms": 49624,
+  "note": "",
+  "usage": {
+    "input": 26644,
+    "output": 6422,
+    "cacheRead": 98887,
+    "cacheWrite": 0,
+    "cost": 0.12739669999999997
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "id": "gate",
+  "model": "cliproxyapi/claude-sonnet-5-5",
+  "agent": "4ee0781c1cca471f8124b936fbce88eb",
+  "status": "completed",
+  "result": {
+    "worker": "gate",
+    "items": [
+      {
+        "feature": "Gate hooks find reflexd's gate socket",
+        "macRef": "app/Sources/Reflex/Daemon.swift:131",
+        "macEvidence": "env[\"REFLEX_GATE_MODE\"] = s.gateMode",
+        "linuxStatus": "broken",
+        "linuxRef": "scripts/reflex-gate.sh:666",
+        "linuxEvidence": "[ -S \"$SOCK\" ] || [ -S \"$FEED_SOCK\" ] || exit 0",
+        "target": "linux-bin",
+        "omarchyHook": "linux/bin wrapper that exports REFLEX_DATA=~/.local/share/reflex (same trick as linux/bin/reflex); systemd Environment=REFLEX_DATA for sessions started under the core",
+        "blocker": "deferred D8. Hooks run inside agent sessions. There, REFLEX_DATA is unset unless inherited from the herdr-core that reflexd.service starts. The hook then looks under ~/Library/Application Support/Reflex (scripts/reflex-gate.sh:664, integrations/pi/reflex-gate.ts:23, integrations/opencode/reflex-gate.ts:23). It finds no socket and exits 0, so every call is allowed and no error shows. Turning the mode on would look fine and do nothing. A gate-install step that reinstalls the ~/.local/bin/reflex-gate symlink (scripts/reflex-gate.sh:436) would also overwrite a wrapper placed there.",
+        "effort": "M",
+        "value": "high",
+        "why": "Without this, Permission Guard on Omarchy silently guards nothing, even with REFLEX_GATE_MODE set."
+      },
+      {
+        "feature": "Install gate hooks for claude, pi, agy, opencode and codex",
+        "macRef": "app/Sources/Reflex/Mesh.swift:139",
+        "macEvidence": "let out = try await Boat.reflex([\"gate\"] + args, timeout: 30)",
+        "linuxStatus": "partial",
+        "linuxRef": "scripts/reflex-gate.sh:317",
+        "linuxEvidence": "targets = [a for a in args if not a.startswith(\"-\")] or [\"agy\", \"claude\", \"codex\", \"pi\", \"opencode\"]",
+        "target": "install",
+        "omarchyHook": "linux/install.sh step that runs `reflex gate install` through the linux/bin/reflex wrapper, plus a `reflex gate status` check in linux/check.sh",
+        "blocker": "deferred D8. install.sh copies reflex-gate.sh (line 52) but never runs install. The hook file paths are ~/.claude/settings.json, ~/.codex/hooks.json, ~/.gemini/config/hooks.json, ~/.pi/agent/extensions/reflex-gate.ts and ~/.config/opencode/plugins/reflex-gate.ts. None use ~/Library, so they should work as they are. scripts/test-gate-hooks.sh covers them with a temp HOME only. Codex status is 'tui' unless a PermissionRequest hook is present. Hooks should be opt-in and installed only after the socket fix above, because the installer overwrites the ~/.local/bin/reflex-gate symlink.",
+        "effort": "M",
+        "value": "high",
+        "why": "One command would hook every harness you have on this machine, including profiled ones under ~/.reflex/profiles."
+      },
+      {
+        "feature": "Permission Guard mode picker (off, harmless, intent)",
+        "macRef": "app/Sources/Reflex/RoutingPane.swift:557",
+        "macEvidence": "ForEach(GateModeInfo.allCases) { mode in",
+        "linuxStatus": "missing",
+        "linuxRef": "linux/systemd/reflexd.service:26",
+        "linuxEvidence": "Environment=REFLEX_GATE_MODE=off",
+        "target": "linux-bin",
+        "omarchyHook": "a small linux/bin command (reflex-gate-mode off|harmless|intent) that edits ~/.local/share/reflex/reflexd.env and runs systemctl --user restart reflexd; the web Settings page can follow later (D49 area)",
+        "blocker": "deferred D8. Today you set the mode by hand in reflexd.env. The Mac picker also shows the shadow-mode note: 'Logging verdicts only'. gate-runtime.ts:274 reads REFLEX_GATE_SHADOW, so shadow is an env value on Linux too. Start there: shadow on with the mode on, to see verdicts before anything is auto-approved.",
+        "effort": "S",
+        "value": "medium",
+        "why": "You could try harmless or intent in shadow mode and read the log before the guard approves anything."
+      },
+      {
+        "feature": "Where guard verdicts and deferred approvals show (Peek, notification)",
+        "macRef": "app/Sources/Reflex/Client.swift:504",
+        "macEvidence": "if Settings.shared.gateMode != \"off\", Date().timeIntervalSince(gateSyncedAt) > 15 {",
+        "linuxStatus": "missing",
+        "linuxRef": "scripts/reflex-gate.sh:60",
+        "linuxEvidence": "\"  --harness NAME       Filter by harness (claude, agy, codex, pi, pi-fabric, opencode)\\n\"",
+        "target": "linux-bin",
+        "omarchyHook": "omarchy-notification-send for deferred and reject_hard verdicts, fed from `reflex gate deferred` or /api/gate/log. Prompts the guard passes to the harness (verdict ask) are already Waiting beads, so they reach Peek and the existing Answer notification with no new work.",
+        "blocker": "deferred D8. Peek content (the command or file being approved) belongs to another session; do not duplicate it. I did not see in this slice how a deferred or blocked verdict reaches the Waiting state. Check that before building. The gate log is only readable with `reflex gate log|list|deferred|state`.",
+        "effort": "M",
+        "value": "medium",
+        "why": "A call the guard holds back or blocks would otherwise leave no sign on the bar, and you would not know why an agent stopped."
+      },
+      {
+        "feature": "Overnight (away) mode toggle",
+        "macRef": "app/Sources/Reflex/EdgeStrip.swift:879",
+        "macEvidence": "if Settings.shared.gateMode != \"off\" {",
+        "linuxStatus": "partial",
+        "linuxRef": "daemon/src/gate-runtime.ts:275",
+        "linuxEvidence": "const away = parseAway(Host.env('REFLEX_GATE_AWAY', ''), DEFAULT_GATE_CONFIG.away)",
+        "target": "linux-bin",
+        "omarchyHook": "a Hyprland bind or Omarchy menu entry that calls reflexd's /api/gate/config (daemon/src/main.ts:1741) through a linux/bin script, token passed on stdin",
+        "blocker": "deferred D8. The Mac menu item calls syncGateConfig, which pushes the away setting to reflexd. On Linux only the env var sets it, and a change needs a reflexd restart. I did not check what reports idle time for 'auto' away on Linux.",
+        "effort": "M",
+        "value": "low",
+        "why": "Switching to overnight rules for the night would be one key press, with no env edit and restart."
+      }
+    ],
+    "skipped": [
+      {
+        "feature": "osascript and Library entries in gate.ts",
+        "reason": "gate.ts:70 and :208 are regex lists of risky words ('Library', osascript), not a Mac dependency. The Mac-only path default is the real blocker, covered in item 1."
+      },
+      {
+        "feature": "Jev decision key for the guard",
+        "reason": "Done. reflex-decision-key keeps the key in secret-tool, and reflexd.service points JEV_CREDENTIAL_COMMAND at it."
+      },
+      {
+        "feature": "Undo or veto toast after an auto-approve",
+        "reason": "REFLEX_UNDO_MS=0 is set in reflexd.service on purpose. Only worth adding after the guard runs live."
+      },
+      {
+        "feature": "Guard help text and keywords in Mac Settings search",
+        "reason": "Mac UI copy only (SettingsView.swift:80). It matches the Profiles/Settings pages deferred as D49."
+      },
+      {
+        "feature": "Peek showing the command being approved",
+        "reason": "Owned by another session."
+      }
+    ]
+  },
+  "error": null,
+  "turns": 10,
+  "toolCalls": 30,
+  "ms": 77472,
+  "note": "",
+  "usage": {
+    "input": 38521,
+    "output": 10195,
+    "cacheRead": 216724,
+    "cacheWrite": 0,
+    "cost": 0.20066440000000002
+  }
+}

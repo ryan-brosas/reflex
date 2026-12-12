@@ -1,0 +1,699 @@
+#!/bin/sh
+# reflex-settings: the few settings reflexd reads for new work, in
+# $REFLEX_DATA/settings.json.
+#
+# reflexd re-reads that file on every /api/config (readDaemonSettings,
+# daemon/src/main.ts:190), so a change here is live with no restart — the
+# Linux side of Settings.writeDaemonSettings (app/Sources/Reflex/Settings.swift).
+# It holds what the web Settings page offers:
+#
+#   reflex settings                        the settings in force
+#   reflex settings apply                  mirror settings.json changes to reflexd.env and helpers
+#   reflex settings harness SPEC           new sessions start as SPEC
+#                                          (claude, claude[work], pi-fabric, …)
+#   reflex settings machine NAME|-          new sessions start on NAME
+#                                          ("-" is this desktop)
+#   reflex settings choices SPEC...         the harnesses offered, in order
+#                                          (none: reflexd works them out)
+set -u
+share=${REFLEX_DATA:-$HOME/.local/share/reflex}
+file=$share/settings.json
+applied=$share/settings.applied.json
+envfile=$share/reflexd.env
+openin_file=$share/open-in.json
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+harnesses="claude codex agy pi pi-fabric opencode amp grok"
+
+say() { echo "reflex-settings: $1" >&2; }
+die() {
+  say "$1"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+usage: reflex settings                    the settings in force
+       reflex settings apply              mirror settings.json changes to reflexd.env and helpers
+       reflex settings harness SPEC       new sessions start as SPEC
+       reflex settings machine NAME|-     new sessions start on NAME ("-" this desktop)
+       reflex settings choices SPEC...    the harnesses offered, in order
+EOF
+}
+
+current() {
+  if [ -f "$file" ]; then
+    jq -c '.' "$file" 2>/dev/null || printf '{}\n'
+  else
+    printf '{}\n'
+  fi
+}
+
+save() { # save JSON: written whole, then moved into place
+  mkdir -p "$share" || die "no $share"
+  printf '%s\n' "$1" | jq '.' > "$file.new" || {
+    rm -f "$file.new"
+    die "couldn't write $file"
+  }
+  chmod 600 "$file.new"
+  mv "$file.new" "$file" || die "couldn't write $file"
+  jq '.' "$file"
+}
+
+harness_spec() { # harness_spec SPEC: "claude", "claude[work]"; fails on anything else
+  _s=$1
+  case $_s in *'['*']') ;; *'['* | *']'*) die "$_s: name it, claude[work] (or claude)" ;; esac
+  _k=${_s%%'['*}
+  _n=
+  case $_s in *'['*) _n=${_s#*'['}; _n=${_n%']'} ;; esac
+  case " $harnesses " in *" $_k "*) ;; *) die "$_k is not a harness Reflex starts ($harnesses)" ;; esac
+  case $_n in *[!A-Za-z0-9._-]*) die "$_s: no profile name in it" ;; esac
+}
+
+find_cmd() {
+  if command -v "$1" >/dev/null 2>&1; then
+    command -v "$1"
+    return 0
+  fi
+  for _fc_dir in "$here" "$share/bin" "$HOME/.local/share/reflex/bin" "$HOME/.local/bin"; do
+    if [ -x "$_fc_dir/$1" ]; then
+      printf '%s\n' "$_fc_dir/$1"
+      return 0
+    fi
+  done
+  return 1
+}
+
+env_value() {
+  [ -f "$envfile" ] || return 0
+  sed -n "s/^$1=//p" "$envfile" 2>/dev/null | tail -n 1 |
+    sed "s/^\(['\"]\)\(.*\)\1\$/\2/"
+}
+
+rewrite_env() {
+  _key=$1
+  _val=$2
+  mkdir -p "$share" 2>/dev/null || {
+    say "could not create $share"
+    return 1
+  }
+  _tmp=$( (umask 077 && mktemp "$envfile.XXXXXX") ) || {
+    say "could not create temp file for $envfile"
+    return 1
+  }
+  if [ -f "$envfile" ]; then
+    (
+      umask 077
+      _seen=0
+      while IFS= read -r _line || [ -n "$_line" ]; do
+        case $_line in
+          "$_key="*)
+            if [ "$_seen" = 0 ]; then
+              printf '%s=%s\n' "$_key" "$_val"
+              _seen=1
+            fi
+            ;;
+          *) printf '%s\n' "$_line" ;;
+        esac
+      done <"$envfile"
+      if [ "$_seen" = 0 ]; then
+        printf '%s=%s\n' "$_key" "$_val"
+      fi
+    ) >"$_tmp" || {
+      rm -f "$_tmp"
+      say "could not write $envfile"
+      return 1
+    }
+  else
+    (
+      umask 077
+      printf '%s=%s\n' "$_key" "$_val"
+    ) >"$_tmp" || {
+      rm -f "$_tmp"
+      say "could not write $envfile"
+      return 1
+    }
+  fi
+  chmod 600 "$_tmp" || {
+    rm -f "$_tmp"
+    say "could not set mode on $envfile"
+    return 1
+  }
+  mv "$_tmp" "$envfile" || {
+    rm -f "$_tmp"
+    say "could not write $envfile"
+    return 1
+  }
+}
+
+write_json_file() {
+  _wj_target=$1
+  _wj_src=$2
+  _wj_mode=$3
+  mkdir -p "$share" 2>/dev/null || {
+    say "could not create $share"
+    return 1
+  }
+  _wj_tmp=$( (umask 077 && mktemp "$_wj_target.XXXXXX") ) || {
+    say "could not create temp file for $_wj_target"
+    return 1
+  }
+  cp "$_wj_src" "$_wj_tmp" || {
+    rm -f "$_wj_tmp"
+    say "could not write $_wj_target"
+    return 1
+  }
+  chmod "$_wj_mode" "$_wj_tmp" || {
+    rm -f "$_wj_tmp"
+    say "could not set mode on $_wj_target"
+    return 1
+  }
+  mv "$_wj_tmp" "$_wj_target" || {
+    rm -f "$_wj_tmp"
+    say "could not write $_wj_target"
+    return 1
+  }
+}
+
+tailscale_running() {
+  command -v tailscale >/dev/null 2>&1 || return 1
+  _ts_out=$(tailscale status --json 2>/dev/null 9>&-) || return 1
+  [ -n "$_ts_out" ] || return 1
+  _ts_state=$(printf '%s' "$_ts_out" | jq -r '.BackendState // empty' 2>/dev/null) || return 1
+  [ "$_ts_state" = Running ]
+}
+
+key_changed() {
+  jq -en --arg k "$1" --slurpfile cur "$cur_file" --slurpfile prev "$prev_file" '
+    ($cur[0] | has($k)) and ((($prev[0] | has($k)) | not) or ($cur[0][$k] != $prev[0][$k]))
+  ' >/dev/null 2>&1
+}
+
+key_deleted() {
+  jq -en --arg k "$1" --slurpfile cur "$cur_file" --slurpfile prev "$prev_file" '
+    ($prev[0] | has($k)) and (($cur[0] | has($k)) | not)
+  ' >/dev/null 2>&1
+}
+
+mark_applied() {
+  jq -c --arg k "$1" --slurpfile cur "$cur_file" '.[$k] = $cur[0][$k]' "$next_file" >"$next_tmp" &&
+    mv "$next_tmp" "$next_file"
+}
+
+drop_applied() {
+  jq -c --arg k "$1" 'del(.[$k])' "$next_file" >"$next_tmp" &&
+    mv "$next_tmp" "$next_file"
+}
+
+run_roots_list() {
+  _rr_cmd=$1
+  _rr_list=$2
+  _rr_defer=${3:-0}
+  if [ "$_rr_defer" = 1 ]; then
+    set -- set --no-restart
+  else
+    set -- set
+  fi
+  while IFS= read -r _rp || [ -n "$_rp" ]; do
+    [ -n "$_rp" ] || continue
+    set -- "$@" "$_rp"
+  done <"$_rr_list"
+  REFLEX_DATA="$share" "$_rr_cmd" "$@" 9>&-
+}
+
+apply_bool_env() {
+  _abe_key=$1
+  _abe_env=$2
+  _abe_on=$3
+  _abe_off=$4
+  if key_changed "$_abe_key"; then
+    if jq -e --arg k "$_abe_key" '.[$k] | type == "boolean"' "$cur_file" >/dev/null 2>&1; then
+      if jq -e --arg k "$_abe_key" '.[$k] == true' "$cur_file" >/dev/null 2>&1; then
+        _abe_val=$_abe_on
+      else
+        _abe_val=$_abe_off
+      fi
+      if rewrite_env "$_abe_env" "$_abe_val"; then
+        mark_applied "$_abe_key" || failed=1
+      else
+        failed=1
+      fi
+    else
+      say "apply: $_abe_key must be a boolean"
+      failed=1
+    fi
+  elif key_deleted "$_abe_key"; then
+    drop_applied "$_abe_key" || failed=1
+  fi
+}
+
+apply_roots() {
+  _ar_defer=${1:-0}
+  if key_changed roots; then
+    _ar_type=$(jq -r '.roots | type' "$cur_file" 2>/dev/null || printf '')
+    if [ "$_ar_type" = string ]; then
+      _ar_val=$(jq -r '.roots' "$cur_file")
+      if [ "$_ar_val" != auto ]; then
+        say "apply: roots string must be \"auto\""
+        failed=1
+      elif _ar_cmd=$(find_cmd reflex-roots); then
+        if [ "$_ar_defer" = 1 ]; then
+          if REFLEX_DATA="$share" "$_ar_cmd" set --no-restart auto 9>&-; then
+            roots_deferred=1
+          else
+            say "apply: reflex-roots set auto failed"
+            failed=1
+          fi
+        elif REFLEX_DATA="$share" "$_ar_cmd" set auto 9>&-; then
+          mark_applied roots || failed=1
+        else
+          say "apply: reflex-roots set auto failed"
+          failed=1
+        fi
+      else
+        say "apply: reflex-roots not found"
+        failed=1
+      fi
+    elif [ "$_ar_type" = array ]; then
+      if ! jq -e '
+        (.roots | length <= 100) and all(.roots[];
+          (type == "string") and (length > 0) and (length <= 4096) and startswith("/")
+          and ((explode | any(. < 32 or . == 127 or . == 34 or . == 39 or . == 92 or . == 58)) | not))
+      ' "$cur_file" >/dev/null 2>&1; then
+        say "apply: invalid roots array"
+        failed=1
+      elif ! _ar_cmd=$(find_cmd reflex-roots); then
+        say "apply: reflex-roots not found"
+        failed=1
+      else
+        _ar_len=$(jq -r '.roots | length' "$cur_file")
+        if [ "$_ar_len" -eq 0 ]; then
+          if [ "$_ar_defer" = 1 ]; then
+            if REFLEX_DATA="$share" "$_ar_cmd" set --no-restart auto 9>&-; then
+              roots_deferred=1
+            else
+              say "apply: reflex-roots set auto failed"
+              failed=1
+            fi
+          elif REFLEX_DATA="$share" "$_ar_cmd" set auto 9>&-; then
+            mark_applied roots || failed=1
+          else
+            say "apply: reflex-roots set auto failed"
+            failed=1
+          fi
+        else
+          _ar_list=$apply_tmp/roots.list
+          jq -r '.roots[]' "$cur_file" >"$_ar_list"
+          if run_roots_list "$_ar_cmd" "$_ar_list" "$_ar_defer"; then
+            if [ "$_ar_defer" = 1 ]; then
+              roots_deferred=1
+            else
+              mark_applied roots || failed=1
+            fi
+          else
+            say "apply: reflex-roots set failed"
+            failed=1
+          fi
+        fi
+      fi
+    else
+      say "apply: roots must be \"auto\" or an array of paths"
+      failed=1
+    fi
+  elif key_deleted roots; then
+    drop_applied roots || failed=1
+  fi
+}
+
+run_reflex_remote() {
+  _rrm_action=$1
+  if ! _rrm_cmd=$(find_cmd reflex-remote); then
+    say "apply: reflex-remote not found"
+    return 1
+  fi
+  _rrm_before=$(env_value REFLEX_BIND)
+  REFLEX_DATA="$share" "$_rrm_cmd" "$_rrm_action" 9>&- || return 1
+  case $_rrm_action in
+    on)
+      [ "$_rrm_before" = 0.0.0.0 ] || restarted=1
+      ;;
+    off)
+      case $_rrm_before in
+        '' | 127.0.0.1 | localhost) ;;
+        *) restarted=1 ;;
+      esac
+      ;;
+  esac
+  return 0
+}
+
+apply_remote() {
+  _rm_chg=0
+  _lan_chg=0
+  _rm_del=0
+  _lan_del=0
+  key_changed remote && _rm_chg=1
+  key_changed remoteLAN && _lan_chg=1
+  key_deleted remote && _rm_del=1
+  key_deleted remoteLAN && _lan_del=1
+  if [ "$_rm_chg" = 1 ] || [ "$_lan_chg" = 1 ]; then
+    if ! jq -e '((has("remote") | not) or (.remote | type == "boolean")) and ((has("remoteLAN") | not) or (.remoteLAN | type == "boolean"))' "$cur_file" >/dev/null 2>&1; then
+      say "apply: remote and remoteLAN must be booleans"
+      failed=1
+      return 0
+    fi
+    _cur_rm=false
+    _cur_lan=false
+    _prev_lan=false
+    jq -e '.remote == true' "$cur_file" >/dev/null 2>&1 && _cur_rm=true
+    jq -e '.remoteLAN == true' "$cur_file" >/dev/null 2>&1 && _cur_lan=true
+    jq -e '.remoteLAN == true' "$prev_file" >/dev/null 2>&1 && _prev_lan=true
+    _rm_ok=1
+    if [ "$_cur_rm" = true ]; then
+      if tailscale_running; then
+        if _ts_cmd=$(find_cmd reflex-tailscale); then
+          if REFLEX_DATA="$share" "$_ts_cmd" --on 9>&-; then
+            if [ "$_cur_lan" != true ]; then
+              _cur_bind=$(env_value REFLEX_BIND)
+              case $_cur_bind in
+                '' | 127.0.0.1 | localhost)
+                  if [ "$_prev_lan" = true ]; then
+                    run_reflex_remote off || _rm_ok=0
+                  fi
+                  ;;
+                *)
+                  run_reflex_remote off || _rm_ok=0
+                  ;;
+              esac
+            fi
+          else
+            _rm_ok=0
+          fi
+        else
+          say "apply: reflex-tailscale not found"
+          _rm_ok=0
+        fi
+      elif [ "$_cur_lan" = true ]; then
+        run_reflex_remote on || _rm_ok=0
+      elif [ "$_prev_lan" = true ]; then
+        run_reflex_remote off || _rm_ok=0
+      fi
+    elif [ "$_rm_chg" = 1 ]; then
+      _ts_up=0
+      tailscale_running && _ts_up=1
+      if _ts_cmd=$(find_cmd reflex-tailscale); then
+        if ! REFLEX_DATA="$share" "$_ts_cmd" --off 9>&-; then
+          if [ "$_ts_up" = 1 ]; then
+            _rm_ok=0
+          else
+            say "apply: reflex-tailscale --off warned while Tailscale is not running"
+          fi
+        fi
+      elif [ "$_ts_up" = 1 ]; then
+        say "apply: reflex-tailscale not found"
+        _rm_ok=0
+      fi
+      run_reflex_remote off || _rm_ok=0
+    fi
+    if [ "$_rm_ok" = 1 ]; then
+      for _rk in remote remoteLAN; do
+        if jq -e --arg k "$_rk" 'has($k)' "$cur_file" >/dev/null 2>&1; then
+          mark_applied "$_rk" || failed=1
+        else
+          drop_applied "$_rk" || failed=1
+        fi
+      done
+    else
+      failed=1
+    fi
+  else
+    [ "$_rm_del" = 1 ] && { drop_applied remote || failed=1; }
+    [ "$_lan_del" = 1 ] && { drop_applied remoteLAN || failed=1; }
+  fi
+}
+
+cmd_apply() {
+  unset REFLEX_TOKEN HC_TERMINAL_ID
+  command -v jq >/dev/null 2>&1 || die "needs jq"
+  [ -f "$file" ] || return 0
+  mkdir -p "$share" || die "no $share"
+  if command -v flock >/dev/null 2>&1; then
+    (umask 077 && : >"$share/.settings-apply.lock") || die "could not create apply lock"
+    exec 9<"$share/.settings-apply.lock" || die "could not open apply lock"
+    flock 9 || die "could not lock apply"
+  fi
+  apply_tmp=$(mktemp -d "${TMPDIR:-/tmp}/reflex-settings-apply.XXXXXX") || die "could not create temp dir"
+  trap 'rm -rf -- "${apply_tmp:-}"' EXIT HUP INT TERM
+  cur_file=$apply_tmp/cur.json
+  prev_file=$apply_tmp/prev.json
+  next_file=$apply_tmp/next.json
+  next_tmp=$apply_tmp/next.tmp
+  max_passes=5
+  pass=0
+  failed=0
+
+  while [ "$pass" -lt "$max_passes" ]; do
+    pass=$((pass + 1))
+    [ -f "$file" ] || break
+    if ! cp "$file" "$cur_file"; then
+      say "could not read $file"
+      failed=1
+      break
+    fi
+    if ! jq -e 'type == "object"' "$cur_file" >/dev/null 2>&1; then
+      say "invalid JSON in $file"
+      failed=1
+      break
+    fi
+    if [ -f "$applied" ] && jq -e 'type == "object"' "$applied" >/dev/null 2>&1; then
+      cp "$applied" "$prev_file" || printf '{}\n' >"$prev_file"
+    else
+      printf '{}\n' >"$prev_file"
+    fi
+    if [ -f "$applied" ] && jq -en --slurpfile a "$cur_file" --slurpfile b "$prev_file" '$a[0] == $b[0]' >/dev/null 2>&1; then
+      if [ -f "$file" ] && ! cmp -s "$file" "$cur_file"; then
+        if [ "$pass" -ge "$max_passes" ]; then
+          say "apply: $file kept changing after $max_passes passes"
+          failed=1
+          break
+        fi
+        continue
+      fi
+      failed=0
+      break
+    fi
+    cp "$prev_file" "$next_file"
+    failed=0
+    roots_deferred=0
+    restarted=0
+
+    apply_bool_env startCore REFLEX_START_CORE 1 0
+
+    if key_changed awakeMode; then
+      if jq -e '.awakeMode | type == "string" and IN("off", "agents", "always")' "$cur_file" >/dev/null 2>&1; then
+        _val=$(jq -r '.awakeMode' "$cur_file")
+        if rewrite_env REFLEX_AWAKE_MODE "$_val"; then
+          mark_applied awakeMode || failed=1
+        else
+          failed=1
+        fi
+      else
+        say "apply: awakeMode must be off, agents, or always"
+        failed=1
+      fi
+    elif key_deleted awakeMode; then
+      drop_applied awakeMode || failed=1
+    fi
+
+    if key_changed awakeBattery; then
+      if jq -e '.awakeBattery | type == "number" and (. | floor) == . and IN(0, 10, 15, 20, 30, 50)' "$cur_file" >/dev/null 2>&1; then
+        _val=$(jq -r '.awakeBattery | floor' "$cur_file")
+        if rewrite_env REFLEX_AWAKE_BATTERY "$_val"; then
+          mark_applied awakeBattery || failed=1
+        else
+          failed=1
+        fi
+      else
+        say "apply: awakeBattery must be 0, 10, 15, 20, 30, or 50"
+        failed=1
+      fi
+    elif key_deleted awakeBattery; then
+      drop_applied awakeBattery || failed=1
+    fi
+
+    apply_bool_env awakeDisplay REFLEX_AWAKE_DISPLAY 1 0
+
+    if key_changed newRoot; then
+      if jq -e '
+        .newRoot | type == "string" and (. == "" or (
+          startswith("/") and length <= 4096
+          and ((explode | any(. < 32 or . == 127 or . == 34 or . == 39 or . == 92)) | not)
+        ))
+      ' "$cur_file" >/dev/null 2>&1; then
+        _val=$(jq -r '.newRoot' "$cur_file")
+        if rewrite_env REFLEX_NEW_ROOT "$_val"; then
+          mark_applied newRoot || failed=1
+        else
+          failed=1
+        fi
+      else
+        say "apply: invalid newRoot"
+        failed=1
+      fi
+    elif key_deleted newRoot; then
+      drop_applied newRoot || failed=1
+    fi
+
+    if key_changed openIn; then
+      if jq -e '
+        .openIn | type == "string" and (. == "" or (test("^[A-Za-z0-9._-]{1,64}$") and (startswith("-") | not)))
+      ' "$cur_file" >/dev/null 2>&1; then
+        _val=$(jq -r '.openIn' "$cur_file")
+        [ -n "$_val" ] || _val=attach
+        _oi_tmp=$apply_tmp/open-in.json
+        if jq -cn --arg p "$_val" '{preferred: $p}' >"$_oi_tmp" && write_json_file "$openin_file" "$_oi_tmp" 600; then
+          mark_applied openIn || failed=1
+        else
+          failed=1
+        fi
+      else
+        say "apply: invalid openIn"
+        failed=1
+      fi
+    elif key_deleted openIn; then
+      drop_applied openIn || failed=1
+    fi
+
+    _defer_roots=0
+    if key_changed roots && { key_changed jevProvider || key_changed jevLongContext || key_changed remote || key_changed remoteLAN; }; then
+      _defer_roots=1
+    fi
+    apply_roots "$_defer_roots"
+
+    if key_changed jevProvider; then
+      if jq -e '.jevProvider | type == "string" and IN("typesafe", "gemini", "openai", "subq", "openrouter", "vercel")' "$cur_file" >/dev/null 2>&1; then
+        _val=$(jq -r '.jevProvider' "$cur_file")
+        if _cmd=$(find_cmd reflex-route); then
+          if REFLEX_DATA="$share" "$_cmd" use "$_val" 9>&-; then
+            restarted=1
+            mark_applied jevProvider || failed=1
+          else
+            say "apply: reflex-route use $_val failed"
+            failed=1
+          fi
+        else
+          say "apply: reflex-route not found"
+          failed=1
+        fi
+      else
+        say "apply: invalid jevProvider"
+        failed=1
+      fi
+    elif key_deleted jevProvider; then
+      drop_applied jevProvider || failed=1
+    fi
+
+    if key_changed jevLongContext; then
+      if jq -e '.jevLongContext | type == "boolean"' "$cur_file" >/dev/null 2>&1; then
+        if jq -e '.jevLongContext == true' "$cur_file" >/dev/null 2>&1; then
+          _lc=on
+        else
+          _lc=off
+        fi
+        if _cmd=$(find_cmd reflex-route); then
+          if REFLEX_DATA="$share" "$_cmd" long-context "$_lc" 9>&-; then
+            restarted=1
+            mark_applied jevLongContext || failed=1
+          else
+            say "apply: reflex-route long-context $_lc failed"
+            failed=1
+          fi
+        else
+          say "apply: reflex-route not found"
+          failed=1
+        fi
+      else
+        say "apply: jevLongContext must be a boolean"
+        failed=1
+      fi
+    elif key_deleted jevLongContext; then
+      drop_applied jevLongContext || failed=1
+    fi
+
+    apply_remote
+
+    if [ "$roots_deferred" = 1 ]; then
+      if [ "$restarted" = 1 ]; then
+        mark_applied roots || failed=1
+      else
+        apply_roots 0
+      fi
+    fi
+
+    if jq -c --slurpfile cur "$cur_file" '
+      ["startCore", "awakeMode", "awakeBattery", "awakeDisplay", "newRoot", "openIn", "roots", "jevProvider", "jevLongContext", "remote", "remoteLAN"] as $mirrored
+      | reduce ((keys_unsorted - $mirrored)[]) as $k (.; del(.[$k]))
+      | . + ($cur[0] | with_entries(select(.key as $k | ($mirrored | index($k)) | not)))
+    ' "$next_file" >"$next_tmp"; then
+      mv "$next_tmp" "$next_file"
+    else
+      failed=1
+    fi
+
+    if [ ! -f "$applied" ] || ! jq -en --slurpfile a "$next_file" --slurpfile b "$prev_file" '$a[0] == $b[0]' >/dev/null 2>&1; then
+      write_json_file "$applied" "$next_file" 600 || failed=1
+    fi
+
+    if [ ! -f "$file" ] || cmp -s "$file" "$cur_file"; then
+      break
+    fi
+    if [ "$pass" -ge "$max_passes" ]; then
+      say "apply: $file kept changing after $max_passes passes"
+      failed=1
+      break
+    fi
+  done
+  return "$failed"
+}
+
+case ${1:-} in
+  -h | --help | help) usage ;;
+  '' | show) current ;;
+  apply)
+    [ $# -eq 1 ] || {
+      usage
+      exit 2
+    }
+    cmd_apply
+    ;;
+  harness)
+    [ $# -eq 2 ] || {
+      usage
+      exit 2
+    }
+    harness_spec "$2"
+    save "$(current | jq -c --arg h "$2" '.harness = $h')"
+    ;;
+  machine)
+    [ $# -eq 2 ] || {
+      usage
+      exit 2
+    }
+    if [ "$2" = - ]; then
+      save "$(current | jq -c '.defaultMachine = ""')"
+    else
+      case $2 in *[!A-Za-z0-9._-]*) die "machine: no machine named $2" ;; esac
+      save "$(current | jq -c --arg m "$2" '.defaultMachine = $m')"
+    fi
+    ;;
+  choices)
+    shift
+    if [ $# -eq 0 ]; then
+      save "$(current | jq -c 'del(.choices)')"
+      exit 0
+    fi
+    for s in "$@"; do harness_spec "$s"; done
+    arr=$(printf '%s\n' "$@" | jq -Rn '[inputs | select(length > 0)]') || die "choices: bad list"
+    save "$(current | jq -c --argjson c "$arr" '.choices = $c')"
+    ;;
+  *) usage ; exit 2 ;;
+esac

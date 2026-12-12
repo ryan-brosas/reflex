@@ -5,7 +5,9 @@
 # has the keyboard, and that closing gives focus back. Then search, with a
 # fake agent started in a folder named for the run: that word finds it and
 # only it, the rows agree with reflexd, Enter opens its terminal, and
-# ctrl+shift+backspace twice ends it. Keys go over IPC
+# ctrl+shift+backspace twice ends it. A click outside the bar closes it and
+# reaches the window beneath (Panels-1.2); that one needs a virtual pointer,
+# which the run says it lacked instead of passing. Keys go over IPC
 # (askType, askKey), never typed: the bar takes the keyboard, and typed keys
 # would land in your windows if focus moved. Puts monitor and window focus
 # back as it found them.
@@ -36,7 +38,7 @@ start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 since=$(date '+%Y-%m-%d %H:%M:%S')
 # Your own unsent request (ctrl+z): the run's requests replace it; put back
 # at the end.
-draft=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/reflex-ask-draft.json}
+draft=${XDG_STATE_HOME:-$HOME/.local/state}/reflex/ask-draft.json
 [ -n "$draft" ] && [ -f "$draft" ] && cp "$draft" "$w/draft.keep"
 start_window=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
 
@@ -54,6 +56,7 @@ agent=""
 agent2=""
 agent3=""
 agent4=""
+agent5=""
 stopped=0
 newdir=""
 # The new folder section 7 makes: removed only if it is the one it named.
@@ -66,13 +69,15 @@ rm_newdir() {
 cleanup() {
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
   [ "$stopped" = 1 ] && systemctl --user start reflexd
-  for p in $agent $agent2 $agent3 $agent4; do
+  for p in $agent $agent2 $agent3 $agent4 $agent5; do
     hc kill "$p" > /dev/null 2>&1
     hc rm "$p" > /dev/null 2>&1
     for a in $(wins_of "$p"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
   done
   rm_newdir
   if [ -n "$draft" ]; then
+    mkdir -p "$(dirname "$draft")"
+    chmod 700 "$(dirname "$draft")" 2> /dev/null || true
     if [ -f "$w/draft.keep" ]; then cp "$w/draft.keep" "$draft"; else printf 'null\n' > "$draft"; fi
   fi
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
@@ -140,6 +145,16 @@ while read -r m; do
     ok "$name: centred, 680 wide, at y $(jq .ask.y "$w/dump") under a $(printf '%s' "$m" | jq .r) px bar"
   else bad "$name: placed wrong (monitor $m)"; fi
   jq -e '.ask.focused' "$w/dump" > /dev/null && ok "$name: the field has the keyboard" || bad "$name: field not focused"
+  # Panels-1.2: the surface is keyboard-exclusive only while it maps; once it
+  # is up it is on-demand, which is what lets the click that closes it reach
+  # the window beneath. 2 is ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND.
+  ki=$(hyprctl layers -j 2> /dev/null | jq -r --arg n "$name" '[to_entries[] | select(.key == $n) | .value.levels[][] | select(.namespace == "reflex-ask") | .keyboardInteractivity] | .[0] // empty' 2> /dev/null)
+  case $ki in
+    "") echo "     note: hyprctl layers says nothing about keyboard interactivity here; the on-demand switch is not checked" ;;
+    2 | ON_DEMAND | on_demand | on-demand | onDemand) ok "$name: the layer is on-demand, not keyboard-exclusive" ;;
+    1 | EXCLUSIVE | exclusive) bad "$name: the layer is still keyboard-exclusive; the click cannot reach the window beneath" ;;
+    *) echo "     note: hyprctl layers reports keyboard interactivity '$ki'; expected 2 (on-demand)" ;;
+  esac
   printf '%s' "$m" | jq -r --slurpfile d "$w/dump" '"\((.x + $d[0].ask.x - 20) | floor),\((.y + $d[0].ask.y - 20) | floor) 720x\($d[0].ask.height + 40)"' > "$w/geo"
   # Revealed is the frame Qt drew; give the compositor a moment to show it.
   sleep 0.3
@@ -150,6 +165,107 @@ while read -r m; do
   after=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
   [ "$after" = "$before" ] && ok "$name: focus back on the window you were in" || bad "$name: focus went from '$before' to '$after'"
 done < "$w/monitors"
+
+# 3b. A click outside the bar reaches the window beneath and closes the bar
+#     (Panels-1.2): the surface's input region is the bar alone, and its
+#     keyboard is on-demand once it is up (Exclusive only while it maps), so
+#     Hyprland hit-tests the window below and the focus grab clears. The press
+#     is a real one, from a virtual pointer, and Omarchy ships none (wlrctl
+#     speaks zwlr_virtual_pointer_v1; ydotool needs its daemon running): without
+#     one this says it was skipped rather than claim a pass.
+have_pointer() { command -v wlrctl > /dev/null 2>&1 || command -v ydotool > /dev/null 2>&1; }
+# The cursor and the press both come from the virtual pointer: Hyprland 0.57
+# drops the old `movecursor` dispatcher, so nothing here may rely on it.
+pointer_click() {
+  if command -v wlrctl > /dev/null 2>&1; then
+    wlrctl pointer move "$1" "$2" > /dev/null 2>&1 || return 1
+    sleep 0.2
+    wlrctl pointer click left > /dev/null 2>&1
+  else
+    ydotool mousemove --absolute -x "$1" -y "$2" > /dev/null 2>&1 || return 1
+    sleep 0.2
+    ydotool click 1 > /dev/null 2>&1
+  fi
+}
+# Click in a window of our own (a fake agent's terminal), low and to the left,
+# where the bar at the top of the screen is not, and say what the bar and the
+# focus did.
+click_outside_bar() {
+  cwin=""
+  linux/bin/reflex-attach "$1" > /dev/null 2>&1
+  i=0
+  until [ -n "$(wins_of "$1")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+  cwin=$(wins_of "$1" | head -n 1)
+  if [ -z "$cwin" ]; then bad "click: $1's terminal never opened"; return 0; fi
+  focus_window "$cwin"
+  sleep 0.4
+  omarchy-shell reflex.rail ask > /dev/null 2>&1
+  if ! until_ask 3 '.ask.revealed'; then bad "click: the bar did not open on $cwin's monitor"; return 0; fi
+  hyprctl clients -j | jq -r --arg a "$cwin" '.[] | select(.address == $a) | .at[0], .at[1], .size[1]' > "$w/clickwin"
+  cwx=""; cwy=""; cwh=""
+  { read -r cwx; read -r cwy; read -r cwh; } < "$w/clickwin"
+  if [ -z "$cwh" ]; then bad "click: $cwin has no geometry"; return 0; fi
+  cpx=$((cwx + 30))
+  cpy=$((cwy + cwh - 30))
+  # The dump places the bar on its monitor; clients are in the layout, so the
+  # point is compared on that monitor's own origin.
+  cmon=$(hyprctl monitors -j | jq -r --arg m "$(jq -r .ask.screen "$w/dump")" '.[] | select(.name == $m) | "\(.x) \(.y)"' | head -n 1)
+  [ -n "$cmon" ] || cmon="0 0"
+  cmx=${cmon%% *}
+  cmy=${cmon##* }
+  if jq -e --argjson x "$((cpx - cmx))" --argjson y "$((cpy - cmy))" \
+    '.ask | .x <= $x and $x <= (.x + .width) and .y <= $y and $y <= (.y + .height)' "$w/dump" > /dev/null; then
+    echo "note: $cpx,$cpy in $cwin is under the bar; the outside click is not checked"
+    return 0
+  fi
+  if ! pointer_click "$cpx" "$cpy"; then bad "click: could not press at $cpx,$cpy"; return 0; fi
+  if ! until_ask 2 '.ask.open == false and .ask.visible == false'; then
+    bad "a click at $cpx,$cpy outside the bar left it open: $(jq -c '.ask | [.open, .visible]' "$w/dump")"
+    return 0
+  fi
+  sleep 0.4
+  cafter=$(active)
+  [ "$cafter" = "$cwin" ] &&
+    ok "a click at $cpx,$cpy outside the bar closed it, and $cwin beneath has the focus" ||
+    bad "a click outside the bar closed it, but the focus went to '$cafter', not $cwin"
+}
+if have_pointer; then
+  fold3="$w/reflex-ask-click-$$"
+  mkdir -p "$fold3"
+  agent5=$(cd "$fold3" && hc run --bg --json --name reflex-ask-click --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+  seen=0
+  if [ -n "$agent5" ]; then
+    i=0
+    while [ "$i" -lt 80 ]; do
+      if state && jq -e --arg p "$agent5" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then seen=1; break; fi
+      sleep 0.25
+      i=$((i + 1))
+    done
+  fi
+  if [ "$seen" = 1 ]; then
+    click_outside_bar "$agent5"
+  else
+    bad "click: a fake agent for the window under the click never reached reflexd (address '$agent5')"
+  fi
+  omarchy-shell reflex.rail askClose > /dev/null 2>&1
+  clickpane=$agent5
+  agent5=""
+  if [ -n "$clickpane" ]; then
+    for a in $(wins_of "$clickpane"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+    hc kill "$clickpane" > /dev/null 2>&1
+    hc rm "$clickpane" > /dev/null 2>&1
+    i=0
+    while [ "$i" -lt 40 ]; do
+      if state && ! jq -e --arg p "$clickpane" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then break; fi
+      sleep 0.25
+      i=$((i + 1))
+    done
+  fi
+  focus_monitor "$start_monitor"
+  focus_window "$start_window"
+else
+  echo "skip: a click outside the bar (Panels-1.2): no virtual pointer to press with (wlrctl or ydotool)"
+fi
 
 # 4. Esc clears what you typed, then closes.
 focus_monitor "$start_monitor"
@@ -389,8 +505,9 @@ if jq -e '.ask.answer.ok' "$w/dump" > /dev/null; then
     ok "weights: $(jq '[.ask.rows[] | select(.bp != null)] | length' "$w/dump") rows carry TypeSafe's weight" || bad "weights do not match the answer"
 else
   echo "note: TypeSafe did not answer ($(jq -r '.ask.answer.error' "$w/dump")); pick checks skipped"
-  jq -e '.ask.footer.tone == "urgent" and (.ask.footer.status | contains("isn\u2019t answering"))' "$w/dump" > /dev/null &&
-    ok "no answer: the footer says so, you choose" || bad "no answer, and the footer does not say so"
+  jq -e '.ask.footer.tone == "urgent"
+    and (.ask.footer.status | test("No TypeSafe key yet|isn\u2019t answering|took too long"))' "$w/dump" > /dev/null &&
+    ok "no answer: the footer says what to do, you choose" || bad "no answer, and the footer does not say what to do"
 fi
 
 # The same words again within a minute: from memory, no call, no line.
@@ -432,6 +549,25 @@ if until_ask 40 --arg t "$ask2" '.ask.fresh and .ask.answerText == $t' && sleep 
   jq -e --argjson a "$((asked0 + 2))" '.ask.asked == $a' "$w/dump" > /dev/null; then
   ok "typed in 6 bursts: one call, for the whole request"
 else bad "bursts: $(jq -c '[.ask.asked, .ask.answerText]' "$w/dump")"; fi
+
+# A dry run (ctrl+shift+enter): with the answer just made it costs no call;
+# the bar says where Enter would send these words and that nothing went, and
+# it stays open with the words, so Enter still sends (RoutingPane's Try
+# routing, with no send armed by the key).
+if dump && jq -e '.ask.open and .ask.fresh' "$w/dump" > /dev/null; then
+  askedDry=$(jq '.ask.asked' "$w/dump")
+  sentDry=$(jq '.ask.sent' "$w/dump")
+  r=$(omarchy-shell reflex.rail askKey "ctrl+shift+enter" 2> /dev/null)
+  if [ "$r" = dry ] && dump &&
+    jq -e --argjson a "$askedDry" --argjson s "$sentDry" '
+      .ask.open and .ask.asked == $a and .ask.sent == $s
+      and (.ask.dry | contains("dry run, nothing sent"))
+      and (.ask.dry | test("Would route|Would ask you|No ranking"))' "$w/dump" > /dev/null; then
+    ok "dry run, nothing sent: $(jq -r '.ask.dry' "$w/dump")"
+  else bad "dry run said '$r', line '$(dump && jq -r '.ask.dry' "$w/dump")'"; fi
+else
+  echo "note: no answer in the field to dry run; dry run checks skipped"
+fi
 
 # Enter on the fake agent's row: sending, sent, the bar closes 0.7 s later;
 # the request is on its screen, it went to work, its bead bumped, and it is
@@ -481,12 +617,12 @@ get /api/config > "$w/config"
 dump
 asked7=$(jq '.ask.asked' "$w/dump")
 # The commands, worked out here: your default first, then config's other
-# plain kinds that are on PATH, then /new.
+# choices (a kind, or a kind's spec) whose harness is on PATH, then /new.
 dflt=$(jq -r .harness "$w/config")
 want="c:/$dflt"
-for k in $(jq -r '.choices[] | strings | select(test("^[a-z][a-z0-9-]{0,31}$"))' "$w/config" | awk '!seen[$0]++'); do
+for k in $(jq -r '.choices[] | strings | select(test("^[a-z][a-z0-9-]{0,31}(\\[[^\\]]{1,64}\\])?$"))' "$w/config" | awk '!seen[$0]++'); do
   [ "$k" = "$dflt" ] && continue
-  command -v "$k" > /dev/null 2>&1 && want="$want c:/$k"
+  command -v "${k%%\[*}" > /dev/null 2>&1 && want="$want c:/$k"
 done
 want="$want c:/new"
 h2=$(echo "$want" | awk '{print $2}' | sed 's|^c:/||')
@@ -519,6 +655,22 @@ r=$(omarchy-shell reflex.rail askKey backspace 2> /dev/null)
 omarchy-shell reflex.rail askType "/$h2 " > /dev/null
 until_ask 2 --arg h "$h2" '.ask.tokens.harness == $h and .ask.chars == 0' && ok "typing \"/$h2 \" makes the same token" || bad "typed /$h2 made no token"
 omarchy-shell reflex.rail askKey backspace > /dev/null
+
+# A token's x takes that one off, wherever it sits; the words stay.
+omarchy-shell reflex.rail askType "/$h2 " > /dev/null
+omarchy-shell reflex.rail askType "/new " > /dev/null
+omarchy-shell reflex.rail askType "words" > /dev/null
+if until_ask 2 --arg h "$h2" '.ask.tokens == {machine: "", harness: $h, newFolder: true} and .ask.chars == 5'; then
+  shot ask-token-x.png
+  r=$(omarchy-shell reflex.rail askRemoveToken harness 2> /dev/null)
+  if [ "$r" = removed ] && until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: true} and .ask.chars == 5'; then
+    ok "x on /$h2 took it off; /new and the words stayed"
+  else bad "x on /$h2 said '$r': $(jq -c .ask.tokens "$w/dump")"; fi
+  [ "$(omarchy-shell reflex.rail askRemoveToken harness 2> /dev/null)" = none ] || bad "x on a token that is not there did something"
+else bad "/$h2 /new words: $(jq -c '[.ask.tokens, .ask.chars]' "$w/dump")"; fi
+omarchy-shell reflex.rail askRemoveToken newFolder > /dev/null
+omarchy-shell reflex.rail askKey esc > /dev/null
+until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: false} and .ask.chars == 0 and .ask.open' || bad "tokens and words did not clear: $(jq -c '[.ask.tokens, .ask.chars, .ask.open]' "$w/dump")"
 
 # @machine: its sessions and, before you type, its folders as reflexd has
 # them; no /new under it.
@@ -620,6 +772,66 @@ rm_newdir
 printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$port/api/reindex" > /dev/null 2>&1
 [ ! -e "$parent/e2e-scratch-$$-x" ] && ok "cleaned up: agent closed, folder removed, reindexed" || bad "$parent/e2e-scratch-$$-x is still there"
 
+# 7b. A start that stops to ask you something before it takes your request
+#     (claude's "Do you trust this folder?") opens its terminal, as on the
+#     Mac, though Enter was plain; until its agent shows, the rail draws it
+#     as a starting bead. Claude is never trusted here, so it never reads the
+#     request. Skipped without claude on PATH.
+if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null; then
+  newdir="$parent/e2e-scratch-$$-x"
+  opens=$(jq .startOpens "$w/dump")
+  until_ask 2 '.ask.open' > /dev/null || omarchy-shell reflex.rail ask > /dev/null
+  omarchy-shell reflex.rail askType "/claude " > /dev/null
+  omarchy-shell reflex.rail askType "/new " > /dev/null
+  omarchy-shell reflex.rail askType "$nreq" > /dev/null
+  omarchy-shell reflex.rail askKey enter > /dev/null
+  until_ask 3 '.ask.naming and .ask.nameFocused' > /dev/null || bad "claude start: naming not focused"
+  omarchy-shell reflex.rail askType " x" > /dev/null
+  if ! until_ask 2 --arg n "e2e-scratch-$$-x" '.ask.newName == $n'; then
+    bad "claude start: name $(jq -r .ask.newName "$w/dump"); not started"
+    omarchy-shell reflex.rail askClose > /dev/null
+  fi
+  state
+  jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
+  r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+  if [ "$r" = starting ] && until_ask 10 --arg f "e2e-scratch-$$-x" 'any(.beads[]; .starting and .kind == "claude" and .folder == $f and .mark == "working")'; then
+    ok "claude starting in e2e-scratch-$$-x: a starting bead, first on the rail ($(jq -c '[.beads[0] | .key, .mark]' "$w/dump"))"
+  else bad "no starting bead (Enter said '$r'): $(jq -c '[.beads[] | select(.starting)]' "$w/dump")"; fi
+  i=0
+  while [ "$i" -lt 120 ]; do
+    if state; then
+      agent3=$(jq -r --arg d "$newdir" '[.agents[] | select(.cwd == $d) | .pane][0] // empty' "$w/state")
+      [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before" && break
+    fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+  if [ -n "$agent3" ] && until_ask 20 --argjson o "${opens:-0}" '.startOpens == $o + 1 and ([.beads[] | select(.starting)] | length) == 0' &&
+    {
+      i=0
+      until [ -n "$(wins_of "$agent3")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+      [ -n "$(wins_of "$agent3")" ]
+    }; then
+    ok "claude ($agent3) asked to trust the folder: its terminal opened by itself, the starting bead gave way to its own"
+  else
+    bad "claude start: agent '$agent3', $(jq -c '{startOpens, starting}' "$w/dump"), windows $(wins_of "$agent3" | wc -l), status $(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .status' "$w/state" 2> /dev/null)"
+  fi
+  for a in $(wins_of "$agent3"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+  if [ -n "$agent3" ]; then
+    hc kill "$agent3" > /dev/null 2>&1
+    hc rm "$agent3" > /dev/null 2>&1
+    agent3=""
+  fi
+  until_ask 2 '.ask.open == false' > /dev/null || omarchy-shell reflex.rail askClose > /dev/null
+  sleep 4.5
+  rm_newdir
+  printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$port/api/reindex" > /dev/null 2>&1
+  [ ! -e "$parent/e2e-scratch-$$-x" ] || bad "$parent/e2e-scratch-$$-x is still there"
+  focus_window "$start_window"
+else
+  echo "note: no claude on PATH; the trust-prompt start is not checked"
+fi
+
 # 8. reflexd down (board 6, state 11), then no decision key (state 10)
 #    and ctrl+z. Stops reflexd for about 15 s, as rail.sh does; E2E_DOWN=0
 #    skips it. A third fake agent stands in for your sessions. Nothing asks
@@ -686,6 +898,10 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" && bad "the request reached $agent4 while reflexd was down" || ok "nothing reached $agent4"
   omarchy-shell reflex.rail askKey esc > /dev/null
   until_ask 1 '.ask.chars == 0 and .ask.lost != ""' && ok "esc let it go: kept as $(jq -r .ask.lost "$w/dump")" || bad "esc kept nothing"
+  # CommandBar-1.9: the draft is a file under ~/.local/state, not the runtime
+  # dir, so it is still there after a reboot.
+  jq -e --arg t "$req4" '.text == $t' "$draft" > /dev/null 2>&1 &&
+    ok "the draft is on disk ($draft), so it survives a reboot" || bad "no draft at $draft after esc"
   omarchy-shell reflex.rail askClose > /dev/null
 
   systemctl --user start reflexd
@@ -705,7 +921,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   r2=$(omarchy-shell reflex.rail askNoAnswer "no credential (e2e)" 2> /dev/null)
   if [ "$r" = restored ] && [ "$r2" = ok ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) and .ask.mode == "ask" and .ask.lost == ""
     and .ask.fresh and (.ask.answer.ok | not) and .ask.pick == "" and all(.ask.rows[]; .pick | not)
-    and .ask.footer.tone == "urgent" and .ask.footer.status == "TypeSafe isn\u2019t answering \u2014 \u2191\u2193 to choose \u00b7 run reflex-decision-key"
+    and .ask.footer.tone == "urgent" and .ask.footer.status == "No TypeSafe key yet \u2014 paste one with reflex-decision-key"
     and (.ask.footer.enter | test("^(Send to|Start) "))'; then
     shot ask-nokey.png
     ok "ctrl+z brought it back; no key: amber, no pick, \"$(jq -r .ask.footer.enter "$w/dump")\" (board 6 state 10)"

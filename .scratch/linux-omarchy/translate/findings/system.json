@@ -1,0 +1,119 @@
+{
+  "id": "system",
+  "model": "cliproxyapi/claude-sonnet-5-5",
+  "agent": "80677a4732594ee1b795c829e44c18b0",
+  "status": "completed",
+  "result": {
+    "worker": "system",
+    "items": [
+      {
+        "feature": "Keep the machine awake while agents work (off / agents / always, 60 s grace, battery floor)",
+        "macRef": "app/Sources/Reflex/KeepAwake.swift:88",
+        "macEvidence": "hold(&system, want, kIOPMAssertionTypePreventUserIdleSystemSleep)",
+        "linuxStatus": "missing",
+        "linuxRef": "linux/systemd/reflexd.service:36",
+        "linuxEvidence": "Restart=on-failure",
+        "target": "systemd",
+        "omarchyHook": "systemd-inhibit --what=idle:sleep --who=Reflex, run by a small user unit (reflex-awake) that reads the working-agent count from reflexd. Battery floor from /sys/class/power_supply. Hypridle and Omarchy's idle lock both respect logind idle inhibitors.",
+        "blocker": "Rail plugin should not spawn processes while idle, so this has to be its own unit or script, not Service.qml. Mode and floor can come from reflexd.env (ADR 0002).",
+        "effort": "M",
+        "value": "high",
+        "why": "A laptop no longer suspends or locks in the middle of a long agent run. Today nothing in linux/ holds an inhibitor, so it can."
+      },
+      {
+        "feature": "Update notices for hc, herdr, jev, instabox and boat (daily check, reminder row)",
+        "macRef": "app/Sources/Reflex/Onboarding.swift:850",
+        "macEvidence": "if coreBehind, let l = coreLatest { next.append(ToolUpdate(tool: .core, version: l, restart: false)) }",
+        "linuxStatus": "missing",
+        "linuxRef": "linux/install.sh:27",
+        "linuxEvidence": "need hc \"herdr-core\"",
+        "target": "systemd",
+        "omarchyHook": "A daily systemd timer, like reflex-machines.timer, runs a small linux/bin script. It compares `hc --version` with https://releases.herdr.dev/core/latest.json (the URL the Mac uses) and runs omarchy-notification-send once per new version. The action is a terminal running `hc update`. npm tools use registry.npmjs.org/<pkg>/latest, as in CLIUpdates.swift.",
+        "blocker": "Do not run omarchy-update. It is Omarchy's own system updater and does not update hc. Only notify, and let the user run `hc update` themselves.",
+        "effort": "M",
+        "value": "medium",
+        "why": "The user hears that hc or an agent CLI is behind, instead of finding out when the rail stops matching the core."
+      },
+      {
+        "feature": "First-run readiness checks (herdr-core running, jev, harnesses installed, live status per step)",
+        "macRef": "app/Sources/Reflex/Onboarding.swift:969",
+        "macEvidence": "jevInstalled = Onboarding.which(\"jev-fabric\")",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/install.sh:27",
+        "linuxEvidence": "need hc \"herdr-core\"",
+        "target": "install",
+        "omarchyHook": "A `reflex doctor` script in linux/bin that install.sh and linux/check.sh both call. It checks `hc server status`, which agent harnesses (pi, claude, codex) are on PATH, whether the secret-tool jev key is set, whether reflexd answers on 127.0.0.1:47823, and whether the rail plugin build is loaded. It prints one line per check and can send omarchy-notification-send for failures.",
+        "blocker": "install.sh only checks that bun, hc, jq, curl and systemctl exist. It never checks agent harnesses, the hc server or the jev key, and it does not re-run after install.",
+        "effort": "M",
+        "value": "medium",
+        "why": "A new Omarchy user finds out in one screen why no beads or Ask replies appear, instead of reading journalctl."
+      },
+      {
+        "feature": "herdr-core supervision (start the core if it is not answering, with backoff)",
+        "macRef": "app/Sources/Reflex/HerdrCore.swift:215",
+        "macEvidence": "NSLog(\"Reflex: herdr-core wasn't answering; `hc server status` %@\", r.status == 0 ? \"started it\" : \"failed: \\(r.err)\")",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/systemd/reflexd.service:33",
+        "linuxEvidence": "ExecStartPre=-/bin/sh -c 'exec hc server start'",
+        "target": "systemd",
+        "omarchyHook": "Make the core its own user unit (hc-core.service) and have reflexd.service use Wants= and After= on it, with Restart=on-failure. Or run `hc server start` from a path unit or ExecStartPre again on every restart. Add a WatchdogSec or a socket-exists health check for REFLEX_CORE_SOCKET.",
+        "blocker": "Today the core is only started when reflexd (re)starts. If the core dies while reflexd keeps running, nothing restarts it, unlike the Mac's periodic ensure(). Check how `hc server start` daemonizes before choosing a unit Type.",
+        "effort": "S",
+        "value": "medium",
+        "why": "Agents' terminals keep working after a core crash without the user restarting reflexd by hand."
+      },
+      {
+        "feature": "Daemon crash notice and restart backoff",
+        "macRef": "app/Sources/Reflex/Daemon.swift:190",
+        "macEvidence": "let delay = min(Double(restarts) * 1.5, 15)",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/systemd/reflexd.service:35",
+        "linuxEvidence": "Restart=on-failure",
+        "target": "systemd",
+        "omarchyHook": "Add `OnFailure=reflex-notify-failed.service`, which calls omarchy-notification-send with `systemctl --user status` output. Add StartLimitIntervalSec and StartLimitBurst so a crash loop gives up visibly instead of looping silently. The existing RestartSec=3 is the equivalent of the Mac's backoff.",
+        "blocker": "The rail already holds after a reflexd restart, but a unit that has hit its start limit is invisible to the user.",
+        "effort": "S",
+        "value": "low",
+        "why": "If reflexd gives up, the user gets one notification instead of a silently empty rail."
+      }
+    ],
+    "skipped": [
+      {
+        "feature": "Sparkle updates of the Reflex app itself",
+        "reason": "Listed as out of scope in known.md. install.sh already updates the stack."
+      },
+      {
+        "feature": "CoreSize multi-window terminal sizing arbitration",
+        "reason": "It only matters for the Mac in-app terminal views. On Linux `hc attach` opens a real terminal, so the terminal sizes itself and there is nothing to port."
+      },
+      {
+        "feature": "Blocking.swift (GCD thread pool for blocking work)",
+        "reason": "Swift concurrency detail with no Linux equivalent. reflexd already runs on Bun."
+      },
+      {
+        "feature": "HerdrServer.ensure (legacy herdr TUI server)",
+        "reason": "Legacy herdr backend is out of scope. The hc core is covered in the supervision item above."
+      },
+      {
+        "feature": "Daemon log in ~/Library/Logs/Reflex/app.log",
+        "reason": "The systemd user journal already holds it (`journalctl --user -u reflexd`), and no Linux code uses ~/Library, so nothing is broken."
+      },
+      {
+        "feature": "Onboarding installers for voxl, the camera extension and HAL plug-in checks",
+        "reason": "Camera extension and voxl are out of scope in known.md."
+      }
+    ]
+  },
+  "error": null,
+  "turns": 5,
+  "toolCalls": 16,
+  "ms": 42959,
+  "note": "",
+  "usage": {
+    "input": 26647,
+    "output": 5662,
+    "cacheRead": 65770,
+    "cacheWrite": 0,
+    "cost": 0.116491
+  }
+}

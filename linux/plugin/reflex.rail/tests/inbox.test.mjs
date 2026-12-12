@@ -1,0 +1,270 @@
+import { test, expect } from "bun:test"
+import fs from "node:fs"
+import vm from "node:vm"
+
+// Inbox.js is a QML JavaScript library: load it the way the shell does, minus
+// the pragma, with its `.import "Rail.js" as Rail` given Rail.js itself.
+const load = (file, globals = {}) => {
+  const source = fs.readFileSync(new URL("../" + file, import.meta.url), "utf8")
+    .replace(/^\.pragma library\s*/, "")
+    .replace(/^\.import "Rail\.js" as Rail\s*$/m, "")
+  const sandbox = { module: { exports: {} }, ...globals }
+  vm.runInNewContext(source, sandbox, { filename: file })
+  return sandbox.module.exports
+}
+const Rail = load("Rail.js")
+const Inbox = load("Inbox.js", { Rail })
+
+const now = 1_700_000_000_000
+const agent = (pane, status, extra = {}) => ({ pane, name: pane, kind: "pi", status, cwd: "/home/u/reflex", title: "", seq: 1, session: "", parent: "", profile: "", ...extra })
+const ask = (id, pane, agentLabel, body, options, at) => ({ id, kind: "ask", pane, agent: agentLabel, title: "needs you", body, options, at })
+
+const questionBody = " Allow edit to daemon/src/main.ts?\n \u276f 1. Yes\n   2. Yes, don't ask again this session\n   3. No, tell pi what to do\n"
+const options = [
+  { key: "1", label: "Yes", action: { type: "press", pane: "t2", key: "1" } },
+  { key: "2", label: "Yes, don't ask again this session", action: { type: "press", pane: "t2", key: "2" } },
+  { key: "3", label: "No, tell pi what to do", action: { type: "press", pane: "t2", key: "3" } }
+]
+
+const state = {
+  now,
+  agents: [
+    agent("t7", "working", { cwd: "/home/u/reflex", title: "Ask bar designs on Paper" }),
+    agent("t9", "blocked", { kind: "claude", cwd: "/home/u/api" }),
+    agent("t5", "done", { cwd: "/home/u/reflex", title: "Fix the ring clip" }),
+    agent("t2", "blocked", { kind: "pi", cwd: "/home/u/herdr" }),
+    agent("vps/t3", "working", { kind: "hermes", cwd: "/root/jev-plugin-restore", title: "Move hermes onto the vps" })
+  ],
+  inbox: [
+    ask(9, "t9", "claude \u00b7 api", " Fix the login redirect?\n \u276f 1. Yes\n   2. No\n", options.slice(0, 2), now - 120000),
+    { id: 8, kind: "ready", pane: "t5", agent: "pi \u00b7 reflex", title: "finished", body: "Fixed the ring clip: Bead.qml strokes r 4.9 now.", options: [], at: now - 240000 },
+    { id: 7, kind: "note", pane: "", agent: "reflex", title: "failed: Start pi in api", body: "hc: no machine named api-box (hc machine ls)", options: [], at: now - 360000 },
+    ask(6, "t2", "pi \u00b7 herdr", questionBody, options, now - 60000),
+    { id: 5, kind: "ready", pane: "t9", agent: "claude \u00b7 api", title: "finished", body: "Opened PR #212 for the redirect; CI is green.", options: [], at: now - 600000 }
+  ]
+}
+
+const feed = [
+  { id: "f_1", authorName: "hermes", authorPane: "vps/t3", project: "jev-plugin-restore", machine: "vps", title: "Restore plan for the jev plugins is ready", body: "3 plugins, a doctor run, rollback to the 09:12 snapshot.", at: now - 120000 },
+  { id: "f_2", authorName: "claude", authorPane: "t9", project: "api", machine: "", title: "Login redirect: two ways to fix it", body: "Pick one; I'll open the PR.", at: now - 1500000 }
+]
+
+const words = {
+  finished: "{kind} finished \u00b7 {folder}",
+  finishedBare: "{kind} finished",
+  posted: "{name} posted \u00b7 {project}",
+  postedBare: "{name} posted",
+  note: "{agent} \u00b7 {title}",
+  needsYou: "waiting",
+  doneUnread: "done, unread",
+  working: "working",
+  done: "done",
+  idle: "idle"
+}
+
+const plain = (v) => JSON.parse(JSON.stringify(v))
+
+test("questions: only asks with choices, the oldest first (board 11's card)", () => {
+  const qs = plain(Inbox.questions(state))
+  expect(qs.map((q) => q.pane)).toEqual(["t9", "t2"])
+  expect(qs.map((q) => q.head)).toEqual(["claude \u00b7 api", "pi \u00b7 herdr"])
+  expect(qs.map((q) => q.question)).toEqual(["Fix the login redirect?", "Allow edit to daemon/src/main.ts?"])
+  expect(qs[1].options.map((o) => o.key)).toEqual(["1", "2", "3"])
+  expect(qs[1].options[1].label).toBe("Yes, don't ask again this session")
+  expect(qs[0].folder).toBe("api")
+  expect(qs[1].ageMs).toBe(60000)
+  // reflexd's own choices: answered through /api/answer, no keys to press.
+  expect(qs.map((q) => q.via)).toEqual(["reflexd", "reflexd"])
+  expect(qs[1].options.map((o) => o.keys)).toEqual([null, null, null])
+  // A route pick, a reply and a note are not questions.
+  expect(plain(Inbox.questions({ now, agents: state.agents, inbox: [{ id: 1, kind: "route", pane: "", agent: "reflex", title: "t", body: "", options: [{ key: "1", label: "x" }], at: now }] }))).toEqual([])
+})
+
+test("questions: a pi \u2192 list keeps its channel and the keys it is pressed with", () => {
+  // pi's own select dialog (the shape rail.test.mjs reads): no digits, so
+  // reflexd holds no options and the answer has to go back as keys.
+  const piBody = [
+    " Allow edit to daemon/src/main.ts?",
+    " \u2192 Yes",
+    "   Yes, don't ask again this session",
+    "   No, tell pi what to do",
+    " \u2191\u2193 navigate  enter select  escape/ctrl+c cancel"
+  ].join("\n")
+  const s = { now, agents: state.agents, inbox: [ask(6, "t2", "pi \u00b7 herdr", piBody, [], now - 60000)] }
+  const qs = plain(Inbox.questions(s))
+  expect(qs.length).toBe(1)
+  expect(qs[0].via).toBe("keys")
+  expect(qs[0].options.map((o) => o.key)).toEqual(["1", "2", "3"])
+  expect(qs[0].options.map((o) => o.keys)).toEqual([["enter"], ["down", "enter"], ["down", "down", "enter"]])
+  // Rail.choice allows only those keys, so the card can press every one.
+  expect(qs[0].options.map((o) => Rail.choice(qs[0], o.key) !== null)).toEqual([true, true, true])
+  expect(Rail.choice(qs[0], "9")).toBeNull()
+})
+
+test("posts: untrusted fields clipped and checked, anything else dropped", () => {
+  expect(plain(Inbox.posts(feed)).map((p) => p.id)).toEqual(["f_1", "f_2"])
+  const junk = Inbox.posts([
+    null,
+    { title: "no id" },
+    { id: "f_3", title: "<img src=x onerror=alert(1)>", body: "a\u0000b", at: Number.NaN },
+    { id: "f_4", title: "x".repeat(400) }
+  ])
+  expect(plain(junk.map((p) => p.id))).toEqual(["f_3", "f_4"])
+  expect(junk[0].title).toBe("<img src=x onerror=alert(1)>")
+  // Control characters name no file and draw nothing: a field keeps the rest.
+  expect(junk[0].body).toBe("a b")
+  expect(junk[1].title.length).toBe(160)
+  expect(plain(Inbox.posts("nonsense"))).toEqual([])
+  expect(plain(Inbox.posts(undefined))).toEqual([])
+})
+
+test("counts: For You is the questions plus the open posts, as the glyph adds them", () => {
+  expect(plain(Inbox.counts(state, feed))).toEqual({ forYou: 4, replies: 2, notes: 1, agents: 5 })
+  expect(Inbox.quiet(Inbox.counts({ now, agents: [], inbox: [] }, []))).toBe(true)
+  expect(Inbox.quiet(Inbox.counts(state, []))).toBe(false)
+})
+
+test("For You rows: posts after the question card, head, machine chip and age", () => {
+  const rows = plain(Inbox.rows({ tab: "forYou", state, posts: feed, words }))
+  expect(rows.map((r) => r.type)).toEqual(["post", "post"])
+  expect(rows[0].head).toBe("hermes posted \u00b7 jev-plugin-restore")
+  expect(rows[0].machine).toBe("vps")
+  expect(rows[0].title).toBe("Restore plan for the jev plugins is ready")
+  expect(rows[0].mark).toBe("working")
+  expect(rows[0].ageMs).toBe(120000)
+  expect(rows[1].head).toBe("claude posted \u00b7 api")
+  expect(rows[1].machine).toBe("")
+})
+
+test("replies: the newest finished first, its folder in the head", () => {
+  const rows = plain(Inbox.rows({ tab: "replies", state, words }))
+  expect(rows.map((r) => r.pane)).toEqual(["t5", "t9"])
+  expect(rows[0].head).toBe("pi finished \u00b7 reflex")
+  expect(rows[0].body).toBe("Fixed the ring clip: Bead.qml strokes r 4.9 now.")
+  expect(rows[0].mark).toBe("done")
+  expect(rows[1].head).toBe("claude finished \u00b7 api")
+})
+
+test("notes: what reflex itself said, newest first", () => {
+  const rows = plain(Inbox.rows({ tab: "notes", state, words }))
+  expect(rows.length).toBe(1)
+  expect(rows[0].head).toBe("reflex \u00b7 failed: Start pi in api")
+  expect(rows[0].body).toBe("hc: no machine named api-box (hc machine ls)")
+  expect(rows[0].itemId).toBe(7)
+})
+
+test("agents: the rail's order, its question over kind, folder and state", () => {
+  const rows = plain(Inbox.rows({ tab: "agents", state, ord: state.agents.map((a) => a.pane), words }))
+  expect(rows.map((r) => r.pane)).toEqual(["t7", "t9", "t5", "t2", "vps/t3"])
+  const waiting = rows.find((r) => r.pane === "t2")
+  expect(waiting.title).toBe("Allow edit to daemon/src/main.ts?")
+  expect(waiting.head).toBe("pi \u00b7 herdr \u00b7 waiting")
+  expect(rows.find((r) => r.pane === "t7").head).toBe("pi \u00b7 reflex \u00b7 working")
+  expect(rows.find((r) => r.pane === "t5").head).toBe("pi \u00b7 reflex \u00b7 done, unread")
+  expect(rows.find((r) => r.pane === "vps/t3").head).toBe("hermes \u00b7 jev-plugin-restore \u00b7 vps \u00b7 working")
+  expect(rows.find((r) => r.pane === "t9").title).toBe("Fix the login redirect?")
+  expect(rows.find((r) => r.pane === "t9").head).toBe("claude \u00b7 api \u00b7 waiting")
+})
+
+test("the filter: title, kind, folder or machine, the board's '3 of 6'", () => {
+  const args = { tab: "agents", state, ord: [], filter: "re", words }
+  const rows = plain(Inbox.rows(args))
+  expect(rows.map((r) => r.pane).sort()).toEqual(["t5", "t7", "t9", "vps/t3"])
+  expect(plain(Inbox.rows({ ...args, filter: "vps" })).map((r) => r.pane)).toEqual(["vps/t3"])
+  // Case does not matter, and a kind matches too.
+  expect(plain(Inbox.rows({ ...args, filter: "CLAUDE" })).map((r) => r.pane)).toEqual(["t9"])
+  expect(plain(Inbox.rows({ ...args, filter: "  " })).length).toBe(5)
+  expect(plain(Inbox.rows({ ...args, filter: "zzz" }))).toEqual([])
+  // Filtering by state word matches row.mark so chip clicks ("done", "idle",
+  // "working", "waiting") narrow All agents cleanly.
+  const idleAgents = {
+    now,
+    agents: [
+      agent("t1", "idle"),
+      agent("t2", "working"),
+      agent("t3", "idle"),
+      agent("t4", "done"),
+    ],
+    inbox: [],
+  }
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "idle", words })).map((r) => r.pane)).toEqual(["t1", "t3"])
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "done", words })).map((r) => r.pane)).toEqual(["t4"])
+  expect(plain(Inbox.rows({ tab: "agents", state: idleAgents, ord: [], filter: "working", words })).map((r) => r.pane)).toEqual(["t2"])
+})
+
+test("agents: harness profile, nested children, depth clamping, and startedBy", () => {
+  const s = {
+    now,
+    agents: [
+      agent("t1", "working", { parent: "t2", kind: "claude", profile: "tom", cwd: "/home/u/reflex", title: "child task" }),
+      agent("t2", "idle", { kind: "claude", profile: "work", cwd: "/home/u/reflex", title: "parent task" }),
+      agent("t3", "idle", { parent: "t1", cwd: "/home/u/reflex", title: "grandchild" }),
+      agent("t4", "idle", { parent: "t3", cwd: "/home/u/reflex", title: "depth3" }),
+      agent("t5", "idle", { parent: "t4", cwd: "/home/u/reflex", title: "depth4" }),
+    ],
+    inbox: [
+      { id: 10, kind: "ready", pane: "t1", agent: "claude · reflex", title: "finished", body: "Done.", options: [], at: now - 1000 },
+    ],
+  }
+  const w = { ...words, startedBy: "started by {title}" }
+  const rows = plain(Inbox.rows({ tab: "agents", state: s, ord: [], words: w }))
+  expect(rows.map((r) => r.pane + ":d" + r.depth)).toEqual(["t2:d0", "t1:d1", "t3:d2", "t4:d3", "t5:d3"])
+  expect(rows[0]).toMatchObject({ kind: "claude", profile: "work", spec: "claude[work]", startedBy: "" })
+  expect(rows[0].head).toBe("claude[work] \u00b7 reflex \u00b7 idle")
+  expect(rows[1]).toMatchObject({ kind: "claude", profile: "tom", spec: "claude[tom]", startedBy: "claude[work] \u00b7 reflex" })
+  expect(rows[1].head).toBe("claude[tom] \u00b7 reflex \u00b7 working \u00b7 started by claude[work] \u00b7 reflex")
+  // Filtering by profile matches the profiled row and any child citing it in
+  // startedBy; when a row's starter is hidden, depth resets to 0 while
+  // startedBy still names its live starter.
+  const filtered = plain(Inbox.rows({ tab: "agents", state: s, ord: [], filter: "tom", words: w }))
+  expect(filtered.map((r) => r.pane)).toEqual(["t1", "t3"])
+  expect(filtered[0]).toMatchObject({ depth: 0, startedBy: "claude[work] \u00b7 reflex", spec: "claude[tom]" })
+  expect(filtered[1]).toMatchObject({ depth: 1, startedBy: "claude[tom] \u00b7 reflex" })
+  // Child of a pi starter with its own title still names starter as spec · folder.
+  const piChildState = {
+    now,
+    agents: [
+      agent("p1", "idle", { kind: "pi", cwd: "/home/u/reflex", title: "Lead task" }),
+      agent("p2", "working", { parent: "p1", kind: "claude", cwd: "/home/u/api", title: "Subtask" }),
+    ],
+    inbox: [],
+  }
+  const piRows = plain(Inbox.rows({ tab: "agents", state: piChildState, ord: [], words: w }))
+  expect(piRows[1].startedBy).toBe("pi \u00b7 reflex")
+  expect(piRows[1].head).toContain("started by pi \u00b7 reflex")
+  // Replies for a profiled agent also name its profile.
+  const rep = plain(Inbox.rows({ tab: "replies", state: s, words: w }))
+  expect(rep[0].head).toBe("claude[tom] finished \u00b7 reflex")
+})
+
+test("tabs: the order, and wrapping both ways", () => {
+  expect(plain(Inbox.TABS)).toEqual(["forYou", "replies", "notes", "agents"])
+  expect(Inbox.nextTab("forYou", 1)).toBe("replies")
+  expect(Inbox.nextTab("agents", 1)).toBe("forYou")
+  expect(Inbox.nextTab("forYou", -1)).toBe("agents")
+  expect(Inbox.nextTab("notes", 2)).toBe("forYou")
+  expect(Inbox.tabIndex("nonsense")).toBe(0)
+})
+
+test("the click on the Ask glyph: the newest wait with a question", () => {
+  const beads = [
+    { pane: "t9", mark: "waiting", askId: 9, waitedMs: 120000 },
+    { pane: "t2", mark: "waiting", askId: 6, waitedMs: 60000 },
+    { pane: "t7", mark: "working", askId: null, waitedMs: null }
+  ]
+  expect(Inbox.newestWait(beads)).toBe("t2")
+  // A question that has gone, a starting bead, and the rail's own order.
+  expect(Inbox.newestWait([{ pane: "t9", mark: "waiting", askId: null }])).toBe("")
+  expect(Inbox.newestWait([{ pane: "", mark: "working", starting: true, askId: null }])).toBe("")
+  expect(Inbox.newestWait([{ pane: "t1", mark: "waiting", askId: 1 }, { pane: "t2", mark: "waiting", askId: 2, waitedMs: 900 }])).toBe("t2")
+  expect(Inbox.newestWait([{ pane: "t1", mark: "waiting", askId: 1 }, { pane: "t2", mark: "waiting", askId: 2 }])).toBe("t1")
+  expect(Inbox.newestWait([])).toBe("")
+  expect(Inbox.newestWait(undefined)).toBe("")
+})
+
+test("the reply words the row builds do not need every catalog entry", () => {
+  const rows = plain(Inbox.rows({ tab: "replies", state, words: {} }))
+  expect(rows[0].head).toBe("pi finished \u00b7 reflex")
+  const notes = plain(Inbox.rows({ tab: "notes", state, words: {} }))
+  expect(notes[0].head).toBe("reflex \u00b7 failed: Start pi in api")
+})

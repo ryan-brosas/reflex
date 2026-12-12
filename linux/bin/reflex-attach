@@ -1,20 +1,49 @@
 #!/bin/sh
-# reflex-attach: open a bead's terminal. Focuses the window that
-# already shows the agent's hc terminal; otherwise opens one in the default
-# terminal (xdg-terminal-exec) running `hc attach <pane>`. The bar runs it
-# with the pane as one argv word, never through a shell, and the pane is
-# checked again here (as Rail.js does): only t7-style addresses, here or
-# machine/t7, reach hc.
+# reflex-attach: open a bead's terminal. Focuses the window that already shows
+# the agent's hc terminal, then opens one in the default terminal
+# (xdg-terminal-exec) running a small supervisor around `hc attach <pane>`. A
+# pane on another machine opens the web terminal instead (see below), where
+# typing is predicted.
+#
+# The window outlives the attach, as the Mac's terminal window does: it retries
+# a stream the core lost, says which window holds the pane and offers to take
+# it over, and keeps the last screen with the reason the session ended. Before
+# opening, a client left behind by a killed Reflex is ended and a window whose
+# process hosts a live `hc attach <pane>` is focused instead of a second one
+# being opened.
+#
+# The bar runs it with the pane as one argv word, never through a shell, and
+# the pane is checked again here (as Rail.js does): only t7-style addresses,
+# here or machine/t7, reach hc or reflex-web.
 #
 #   reflex-attach t7
 #   reflex-attach vps/t7
 #
-# The window's class is reflex.<pane>, matched exactly. Not
-# omarchy-launch-or-focus: it matches a regex on class and title, so "t7"
-# would also find any window whose title says t7.
+# The window's class is reflex.<pane>, matched exactly, and that class is what
+# a focus looks up: the title names the agent (pi · reflex) and is never
+# matched. Not omarchy-launch-or-focus: it matches a regex on class and title,
+# so "t7" would also find any window whose title says t7.
+#
+# The core it talks to is the one reflexd was given: HC_SESSION and the socket
+# (from reflexd.env, else the environment) are exported and HC_TERMINAL_ID is
+# cleared, so `hc get`, `hc attach` and the hc calls made in the window all
+# address that core and nothing thinks it runs inside a core terminal
+# (HerdrCore.prime, HerdrCore.swift:29, :50). Short hc calls are given a
+# deadline, so a stuck core or a machine's line cannot hold the click
+# (HerdrCore.call).
+#
+# Typed keys reach the core as written: predicting them (the Mac's optimistic
+# echo) is the web terminal's job, in reflex-web, which is also where a slow
+# machine's screen is read (AgentPopout.swift:814). Nothing here draws them, so
+# a pane on another machine — whose echo is the one you wait for — is opened in
+# reflex-web at that pane instead of in a terminal here, while a pane on this
+# machine keeps the local terminal, whose echo is already immediate.
 set -u
 pane=${1:-}
 wait_s=${REFLEX_ATTACH_WAIT:-5}
+proc=${REFLEX_ATTACH_PROC:-/proc}
+delay=${REFLEX_ATTACH_DEADLINE:-10}
+case $delay in '' | *[!0-9]*) delay=10 ;; esac
 
 say() {
   echo "reflex-attach: $1" >&2
@@ -38,10 +67,130 @@ if ! valid "$pane"; then
 fi
 class=reflex.$pane
 
+# The core reflexd watches, so a bead's terminal, the bar's Peek keys and
+# reflexd all address one core. REFLEX_HC_SESSION names it for one call, then
+# reflexd.env is the setting you edit, then the environment, then the core's
+# own default; changing it needs no restart of anything here, unlike a socket
+# written into a unit.
+data=${REFLEX_DATA:-${HOME:-}/.local/share/reflex}
+envfile=$data/reflexd.env
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1; }
+session=${REFLEX_HC_SESSION:-$(setting HC_SESSION)}
+[ -n "$session" ] || session=${HC_SESSION:-default}
+case $session in *[!A-Za-z0-9._-]*) session=default ;; esac
+HC_SESSION=$session
+export HC_SESSION
+# The socket reflexd was given, so hc's own search (HC_SOCKET, its config.toml,
+# the runtime dir) cannot land on another core than reflexd's — the split this
+# closes when an install froze a HC_SOCKET or herdr-core's config socket moved
+# since (HerdrCore.socketPath, HerdrCore.swift:50). It is that session's
+# socket, so a per-call REFLEX_HC_SESSION, which names another core, leaves it
+# to hc to work out.
+sock=
+if [ -z "${REFLEX_HC_SESSION:-}" ]; then
+  sock=$(setting REFLEX_CORE_SOCKET)
+fi
+if [ -n "$sock" ]; then
+  HC_SOCKET=$sock
+  export HC_SOCKET
+fi
+# Reflex is not a terminal inside a core: nothing it starts should think so
+# (HerdrCore.environment unsets it).
+unset HC_TERMINAL_ID
+
+# An hc call that has to answer, never one that may outlive the click:
+# `hc attach` is never put under a deadline, its life is the session.
+quick() { # quick ARGS
+  if command -v timeout > /dev/null 2>&1; then
+    timeout "$delay" hc "$@"
+  else
+    hc "$@"
+  fi
+}
+
+# hc answered for the pane (a state at all), or the core/machine is what failed.
+state_of() { # state_of JSON
+  printf '%s' "$1" | jq -r '.state // empty' 2> /dev/null | head -n 1
+}
+# hc's words for "not yet": the core restarting for an update, a machine's
+# line reconnecting, a window not laid out, herdr refusing while it reads the
+# screen (CoreLink.swift:187, AgentPopout.swift:425). A pane hc answered for at
+# all is never retried, whatever the answer was.
+again() { # again RC JSON
+  [ "$1" = 124 ] && return 0
+  [ -n "$(state_of "$2")" ] && return 1
+  # Nothing at all on stdout: the core (or its socket) did not answer.
+  [ -z "$2" ] && return 0
+  printf '%s' "$2" |
+    grep -Eq 'server_not_running|connection refused|onnection reset|not running|[Nn]o such file|cannot connect|timed out|timeout|retry|zero-sized|lost|unavailable|stopped_by_restart|holder_lost|broken pipe'
+}
+
 window() {
   hyprctl clients -j 2> /dev/null |
     jq -r --arg c "$class" 'first(.[] | select(.class == $c) | .address) // empty' 2> /dev/null |
     grep -Ex '0x[0-9a-f]+' | head -n 1
+}
+
+# `pid (comm) state ppid ...`: the name can hold spaces and brackets, so take
+# what follows the last ")". REFLEX_ATTACH_PROC lets a test point the walk at
+# a made-up tree instead of this machine's processes.
+ppid_of() { # ppid_of PID
+  awk '{ sub(/^.*\) /, ""); print $2; exit }' "$proc/$1/stat" 2> /dev/null
+}
+
+ancestors() { # ancestors PID: it and its parents, up to init
+  p=$1
+  i=0
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2> /dev/null && [ "$i" -lt 32 ]; do
+    printf '%s\n' "$p"
+    p=$(ppid_of "$p")
+    i=$((i + 1))
+  done
+}
+
+# The pane's window need not be one Reflex opened: a terminal you started
+# yourself (`hc attach t7`), or one whose class was lost on a shell restart,
+# hosts the client. Any Hyprland client whose pid is that client or one of its
+# parents wins, however that window was opened — the Mac's walk up ps for the
+# app running its herdr client (HerdrWindow.swift:66).
+client_window() { # client_window PANE
+  command -v pgrep > /dev/null 2>&1 || return 0
+  pids=$(pgrep -fx "hc attach $1" 2> /dev/null)
+  [ -n "$pids" ] || return 0
+  tree=
+  for p in $pids; do
+    tree="$tree$(ancestors "$p")
+"
+  done
+  # shellcheck disable=SC2016 # $t and $pids are jq's, not the shell's
+  hyprctl clients -j 2> /dev/null |
+    jq -r --arg t "$tree" '
+      ($t | split("\n") | map(select(length > 0))) as $pids
+      | first(.[] | select(((.pid // 0) | tostring) as $p | ($pids | index($p)) != null) | .address) // empty
+    ' 2> /dev/null |
+    grep -Ex '0x[0-9a-f]+' | head -n 1
+}
+
+# Attach clients and their shims left behind by a Reflex that was killed: the
+# terminal that hosted them is gone, so their parent is init and no window can
+# focus them. They still hold the pane, and the new window would die at once
+# (AgentPopout.swift:608, endOrphans). A live client inside a window is never
+# one of these: its parent is that terminal.
+reap() { # reap PANE
+  command -v pgrep > /dev/null 2>&1 || return 0
+  killed=
+  pids="$(pgrep -fx "hc attach $1" 2> /dev/null)
+$(pgrep -f "reflex-attach $1" 2> /dev/null)"
+  for p in $pids; do
+    case $p in '' | *[!0-9]*) continue ;; esac
+    [ "$p" = "$$" ] && continue
+    [ "$(ppid_of "$p")" = 1 ] || continue
+    kill "$p" 2> /dev/null || true
+    killed=1
+  done
+  # A killed client lets go of the pane a moment later, as herdr notices.
+  [ -n "$killed" ] && sleep 0.2
+  return 0
 }
 
 focus() {
@@ -49,45 +198,317 @@ focus() {
     hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
 }
 
+# The title names the agent, as the Mac's terminal window does
+# (ReflexApp.swift:1471: w.title = a.map { $0.label } ?? pane), so the window
+# list and Alt-Tab say which agent a window is instead of a pane id. herdr-core
+# already said what the pane holds, in the hc answer: the kind Reflex started
+# it as, else what its program reports, its profile and its folder
+# (Agent.label, Models.swift:28: "claude[tom] · reflex on vps"). A pane with
+# no agent is its own id, as on the Mac. Control characters in a name become
+# spaces and the whole is clipped, so a folder name can't break the title or
+# reach the terminal as an escape. Only the title is built from it: the class
+# above stays the pane, which is what focus matches.
+title_of() { # title_of PANE JSON
+  # shellcheck disable=SC2016 # $t, $kind and the rest are jq's, not the shell's
+  printf '%s' "$2" | jq -r --arg pane "$1" '
+    def KNOWN: ["claude", "pi", "pi-fabric", "codex", "grok", "opencode", "agy",
+                "amp", "droid", "cursor-agent", "copilot", "qwen", "aider",
+                "goose", "crush", "kimi"];
+    def leaf: split("/") | map(select(length > 0)) | last // "";
+    def ifknown: . as $n
+      | if $n == "" then ""
+        elif ($n | startswith("pi-fabric-tty-")) then "pi-fabric"
+        elif (KNOWN | index($n)) then $n
+        else "" end;
+    def prog: (if length > 0 then .[0] else "" end) | leaf | ifknown;
+    (. // {}) as $t
+    | ($t.labels // {}) as $lb
+    | ($t.foreground // {}) as $f
+    | ($t.status // {}) as $s
+    | ($lb["reflex.kind"] // "") as $l
+    | ($lb["reflex.profile"] // "") as $profile
+    | ($s.app // "") as $app
+    | ($f.cwd // $t.cwd // "") as $cwd
+    | ($pane | split("/")) as $parts
+    | (if ($parts | length) > 1 then $parts[0] else "" end) as $m
+    # What it is: the kind Reflex started it as, else what its program says it
+    # is, else a known agent in the front or the one it started as (kindOfAny,
+    # daemon/src/hc.ts:85).
+    | ([$l,
+        ($app | if . == "claude-code" then "claude"
+                elif . == "codex-cli" then "codex"
+                elif . == "antigravity" then "agy"
+                else . end),
+        (($f.argv // []) | prog),
+        (($t.argv // []) | prog)]
+       | map(select(length > 0)) | .[0] // "") as $kind
+    | (if $kind == "" then $pane
+       else (([$kind + (if $profile == "" then "" else "[" + $profile + "]" end),
+               ($cwd | leaf)]
+              | map(select(length > 0))
+              | join(" \u00b7 "))
+             + (if $m == "" then "" else " on " + $m end))
+       end) as $title
+    | $title | gsub("[[:cntrl:]]"; " ") | .[0:120]
+  ' 2> /dev/null | head -n 1
+}
+
 w=$(window)
+[ -n "$w" ] || w=$(client_window "$pane")
 if [ -n "$w" ]; then
   focus "$w"
   exit 0
 fi
+
+# A pane on another machine opens in the web terminal at that pane: typing
+# there is predicted before the link's echo returns it (the Mac's
+# OptimisticEcho.swift, and web/optimistic-echo.js, which the "Optimistic
+# typing" toggle turns on), and foot, the terminal this script opens, has no
+# echo at all — a pane whose screen arrives over another machine's line would
+# type blind. A pane on this machine keeps the local terminal.
+#
+# Dispatch before taking the local-terminal flock so a browser spawned by
+# reflex-web (or its xdg-open fallback) can never inherit FD 9 and hold the
+# lock until exit. reflex-web mints its own single-use grant (no token in this
+# argv, in a URL or in a process list) and answers for reflexd being down or
+# refusing the token itself, so its failure is the click's failure and needs
+# no second notice.
+case $pane in
+  */*)
+    web=
+    if command -v reflex-web > /dev/null 2>&1; then
+      web=$(command -v reflex-web)
+    elif [ -x "$data/bin/reflex-web" ]; then
+      web=$data/bin/reflex-web
+    fi
+    if [ -z "$web" ]; then
+      say "reflex-web isn't installed, so $pane has no terminal here"
+      exit 1
+    fi
+    "$web" --pane "$pane" || exit 1
+    exit 0
+    ;;
+esac
 
 # A second click while the first window is still opening does nothing.
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock > /dev/null 2>&1; then
   exec 9> "$XDG_RUNTIME_DIR/reflex-attach.$(printf '%s' "$pane" | tr / @).lock"
   flock -n 9 || exit 0
   w=$(window)
+  [ -n "$w" ] || w=$(client_window "$pane")
   if [ -n "$w" ]; then
     focus "$w"
     exit 0
   fi
 fi
 
-# A terminal that has finished or gone would flash a window that closes at
-# once: say so instead.
-info=$(hc get "$pane" --json 2> /dev/null)
-state=$(printf '%s' "$info" | jq -r '.state // empty' 2> /dev/null)
+# herdr-core itself missing or stopped says so, not the pane (CoreLink.swift:
+# "herdr-core isn't running or isn't installed").
+if ! command -v hc > /dev/null 2>&1; then
+  say "herdr-core isn't running or isn't installed"
+  exit 1
+fi
+
+# A client whose window is gone still holds the pane: end it before opening a
+# window that would otherwise die at once.
+reap "$pane"
+
+# What hc says about the pane, retried quietly while the core (or another
+# machine's line) has not answered yet: a window not laid out, a server just
+# starting, a tunnel reconnecting are all "not yet", and only a real answer is
+# shown (AgentPopout.swift:425).
+tries=${REFLEX_ATTACH_RETRIES:-10}
+case $tries in '' | *[!0-9]* | 0) tries=10 ;; esac
+i=0
+while :; do
+  i=$((i + 1))
+  info=$(quick get "$pane" --json 2> /dev/null)
+  rc=$?
+  state=$(state_of "$info")
+  [ "$state" = live ] && break
+  if [ "$i" -lt "$tries" ] && again "$rc" "$info"; then
+    sleep 0.3
+    continue
+  fi
+  break
+done
+
+[ -n "$info" ] || info='{}'
+title=$(title_of "$pane" "$info")
+[ -n "$title" ] || title=$pane
+
+# The window holds until its terminal shows, so the next click focuses it.
+await_window() {
+  i=0
+  while [ "$i" -lt $((wait_s * 10)) ]; do
+    [ -n "$(window)" ] && exit 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  say "no terminal window opened for $pane"
+  exit 1
+}
+
+# The agent is already gone, so there is no stream to attach: the window says
+# why it ended and keeps whatever screen hc still has, as the Mac's window does
+# instead of closing (AgentPopout.swift:1556). A reason is hc's own word and is
+# one plain line, so it can't carry escapes into the terminal.
+if [ "$state" = finished ]; then
+  why=$(printf '%s' "$info" | jq -r '.reason // empty' 2> /dev/null | head -n 1 | tr -d '[:cntrl:]' | cut -c1-120)
+  [ -n "$why" ] || why='the terminal exited'
+  # shellcheck disable=SC2016 # $1 and $2 expand in the window, not here
+  ended='
+pane=$1
+why=$2
+# The screen comes from terminal.read (hc read), the only answer that has one:
+# hc get carries the state and the reason, never the text (daemon/src/hc.ts:336,
+# linux/docs/design/q76-pane-reads.md:38). Asked for in the window, so a slow
+# core does not hold the click; lines 60 is the screen plus a little history,
+# and the screen alone is asked for when the history read crawls on the
+# finished terminal this window is about (q76: 0-3 ms against ~2.4 s, or none).
+if command -v timeout > /dev/null 2>&1; then
+  screen=$(timeout 10 hc read --lines 60 "$pane" 2> /dev/null)
+  [ -n "$screen" ] || screen=$(timeout 10 hc read "$pane" 2> /dev/null)
+else
+  screen=$(hc read --lines 60 "$pane" 2> /dev/null)
+  [ -n "$screen" ] || screen=$(hc read "$pane" 2> /dev/null)
+fi
+[ -n "$screen" ] && printf "%s\n\n" "$screen"
+printf "Session ended: %s\nPress Enter to close.\n" "$why"
+read -r _ || exit 0
+'
+  setsid -f xdg-terminal-exec --app-id="$class" --title="$title" -- \
+    sh -c "$ended" reflex-attach "$pane" "$why" < /dev/null > /dev/null 2>&1
+  await_window
+fi
+
 if [ "$state" != live ]; then
-  if [ "$state" = finished ]; then
-    msg="$pane has finished"
-  else
-    msg=$(printf '%s' "$info" | jq -r '.error.message // empty' 2> /dev/null | head -n 1 | cut -c1-200)
+  msg=$(printf '%s' "$info" | jq -r '.error.message // empty' 2> /dev/null | head -n 1 | cut -c1-200)
+  # Nothing about the pane at all: herdr-core's own word (server_not_running,
+  # a refused or missing socket, on stderr), which blames the core, not the
+  # agent.
+  if [ -z "$msg" ]; then
+    err=$(quick get "$pane" --json 2>&1)
+    case $err in
+      *server_not_running* | *"connection refused"* | *"onnection reset"* | *"not running"* | \
+        *"No such file"* | *"no such file"* | *"cannot connect"* | *"timed out"*)
+        msg="herdr-core isn't running or isn't installed" ;;
+    esac
   fi
   say "${msg:-cannot reach $pane}"
   exit 1
 fi
 
-setsid -f xdg-terminal-exec --app-id="$class" --title="$pane" -- hc attach "$pane" < /dev/null > /dev/null 2>&1
+# herdr gives a terminal one attached client, and hc attach then exits at once,
+# so the window keeps what ended it: another window holding the pane says so
+# and offers the takeover where hc has one, a transient failure is retried
+# quietly with the screen cleared, and a stream the core lost is reattached by
+# itself — about every 1 s, 2.5 s after 30 tries, up to 30 tries — while the
+# agent is still live (AgentPopout.swift:261, :411-433; CoreLink.swift:187). A
+# pane that finished while we were away, or a real error, leaves the window on
+# the last screen with the reason (:645).
+# shellcheck disable=SC2016 # $pane and the rest expand in the window, not here
+shim='
+pane=$1
+err=$(mktemp "${TMPDIR:-/tmp}/reflex-attach.XXXXXX") || exit 1
+dl=${REFLEX_ATTACH_DEADLINE:-10}
+case $dl in "" | *[!0-9]*) dl=10 ;; esac
+fast=${REFLEX_ATTACH_FAST:-10}
+case $fast in "" | *[!0-9]*) fast=10 ;; esac
+# ~30 tries about a second apart (AgentPopout.swift:411-433).
+def=30
+tries=${REFLEX_ATTACH_TRIES:-$def}
+case $tries in "" | *[!0-9]*) tries=$def ;; esac
 
-# Hold the lock until the window shows, so the next click focuses it.
-i=0
-while [ "$i" -lt $((wait_s * 10)) ]; do
-  [ -n "$(window)" ] && exit 0
-  sleep 0.1
-  i=$((i + 1))
+# The screen is cleared only where another attach follows, and only while one
+# is left after that one: a clear before the attempt this window gives up on
+# would put the reason on an empty screen instead of under the last output,
+# which is the screen the window is kept for (AgentPopout.swift:425).
+wipe() {
+  [ $((n + 1)) -lt "$tries" ] && printf "\033[2J\033[H"
+  return 0
+}
+
+# Nothing here may hang on a stuck core.
+get() {
+  if command -v timeout > /dev/null 2>&1; then timeout "$dl" hc get "$pane" --json 2> /dev/null
+  else hc get "$pane" --json 2> /dev/null; fi
+}
+# hc is saying "not yet" rather than "no".
+again() {
+  grep -Eq -e server_not_running -e "connection refused" -e "onnection reset" \
+    -e "not running" -e retry -e "zero-sized" -e lost -e unavailable \
+    -e timeout -e "timed out" -e stopped_by_restart -e holder_lost \
+    -e "broken pipe" -e "cannot connect" "$err"
+}
+# The window stays and says why, with the screen above still readable.
+hold() {
+  printf "\n%s\nPress Enter to close.\n" "$1"
+  read -r _ || exit 0
+  exit 0
+}
+
+n=0
+while :; do
+  n=$((n + 1))
+  hc attach "$pane" 2> "$err"; rc=$?
+  [ "$rc" = 0 ] && { rm -f "$err"; exit 0; }
+  held=0
+  grep -q "taken over" "$err" && held=1
+  # A client that just ended still holds the pane for a moment: ask twice more
+  # over 0.4 s before calling it held (AgentPopout.swift:429-433).
+  if [ "$held" = 0 ] && [ "$n" -ge 2 ] && grep -q "already has an attached client" "$err"; then
+    held=1
+  fi
+  if [ "$held" = 1 ]; then
+    msg="$pane is open in another window"
+    printf "Reflex: %s. herdr gives a terminal one attached client.\n" "$msg"
+    command -v omarchy-notification-send > /dev/null 2>&1 && omarchy-notification-send Reflex "$msg" > /dev/null 2>&1
+    rm -f "$err"
+    if [ -t 0 ] && hc attach --help 2>&1 | grep -q takeover; then
+      printf "Press Enter to take it over in this window, or close this window to leave it.\n"
+      read -r _ || exit 0
+      exec hc attach --takeover "$pane"
+    fi
+    printf "Close this window to leave it where it is.\n"
+    exit 1
+  fi
+  if grep -q "already has an attached client" "$err"; then
+    sleep 0.2
+    continue
+  fi
+  # A real error is the end, not something to retry: show it in the window.
+  if ! again; then
+    msg=$(head -n 1 "$err" | tr -d "[:cntrl:]" | cut -c1-200)
+    rm -f "$err"
+    hold "${msg:-attach ended: $rc}"
+  fi
+  # It may come back: try again, quickly at first, but never past the tries the
+  # window was given — a window that never reached its give-up would retry for
+  # ever. The screen is cleared only where another attach follows, so the last
+  # output stays above the reason when this window gives up.
+  if [ "$n" -lt "$fast" ] && [ "$n" -lt "$tries" ]; then
+    wipe
+    sleep 0.3
+    continue
+  fi
+  if [ "$n" -ge "$tries" ]; then
+    rm -f "$err"
+    hold "$pane lost its terminal (attach ended $rc)"
+  fi
+  # The agent may have finished while we were away: no retry then.
+  case $(get | jq -r ".state // empty" 2> /dev/null) in
+    live | "")
+      ;;
+    *)
+      rm -f "$err"
+      hold "Session ended: $pane is gone."
+      ;;
+  esac
+  wipe
+  if [ "$n" -gt 30 ]; then sleep 2.5; else sleep 1; fi
 done
-say "no terminal window opened for $pane"
-exit 1
+'
+setsid -f xdg-terminal-exec --app-id="$class" --title="$title" -- \
+  sh -c "$shim" reflex-attach "$pane" < /dev/null > /dev/null 2>&1
+await_window

@@ -1,0 +1,331 @@
+#!/bin/sh
+# reflex-paste-image: paste a clipboard image into a focused Reflex hc
+# terminal window (class reflex.<pane>: local agent terminals opened by
+# reflex-attach, e.g. reflex.t7, and remote shells opened by reflex-open-in,
+# e.g. reflex.vps/t3) by staging it beside that terminal on its machine with
+# `hc put`, putting the escaped path on the clipboard, sending one paste
+# shortcut, and restoring the image on the clipboard. Remote agent panes open
+# in reflex-web (the browser terminal) and fall through to normal paste
+# (o.universal_paste); image paste inside the web terminal is tracked
+# separately. Text or any other window gets only the normal paste shortcut.
+set -eu
+
+# Never leak reflexd's token into a cold-started herdr-core (same rule as
+# reflex-image and reflex-attach).
+unset REFLEX_TOKEN
+
+here=$(cd "$(dirname "$0")" && pwd)
+data=${REFLEX_DATA:-${HOME:-}/.local/share/reflex}
+envfile=$data/reflexd.env
+
+image_bin=${REFLEX_IMAGE:-}
+if [ -z "$image_bin" ]; then
+  if [ -x "$here/reflex-image" ]; then
+    image_bin=$here/reflex-image
+  elif [ -x "$data/bin/reflex-image" ]; then
+    image_bin=$data/bin/reflex-image
+  else
+    image_bin=$(command -v reflex-image 2> /dev/null || true)
+  fi
+fi
+
+# Address the same herdr-core reflexd and reflex-attach use, without letting
+# HC_TERMINAL_ID make child calls think they run inside a core terminal.
+setting() {
+  sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1
+}
+
+session=${REFLEX_HC_SESSION:-$(setting HC_SESSION)}
+[ -n "$session" ] || session=${HC_SESSION:-default}
+case $session in *[!A-Za-z0-9._-]*) session=default ;; esac
+HC_SESSION=$session
+export HC_SESSION
+
+sock=
+if [ -z "${REFLEX_HC_SESSION:-}" ]; then
+  sock=$(setting REFLEX_CORE_SOCKET)
+fi
+if [ -n "$sock" ]; then
+  HC_SOCKET=$sock
+  export HC_SOCKET
+fi
+unset HC_TERMINAL_ID
+
+delay=${REFLEX_PASTE_TIMEOUT:-60}
+case $delay in '' | *[!0-9]* | 0) delay=60 ;; esac
+restore_delay=${REFLEX_PASTE_RESTORE_DELAY:-0.3}
+if ! printf '%s\n' "$restore_delay" | grep -Eqx '[0-9]+(\.[0-9]+)?'; then
+  restore_delay=0.3
+fi
+
+clip_out=
+errfile=
+orig_clip=
+trap 'rm -f "${clip_out:-}" "${errfile:-}" "${orig_clip:-}"' EXIT
+
+notify_fail() {
+  msg=$(printf '%s' "$1" | tr -d '[:cntrl:]' | cut -c1-240)
+  echo "reflex-paste-image: $msg" >&2
+  if command -v omarchy-notification-send > /dev/null 2>&1; then
+    omarchy-notification-send Reflex "$msg" > /dev/null 2>&1 || true
+  fi
+}
+
+valid_pane() {
+  case $1 in
+    '' | *[!A-Za-z0-9._:/-]* | *..*) return 1 ;;
+  esac
+  # No newline reaches here when caller preserves newlines with a sentinel.
+  printf '%s\n' "$1" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?'
+}
+
+escape_path() {
+  # shellcheck disable=SC2016 # $p is jq's, not the shell's
+  jq -rn --arg p "$1" 'if ($p | test("[[:cntrl:]]")) then error("cntrl") else $p | gsub("(?<c>[^[:alnum:]/._+,@-])"; "\\\(.c)") end' 2> /dev/null
+}
+
+decode_file_uri() {
+  uri=$1
+  case $uri in
+    file:///*) raw=${uri#file://} ;;
+    file://localhost/*) raw=${uri#file://localhost} ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$raw" | LC_ALL=C awk '
+    function hex(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+    {
+      out = ""
+      n = length($0)
+      i = 1
+      while (i <= n) {
+        ch = substr($0, i, 1)
+        if (ch == "%" && i + 2 <= n) {
+          h1 = hex(substr($0, i + 1, 1))
+          h2 = hex(substr($0, i + 2, 1))
+          if (h1 >= 0 && h2 >= 0) {
+            b = h1 * 16 + h2
+            if (b == 0) exit 1
+            out = out sprintf("%c", b)
+            i += 3
+            continue
+          }
+        }
+        out = out ch
+        i++
+      }
+      printf "%s\n", out
+    }
+  '
+}
+
+send_paste() {
+  mods=$1
+  addr=${2:-}
+  if [ -n "$addr" ]; then
+    hyprctl dispatch "function() hl.dispatch(hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"down\", window = \"address:$addr\" })); hl.timer(function() hl.dispatch(hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"up\", window = \"address:$addr\" })) end, { timeout = 50, type = \"oneshot\" }) end" > /dev/null 2>&1 ||
+      hyprctl dispatch sendshortcut "$mods, V, address:$addr" > /dev/null 2>&1
+  else
+    hyprctl dispatch "function() hl.dispatch(hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"down\" })); hl.timer(function() hl.dispatch(hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"up\" })) end, { timeout = 50, type = \"oneshot\" }) end" > /dev/null 2>&1 ||
+      hyprctl dispatch sendshortcut "$mods, V," > /dev/null 2>&1
+  fi
+}
+
+is_terminal_window() {
+  if printf '%s' "$win" | jq -e '((.tags // []) | any(. == "terminal" or startswith("terminal*")))' > /dev/null 2>&1; then
+    return 0
+  fi
+  case $win_class in
+    Alacritty | kitty | com.mitchellh.ghostty | foot | org.codeberg.dnkl.foot | wezterm | org.omarchy.* | TUI.*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+win=$(hyprctl activewindow -j 2> /dev/null || true)
+win_class_raw=$(printf '%s' "$win" | jq -r 'if type == "object" and (.class | type) == "string" then .class + "x" else "x" end' 2> /dev/null || printf 'x')
+win_class=${win_class_raw%x}
+win_addr=$(printf '%s' "$win" | jq -r 'if type == "object" and (.address | type) == "string" then .address else empty end' 2> /dev/null | grep -Ex '0x[0-9a-fA-F]+' | head -n 1 || true)
+
+case $win_class in
+  reflex.shell | reflex.editor)
+    # Local shell and terminal-editor windows opened by reflex-open-in are
+    # plain terminals, not hc panes, and lack Omarchy's terminal tag.
+    send_paste "CTRL SHIFT" "$win_addr"
+    exit $?
+    ;;
+  reflex.*)
+    pane=${win_class#reflex.}
+    if ! valid_pane "$pane"; then
+      echo "reflex-paste-image: not a terminal address" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    if hyprctl dispatch 'o.universal_paste' > /dev/null 2>&1; then
+      exit 0
+    fi
+    if is_terminal_window; then
+      send_paste "CTRL SHIFT" "$win_addr"
+    else
+      send_paste "CTRL" "$win_addr"
+    fi
+    exit $?
+    ;;
+esac
+
+if [ -z "$image_bin" ] || [ ! -x "$image_bin" ]; then
+  notify_fail "reflex-image is not installed."
+  exit 1
+fi
+
+clip_out=$(mktemp "${TMPDIR:-/tmp}/reflex-paste-clip.XXXXXX")
+errfile=$(mktemp "${TMPDIR:-/tmp}/reflex-paste-err.XXXXXX")
+
+clip_rc=0
+"$image_bin" --clip > "$clip_out" 2> "$errfile" || clip_rc=$?
+if [ "$clip_rc" = 3 ] || { [ "$clip_rc" = 0 ] && [ ! -s "$clip_out" ]; }; then
+  send_paste "CTRL SHIFT" "$win_addr"
+  exit $?
+fi
+if [ "$clip_rc" != 0 ]; then
+  why=$(sed -n 's/^reflex-image: //; /./{p; q;}' "$errfile" 2> /dev/null | tr -d '[:cntrl:]' | cut -c1-200)
+  [ -n "$why" ] || why="Couldn't read the clipboard image."
+  notify_fail "$why"
+  exit 1
+fi
+
+# Capture the clipboard image before overwriting it with the remote path, so
+# we can restore it right after the terminal reads the paste.
+orig_clip=$(mktemp "${TMPDIR:-/tmp}/reflex-paste-orig.XXXXXX")
+orig_type=
+types=$(wl-paste --list-types 2> /dev/null || true)
+first_clip=$(sed -n '1p' "$clip_out" 2> /dev/null || true)
+case $first_clip in
+  file:*)
+    if printf '%s\n' "$types" | grep -qx 'text/uri-list'; then
+      orig_type=text/uri-list
+      wl-paste --type text/uri-list > "$orig_clip" 2> /dev/null || true
+    fi
+    ;;
+  *)
+    for t in image/png image/jpeg image/webp image/gif image/bmp image/tiff; do
+      if printf '%s\n' "$types" | grep -qx "$t"; then
+        orig_type=$t
+        wl-paste --type "$t" > "$orig_clip" 2> /dev/null || true
+        break
+      fi
+    done
+    ;;
+esac
+
+if ! command -v hc > /dev/null 2>&1; then
+  notify_fail "herdr-core isn't running or isn't installed"
+  exit 1
+fi
+
+paste_text=
+fallback_png=
+while IFS= read -r item || [ -n "$item" ]; do
+  [ -n "$item" ] || continue
+  case $item in
+    file:*)
+      local_path=$(decode_file_uri "$item") || {
+        notify_fail "Couldn't read the clipboard file."
+        exit 1
+      }
+      ;;
+    *)
+      local_path=$item
+      [ -n "$fallback_png" ] || fallback_png=$local_path
+      ;;
+  esac
+  if [ ! -f "$local_path" ]; then
+    notify_fail "Couldn't read ${local_path##*/}."
+    exit 1
+  fi
+  rc=0
+  if command -v timeout > /dev/null 2>&1; then
+    out=$(timeout "$delay" hc put "$pane" "$local_path" 2> "$errfile") || rc=$?
+  else
+    out=$(hc put "$pane" "$local_path" 2> "$errfile") || rc=$?
+  fi
+  if [ "$rc" != 0 ]; then
+    why=$(jq -r '.error.message // empty' "$errfile" 2> /dev/null | head -n 1 || true)
+    [ -n "$why" ] || why=$(sed -n 's/^error:[[:space:]]*//; /./{p; q;}' "$errfile" 2> /dev/null || true)
+    [ -n "$why" ] || why=$(jq -r '.error.message // empty' <<EOF 2> /dev/null | head -n 1 || true
+$out
+EOF
+)
+    if [ -z "$why" ]; then
+      if [ "$rc" = 124 ]; then
+        why="timed out"
+      else
+        why="hc put failed ($rc)"
+      fi
+    fi
+    why=$(printf '%s' "$why" | tr -d '[:cntrl:]' | cut -c1-200)
+    notify_fail "Couldn't put the image there: $why"
+    exit 1
+  fi
+  if printf '%s' "$out" | jq -e 'type == "object"' > /dev/null 2>&1; then
+    if ! printf '%s' "$out" | jq -e '(.path | type) == "string" and (.path | startswith("/"))' > /dev/null 2>&1; then
+      notify_fail "herdr-core didn't say where it put the image."
+      exit 1
+    fi
+    if ! printf '%s' "$out" | jq -e '.path | test("[[:cntrl:]]") | not' > /dev/null 2>&1; then
+      notify_fail "herdr-core returned an invalid path."
+      exit 1
+    fi
+    remote=$(printf '%s' "$out" | jq -r '.path')
+  else
+    case $out in
+      /*) remote=$out ;;
+      *)
+        notify_fail "herdr-core didn't say where it put the image."
+        exit 1
+        ;;
+    esac
+    if ! printf '%s' "$remote" | jq -Rse 'test("[[:cntrl:]]") | not' > /dev/null 2>&1; then
+      notify_fail "herdr-core returned an invalid path."
+      exit 1
+    fi
+  fi
+  if ! esc=$(escape_path "$remote"); then
+    notify_fail "herdr-core returned an invalid path."
+    exit 1
+  fi
+  if [ -n "$paste_text" ]; then
+    paste_text="$paste_text $esc"
+  else
+    paste_text=$esc
+  fi
+done < "$clip_out"
+
+if [ -z "$paste_text" ]; then
+  send_paste "CTRL SHIFT" "$win_addr"
+  exit $?
+fi
+
+if [ ! -s "$orig_clip" ] && [ -n "$fallback_png" ] && [ -f "$fallback_png" ]; then
+  orig_type=image/png
+  cp "$fallback_png" "$orig_clip" 2> /dev/null || true
+fi
+
+if ! printf '%s' "$paste_text" | wl-copy > /dev/null 2>&1; then
+  notify_fail "Couldn't write to the clipboard."
+  exit 1
+fi
+
+paste_rc=0
+send_paste "CTRL SHIFT" "$win_addr" || paste_rc=$?
+
+case $restore_delay in
+  0 | 0.0 | 0.00) ;;
+  *) sleep "$restore_delay" 2> /dev/null || true ;;
+esac
+
+if [ -n "$orig_type" ] && [ -s "$orig_clip" ]; then
+  wl-copy --type "$orig_type" < "$orig_clip" > /dev/null 2>&1 || true
+fi
+exit "$paste_rc"

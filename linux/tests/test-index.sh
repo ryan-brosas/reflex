@@ -1,0 +1,306 @@
+#!/bin/sh
+# Test linux/bin/reflex-index with fixture session files under a throwaway
+# home: Claude's, pi's, pi-fabric's, Codex's, a profile's, agy's, opencode's
+# and amp's sessions land in
+# $REFLEX_DATA/sessions.tsv as the eight columns daemon/src/past.ts reads
+# (agent, id, cwd, title, last prompt, age hours, state, profile), tabs in a
+# title become spaces, a Claude sidechain session is skipped, sessions live in
+# herdr (/api/state) are left out, `claude --bg` sessions get their state, a
+# profile that links to your own sessions is not read twice, another machine's
+# list pulled into machines/<machine>.sessions is merged in as the Mac's
+# remote-sessions.json (its cwd named with the machine, and it is not this
+# machine's folder to reindex), the file takes only the newest N rows, and
+# reflexd is asked to reindex when the session folders change — never twice
+# for the same set, and never with the token in curl's arguments.
+set -eu
+cd "$(dirname "$0")/../.."
+subject=$PWD/linux/bin/reflex-index
+
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+export HOME="$d/home"
+export REFLEX_DATA="$d/data"
+export LOG="$d/log"
+export STATE="$d/state.json"
+export BG="$d/bg.json"
+mkdir -p "$d/bin" "$REFLEX_DATA" "$HOME"
+export PATH="$d/bin:$PATH"
+: > "$LOG"
+
+printf '# settings\nREFLEX_TOKEN=tok123\nREFLEX_PORT=47999\n' > "$REFLEX_DATA/reflexd.env"
+
+# A fake reflexd: logs the URL and argv, and the token it was given on stdin,
+# and answers /api/state with one pane whose session is a pi session file.
+cat > "$d/bin/curl" << 'EOF'
+#!/bin/sh
+url=
+for a in "$@"; do url=$a; done
+body=$(cat)
+printf 'curl %s | %s\n' "$*" "$body" >> "$LOG"
+case $url in
+  */api/state) cat "$STATE" ;;
+esac
+exit 0
+EOF
+# Claude's own list: one running and one stopped background session.
+cat > "$d/bin/claude" << 'EOF'
+#!/bin/sh
+printf 'claude %s\n' "$*" >> "$LOG"
+cat "$BG"
+EOF
+chmod +x "$d/bin/curl" "$d/bin/claude"
+
+printf '{"ok":true,"agents":[{"pane":"t7","session":"t7_1111.jsonl"}]}\n' > "$STATE"
+printf '[{"sessionId":"aaaa","kind":"background","state":"running"},{"sessionId":"dddd","kind":"background","state":"stopped"}]\n' > "$BG"
+
+# --- fixtures -------------------------------------------------------------
+mkdir -p "$HOME/.claude/projects/-w-one" "$HOME/.pi/agent/sessions/s1" \
+  "$HOME/.pi/agent/durable-sessions/3333" "$HOME/.codex/sessions/2026/01/02"
+# Claude: a real session with a custom title and a last prompt, one with a tab
+# in its title, and a sidechain (a subagent's) that is not offered.
+cat > "$HOME/.claude/projects/-w-one/aaaa.jsonl" << 'EOF'
+{"type":"user","cwd":"/w/one","message":{"role":"user","content":[{"type":"text","text":"first question"}]}}
+{"type":"custom-title","customTitle":"Fix\tthe\tbuild"}
+{"type":"last-prompt","lastPrompt":"and the tests"}
+EOF
+cat > "$HOME/.claude/projects/-w-one/bbbb.jsonl" << 'EOF'
+{"type":"user","cwd":"/w/one","isSidechain":true,"message":{"role":"user","content":"a subagent's prompt"}}
+EOF
+# pi: 1111 is the one live in herdr, 2222 is not; 3333 is pi-fabric's.
+cat > "$HOME/.pi/agent/sessions/s1/2026-01-02T03-04-05_1111.jsonl" << 'EOF'
+{"type":"session","id":"1111","cwd":"/w/two"}
+{"type":"session_info","name":"pi named"}
+{"type":"message","message":{"role":"user","content":"pi first"}}
+{"type":"message","message":{"role":"user","content":"pi last"}}
+EOF
+cat > "$HOME/.pi/agent/sessions/s1/2026-01-02T03-04-06_2222.jsonl" << 'EOF'
+{"type":"session","id":"2222","cwd":"/w/two"}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"pi two first"}]}}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"pi two last"}]}}
+EOF
+cat > "$HOME/.pi/agent/sessions/s1/2026-01-02T03-04-07_3333.jsonl" << 'EOF'
+{"type":"session","id":"3333","cwd":"/w/five"}
+{"type":"message","message":{"role":"user","content":"fabric prompt"}}
+EOF
+: > "$HOME/.pi/agent/durable-sessions/3333/session.sqlite"
+# Codex.
+cat > "$HOME/.codex/sessions/2026/01/02/rollout-x.jsonl" << 'EOF'
+{"type":"session_meta","payload":{"id":"cx1","cwd":"/w/three"}}
+{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"codex first question"}]}}
+EOF
+# amp: one JSON file per thread, its cwd the first env tree.
+mkdir -p "$HOME/.local/share/amp/threads"
+cat > "$HOME/.local/share/amp/threads/amp1.json" << 'EOF'
+{"id":"amp1","env":{"initial":{"trees":[{"uri":"file:///w/seven"}]}},"messages":[{"role":"user","content":"amp first"},{"role":"user","content":"amp last"}]}
+EOF
+# agy and opencode keep theirs in a database. agy's history.jsonl is the
+# fallback for a conversation whose workspace_uris it cleared.
+mkdir -p "$HOME/.gemini/antigravity-cli" "$HOME/.local/share/opencode" \
+  "$HOME/.reflex/profiles/opencode/zed/home/.local/share/opencode"
+cat > "$HOME/.gemini/antigravity-cli/history.jsonl" << 'EOF'
+{"conversationId":"agy2","workspace":"/w/eight"}
+EOF
+if command -v sqlite3 > /dev/null 2>&1; then
+  sqlite3 "$HOME/.gemini/antigravity-cli/conversation_summaries.db" << 'EOF'
+create table conversation_summaries(conversation_id text, title text, preview text, workspace_uris text, last_modified_time text, parent_conversation_id text, killed integer);
+insert into conversation_summaries values ('agy1', 'agy one', 'agy preview', '["file:///w/six"]', '2026-01-02T03:04:05.123Z', '', 0);
+insert into conversation_summaries values ('agy2', '', 'agy two preview', '', '2026-01-02T02:04:05.123Z', '', 0);
+insert into conversation_summaries values ('agy3', 'a subagent', 'x', '["file:///w/nine"]', '2026-01-02T01:04:05.123Z', 'agy1', 0);
+EOF
+  sqlite3 "$HOME/.local/share/opencode/opencode.db" << 'EOF'
+create table session(id text, parent_id text, directory text, title text, time_updated integer, time_archived integer);
+insert into session values ('oc1', null, '/w/ten', 'opencode one', 1767323045000, null);
+insert into session values ('oc2', null, '/', 'a home session', 1767323046000, null);
+insert into session values ('oc3', 'oc1', '/w/ten', 'a subagent', 1767323047000, null);
+EOF
+  sqlite3 "$HOME/.reflex/profiles/opencode/zed/home/.local/share/opencode/opencode.db" << 'EOF'
+create table session(id text, parent_id text, directory text, title text, time_updated integer, time_archived integer);
+insert into session values ('oc4', null, '/w/eleven', 'zed one', 1767323048000, null);
+EOF
+fi
+# A profile's Claude session, and an old profile whose session folder links to
+# your own (read once, above).
+mkdir -p "$HOME/.reflex/profiles/claude/tom/claude/projects/-w-four" \
+  "$HOME/.reflex/profiles/claude/old/claude"
+cat > "$HOME/.reflex/profiles/claude/tom/claude/projects/-w-four/cccc.jsonl" << 'EOF'
+{"type":"user","cwd":"/w/four","message":{"role":"user","content":"profile question"}}
+EOF
+ln -s "$HOME/.claude/projects" "$HOME/.reflex/profiles/claude/old/claude/projects"
+
+fail() {
+  echo "FAIL: $1" >&2
+  echo "--- log" >&2
+  cat "$LOG" >&2
+  echo "--- sessions.tsv" >&2
+  cat "$REFLEX_DATA/sessions.tsv" >&2 || true
+  exit 1
+}
+count() { grep -c "$1" "$LOG" || true; }
+row() { awk -F '\t' -v id="$1" '$2 == id { print }' "$REFLEX_DATA/sessions.tsv" 2>/dev/null || true; }
+field() { printf '%s\n' "$1" | cut -f"$2"; }
+
+# --- first run ------------------------------------------------------------
+sh "$subject" || fail "first run exited $?"
+tsv=$REFLEX_DATA/sessions.tsv
+[ -s "$tsv" ] || fail "sessions.tsv was not written"
+
+awk -F '\t' 'BEGIN { bad = 0 } NF != 8 { print "line with " NF " fields: " $0; bad = 1 } END { exit bad }' "$tsv" ||
+  fail "every line must have the eight columns past.ts reads"
+
+# Claude: title tabs cleaned, the last prompt, and its background state.
+line=$(row aaaa)
+[ -n "$line" ] || fail "no claude row for aaaa"
+[ "$(field "$line" 1)" = claude ] || fail "claude agent column: $line"
+[ "$(field "$line" 3)" = /w/one ] || fail "claude cwd column: $line"
+[ "$(field "$line" 4)" = "Fix the build" ] || fail "claude title not cleaned of tabs: $line"
+[ "$(field "$line" 5)" = "and the tests" ] || fail "claude last prompt: $line"
+[ "$(field "$line" 7)" = running ] || fail "claude background session not marked running: $line"
+[ -z "$(field "$line" 8)" ] || fail "your own session carried a profile: $line"
+case "$(field "$line" 6)" in '' | *[!0-9]*) fail "age is not a number of hours: $line" ;; esac
+[ "$(printf '%s\n' "$(row aaaa)" | wc -l)" = 1 ] || fail "a linked profile folder re-read your own session"
+
+# A subagent's session is not offered.
+[ -z "$(row bbbb)" ] || fail "claude sidechain session was indexed"
+
+# pi: the one live in herdr is left out, the other is there.
+[ -z "$(row 1111)" ] || fail "a session live in herdr was indexed"
+line=$(row 2222)
+[ -n "$line" ] || fail "no pi row for 2222"
+[ "$(field "$line" 1)" = pi ] || fail "pi agent column: $line"
+[ "$(field "$line" 3)" = /w/two ] || fail "pi cwd column: $line"
+[ "$(field "$line" 4)" = "pi two first" ] || fail "pi title: $line"
+[ "$(field "$line" 5)" = "pi two last" ] || fail "pi last prompt: $line"
+
+# pi-fabric: pi's session folder, its own durable journal.
+line=$(row 3333)
+[ -n "$line" ] || fail "no row for the pi-fabric session"
+[ "$(field "$line" 1)" = pi-fabric ] || fail "pi-fabric agent column: $line"
+
+# Codex.
+line=$(row cx1)
+[ -n "$line" ] || fail "no codex row for cx1"
+[ "$(field "$line" 1)" = codex ] || fail "codex agent column: $line"
+[ "$(field "$line" 3)" = /w/three ] || fail "codex cwd column: $line"
+[ "$(field "$line" 4)" = "codex first question" ] || fail "codex title: $line"
+
+# A profile's session carries its profile.
+line=$(row cccc)
+[ -n "$line" ] || fail "no row for the profile's session"
+[ "$(field "$line" 8)" = tom ] || fail "profile column: $line"
+
+if command -v sqlite3 > /dev/null 2>&1; then
+  # agy: the cwd is the first workspace URI read as JSON, not the raw array.
+  line=$(row agy1)
+  [ -n "$line" ] || fail "no agy row for agy1"
+  [ "$(field "$line" 1)" = agy ] || fail "agy agent column: $line"
+  [ "$(field "$line" 3)" = /w/six ] || fail "agy cwd is not the first workspace URI: $line"
+  [ "$(field "$line" 4)" = "agy one" ] || fail "agy title: $line"
+  [ "$(field "$line" 5)" = "agy preview" ] || fail "agy last prompt is the preview: $line"
+  case "$(field "$line" 6)" in '' | *[!0-9]*) fail "agy age is not a number of hours: $line" ;; esac
+  # agy cleared workspace_uris: history.jsonl knows the workspace, not your home.
+  line=$(row agy2)
+  [ -n "$line" ] || fail "no agy row for agy2"
+  [ "$(field "$line" 3)" = /w/eight ] || fail "agy cwd fell back to your home, not history.jsonl: $line"
+  [ "$(field "$line" 4)" = "agy two preview" ] || fail "agy title from the preview: $line"
+  [ -z "$(row agy3)" ] || fail "an agy agent's own conversation was indexed"
+
+  # opencode: its session table, with '/', subagents and archived left out, and
+  # a profile's own home indexed carrying its profile.
+  line=$(row oc1)
+  [ -n "$line" ] || fail "no opencode row for oc1"
+  [ "$(field "$line" 1)" = opencode ] || fail "opencode agent column: $line"
+  [ "$(field "$line" 3)" = /w/ten ] || fail "opencode cwd column: $line"
+  [ "$(field "$line" 4)" = "opencode one" ] || fail "opencode title: $line"
+  [ -z "$(field "$line" 8)" ] || fail "your own opencode session carried a profile: $line"
+  case "$(field "$line" 6)" in '' | *[!0-9]*) fail "opencode age is not a number of hours: $line" ;; esac
+  [ -z "$(row oc2)" ] || fail "an opencode session in '/' was indexed"
+  [ -z "$(row oc3)" ] || fail "an opencode subagent was indexed"
+  line=$(row oc4)
+  [ -n "$line" ] || fail "no opencode row from the profile home"
+  [ "$(field "$line" 8)" = zed ] || fail "opencode profile column: $line"
+fi
+
+# amp: one file per thread, the first env tree's URI as its cwd.
+line=$(row amp1)
+[ -n "$line" ] || fail "no amp row for amp1"
+[ "$(field "$line" 1)" = amp ] || fail "amp agent column: $line"
+[ "$(field "$line" 3)" = /w/seven ] || fail "amp cwd column: $line"
+[ "$(field "$line" 4)" = "amp first" ] || fail "amp title: $line"
+[ "$(field "$line" 5)" = "amp last" ] || fail "amp last prompt: $line"
+
+# reflexd is asked to reindex the new folders, with the token on stdin, once.
+[ "$(count '^curl.*api/state')" = 1 ] || fail "expected one /api/state read"
+[ "$(count '^curl.*api/reindex')" = 1 ] || fail "expected one reindex call"
+grep -q 'http://127.0.0.1:47999/api/reindex' "$LOG" || fail "wrong reindex url"
+grep -q 'X-Reflex-Token: tok123' "$LOG" || fail "token header"
+grep '^curl' "$LOG" | cut -d'|' -f1 | grep -q tok123 && fail "token in curl's arguments"
+[ "$(wc -l < "$REFLEX_DATA/sessions.folders")" -ge 3 ] ||
+  fail "the folder set was not remembered, so every run reindexes"
+
+# --- second run: nothing changed, so no second reindex --------------------
+cp "$tsv" "$d/first.tsv"
+sh "$subject" || fail "second run exited $?"
+[ "$(count '^curl.*api/reindex')" = 1 ] || fail "reindexed with the folders unchanged"
+cmp -s "$d/first.tsv" "$tsv" || fail "sessions.tsv changed with nothing new"
+
+# --- the newest N only ----------------------------------------------------
+REFLEX_SESSIONS_LIMIT=2 sh "$subject" || fail "limited run exited $?"
+[ "$(wc -l < "$tsv")" = 2 ] || fail "REFLEX_SESSIONS_LIMIT=2 wrote $(wc -l < "$tsv") rows"
+
+# --- other machines' sessions ----------------------------------------------
+# reflex-machines.sh pulls each machine's own sessions.tsv into
+# machines/<machine>.sessions; those rows are merged here (the Mac's
+# remote-sessions.json) with the machine's name on their cwd, an already-named
+# one keeps its name, a short line is dropped, and one live in herdr here is
+# left out. A machine's folder is not this machine's to reindex.
+mkdir -p "$REFLEX_DATA/machines"
+{
+  printf 'claude\tvv1\t/home/u/app\tRemote title\tremote last\t5\tpast\t\n'
+  printf 'pi\tvv2\tvps:/home/u/two\tAlready placed\t\t7\tpast\ttom\n'
+  printf 'claude\tvv3\tdesktop:/w/one\tEchoed from desktop\t\t2\tpast\t\n'
+  printf 'pi\t2222\tvps:/home/u/dup\tDuplicate id\t\t1\tpast\t\n'
+  printf 'claude\tvv4\tvps:/home/u/bg1\tRemote running\t\t1\trunning\t\n'
+  printf 'claude\tvv5\tvps:/home/u/bg2\tRemote stopped\t\t2\tbackground\t\n'
+  printf 'pi\t1111\t/home/u/live\tLived here\t\t1\tpast\t\n'
+  printf 'short\n'
+} > "$REFLEX_DATA/machines/vps.sessions"
+sh "$subject" || fail "a run with a machine's sessions exited $?"
+line=$(row vv1)
+[ -n "$line" ] || fail "no row for another machine's session"
+[ "$(field "$line" 3)" = "vps:/home/u/app" ] || fail "a remote session's cwd is not on its machine: $line"
+[ "$(field "$line" 4)" = "Remote title" ] || fail "a remote session's title: $line"
+line=$(row vv2)
+[ "$(field "$line" 3)" = "vps:/home/u/two" ] || fail "a placed remote cwd was named twice: $line"
+[ "$(field "$line" 8)" = tom ] || fail "a remote session's profile: $line"
+[ -z "$(row vv3)" ] || fail "a transitive row from another machine was kept in vps.sessions"
+[ -z "$(row vv4)" ] || fail "a remote running claude --bg row was kept"
+[ -z "$(row vv5)" ] || fail "a remote stopped claude --bg row was kept"
+[ "$(printf '%s\n' "$(row 2222)" | wc -l)" = 1 ] || fail "a session id duplicated across local and remote was not deduplicated"
+[ "$(field "$(row 2222)" 3)" = "/w/two" ] || fail "local session did not win over duplicate remote session id"
+[ -z "$(row 1111)" ] || fail "a remote row live in herdr was kept"
+grep -q '^vps:' "$REFLEX_DATA/sessions.folders" && fail "another machine's folder reached this index's reindex"
+
+# --- units and install ----------------------------------------------------
+if command -v systemd-analyze > /dev/null 2>&1; then
+  mkdir -p "$d/run" "$HOME/.local/bin" "$HOME/.local/share/reflex/bin"
+  printf '#!/bin/sh\n' > "$HOME/.local/share/reflex/bin/reflex-index"
+  chmod +x "$HOME/.local/share/reflex/bin/reflex-index"
+  env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$d/run" HOME="$HOME" \
+    systemd-analyze --user verify \
+    linux/systemd/reflex-sessions.service linux/systemd/reflex-sessions.timer ||
+    fail "the reflex-sessions units do not verify"
+fi
+grep -q 'OnUnitActiveSec=' linux/systemd/reflex-sessions.timer || fail "timer never re-runs"
+grep -q 'WantedBy=timers.target' linux/systemd/reflex-sessions.timer || fail "timer is not installed to timers.target"
+grep -q 'reflex-index' linux/install.sh || fail "install.sh does not install reflex-index"
+grep -q 'reflex-sessions.timer' linux/install.sh || fail "install.sh does not enable the timer"
+
+# --- a database's epoch becomes an age of hours ----------------------------
+if command -v sqlite3 > /dev/null 2>&1; then
+  epoch=$(date -u -d '2026-01-02 03:04:05' +%s)
+  REFLEX_NOW=$((epoch + 7200)) sh "$subject" || fail "a run with REFLEX_NOW set exited $?"
+  line=$(row agy1)
+  [ "$(field "$line" 6)" = 2 ] || fail "an agy row two hours old should be age 2: $line"
+fi
+
+echo "ok: index"

@@ -1,0 +1,110 @@
+#!/bin/sh
+# reflex-gate-hooks: install, remove and read back Reflex's Permission Guard
+# hooks for the agent harnesses on this machine. The Mac has the same row in
+# RoutingPane ("Harness hooks": claude, agy, pi, opencode, and codex with its
+# native Hook or its terminal fallback, TUI); here it is one command the
+# installer and a terminal both run.
+#
+#   reflex-gate-hooks status                 per harness: installed, not installed, Hook, TUI
+#   reflex-gate-hooks status --json          the same, exactly as scripts/reflex-gate.sh prints it
+#   reflex-gate-hooks install [harness ...]  install for these, or for every harness on PATH
+#   reflex-gate-hooks uninstall [harness ...]
+#
+# Harnesses: agy claude codex pi opencode. A harness that is not on PATH is
+# left alone and said so, in both directions: nothing is written for a program
+# this machine does not run. Names are compared against that list and then
+# passed to `reflex gate` as one argv word each, never through a shell.
+#
+# install and uninstall print the JSON status they end with, so a caller reads
+# back what it changed in the same breath.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+reflex=$here/reflex
+[ -x "$reflex" ] || {
+  echo "reflex-gate-hooks: $reflex is missing; run linux/install.sh" >&2
+  exit 1
+}
+
+usage() {
+  echo "usage: reflex-gate-hooks status [--json] | install [harness ...] | uninstall [harness ...]" >&2
+  exit 2
+}
+
+# The harnesses the Mac's row has, compared as whole names so a name with a
+# space or a ';' in it is never a harness.
+known() {
+  for k in agy claude codex pi opencode; do
+    if [ "$k" = "$1" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+on_path() {
+  command -v "$1" > /dev/null 2>&1
+}
+
+action=${1:-}
+case $action in
+  status)
+    shift
+    json=$("$reflex" gate status --json)
+    if [ "${1:-}" = "--json" ]; then
+      printf '%s\n' "$json"
+      exit 0
+    fi
+    # The Mac's words: installed or not, and for codex whether its native
+    # Hook or its terminal (TUI) is what carries the guard.
+    if command -v jq > /dev/null 2>&1; then
+      # shellcheck disable=SC2016 # $h and $v are jq's, not the shell's
+      printf '%s' "$json" | jq -r '
+        to_entries[] | .key as $h | .value as $v
+        | $h + ": " + (
+            if $h == "codex" then (if $v == "hook" then "Hook" else "TUI" end)
+            elif $v == true then "installed"
+            else "not installed" end)
+      ' || printf '%s\n' "$json"
+    else
+      printf '%s\n' "$json"
+    fi
+    exit 0
+    ;;
+  install | uninstall)
+    shift
+    ;;
+  *) usage ;;
+esac
+
+# One harness, now. A missing program is not an error: the row says it was
+# left alone.
+one() {
+  h=$1
+  if ! on_path "$h"; then
+    printf '%s: not on PATH, left alone\n' "$h"
+    return 0
+  fi
+  if out=$("$reflex" gate "$action" "$h" --json 2>&1); then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  printf 'reflex-gate-hooks: could not %s the %s hook: %s\n' "$action" "$h" "$out" >&2
+  return 1
+}
+
+if [ $# -gt 0 ]; then
+  for h in "$@"; do
+    known "$h" || {
+      echo "reflex-gate-hooks: not a harness: $h" >&2
+      usage
+    }
+  done
+  for h in "$@"; do
+    one "$h" || exit 1
+  done
+else
+  for h in agy claude codex pi opencode; do
+    one "$h" || exit 1
+  done
+fi

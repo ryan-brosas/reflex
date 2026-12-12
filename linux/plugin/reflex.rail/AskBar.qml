@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -13,7 +15,9 @@ import "Rail.js" as Rail
 // it. Omarchy's OverlayWindow maps a fresh fullscreen surface on the
 // focused output and takes the keyboard while it shows; closed, nothing is
 // mapped and nothing here runs. No scrim, as on the board: the screen stays
-// as it was, and a click anywhere outside the bar closes it.
+// as it was, the surface takes the mouse only over the bar, and so a click
+// anywhere else closes the bar and lands in the app beneath it (the Mac's
+// ignoresMouseEvents outside its card, Panels.swift:87).
 //
 // A few words search: live sessions and folders, Enter opens the terminal
 // or starts a session there. A sentence asks: the local list at once,
@@ -40,7 +44,12 @@ Item {
   // this bar's font size.
   property var borderSpec: Border.surfaceSpec("menu", "border", border, 2)
 
-  function fade(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+  // A colour at alpha a. Rail.colour gives "#rrggbb" strings, which have no
+  // r, g, b of their own: Qt.lighter(c, 1) makes one a color first.
+  function fade(c, a) {
+    var k = typeof c === "string" ? Qt.lighter(c, 1) : c
+    return Qt.rgba(k.r, k.g, k.b, a)
+  }
 
   // The bar's reserved strip on the monitor it opened on.
   readonly property int reserved: {
@@ -57,11 +66,26 @@ Item {
     var keys = ["working", "waiting", "done", "idle", "stopped", "ask.openSession", "ask.sessions", "ask.open", "ask.close",
       "ask.choose", "ask.openTerminal", "ask.noMatch", "ask.closeAgain", "ask.startFolder", "ask.pick", "ask.bestGuess",
       "ask.sendTo", "ask.startIn", "ask.reading", "ask.indexing", "ask.typesafe", "ask.notSure", "ask.notAnswering",
-      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness",
-      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdNew",
-      "ask.cmdMachine", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.noKey", "ask.noJev", "ask.tooLong",
+      "ask.sendOpen", "ask.typeRequest", "ask.placeholder", "ask.placeholderNew", "ask.placeholderHarness", "ask.placeholderProfile",
+      "ask.placeholderMachine", "ask.commands", "ask.machines", "ask.other", "ask.cmdDefault", "ask.cmdHarness", "ask.cmdProfile", "ask.cmdNew", "ask.cmdFolder",
+      "ask.cmdMachine", "ask.away", "ask.defaultHint", "ask.defaultAway", "ask.machinesReading", "ask.use", "ask.newFolder", "ask.nameFolder", "ask.createStart", "ask.keepLooking", "ask.drop",
+      "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderAccept", "ask.folderTitleWords", "ask.folderTitleNew", "ask.added", "ask.started",
+      "ask.noPicker", "ask.noFolderHelper", "ask.badFolder", "ask.addFailed",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
-      "ask.bringBack"]
+      "ask.machineTest", "ask.machineAdd", "ask.machineTesting", "ask.machineAdding", "ask.machineTestHint",
+      "ask.machineAddHint", "ask.machineAddFirst", "ask.machineReady", "ask.machineStep1", "ask.machineStep2",
+      "ask.machineStep3", "ask.copy", "ask.copied",
+      "ask.bringBack", "ask.placeholderImage", "ask.placeholderImages", "ask.imageHint", "ask.removeImage",
+      "ask.textPastes", "ask.copyingImage", "ask.copyingImages", "ask.imageNotConnected", "ask.imageNotCopied",
+      "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack",
+      "ask.move", "ask.moveRow", "ask.moveRowDetail", "ask.moveSelf", "ask.moveHereWhat", "ask.moveMachineWhat",
+      "move.here",
+      "ask.placeholderResume", "ask.cmdResume", "ask.resumeGroup", "ask.resume", "ask.fork", "ask.forkInstead", "ask.attach",
+      "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
+      "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel",
+      "ask.tryRouting", "ask.dryRoute", "ask.dryAsk", "ask.dryNew", "ask.dryNone", "ask.dryNoMs",
+      "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -69,11 +93,28 @@ Item {
 
   readonly property string home: Quickshell.env("HOME") || ""
   // Tokens before the text (board 6): a machine (@vps), a harness
-  // (/claude), a new folder (/new). Picking one asks for the list again.
+  // (/claude), a new folder (/new), and one that looks back (/resume, which
+  // searches the earlier sessions). Picking one asks for the list again.
   property string tokMachine: ""
   property string tokHarness: ""
   property bool tokNew: false
-  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew })
+  // /resume: the words search earlier sessions, and nothing else comes up.
+  property bool tokResume: false
+  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume })
+  // Settings → Machines' default target, the @ token a fresh bar starts with
+  // (CommandBar.defaultMachine, CommandBar.swift:119, set on reset at :215).
+  readonly property string defaultMachine: service ? service.defaultMachine : ""
+  readonly property bool machineAway: !!(service && Ask.machineAway(service.machineList, tokMachine))
+  // Machine row ids already known before "@" refreshed hc, so newly arriving
+  // machines fade in over 160 ms without flickering existing rows.
+  property var seenMachines: ({})
+
+  function markSeenMachines() {
+    var seen = {}
+    var list = service && Array.isArray(service.machineList) ? service.machineList : []
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].name) seen["c:@" + list[i].name] = true
+    seenMachines = seen
+  }
   // What new sessions start with: the /harness token, else your default.
   readonly property string kind: tokHarness !== "" ? tokHarness : (service ? service.harness : "pi")
   // Where a new folder goes (reflexd.env). Not "parent": Item's own.
@@ -90,12 +131,15 @@ Item {
   // only you and TypeSafe's pick move (Ask.settle). Closed, rows is empty
   // and nothing derives.
   readonly property string request: field.text.trim()
-  readonly property string mode: Ask.modeOf(request, tokens)
+  readonly property string mode: Ask.modeOf(request, tokens, images)
   readonly property bool listing: mode === "commands" || mode === "machines"
   // reflexd down: the sessions it last listed (board 6, state 11).
   readonly property bool offline: !!service && !service.connected
   readonly property var agentsNow: service ? (service.connected ? service.agentState : service.knownState) : null
-  readonly property var listed: opened && service ? Ask.scoped(Ask.sessions(agentsNow, service.order, service.recents, home), tokens) : []
+  readonly property var allSessions: opened && service ? Ask.without(Ask.sessions(agentsNow, service.order, service.recents, home), dropped) : []
+  readonly property var listed: Ask.scoped(allSessions, tokens)
+  readonly property var moveListed: Ask.moveCandidates(allSessions, tokens)
+  readonly property bool hasRemoteMove: Ask.moveCandidates(allSessions, { machine: "." }).length > 0
   // The index's folders for these words (this machine's for a request,
   // every machine's for a lookup), and TypeSafe's answer for answerText.
   property var localFolders: []
@@ -108,10 +152,12 @@ Item {
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
-    mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
+    mode: mode, request: request, sessions: listed, moveSessions: moveListed, pasts: service ? service.pasts : [],
+    resumeOnly: tokResume, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
-    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi",
-    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent
+    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
+    machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
+    verdict: service ? service.machineVerdict : null, busy: service ? service.machineBusy : ""
   }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })
   readonly property string pick: {
@@ -121,8 +167,14 @@ Item {
   readonly property bool unsure: pick !== "" && !sure
   property string selection: ""
   property bool userPicked: false
+  // Where the caret was when an arrow last moved the list (the Mac's
+  // listCaret): an arrow then keeps the list while the caret stays.
+  property string arrowAt: ""
   // The terminal in front when the bar opened, for the alt+tab rule.
   property string front: ""
+  // When the bar last went away with what was in it (the Mac's leftAt): a
+  // lookup is only worth coming back to for 90 s.
+  property real leftAt: 0
   // When the rows last changed under the pointer: a click right after is
   // taken as meant for the row that was there, and ignored.
   property real reorderedAt: 0
@@ -134,7 +186,44 @@ Item {
   property string armed: ""
   property string armedLabel: ""
   property string problem: ""
+  // A dry run's line (RoutingPane's Try routing, on DRY_KEY): where Enter
+  // would send the words, how long TypeSafe took, and that nothing went.
+  // Cleared when you type again.
+  property var dryData: null
+  readonly property string dry: dryData ? dryData.line : ""
   property int closing: 0
+  // Sessions whose close is in flight: gone from the list at once, back only
+  // if reflexd refuses (the Mac's optimistic Store.close).
+  property var dropped: []
+
+  // A draft brought back with ctrl+z: the footer says so, until you type.
+  property bool restoredNow: false
+
+  // Images pasted or dropped on the bar (Paper board 9): each is a file on
+  // this machine (a dropped one as it is, a pasted one written as PNG by
+  // reflex-image), sent with the request as [image: <path>] and copied first
+  // to an agent on another machine. imageProblem: the one the machine can't
+  // get (the footer says so, in amber).
+  property var images: []
+  property var imageRestored: []
+  property string imageProblem: ""
+  property int hoverImage: -1
+
+  // Any folder, from the shell's dialog (the Mac's CommandBar.chooseFolder):
+  // while the dialog runs the bar is away, so what was in it is taken first
+  // and used after. reflex-pick-folder runs the portal chooser first and falls
+  // back to zenity only when no portal answers.
+  readonly property string pickFolderBin: (service ? service.dataDir : (Quickshell.env("HOME") + "/.local/share/reflex")) + "/bin/reflex-pick-folder"
+  property bool choosing: false
+  property var choosePlan: null
+  readonly property string imageBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-image"
+  // Copying them to the machine whose agent gets them: its line in place of
+  // the list while it runs, and what is left of the list.
+  property string copyLine: ""
+  property var copyPlan: null
+  property var copyGot: []
+  property var copyLeft: []
+  property string copyMachine: ""
 
   // Asking TypeSafe: one call in flight (asking, its generation), a pause
   // that came meanwhile (queued), answers from the last minute. asked counts
@@ -149,6 +238,8 @@ Item {
   // Enter before TypeSafe read these words: send when it has, if it is sure.
   property bool sendWhenReady: false
   property bool waitOpen: false
+  // The same for a dry run: rank the words once TypeSafe has read them.
+  property bool dryWhenReady: false
   property int nudges: 0
 
   // Sending: typing, sending, sent (closes 0.7 s later), failed. A send that
@@ -157,18 +248,22 @@ Item {
   property string phase: "typing"
   property string phaseLabel: ""
   property string failure: ""
+  property bool addedNote: false
   property int ticket: 0
   property int pendingId: -1
   property string pendingPane: ""
   property bool pendingOpen: false
   property int sent: 0
-  readonly property bool busy: phase === "sending" || phase === "sent"
+  readonly property bool busy: phase === "copying" || phase === "sending" || phase === "sent"
 
   readonly property var foot: Ask.footer({
     phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
-    lastToken: Ask.lastToken(tokens), offline: offline, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
+    lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
+    machinesReading: !!(service && service.machinesReading),
+    offline: offline, images: images.length, imagesBlocked: imageProblem,
+    dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
   // The list scrolled past TypeSafe's pick: a button at its top says so.
@@ -193,6 +288,12 @@ Item {
   onRowsChanged: {
     reorderedAt = Date.now()
     settle()
+    // "Ask this agent…": its row has landed, so the pick goes to that one.
+    if (pinTo !== "" && ids.indexOf("s:" + pinTo) >= 0) {
+      var p = pinTo
+      pinTo = ""
+      choose("s:" + p)
+    }
   }
 
   function settle() {
@@ -232,12 +333,23 @@ Item {
     tokMachine = k.machine
     tokHarness = k.harness
     tokNew = k.newFolder
+    tokResume = !!k.resume
     field.text = rest
     field.cursorPosition = field.length
     userPicked = false
+    dryData = null
+    dryWhenReady = false
     schedule()
     settle()
     field.forceActiveFocus()
+  }
+
+  // A token's x takes that one off; the words typed stay.
+  function removeToken(which) {
+    var k = Ask.removeToken(tokens, which)
+    if (!k) return false
+    applyTokens(k, field.text)
+    return true
   }
 
   // Backspace on an empty field takes the last token off.
@@ -300,7 +412,41 @@ Item {
     queued = false
     thinking = false
     sendWhenReady = false
+    dryWhenReady = false
     pendingId = -1
+    copyPlan = null
+    copyLine = ""
+    copyLeft = []
+    imageCopy.running = false
+  }
+
+  // A bead's "Ask this agent…" (board 8): the bar opens with that session
+  // picked, so what you type next goes to it, as the Mac's openBar(pinned:)
+  // does (ReflexApp.swift:1129). The rows may still be on their way, so the
+  // pick waits for its row (onRowsChanged, above) instead of landing on
+  // another one.
+  property string pinTo: ""
+  property bool freshOpen: false
+
+  function openFor(pane) {
+    open()
+    if (!opened) return "closed"
+    freshOpen = false
+    // A seeded default (or kept) @machine scopes listed() to that machine and
+    // would hide an agent on this desktop or another machine, leaving pinTo
+    // stuck. Drop a mismatched @machine so the chosen agent can land.
+    var paneMachine = Rail.machineOf(pane)
+    if (tokMachine !== "" && tokMachine !== paneMachine) {
+      tokMachine = ""
+      schedule()
+      settle()
+    }
+    if (ids.indexOf("s:" + pane) >= 0) {
+      choose("s:" + pane)
+      return "ok"
+    }
+    pinTo = pane
+    return "pinned"
   }
 
   function open() {
@@ -308,39 +454,108 @@ Item {
     naming = false
     frozen = null
     nameInput = null
-    tokMachine = ""
-    tokHarness = ""
-    tokNew = false
-    field.text = ""
+    // A pin belongs to one bar session: openFor sets it again after this
+    // returns, and a row that never lands (reflexd not listing yet, the
+    // agent ending in between) must not pick something on the next open.
+    pinTo = ""
+    // The bar opens with what it was left holding (CommandBar.open): a
+    // request waits until you send it or Esc lets it go, a lookup is worth
+    // 90 s. What Esc let go is not in the field; ctrl+z brings that back.
+    var fresh = !Ask.keepOnOpen({
+      text: field.text, tokens: tokens, images: images,
+      defaultMachine: defaultMachine, leftAt: leftAt, now: Date.now()
+    })
+    if (fresh) clearRequest()
+    arrowAt = ""
     selection = ""
     userPicked = false
     held = null
     problem = ""
+    dryData = null
+    dryWhenReady = false
+    imageProblem = ""
+    restoredNow = false
+    hoverImage = -1
     phase = "typing"
     phaseLabel = ""
     failure = ""
+    addedNote = false
     answer = null
     answerText = ""
     localFolders = []
+    // The earlier sessions as reflexd has them now: /resume and a search
+    // over them open on a current list, not on one a tick old.
+    if (service) service.refreshPasts()
     disarm()
     front = service ? service.frontPane : ""
+    markSeenMachines()
     opened = true
+    freshOpen = fresh
     schedule()
     settle()
+    // reflexd re-reads settings.json on every /api/config without restarting;
+    // refresh on a fresh open so a live `reflex settings machine` change lands
+    // even if settings.json was just created or atomically replaced, without
+    // touching the bar once the user (or openFor) has acted.
+    if (fresh && service && !offline) {
+      var gen = generation
+      var seeded = tokMachine
+      service.refreshMachines(function (ok) {
+        if (!ok || !root.opened || !root.freshOpen || root.generation !== gen) return
+        if (root.userPicked || root.pinTo !== "" || root.naming || field.text !== "" || root.tokHarness !== "" || root.tokNew || root.images.length > 0) return
+        if (root.tokMachine !== seeded || root.tokMachine === root.defaultMachine) return
+        root.tokMachine = root.defaultMachine
+        root.schedule()
+        root.settle()
+      })
+    }
     Qt.callLater(function () { field.forceActiveFocus() })
   }
 
-  function close() {
-    if (opened) keepDraft()
+  // The bar goes. keep: it goes with what is in it (you clicked into another
+  // app, or pressed SUPER+R again), so the next open still has it; else what
+  // was typed is let go as the draft, for ctrl+z (a send, or a lookup opened).
+  function close(keep) {
+    var was = opened
+    if (was) keepDraft()
     opened = false
+    freshOpen = false
+    hoverImage = -1
+    pinTo = ""
     stopAll()
     disarm()
+    addedNote = false
+    if (!keep) clearRequest()
+    if (keep) leftAt = Date.now()
   }
 
-  // A request let go unsent: ctrl+z brings it back.
+  // Flush an open bar's unsent request on clean shell shutdown (ReflexApp.swift:174).
+  Component.onDestruction: if (opened) keepDraft()
+
+  // Nothing in the bar: the words, the tokens and the images. A fresh bar
+  // starts on the default target, not on this machine, so a new session goes
+  // there without typing "@".
+  function clearRequest() {
+    tokMachine = defaultMachine
+    tokHarness = ""
+    tokNew = false
+    tokResume = false
+    images = []
+    imageProblem = ""
+    restoredNow = false
+    hoverImage = -1
+    field.text = ""
+  }
+
+  // A request let go unsent: ctrl+z brings it back, its images too.
   function keepDraft() {
-    var d = Ask.draftOf({ mode: mode, request: request, phase: phase, tokens: tokens })
+    var d = Ask.draftOf({ mode: mode, request: request, phase: phase, tokens: tokens, images: images })
     if (d && service) service.keepUnsent(d)
+  }
+
+  // The words have gone (sent, or a session opened): nothing to bring back.
+  function forgetDraft() {
+    if (service && service.unsent) service.takeUnsent()
   }
 
   // ctrl+z on an empty field: the last request you didn't send, with its
@@ -348,7 +563,10 @@ Item {
   function restore() {
     if (!opened || busy || naming || field.text !== "" || !service || !service.unsent) return false
     var d = service.takeUnsent()
-    applyTokens({ machine: d.machine || tokMachine, harness: d.harness || tokHarness, newFolder: d.newFolder || tokNew }, d.text)
+    applyTokens(Ask.restoreTokens(d, service.machineList, service.harnesses), d.text)
+    restoreImages(d.images)
+    // After the text went in: that alone counts as typing.
+    restoredNow = true
     return true
   }
 
@@ -376,15 +594,20 @@ Item {
   }
 
   function toggle() {
-    if (opened) close()
+    if (opened) close(true)
     else open()
     return opened ? "open" : "closed"
   }
 
-  // Esc leaves naming, then clears what you typed, then closes.
+  // Esc leaves naming, turns a failed send back into typing, then clears what
+  // you typed, then closes.
   function clearOrClose() {
     if (naming) stopNaming()
-    else if (field.text !== "") {
+    else if (phase === "failed") {
+      phase = "typing"
+      failure = ""
+      ticket++
+    } else if (field.text !== "") {
       keepDraft()
       ticket++
       field.text = ""
@@ -408,6 +631,8 @@ Item {
     held = null
     answer = null
     answerText = ""
+    dryData = null
+    dryWhenReady = false
     if (!opened || !service) return
     var gen = generation
     var words = request
@@ -470,6 +695,64 @@ Item {
     })
   }
 
+  // The dry run's result, for the words as they are and the answer they have.
+  function dryResult() {
+    return Ask.dryOf({
+      mode: mode, request: request, pick: rawPick, rows: rows,
+      answer: answer, answerText: answerText, newFolder: tokNew, machine: tokMachine
+    }, words)
+  }
+
+  // ctrl+shift+enter: rank the words and say where Enter would send them,
+  // with nothing sent (RoutingPane's Try routing). It never calls submit, so
+  // this cannot send; Enter still does.
+  function dryRoute() {
+    if (!opened) return "closed"
+    if (busy) return "busy"
+    // Naming a folder: the words are not going anywhere yet.
+    if (naming) return "naming"
+    sendWhenReady = false
+    problem = ""
+    disarm()
+    imageProblem = ""
+    restoredNow = false
+    if (phase === "failed") {
+      phase = "typing"
+      failure = ""
+    }
+    // reflexd runs the ranking: with it down there is nothing to ask.
+    if (!service || offline) {
+      dryWhenReady = false
+      problem = t("ask.offline")
+      nudge()
+      return "offline"
+    }
+    if (mode !== "ask" || request === "") {
+      // A lookup only ever opens a session: there is nothing to rank.
+      dryWhenReady = false
+      problem = t("ask.dryRequest")
+      nudge()
+      return "nothing"
+    }
+    catchUp()
+    if (tokNew && !tokMachine) {
+      dryWhenReady = false
+      askPause.stop()
+      dryData = dryResult()
+      return dry !== "" ? "dry" : "nothing"
+    }
+    if (!fresh) {
+      dryData = null
+      dryWhenReady = true
+      askPause.stop()
+      askNow()
+      return dryWhenReady ? "asking" : (dry !== "" ? "dry" : "nothing")
+    }
+    dryWhenReady = false
+    dryData = dryResult()
+    return dry !== "" ? "dry" : "nothing"
+  }
+
   function land(r, words) {
     thinking = false
     answer = r
@@ -477,34 +760,61 @@ Item {
     settle()
     if (sendWhenReady) {
       sendWhenReady = false
+      dryWhenReady = false
       if (sure) submit(waitOpen)
       else nudge()
+    } else if (dryWhenReady) {
+      dryWhenReady = false
+      dryData = dryResult()
     }
   }
 
-  // Enter (or ctrl+enter, open: send, then show its terminal).
-  function submit(openAfter) {
+  // Enter (or ctrl+enter, open: send, then show its terminal; on an earlier
+  // session in a lookup, ctrl+enter forks it instead).
+  function submit(openAfter, fork) {
     catchUp()
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent, offline: offline
+      parent: newParent, offline: offline, away: machineAway, images: images.length, fork: !!fork
     })
+    // A new try at it: the last image trouble is over.
+    imageProblem = ""
     // reflexd down: nothing goes; your words stay for when it is back.
     if (plan.act === "offline") {
       nudge()
       return "offline"
     }
+    if (plan.act === "away") {
+      nudge()
+      return "away"
+    }
     if (plan.act === "apply") {
-      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
+      if (plan.apply.folder) {
+        chooseFolder()
+        return "choosing"
+      }
+      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
       if (plan.apply.machine) {
         k.machine = plan.apply.machine
         k.newFolder = false
       }
       if (plan.apply.harness) k.harness = plan.apply.harness
       if (plan.apply.newFolder) k.newFolder = true
+      if (plan.apply.resume) k.resume = true
       applyTokens(k, "")
+      // /resume's list is read again as it is applied (CommandBar.swift:457).
+      if (plan.apply.resume && service) service.refreshPasts()
       return "applied"
+    }
+    if (plan.act === "choose") {
+      chooseFolder()
+      return "choosing"
+    }
+    if (plan.act === "machine") {
+      // Test, then Add once it is ready: the helper says what it found.
+      if (!service || !service.machineRun(plan.action, plan.host)) return "busy"
+      return plan.action === "test" ? "testing" : "adding"
     }
     if (plan.act === "name") {
       startNaming(plan.name)
@@ -520,7 +830,15 @@ Item {
       close()
       return "opened"
     }
+    if (plan.act === "move") {
+      // The agent moves itself, in the Mac's words (Boat-1.1): it works out
+      // what its work needs and asks Reflex to move it.
+      if (!service || !service.moveTell(plan.pane, plan.machine, plan.prompt)) return "refused"
+      close()
+      return "moving"
+    }
     if (plan.act === "wait") {
+      dryWhenReady = false
       sendWhenReady = true
       waitOpen = !!openAfter
       if (askPause.running) {
@@ -529,28 +847,214 @@ Item {
       }
       return "waiting"
     }
-    if (plan.act === "send") {
-      sendTo(plan.pane, plan.text, plan.label, !!openAfter)
-      return "sending"
-    }
+    if (plan.act === "send") return withImages(plan, !!openAfter)
     if (plan.act === "start") {
       if (naming) {
         naming = false
         nameInput = null
       }
-      startIn(plan.path, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
-      return "starting"
+      return withImages(plan, plan.open || !!openAfter)
     }
+    // An earlier session: no images go with a resume's own folder, they go
+    // to the agent once it is there (withImages).
+    if (plan.act === "resume") return withImages(plan, plan.open || !!openAfter)
     return "nothing"
   }
 
-  function sendTo(pane, text, label, openAfter) {
+  // Images on the request (board 9). Here they ride as they are; an agent on
+  // another machine can't read this machine's files, so each one is copied
+  // there first and the prompt names its path there (the Mac's
+  // Attachments.copy). A machine that isn't connected stops the send: a path
+  // it can't read is worse than nothing.
+  function withImages(plan, openAfter) {
+    dryWhenReady = false
+    var paths = Ask.imagePaths(images)
+    var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : plan.act === "resume" ? Ask.machineOfPath(plan.cwd) : Ask.machineOfPath(plan.path)
+    var going = plan.act === "send" ? "sending" : "starting"
+    if (paths.length === 0 || machine === null) {
+      runPlan(plan, openAfter, [])
+      return going
+    }
+    if (machine === "") {
+      runPlan(plan, openAfter, paths)
+      return going
+    }
+    var state = service ? Ask.machineState(service.machineList, machine) : ""
+    if (state !== "" && state !== "connected") {
+      imageProblem = Rail.fill(t("ask.imageNotConnected"), { machine: machine })
+      phase = "typing"
+      nudge()
+      return "blocked"
+    }
+    startCopy(plan, openAfter, machine, paths)
+    return "copying"
+  }
+
+  // The request leaves with the paths its images have where the agent is.
+  function runPlan(plan, openAfter, paths) {
+    var text = Ask.promptWith(plan.text, paths)
+    if (plan.act === "send") sendTo(plan.pane, text, plan.text, plan.label, !!openAfter)
+    else if (plan.act === "resume") resumeTo(plan, openAfter, text)
+    else startIn(plan.path, text, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
+  }
+
+  // Copying, one at a time, as the Mac does: each image to that machine's
+  // /tmp/Reflex, its path there in the prompt. The list gives way to the line
+  // that says so (board 9, state 4).
+  function startCopy(plan, openAfter, machine, paths) {
+    var list = Ask.imagePaths(paths)
+    copyPlan = { plan: plan, openAfter: openAfter }
+    copyMachine = machine
+    copyGot = []
+    copyLeft = list
+    phaseLabel = plan.label
+    copyLine = list.length > 1
+      ? Rail.fill(t("ask.copyingImages"), { n: list.length, machine: machine })
+      : Rail.fill(t("ask.copyingImage"), { machine: machine })
+    phase = "copying"
+    failure = ""
+    imageProblem = ""
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
+    nextCopy()
+  }
+
+  function nextCopy() {
+    if (copyLeft.length === 0) {
+      finishCopy()
+      return
+    }
+    var p = copyLeft[0]
+    copyLeft = copyLeft.slice(1)
+    imageCopy.command = [imageBin, "--on", copyMachine, p]
+    imageCopy.running = true
+  }
+
+  function copied(code, out) {
+    if (phase !== "copying" || !copyPlan) return
+    var path = code === 0 ? String(out === undefined || out === null ? "" : out).trim().split("\n")[0] : ""
+    if (!Ask.validPath(path)) {
+      copyFailed()
+      return
+    }
+    copyGot = copyGot.concat([path])
+    nextCopy()
+  }
+
+  function finishCopy() {
+    var plan = copyPlan ? copyPlan.plan : null
+    var openAfter = copyPlan ? copyPlan.openAfter : false
+    copyPlan = null
+    copyLine = ""
+    phase = "typing"
+    if (!plan) return
+    runPlan(plan, openAfter, copyGot)
+  }
+
+  function copyFailed() {
+    copyPlan = null
+    copyLine = ""
+    copyLeft = []
+    phase = "typing"
+    imageProblem = Rail.fill(t("ask.imageNotCopied"), { machine: copyMachine })
+    nudge()
+  }
+
+  // ctrl+v: an image on the clipboard becomes a chip; text still pastes as
+  // text, put in here because the key is taken either way.
+  function paste() {
+    if (!opened || busy || naming || imageClip.running) return false
+    imageClip.command = [imageBin, "--clip"]
+    imageClip.running = true
+    return true
+  }
+
+  function clipDone(code, out) {
+    if (!opened) return
+    var list = code === 0 ? Ask.clipPaths(out) : []
+    if (list.length > 0) {
+      addImages(list)
+      return
+    }
+    if (imageText.running) return
+    imageText.command = [imageBin, "--text"]
+    imageText.running = true
+  }
+
+  function textDone(code, out) {
+    if (!opened || code !== 0) return
+    var text = String(out === undefined || out === null ? "" : out)
+    if (text === "") return
+    if (field.selectedText !== "") field.remove(field.selectionStart, field.selectionEnd)
+    field.insert(field.cursorPosition, text)
+  }
+
+  // Images dropped or pasted, each once. A dropped file keeps its own path,
+  // as it does on the Mac.
+  function addImages(paths) {
+    var list = Ask.imagePaths(paths)
+    if (list.length === 0) return false
+    images = Ask.imagePaths(Ask.imagePaths(images).concat(list))
+    imageProblem = ""
+    field.forceActiveFocus()
+    return true
+  }
+
+  function removeImage(i) {
+    var list = Ask.imagePaths(images)
+    if (i < 0 || i >= list.length) return false
+    list.splice(i, 1)
+    images = list
+    hoverImage = -1
+    imageProblem = ""
+    field.forceActiveFocus()
+    return true
+  }
+
+  // Backspace on an empty field: the last image off.
+  function dropImage() {
+    var list = Ask.imagePaths(images)
+    if (list.length === 0) return false
+    return removeImage(list.length - 1)
+  }
+
+  // A draft's images, if their files are still there (board 9, state 6).
+  function restoreImages(paths) {
+    var list = Ask.imagePaths(paths)
+    if (list.length === 0) return false
+    images = Ask.imagePaths(Ask.imagePaths(images).concat(list))
+    // Everything a draft has brought since the last check.
+    imageRestored = Ask.imagePaths(imageRestored.concat(list))
+    if (imageExists.running) return true
+    imageExists.command = [imageBin, "--exists"].concat(imageRestored)
+    imageExists.running = true
+    return true
+  }
+
+  function existsDone(code, out) {
+    // A file that went is no chip; the rest stay as they were (board 9,
+    // state 6). Only the ones the draft brought are checked.
+    var there = Ask.imagePaths(Ask.clipPaths(out))
+    var restored = Ask.imagePaths(imageRestored)
+    imageRestored = []
+    if (restored.length === 0) return
+    images = Ask.imagePaths(images).filter(function (p) { return restored.indexOf(p) < 0 || there.indexOf(p) >= 0 })
+  }
+
+  function sendTo(pane, text, words, label, openAfter) {
+    askPause.stop()
+    sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
+    forgetDraft()
+    remember("s:" + pane, words)
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
     failure = ""
+    addedNote = false
     service.touch(pane)
     service.sendPrompt(pane, text, label, function (id, error) {
       if (tk !== root.ticket) return
@@ -563,19 +1067,211 @@ Item {
     })
   }
 
-  function startIn(path, text, openAfter, label, isNew) {
+  function startIn(path, text, words, openAfter, label, isNew, opts) {
+    var o = opts || {}
+    var k = o.kind !== undefined ? o.kind : kind
+    var manual = o.manual !== undefined ? !!o.manual : tokHarness !== ""
+    var reopenPlan = o.plan || null
     askPause.stop()
     sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
+    listPause.stop()
+    var addedNew = !!o.addedNew
+    forgetDraft()
+    remember(isNew ? "new" : "f:" + path, words, o.pick, o.answerText, k)
+    if (!opened) clearRequest()
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
     failure = ""
-    service.startIn(path, kind, text, openAfter, function (id, error) {
+    addedNote = addedNew
+    // kind is the token's spec when there is one; manual says so, and a
+    // profile you chose goes with the start even on another machine.
+    service.startIn(path, k, text, openAfter, manual, function (id, error) {
+      if (tk !== root.ticket) return
+      if (id < 0) {
+        root.addedNote = false
+        if (!root.opened && reopenPlan) root.reopenBar(reopenPlan)
+        return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      }
+      if (isNew) root.service.reindexSoon()
+      if (!root.opened) root.clearRequest()
+      root.done(addedNew ? Ask.startedLabel(k, path) : Rail.fill(root.t("ask.starting"), { label: label }))
+    })
+  }
+
+  // An earlier session, brought back (the Mac's CommandBar.resume →
+  // Sessions.resume): its folder, harness and profile go with its session id
+  // and how (resume, fork or attach), and your request when you typed one.
+  // Its terminal opens once its pane is there, as a start's does (the daemon
+  // waits on the same receipt).
+  function resumeTo(plan, openAfter, text) {
+    askPause.stop()
+    sendWhenReady = false
+    dryWhenReady = false
+    dryData = null
+    forgetDraft()
+    remember("r:" + plan.session, plan.text)
+    var tk = ++ticket
+    phase = "sending"
+    phaseLabel = plan.label
+    failure = ""
+    addedNote = false
+    service.resume({
+      cwd: plan.cwd, kind: plan.agent, session: plan.session, mode: plan.mode,
+      text: text, label: plan.label, profile: plan.profile || "", background: plan.past === "background"
+    }, !!openAfter, function (id, error) {
       if (tk !== root.ticket) return
       if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
-      if (isNew) root.service.reindexSoon()
-      root.done(Rail.fill(root.t("ask.starting"), { label: label }))
+      if (!root.opened) root.clearRequest()
+      var key = plan.mode === "fork" ? "ask.forkingLabel" : plan.mode === "attach" ? "ask.attachingLabel" : "ask.resumingLabel"
+      root.done(Rail.fill(root.t(key), { label: plan.label }))
     })
+  }
+
+  // Any folder: the shell's dialog, then a session there, with your words
+  // when you typed any, its terminal open when you didn't (the Mac's
+  // chooseFolder, CommandBar.swift:1187). While the dialog runs the bar is
+  // away; cancelling brings it back with what it held.
+  function chooseFolder() {
+    if (!opened || busy || naming || folderPick.running) return "busy"
+    if (field.text.charAt(0) === "/") field.text = ""
+    var wordsNow = Ask.chooseWords(mode, request)
+    var restoreNow = request
+    var argv = Ask.folderArgv(pickFolderBin, Ask.folderTitle(wordsNow, kind, words), t("ask.folderAccept"), newParent)
+    if (argv.length === 0) {
+      problem = t("ask.noPicker")
+      nudge()
+      return "no picker"
+    }
+    choosePlan = {
+      words: wordsNow, restore: restoreNow, images: Ask.imagePaths(images), kind: kind,
+      pick: wordsNow !== "" ? rawPick : "", answerText: wordsNow !== "" ? answerText : "",
+      tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
+    }
+    choosing = true
+    problem = ""
+    // Taken first, used after: the chooser takes focus and the bar goes
+    // behind it (the Mac's close, then reopen on cancel).
+    close(true)
+    folderPick.gotExit = false
+    folderPick.command = argv
+    folderPick.running = true
+    if (!folderPick.running && !folderPick.gotExit && choosing) return picked(3, "")
+    return "choosing"
+  }
+
+  function picked(code, out) {
+    var plan = choosePlan
+    choosePlan = null
+    choosing = false
+    if (code === 3 || code === 127) {
+      reopenBar(plan)
+      problem = t("ask.noPicker")
+      nudge()
+      return "no picker"
+    }
+    if (code !== 0 || !plan) {
+      reopenBar(plan)
+      return "cancelled"
+    }
+    var path = String(out === undefined || out === null ? "" : out).trim().split("\n")[0]
+    if (!Ask.validFolder(path)) {
+      reopenBar(plan)
+      problem = t("ask.badFolder")
+      nudge()
+      return "bad folder"
+    }
+    if (!service || !service.addFolder(path, function (ok, isNew) { root.added(ok, isNew, path, plan) })) {
+      reopenBar(plan)
+      problem = t("ask.noFolderHelper")
+      nudge()
+      return "refused"
+    }
+    return "choosing"
+  }
+
+  // The folder is remembered (or a root already covers it, which is just as
+  // good): the session starts there, with the words and images as they were.
+  function added(ok, isNew, path, plan) {
+    if (!ok) {
+      reopenBar(plan)
+      problem = t("ask.addFailed")
+      nudge()
+      return
+    }
+    var wordsNow = String(plan && plan.words || "")
+    var paths = Ask.imagePaths(plan && plan.images)
+    var asking = wordsNow !== "" || paths.length > 0
+    var k = String(plan && plan.kind || kind)
+    var manual = !!(plan && plan.tokens && plan.tokens.harness)
+    reopenBar(plan, true)
+    // The pick and harness as they were when the chooser opened: the bar is
+    // closed here, so rawPick would read "", and the correction Memory keeps
+    // (the Mac's chooseFolder, CommandBar.swift:1201) would be lost.
+    startIn(path, Ask.promptWith(wordsNow, paths), wordsNow, !asking, Ask.startLabel(k, path), false, {
+      kind: k, manual: manual,
+      pick: plan ? plan.pick : undefined,
+      answerText: plan ? plan.answerText : undefined,
+      plan: plan,
+      addedNew: !!isNew
+    })
+  }
+
+  // The bar as it was when the picker took it away (the Mac's reopen): the
+  // tokens opened it may have reseeded and the words come back. forSend
+  // restores the visual surface alone so startIn can show sending/sent.
+  function reopenBar(plan, forSend) {
+    if (opened) return
+    if (forSend) {
+      stopAll()
+      naming = false
+      frozen = null
+      nameInput = null
+      pinTo = ""
+      problem = ""
+      dryData = null
+      dryWhenReady = false
+      imageProblem = ""
+      restoredNow = false
+      hoverImage = -1
+      phase = "typing"
+      phaseLabel = ""
+      failure = ""
+      addedNote = false
+      if (plan) {
+        var tk = Ask.tokensOf(plan.tokens)
+        tokMachine = tk.machine
+        tokHarness = tk.harness
+        tokNew = tk.newFolder
+        tokResume = !!tk.resume
+        images = Ask.imagePaths(plan.images)
+        field.text = String(plan.restore || plan.words || "")
+      }
+      opened = true
+      listPause.stop()
+      askPause.stop()
+      return
+    }
+    open()
+    if (!plan) return
+    applyTokens(plan.tokens, plan.restore !== undefined ? plan.restore : plan.words)
+    images = Ask.imagePaths(plan.images)
+    if (service && service.unsent) service.takeUnsent()
+    schedule()
+    settle()
+  }
+
+  // Routing memory (Memory.js): where this request went and, when that was
+  // not TypeSafe's pick, the correction, so Jev reads them with the next
+  // request. id is the row it goes to; the service knows the words for it.
+  // jevPick/jevText/chosenKind are passed when the bar is already closed (a
+  // chosen folder); otherwise the bar's own.
+  function remember(id, text, jevPick, jevText, chosenKind) {
+    if (service) service.remember(text, id, chosenKind === undefined ? kind : chosenKind,
+      jevPick === undefined ? rawPick : jevPick,
+      jevText === undefined ? answerText : jevText)
   }
 
   // A prompt runs at once: its receipt says it was typed, or why not.
@@ -621,9 +1317,13 @@ Item {
 
   Connections {
     target: root.service
-    function onAgentStateChanged() { root.checkReceipt() }
+    function onAgentStateChanged() {
+      root.pruneDropped()
+      root.checkReceipt()
+    }
     // reflexd back (or gone): folders and TypeSafe for the words as they are.
     function onConnectedChanged() { if (root.opened && !root.busy && !root.naming) root.schedule() }
+    function onMachineListChanged() { if (root.mode !== "machines") root.markSeenMachines() }
   }
 
   Timer {
@@ -651,6 +1351,51 @@ Item {
     onTriggered: if (root.phase === "sent") root.close()
   }
 
+  // The folder dialog (reflex-pick-folder): its stdout is the chosen path,
+  // exit 1 is cancel, exit 3 is no picker available. Paths never reach a shell.
+  Process {
+    id: folderPick
+    property bool gotExit: false
+    stdout: StdioCollector { id: folderPickOut }
+    onRunningChanged: {
+      if (running) gotExit = false
+      else if (!gotExit && root.choosing) Qt.callLater(function () {
+        if (!folderPick.running && !folderPick.gotExit && root.choosing) root.picked(3, "")
+      })
+    }
+    onExited: function (code) {
+      gotExit = true
+      root.picked(code, folderPickOut.text)
+    }
+  }
+
+  // reflex-image, one call at a time: the clipboard (an image becomes a chip,
+  // text is put in the field), a draft's files, and the copy to another
+  // machine. The tokens and the paths never reach a shell: argv only.
+  Process {
+    id: imageClip
+    stdout: StdioCollector { id: imageClipOut }
+    onExited: function (code) { root.clipDone(code, imageClipOut.text) }
+  }
+
+  Process {
+    id: imageText
+    stdout: StdioCollector { id: imageTextOut }
+    onExited: function (code) { root.textDone(code, imageTextOut.text) }
+  }
+
+  Process {
+    id: imageExists
+    stdout: StdioCollector { id: imageExistsOut }
+    onExited: function (code) { root.existsDone(code, imageExistsOut.text) }
+  }
+
+  Process {
+    id: imageCopy
+    stdout: StdioCollector { id: imageCopyOut }
+    onExited: function (code) { root.copied(code, imageCopyOut.text) }
+  }
+
   // ctrl+1..9: that row, deliberately.
   function pickRow(n) {
     if (n < 1 || n > rows.length) return "no such row"
@@ -670,23 +1415,27 @@ Item {
   // moved, so it lands on the row you aimed at or nowhere.
   function click(id, count) {
     field.forceActiveFocus()
+    arrowAt = ""
     if (Date.now() - reorderedAt < 350) return
     choose(id)
     if (count >= 2) submit(false)
   }
 
-  // Twice within 3 s on the same session: reflexd closes its pane, which
-  // ends the agent.
+  // Twice within 3 s on the same session: the row goes at once, reflexd
+  // closes its pane in the background, and only a refusal brings the row back
+  // (the Mac's Sessions.close and Store.close: optimistic, silent rollback).
   function closeSelected() {
     var r = selected
     if (!r || r.kind !== "session" || !service) return "no session"
     if (armed === r.pane) {
       var pane = r.pane
-      var label = r.label
       disarm()
       closing++
-      service.closeAgent(pane, function (ok, error) {
-        if (!ok) root.problem = Rail.fill(root.t("ask.couldNotClose"), { label: label, error: error })
+      hold(pane)
+      service.closeAgent(pane, function (ok) {
+        if (!ok) return root.release(pane)
+        // Its Peek card goes with it: the agent is gone, its question too.
+        if (root.service.peekPane === pane) root.service.closePeek()
       })
       return "closing"
     }
@@ -694,6 +1443,34 @@ Item {
     armedLabel = r.label
     disarming.restart()
     return "armed"
+  }
+
+  // A closed session stays out of the list while reflexd closes its pane.
+  function hold(pane) {
+    dropped = Ask.closeHold(dropped, pane, true)
+    holdCap.restart()
+  }
+
+  // reflexd refused: the row is back, and nothing else is said.
+  function release(pane) { dropped = Ask.closeHold(dropped, pane, false) }
+
+  // A close reflexd never confirms — its state goes on listing the pane —
+  // stops hiding the row after 30 s, the Mac's safety cap on a closing entry
+  // (Client.swift:462: 15 s once confirmed, 30 s otherwise). The row comes
+  // back as it was; closing it again says so if the pane is really gone.
+  Timer {
+    id: holdCap
+    interval: 30000
+    onTriggered: if (root.dropped.length) root.dropped = []
+  }
+
+  // A close that went through leaves nothing to hold back, and a pane's name
+  // comes back as a new session's.
+  function pruneDropped() {
+    if (dropped.length === 0) return
+    var list = agentsNow && Array.isArray(agentsNow.agents) ? agentsNow.agents : []
+    var keep = Ask.stillListed(dropped, list)
+    if (keep.length !== dropped.length) dropped = keep
   }
 
   Timer {
@@ -707,17 +1484,23 @@ Item {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
     if (name === "enter") return submit(false)
-    // Send, then open the terminal (in a lookup Enter already opens it).
-    if (name === "ctrl+enter") return submit(mode !== "search")
+    // A dry run: no send is armed, and nothing goes (RoutingPane's Try
+    // routing, reachable from the bar).
+    if (name === Ask.DRY_KEY) return dryRoute()
+    // Send, then open the terminal (in a lookup Enter already opens it); on
+    // an earlier session in a lookup, a fork instead (CommandBar.forkSelected).
+    if (name === "ctrl+enter") return mode === "search" ? submit(true, true) : submit(true)
     if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
     if (name === Ask.CLOSE_KEY) return closeSelected()
     if (name === "ctrl+z") return restore() ? "restored" : "nothing"
-    // Backspace: on an empty field the last token goes; else (for the e2e)
-    // the last character.
+    if (name === "ctrl+v") return paste() ? "pasting" : "nothing"
+    // Backspace: on an empty field the last token goes, then the last image;
+    // else (for the e2e) the last character.
     if (name === "backspace") {
       if (naming) return "naming"
       if (dropToken()) return "dropped"
+      if (dropImage()) return "removed"
       if (field.length === 0) return "nothing"
       field.remove(field.length - 1, field.length)
       return "ok"
@@ -769,20 +1552,30 @@ Item {
       chars: field.length,
       mode: mode,
       tokens: tokens,
-      placeholder: Ask.placeholder(tokens, words),
+      placeholder: Ask.placeholder(tokens, words, images.length),
       naming: naming,
       newName: newName,
       nameFocused: !!(nameInput && nameInput.activeFocus),
       parent: newParent,
       problem: problem,
+      dry: dry,
+      imageProblem: imageProblem,
+      images: Ask.imagePaths(images),
+      hoverImage: hoverImage,
+      addedNote: addedNote,
+      choosing: choosing,
+      folderAdds: service ? service.folderAdds : 0,
+      copying: phase === "copying" ? copyLine : "",
       front: front,
-      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, path: r.path || "" } }),
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, dim: !!r.dim, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
       held: held !== null,
       armed: armed,
       closing: closing,
+      dropped: dropped.slice(),
       folders: localFolders.length,
+      pasts: service ? service.pasts.length : 0,
       thinking: thinking,
       asked: asked,
       reads: reads,
@@ -808,6 +1601,8 @@ Item {
       sent: sent,
       kind: kind,
       footer: foot,
+      machineAway: machineAway,
+      machinesReading: !!(service && service.machinesReading),
       offline: offline,
       lost: service && service.unsent ? Ask.summary(service.unsent) : "",
       scrolled: scrolled,
@@ -821,10 +1616,52 @@ Item {
     id: window
     shown: root.opened
     WlrLayershell.namespace: "reflex-ask"
+    // The surface takes the mouse only over the bar, so a click anywhere else
+    // reaches whatever is underneath (Panels-1.2): the mask is the bar's own
+    // geometry, so the rest of the screen stays live. `mask` is the window's
+    // own property, not WlrLayershell's (Ui/PopupCard.qml:75,
+    // Ui/KeyboardPanel.qml:180 set it the same way): an attached write there
+    // would be a silent no-op and the surface would keep the whole screen.
+    mask: Region { item: bar }
 
-    MouseArea {
-      anchors.fill: parent
-      onClicked: root.close()
+    // Keyboard focus, in two steps (Ui/KeyboardPanel.qml:145-159, for the same
+    // reason): Exclusive while the surface maps, because layer-shell only
+    // gives a fresh surface the keyboard that way, then OnDemand. The second
+    // step is what makes the mask mean anything: for as long as this surface
+    // is keyboard-exclusive, Hyprland keeps compositor-wide pointer
+    // hit-testing on it, so the click meant for the window beneath never
+    // arrives and no grab can clear. OnDemand releases hit-testing and keeps
+    // the keyboard.
+    property bool focusPrimed: false
+    shownKeyboardFocus: focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
+
+    Timer {
+      id: focusPrimeTimer
+      // Enough Qt and Wayland commits to map and take the keyboard, short
+      // enough that a click in the first moments still lands (the interval
+      // KeyboardPanel uses).
+      interval: 75
+      onTriggered: if (root.opened) window.focusPrimed = true
+    }
+
+    // Exclusive again from every fresh map: the overlay maps a new surface on
+    // each open, and remaps one on a monitor change. Not onShownChanged:
+    // OverlayWindow has a handler of its own there, and an instance handler
+    // would replace it.
+    onBackingWindowVisibleChanged: {
+      window.focusPrimed = false
+      if (backingWindowVisible) focusPrimeTimer.restart()
+    }
+
+    // A click elsewhere closes the bar and still lands in that app: Hyprland's
+    // grab reports it, and there is no scrim to swallow it. Clicking away only
+    // keeps the words until they are sent: as on resign (ReflexApp.swift:1079
+    // keeps the bar in typing/failed), a send in flight or done goes without
+    // the draft. toggle() keeps in every phase.
+    HyprlandFocusGrab {
+      active: root.opened
+      windows: [window]
+      onCleared: if (root.opened) root.close(!root.busy)
     }
 
     Column {
@@ -864,6 +1701,31 @@ Item {
         MouseArea {
           anchors.fill: parent
           onClicked: field.forceActiveFocus()
+        }
+
+        // Images dropped on the bar (board 9, state 2): each keeps its own
+        // path, several at once. Anything that is not an image is said, not
+        // attached.
+        DropArea {
+          anchors.fill: parent
+          keys: ["text/uri-list"]
+          onDropped: function (drop) {
+            var urls = drop.urls
+            var paths = []
+            var refused = ""
+            for (var i = 0; i < urls.length; i++) {
+              var p = Ask.uriPath(String(urls[i]))
+              if (Ask.isImageFile(p)) paths.push(p)
+              else if (refused === "") refused = p
+            }
+            if (paths.length > 0) {
+              root.addImages(paths)
+              drop.acceptProposedAction()
+            } else if (refused !== "") {
+              root.imageProblem = Rail.fill(root.t("ask.couldNotRead"), { file: Ask.chipName(refused) })
+              root.nudge()
+            }
+          }
         }
 
         Item {
@@ -916,40 +1778,178 @@ Item {
             }
           }
 
-          // The tokens, as on the board: @vps teal, /claude violet, /new green.
-          Row {
-            id: tokenRow
+          // What sits before the text: the images' chips, then the tokens.
+          Item {
+            id: leftCluster
             anchors.left: glyph.right
             anchors.leftMargin: 10
-            y: 4
-            height: 20
-            spacing: 6
-            visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew
+            anchors.verticalCenter: parent.verticalCenter
+            height: 24
+            width: chipRow.visible ? chipRow.width + (tokenRow.visible ? 6 + tokenRow.width : 0) : tokenRow.visible ? tokenRow.width : 0
+            visible: width > 0
 
-            Repeater {
-              model: {
-                var out = []
-                if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine") })
-                if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet })
-                if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done") })
-                return out
+            // Images pasted or dropped (Paper board 9): a 34 x 24 chip each,
+            // its thumbnail, and an x plate on hover inside the top-right
+            // corner (board 9, state 3).
+            Row {
+              id: chipRow
+              x: 0
+              anchors.verticalCenter: parent.verticalCenter
+              height: 24
+              spacing: 6
+              visible: root.images.length > 0
+
+              Repeater {
+                model: root.images
+
+                Item {
+                  id: chipBox
+                  required property int index
+                  required property var modelData
+                  width: 34
+                  height: 24
+
+                  Rectangle {
+                    id: chipPlate
+                    anchors.fill: parent
+                    color: root.fade(root.foreground, 0.05)
+                    border.width: 1
+                    border.color: root.fade(root.foreground, chipHit.containsMouse ? 0.45 : 0.2)
+                    opacity: root.busy ? 0.6 : 1
+
+                    Image {
+                      id: chipThumb
+                      anchors.fill: parent
+                      anchors.margins: 1
+                      source: Ask.fileUrl(chipBox.modelData)
+                      sourceSize.width: 34
+                      sourceSize.height: 24
+                      fillMode: Image.PreserveAspectCrop
+                      asynchronous: true
+                      cache: false
+                      visible: status === Image.Ready
+                    }
+
+                    // A file that can't be drawn (gone, or not a picture):
+                    // nf-fa-image, the board's picture.
+                    Text {
+                      anchors.centerIn: parent
+                      visible: !chipThumb.visible
+                      textFormat: Text.PlainText
+                      text: "\uf03e"
+                      color: root.secondary
+                      font.family: root.fontFamily
+                      font.pixelSize: 12
+                    }
+
+                    Rectangle {
+                      visible: chipHit.containsMouse && !root.busy
+                      anchors.right: parent.right
+                      anchors.rightMargin: 2
+                      anchors.top: parent.top
+                      anchors.topMargin: 2
+                      width: 12
+                      height: 12
+                      color: root.fade(root.foreground, 0.85)
+
+                      Text {
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "\u00d7"
+                        color: root.background
+                        font.family: root.fontFamily
+                        font.pixelSize: 9
+                        font.bold: true
+                      }
+                    }
+                  }
+
+                  MouseArea {
+                    id: chipHit
+                    anchors.fill: parent
+                    enabled: !root.busy
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: root.hoverImage = chipBox.index
+                    onExited: if (root.hoverImage === chipBox.index) root.hoverImage = -1
+                    // The x takes it off; the chip itself only names it.
+                    onClicked: {
+                      if (mouseX >= chipBox.width - 16 && mouseY <= 16) root.removeImage(chipBox.index)
+                      else field.forceActiveFocus()
+                    }
+                  }
+                }
               }
+            }
 
-              Rectangle {
-                required property var modelData
-                width: tokenText.implicitWidth + 16
-                height: 20
-                color: root.fade(modelData.tone, 0.24)
+            // The tokens, as on the board: @vps teal, /claude violet, /new green,
+            // /resume amber (working).
+            Row {
+              id: tokenRow
+              x: chipRow.visible ? chipRow.width + 6 : 0
+              anchors.verticalCenter: parent.verticalCenter
+              height: 20
+              spacing: 6
+              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew || root.tokResume
 
-                Text {
-                  id: tokenText
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: parent.modelData.text
-                  color: parent.modelData.tone
-                  font.family: root.fontFamily
-                  font.pixelSize: 12
-                  font.bold: true
+              Repeater {
+                model: {
+                  var out = []
+                  if (root.tokMachine !== "") {
+                    var mText = root.tokMachine === "." ? "@here" : "@" + root.tokMachine
+                    if (root.machineAway) mText += " \u00b7 " + root.t("ask.away")
+                    out.push({ text: mText, tone: Rail.colour("machine"), which: "machine", dim: root.machineAway })
+                  }
+                  if (root.tokHarness !== "") out.push({ text: "/" + Ask.tokenLabel(root.tokHarness), tone: root.violet, which: "harness" })
+                  if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
+                  if (root.tokResume) out.push({ text: "/resume", tone: Rail.colour("working"), which: "resume" })
+                  return out
+                }
+
+                // A token and its x, which takes it off (backspace on an
+                // empty field takes the last one). Always shown, not on hover
+                // as on the Mac: one look says how to take it off.
+                Rectangle {
+                  id: pill
+                  required property var modelData
+                  width: tokenText.implicitWidth + removeText.implicitWidth + 20
+                  height: 20
+                  opacity: modelData.dim ? 0.5 : 1
+                  color: root.fade(modelData.tone, removeHit.containsMouse ? 0.34 : 0.24)
+
+                  Text {
+                    id: tokenText
+                    anchors.left: parent.left
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: pill.modelData.text
+                    color: pill.modelData.tone
+                    font.family: root.fontFamily
+                    font.pixelSize: 12
+                    font.bold: true
+                  }
+
+                  Text {
+                    id: removeText
+                    anchors.left: tokenText.right
+                    anchors.leftMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "\u00d7"
+                    color: root.fade(pill.modelData.tone, removeHit.containsMouse ? 1 : 0.6)
+                    font.family: root.fontFamily
+                    font.pixelSize: 12
+                    font.bold: true
+                  }
+
+                  MouseArea {
+                    id: removeHit
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.removeToken(pill.modelData.which)
+                  }
                 }
               }
             }
@@ -957,7 +1957,7 @@ Item {
 
           TextEdit {
             id: field
-            anchors.left: tokenRow.visible ? tokenRow.right : glyph.right
+            anchors.left: leftCluster.visible ? leftCluster.right : glyph.right
             anchors.leftMargin: 10
             anchors.right: trailing.visible ? trailing.left : parent.right
             anchors.rightMargin: trailing.visible ? 10 : 0
@@ -980,17 +1980,30 @@ Item {
             onTextChanged: {
               // "/claude ", "/new ", or a leading "@vps ": a token.
               var tk = root.service ? Ask.tokenOf(text, {
-                tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness, machines: root.service.machineList
+                tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness,
+                machines: root.service.machineList, hasHere: root.hasRemoteMove
               }) : null
               if (tk) {
+                if (tk.choose) {
+                  field.text = ""
+                  root.chooseFolder()
+                  return
+                }
                 root.applyTokens(tk.tokens, tk.rest)
                 return
               }
-              // "@": the machines as reflexd has them now.
-              if (text === "@" && root.service) root.service.readConfig()
+              // "@": the machines as reflexd has them now, so one added a
+              // moment ago is in the list (CommandBar.swift:405).
+              if (text === "@" && root.service) root.service.refreshMachines()
               if (root.naming) root.stopNaming()
+              root.arrowAt = ""
               root.disarm()
               root.problem = ""
+              // A dry run is about the words that were there.
+              root.dryData = null
+              root.dryWhenReady = false
+              root.imageProblem = ""
+              root.restoredNow = false
               if (root.phase === "failed") root.phase = "typing"
               root.held = null
               // Cleared: at once. Typing: the list catches up after a pause.
@@ -1002,9 +2015,28 @@ Item {
             Keys.onPressed: function (event) {
               var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
               var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+              var alt = (event.modifiers & Qt.AltModifier) !== 0
               var k = event.key
+              // Alt+Enter is a new line in a long request, as Shift+Enter is
+              // (the Mac's `.return where .option`). The field does not insert
+              // it for Alt itself, so it goes in here, at the caret.
+              if (alt && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                // A send in flight or done: the words stay as they went.
+                if (!root.busy) {
+                  var caretAt = field.cursorPosition
+                  field.insert(caretAt, "\n")
+                  field.cursorPosition = caretAt + 1
+                }
+                event.accepted = true
+                return
+              }
               // Alt and Super chords are shortcuts, never text.
               if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                event.accepted = true
+              } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                // A dry run: the words are ranked and the bar says where they
+                // would go; nothing is sent, so Enter still sends.
+                root.act(Ask.DRY_KEY)
                 event.accepted = true
               } else if (k === Qt.Key_Escape) {
                 root.act("esc")
@@ -1016,7 +2048,14 @@ Item {
                 event.accepted = true
               } else if ((k === Qt.Key_Up || k === Qt.Key_Down) && !shift && !ctrl) {
                 var delta = k === Qt.Key_Up ? -1 : 1
-                if (!root.onEdgeLine(delta)) return
+                // The caret to its first or last line first, then the rows;
+                // an arrow the list already took keeps the list.
+                var step = Ask.arrowStep({
+                  delta: delta, edge: root.onEdgeLine(delta), here: Ask.caretKey(field.text, field.cursorPosition),
+                  arrowAt: root.arrowAt, ids: root.ids, selection: root.selection
+                })
+                root.arrowAt = step.arrowAt
+                if (!step.take) return
                 root.move(delta)
                 event.accepted = true
               } else if (k === Qt.Key_Tab && !ctrl) {
@@ -1028,9 +2067,16 @@ Item {
               } else if (ctrl && !shift && (k === Qt.Key_N || k === Qt.Key_P)) {
                 root.act(k === Qt.Key_N ? "ctrl+n" : "ctrl+p")
                 event.accepted = true
+              } else if (ctrl && !shift && k === Qt.Key_V) {
+                // An image on the clipboard becomes a chip; text comes in
+                // from the helper too, so the key is taken either way.
+                root.paste()
+                event.accepted = true
               } else if (k === Qt.Key_Backspace && !ctrl && !shift && field.length === 0) {
-                // Backspace on an empty field: the last token goes.
-                if (root.dropToken()) event.accepted = true
+                // Backspace on an empty field: the last token goes, then the
+                // last image. A fresh press only, or a held key would strip
+                // them all.
+                if (!event.isAutoRepeat && (root.dropToken() || root.dropImage())) event.accepted = true
               } else if (ctrl && shift && k === Qt.Key_Backspace) {
                 // A held key repeats: never let a repeat be the second press.
                 if (!event.isAutoRepeat) root.act(Ask.CLOSE_KEY)
@@ -1052,7 +2098,7 @@ Item {
             visible: field.length === 0 && field.preeditText === ""
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            text: Ask.placeholder(root.tokens, root.words)
+            text: Ask.placeholder(root.tokens, root.words, root.images.length)
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: 16
@@ -1072,7 +2118,7 @@ Item {
               anchors.centerIn: parent
               width: 16
               height: 16
-              visible: root.phase === "sending"
+              visible: root.phase === "sending" || root.phase === "copying"
               preferredRendererType: Shape.CurveRenderer
               ShapePath {
                 strokeColor: root.fade(root.foreground, 0.16)
@@ -1166,6 +2212,9 @@ Item {
           interactive: contentHeight + topMargin + bottomMargin > height
           boundsBehavior: Flickable.StopAtBounds
           model: root.rows
+          add: Transition {
+            OpacityAnimator { from: 0; to: 1; duration: 160 }
+          }
 
           delegate: Item {
             id: entry
@@ -1177,6 +2226,22 @@ Item {
             x: 6
             width: ListView.view.width - 12
             height: head.height + body.height
+
+            OpacityAnimator {
+              id: rowFade
+              target: entry
+              from: 0
+              to: 1
+              duration: 160
+            }
+
+            Component.onCompleted: {
+              if (root.mode === "machines" && modelData.kind === "command" && modelData.icon === "machine" && !modelData.action && modelData.id !== "c:@here" && !root.seenMachines[modelData.id]) {
+                root.seenMachines[modelData.id] = true
+                opacity = 0
+                rowFade.start()
+              }
+            }
 
             // A group's header: 8 above (12 after rows), 4 below, small caps.
             Item {
@@ -1224,6 +2289,7 @@ Item {
                 width: 22
                 height: 22
                 anchors.verticalCenter: parent.verticalCenter
+                opacity: entry.modelData.dim ? 0.5 : 1
 
                 Bead {
                   anchors.centerIn: parent
@@ -1243,6 +2309,42 @@ Item {
                   // nf-fa-folder
                   text: "\uf07b"
                   color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+
+                // Any folder: ellipsis-circle in #B3B3B3 (Board 18.9: circle r 5, three 1.6 px dots, 14 in 22 box).
+                Shape {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "chooseFolder"
+                  width: 14
+                  height: 14
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeColor: root.secondary
+                    strokeWidth: 1.6
+                    capStyle: ShapePath.RoundCap
+                    fillColor: "transparent"
+                    PathAngleArc { centerX: 7; centerY: 7; radiusX: 5; radiusY: 5; startAngle: 0; sweepAngle: 360 }
+                  }
+                  ShapePath {
+                    strokeWidth: -1
+                    fillColor: root.secondary
+                    PathAngleArc { centerX: 4.6; centerY: 7; radiusX: 0.8; radiusY: 0.8; startAngle: 0; sweepAngle: 360 }
+                    PathAngleArc { centerX: 7; centerY: 7; radiusX: 0.8; radiusY: 0.8; startAngle: 0; sweepAngle: 360 }
+                    PathAngleArc { centerX: 9.4; centerY: 7; radiusX: 0.8; radiusY: 0.8; startAngle: 0; sweepAngle: 360 }
+                  }
+                }
+
+                // An earlier session: a clock with an arrow back, as the Mac's
+                // clock.arrow.circlepath, and a moon for a running one.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "resume"
+                  textFormat: Text.PlainText
+                  // nf-fa-moon-o / nf-fa-history
+                  text: entry.modelData.icon === "background" ? "\uf186" : "\uf1da"
+                  color: Rail.colour("working")
                   font.family: root.fontFamily
                   font.pixelSize: 14
                 }
@@ -1311,6 +2413,17 @@ Item {
                   font.family: root.fontFamily
                   font.pixelSize: 14
                 }
+
+                // A move row (D7-move, Boat-1.1): teal, matching the machine accent.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "move"
+                  textFormat: Text.PlainText
+                  text: "\uf187"
+                  color: Rail.colour("machine")
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
               }
 
               Column {
@@ -1330,7 +2443,8 @@ Item {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     text: entry.isNaming ? root.t("ask.newFolderShort") : entry.modelData.title
-                    color: root.foreground
+                    opacity: entry.modelData.dim ? 0.5 : 1
+                    color: entry.modelData.off ? root.muted : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: 13
                     font.bold: true
@@ -1383,6 +2497,11 @@ Item {
                         var shift = (event.modifiers & Qt.ShiftModifier) !== 0
                         var k = event.key
                         if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                          event.accepted = true
+                        } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                          // Never a send from here: a dry run only says where the
+                          // words would go, and naming has nothing to say yet.
+                          root.act(Ask.DRY_KEY)
                           event.accepted = true
                         } else if (k === Qt.Key_Escape) {
                           root.act("esc")
@@ -1502,6 +2621,44 @@ Item {
                   font.pixelSize: 11
                 }
 
+                // A machine's fix: the one command, monospace, and a click
+                // puts it on the clipboard (MachineSetup-1.2's Copy).
+                Row {
+                  id: fixLine
+                  visible: !!entry.modelData.fix
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: 6
+
+                  Text {
+                    width: Math.min(implicitWidth, 220)
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    text: entry.modelData.fix || ""
+                    color: root.secondary
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.service && root.service.copied === entry.modelData.fix ? root.t("ask.copied") : root.t("ask.copy")
+                    color: fixHit.containsMouse ? root.foreground : root.muted
+                    font.family: root.fontFamily
+                    font.pointSize: 10.5 * 0.75
+
+                    MouseArea {
+                      id: fixHit
+                      anchors.fill: parent
+                      anchors.margins: -4
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                        if (root.service) root.service.copy(entry.modelData.fix)
+                      }
+                    }
+                  }
+                }
+
                 Text {
                   width: 44
                   anchors.verticalCenter: parent.verticalCenter
@@ -1517,6 +2674,21 @@ Item {
               }
             }
           }
+        }
+
+        // Scroll thumb when the list overflows (Board 18.1 state 1: 2 x 40
+        // #EFEFEF4D, 2 px in from the right edge inside the list padding).
+        Rectangle {
+          id: scrollThumb
+          readonly property real range: 1 - list.visibleArea.heightRatio
+          readonly property real progress: range > 0 ? Math.max(0, Math.min(1, list.visibleArea.yPosition / range)) : 0
+          visible: list.visible && list.interactive
+          x: list.x + list.width - width - 2
+          y: list.y + list.topMargin + progress * Math.max(0, list.height - list.topMargin - list.bottomMargin - height)
+          z: 2
+          width: 2
+          height: 40
+          color: root.fade(root.foreground, 0.3)
         }
 
         // TypeSafe's pick is above the rows on screen (the Mac's pickAbove):
@@ -1581,74 +2753,127 @@ Item {
           }
         }
 
-        // Sending / Sent, and where it is going (board 6, states 8 and 9).
+        // Sending / Sent, and where it is going (board 6, states 8-9; board 18.3,
+        // states 4-5 when a new folder joins your projects).
         Item {
           id: phaseRow
+          readonly property bool showAdded: root.phase === "sent" && root.addedNote
           x: listSurface.contentLeftInset
           y: list.y + list.height
           width: list.width
-          height: root.busy ? 46 : 0
+          height: root.busy ? (showAdded ? 74 : 46) : 0
           visible: height > 0
 
+          Item {
+            width: parent.width
+            height: 46
+
+            Row {
+              x: 16
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: 10
+
+              Item {
+                width: 17
+                height: 18
+                anchors.verticalCenter: parent.verticalCenter
+
+                Shape {
+                  anchors.centerIn: parent
+                  width: 16
+                  height: 16
+                  visible: root.phase === "sending" || root.phase === "copying"
+                  preferredRendererType: Shape.CurveRenderer
+                  ShapePath {
+                    strokeColor: Rail.colour("working")
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    PathSvg { path: "M3.5 3V7.5C3.5 8.6 4.4 9.5 5.5 9.5H12.5" }
+                  }
+                  ShapePath {
+                    strokeColor: Rail.colour("working")
+                    strokeWidth: 1.6
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    PathSvg { path: "M10 6.8L12.7 9.5L10 12.2" }
+                  }
+                }
+
+                Check {
+                  anchors.centerIn: parent
+                  visible: root.phase === "sent"
+                  cut: root.background
+                }
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.phase === "sent" ? (root.addedNote ? root.t("ask.started") : root.t("ask.sent")) : root.phase === "copying" ? root.copyLine : root.t("ask.sending")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: 13
+                font.bold: true
+              }
+
+              Text {
+                width: Math.min(implicitWidth, phaseRow.width - 120)
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: root.phaseLabel
+                color: root.secondary
+                font.family: root.fontFamily
+                font.pixelSize: 13
+              }
+            }
+          }
+
           Row {
+            id: addedLine
             x: 16
-            anchors.verticalCenter: parent.verticalCenter
+            y: 44
+            height: 20
             spacing: 10
+            visible: phaseRow.showAdded
 
             Item {
               width: 17
-              height: 18
+              height: 14
               anchors.verticalCenter: parent.verticalCenter
 
               Shape {
                 anchors.centerIn: parent
-                width: 16
-                height: 16
-                visible: root.phase === "sending"
+                width: 12
+                height: 12
                 preferredRendererType: Shape.CurveRenderer
                 ShapePath {
-                  strokeColor: Rail.colour("working")
-                  strokeWidth: 1.6
-                  fillColor: "transparent"
-                  capStyle: ShapePath.RoundCap
-                  PathSvg { path: "M3.5 3V7.5C3.5 8.6 4.4 9.5 5.5 9.5H12.5" }
-                }
-                ShapePath {
-                  strokeColor: Rail.colour("working")
-                  strokeWidth: 1.6
+                  strokeColor: Rail.colour("done")
+                  strokeWidth: 1.2
                   fillColor: "transparent"
                   capStyle: ShapePath.RoundCap
                   joinStyle: ShapePath.RoundJoin
-                  PathSvg { path: "M10 6.8L12.7 9.5L10 12.2" }
+                  PathSvg { path: "M11 9.5A1 1 0 0 1 10 10.5H2A1 1 0 0 1 1 9.5V3A1 1 0 0 1 2 2H4.4L5.4 3.5H10A1 1 0 0 1 11 4.5Z" }
+                }
+                ShapePath {
+                  strokeColor: Rail.colour("done")
+                  strokeWidth: 1.2
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  PathSvg { path: "M6 5.5V8.5M4.5 7H7.5" }
                 }
               }
-
-              Check {
-                anchors.centerIn: parent
-                visible: root.phase === "sent"
-                cut: root.background
-              }
             }
 
             Text {
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: root.phase === "sent" ? root.t("ask.sent") : root.t("ask.sending")
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: 13
-              font.bold: true
-            }
-
-            Text {
-              width: Math.min(implicitWidth, phaseRow.width - 120)
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              elide: Text.ElideRight
-              text: root.phaseLabel
+              text: root.t("ask.added")
               color: root.secondary
               font.family: root.fontFamily
-              font.pixelSize: 13
+              font.pixelSize: 12
             }
           }
         }
@@ -1674,6 +2899,7 @@ Item {
             id: left
             x: 16
             width: parent.width - 32 - (enterSide.visible ? enterSide.width + 12 : 0)
+            readonly property real statusMax: Math.max(0, width - (metaText.visible ? metaText.implicitWidth + spacing : 0))
             anchors.verticalCenter: parent.verticalCenter
             spacing: 12
             clip: true
@@ -1681,11 +2907,11 @@ Item {
             Row {
               visible: root.foot.status !== ""
               spacing: 6
-              width: Math.min(implicitWidth, left.width)
+              width: Math.min(implicitWidth, left.statusMax)
 
               Text {
                 id: statusIcon
-                visible: root.foot.icon !== ""
+                visible: root.foot.icon !== "" && root.foot.icon !== "spinner"
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
@@ -1694,11 +2920,43 @@ Item {
                 // Amber, as the board's warnings: this theme's urgent is grey.
                 color: root.foot.tone === "urgent" ? root.amber : root.muted
                 font.family: root.fontFamily
-                font.pixelSize: 12
+                font.pixelSize: root.foot.icon === "warn" ? 14 : 12
+              }
+
+              // 12 px spinner in a 14 px box (Board 18.2 state 3, Board 18.9).
+              Shape {
+                id: footerSpinner
+                visible: root.foot.icon === "spinner"
+                width: 14
+                height: 14
+                anchors.verticalCenter: parent.verticalCenter
+                preferredRendererType: Shape.CurveRenderer
+
+                ShapePath {
+                  strokeColor: root.fade(root.foreground, 0.16)
+                  strokeWidth: 1.5
+                  fillColor: "transparent"
+                  PathAngleArc { centerX: 7; centerY: 7; radiusX: 4.2; radiusY: 4.2; startAngle: 0; sweepAngle: 360 }
+                }
+                ShapePath {
+                  strokeColor: root.secondary
+                  strokeWidth: 1.5
+                  fillColor: "transparent"
+                  capStyle: ShapePath.RoundCap
+                  PathAngleArc { centerX: 7; centerY: 7; radiusX: 4.2; radiusY: 4.2; startAngle: -90; sweepAngle: 105 }
+                }
+
+                RotationAnimator on rotation {
+                  from: 0
+                  to: 360
+                  duration: 900
+                  loops: Animation.Infinite
+                  running: footerSpinner.visible && root.opened
+                }
               }
 
               Text {
-                width: Math.min(implicitWidth, left.width - (statusIcon.visible ? statusIcon.width + 6 : 0))
+                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : footerSpinner.visible ? footerSpinner.width + 6 : 0)))
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
@@ -1712,6 +2970,7 @@ Item {
 
             // "263 ms": how long TypeSafe took.
             Text {
+              id: metaText
               visible: root.foot.meta !== ""
               height: 16
               verticalAlignment: Text.AlignVCenter
@@ -1792,6 +3051,45 @@ Item {
               }
             }
           }
+        }
+      }
+    }
+
+    // A chip's tooltip (board 9, state 3): under the field, beside the chip,
+    // its name and what it does, and how to take it off.
+    Rectangle {
+      id: imageTip
+      readonly property var tipPath: root.hoverImage >= 0 && root.hoverImage < root.images.length ? String(root.images[root.hoverImage]) : ""
+      visible: tipPath !== "" && root.opened && !root.busy
+      x: Math.max(bar.x + 8, Math.min(bar.x + surface.contentLeftInset + 30 + root.hoverImage * 40, bar.x + bar.width - width - 8))
+      y: bar.y + surface.height + 8
+      width: tipColumn.implicitWidth + 20
+      height: tipColumn.height + 12
+      color: root.background
+      border.width: 1
+      border.color: root.fade(root.foreground, 0.2)
+      z: 3
+
+      Column {
+        id: tipColumn
+        x: 10
+        y: 6
+        spacing: 1
+
+        Text {
+          textFormat: Text.PlainText
+          text: Rail.fill(root.t("ask.imageTip"), { name: Ask.chipName(imageTip.tipPath) })
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: 11
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          text: root.t("ask.imageTipRemove")
+          color: root.muted
+          font.family: root.fontFamily
+          font.pixelSize: 11
         }
       }
     }

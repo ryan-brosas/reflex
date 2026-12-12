@@ -1,0 +1,18 @@
+# Ask the vendors whether herdr-core, herdr or jev-fabric is behind (see
+# linux/bin/reflex-updates). Started by reflex-updates.timer, once a day. It
+# only reads and notifies: each tool's own updater runs from the
+# notification's action, never from here, and never omarchy-update.
+[Unit]
+Description=Reflex: check installed CLIs for newer releases
+
+[Service]
+Type=oneshot
+# The places hc, the agent CLIs and jev-fabric install to; a user unit starts
+# with systemd's own PATH and does not read your shell profile, so this is
+# reflexd.service's PATH line again (test-units.sh checks both): a tool under
+# %h/.linuxbrew/bin would otherwise be behind and get no row at all.
+Environment=PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:%h/.npm-global/bin:%h/.ascii/bin:%h/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex-updates
+# Each look-up has its own 10 s deadline; this stops a wedged one anyway.
+TimeoutStartSec=180

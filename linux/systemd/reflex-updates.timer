@@ -1,0 +1,11 @@
+# Check for newer herdr-core, herdr and jev-fabric a quarter of an hour after
+# login, then once a day: at most daily, so a release is news once.
+[Unit]
+Description=Reflex: check installed CLIs for newer releases daily
+
+[Timer]
+OnStartupSec=15min
+OnUnitActiveSec=1d
+
+[Install]
+WantedBy=timers.target

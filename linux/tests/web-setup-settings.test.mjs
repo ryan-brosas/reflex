@@ -1,0 +1,493 @@
+// Behavioral tests for Linux Settings Setup & Projects UI (web/app.js + web/settings-panes.js).
+import {expect, test} from 'bun:test'
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+
+const ROOT = path.resolve(import.meta.dir, '../..')
+const PANES_SRC = fs.readFileSync(path.join(ROOT, 'web/settings-panes.js'), 'utf8')
+const APP_SRC = fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8')
+
+function makeEl(id = '') {
+  const listeners = new Map()
+  const attrs = new Map()
+  const classes = new Set()
+  const el = {
+    id,
+    tagName: 'DIV',
+    dataset: {},
+    style: {setProperty() {}, removeProperty() {}},
+    innerHTML: '',
+    textContent: '',
+    value: '',
+    hidden: false,
+    disabled: false,
+    scrollTop: 0,
+    scrollHeight: 0,
+    classList: {
+      add: (...xs) => xs.forEach((x) => classes.add(x)),
+      remove: (...xs) => xs.forEach((x) => classes.delete(x)),
+      toggle: (x, f) => (f === undefined ? (classes.has(x) ? classes.delete(x) : classes.add(x)) : f ? classes.add(x) : classes.delete(x)),
+      contains: (x) => classes.has(x),
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v))
+    },
+    getAttribute(k) {
+      return attrs.get(k) ?? null
+    },
+    removeAttribute(k) {
+      attrs.delete(k)
+    },
+    toggleAttribute(k, f) {
+      if (f) attrs.set(k, '')
+      else attrs.delete(k)
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(fn)
+    },
+    removeEventListener() {},
+    async dispatch(type, event = {}) {
+      for (const fn of listeners.get(type) || []) await fn({preventDefault() {}, stopPropagation() {}, ...event})
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: (sel) => (sel === '[data-roots]' ? el : null),
+    appendChild(c) {
+      return c
+    },
+    replaceChildren() {},
+    focus() {},
+    select() {},
+    remove() {},
+  }
+  return el
+}
+
+async function bootWebApp(opts = {}) {
+  const els = new Map()
+  const getEl = (id) => {
+    if (!els.has(id)) els.set(id, makeEl(id))
+    return els.get(id)
+  }
+  const fetches = []
+  const clipboard = []
+  const docEl = makeEl('html')
+  const body = makeEl('body')
+  const storeData = new Map()
+  let currentSetup = opts.setup
+  let currentConfig = opts.config
+  let focused = true
+  const intervals = new Map()
+  let nextIntervalId = 1
+  const location = {
+    search: '?t=test-token',
+    pathname: '/',
+    hash: '#settings',
+    origin: 'http://127.0.0.1:47823',
+    protocol: 'http:',
+    hostname: '127.0.0.1',
+  }
+  const win = {
+    location,
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const docListeners = new Map()
+  const document = {
+    documentElement: docEl,
+    body,
+    hidden: false,
+    visibilityState: 'visible',
+    activeElement: null,
+    hasFocus: () => focused,
+    getElementById: getEl,
+    createElement: () => makeEl(),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, [])
+      docListeners.get(type).push(fn)
+    },
+    removeEventListener() {},
+  }
+  const dispatchDoc = async (type, event = {}) => {
+    const ev = {preventDefault() {}, stopPropagation() {}, ...event}
+    for (const fn of docListeners.get(type) || []) await fn(ev)
+  }
+  class FakeWS {
+    static OPEN = 1
+    readyState = 1
+    addEventListener() {}
+    close() {}
+    send() {}
+  }
+  class FakeEvent {
+    constructor(type) {
+      this.type = type
+    }
+    preventDefault() {}
+  }
+  const jsonRes = (body, ok = true, status = 200) => ({
+    ok,
+    status: ok ? status : 404,
+    headers: {get: () => 'application/json'},
+    async json() {
+      return body
+    },
+    async text() {
+      return JSON.stringify(body)
+    },
+  })
+  const fetch = async (url, init) => {
+    const u = String(url)
+    fetches.push(u)
+    if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
+    if (u.endsWith('setup.json')) return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
+    if (u.includes('/api/session')) return jsonRes({ok: true})
+    if (u.includes('/api/state')) return jsonRes(opts.state || {agents: [], pending: [], inbox: [], folders: 0})
+    if (u.includes('/api/config')) return jsonRes({ok: true, ...(currentConfig || {})})
+    if (u.includes('/api/decision/ping')) return jsonRes(opts.ping || {ok: true, ms: 37})
+    if (u.includes('/api/folders')) return jsonRes({folders: new Array(12).fill('/tmp/r')})
+    if (u.includes('/api/feed')) return jsonRes({posts: []})
+    if (u.includes('/api/profiles')) return jsonRes({profiles: []})
+    if (u.includes('/api/desktops')) return jsonRes({machines: []})
+    if (u.includes('/api/tailscale')) return jsonRes({available: false})
+    if (u.includes('/api/updates')) return jsonRes({updates: []})
+    return jsonRes({ok: true})
+  }
+  const ctx = {
+    window: win,
+    self: win,
+    document,
+    location,
+    history: {replaceState() {}, pushState() {}, state: null},
+    navigator: {
+      userAgent: opts.userAgent || 'Mozilla/5.0',
+      platform: opts.platform || '',
+      clipboard: {
+        async writeText(text) {
+          clipboard.push(text)
+        },
+      },
+    },
+    localStorage: {
+      getItem: (k) => storeData.get(k) ?? null,
+      setItem: (k, v) => storeData.set(k, String(v)),
+      removeItem: (k) => storeData.delete(k),
+    },
+    sessionStorage: {getItem: () => null, setItem() {}},
+    matchMedia: () => ({matches: false, addEventListener() {}, removeEventListener() {}}),
+    fetch,
+    WebSocket: FakeWS,
+    URLSearchParams,
+    AbortController,
+    TextEncoder,
+    TextDecoder,
+    HTMLElement: class {},
+    Node: class {},
+    Event: FakeEvent,
+    CustomEvent: FakeEvent,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      const id = nextIntervalId++
+      intervals.set(id, {fn, ms})
+      return id
+    },
+    clearInterval: (id) => {
+      intervals.delete(id)
+    },
+    requestAnimationFrame: () => 0,
+    encodeURIComponent,
+    decodeURIComponent,
+    Date,
+    Math,
+    JSON,
+    console,
+  }
+  ctx.globalThis = ctx
+  getEl('newSheet').hidden = true
+  win.ReflexSettingsPanes = undefined
+  vm.createContext(ctx)
+  vm.runInContext(PANES_SRC, ctx, {filename: 'settings-panes.js'})
+  win.ReflexSettingsPanes = ctx.ReflexSettingsPanes
+  vm.runInContext(APP_SRC, ctx, {filename: 'app.js'})
+  await new Promise((r) => setTimeout(r, 30))
+  const shell = getEl('shell')
+  shell.querySelector = (sel) => (sel === '[data-roots-add]' ? makeEl('rootsAddBtn') : null)
+  const openPane = async (pane) => {
+    await dispatchDoc('click', {
+      target: {
+        closest: (sel) => (sel === '[data-set-pane]' ? {dataset: {setPane: pane}} : null),
+      },
+    })
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  const tickAwake = async () => {
+    for (const {fn, ms} of [...intervals.values()]) {
+      if (ms === 5000) fn()
+    }
+    await new Promise((r) => setTimeout(r, 30))
+  }
+  return {
+    shell,
+    fetches,
+    clipboard,
+    docEl,
+    document,
+    getEl,
+    dispatchDoc,
+    openPane,
+    setFocused: (v) => {
+      focused = Boolean(v)
+    },
+    setSetup: (next) => {
+      currentSetup = next
+    },
+    setConfig: (next) => {
+      currentConfig = next
+    },
+    tickAwake,
+  }
+}
+
+const SAMPLE_SETUP = {
+  user: 'Ada Lovelace',
+  rootsMode: 'explicit',
+  roots: ['/home/ada/src', '/mnt/hdd2/projects'],
+  harness: 'pi',
+  harnesses: ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok'],
+  installed: ['claude', 'pi', 'codex'],
+  provider: 'gemini',
+  providerName: 'Gemini Decision',
+}
+
+const SAMPLE_STATE = {
+  agents: [{id: 'a1'}, {id: 'a2'}, {id: 'a3'}],
+  pending: [],
+  inbox: [],
+  folders: 42,
+}
+
+test('Linux hub renders Roots, harness grid, Your setup, and Agent status even from a macOS browser', async () => {
+  const {shell, fetches, clipboard, docEl, getEl, dispatchDoc, openPane} = await bootWebApp({
+    hubOs: 'linux',
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    ping: {ok: true, ms: 37},
+  })
+  expect(docEl.dataset.hubOs).toBe('linux')
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(true)
+  expect(fetches.some((u) => u.endsWith('memory.json'))).toBe(false)
+
+  await openPane('projects')
+  const projHtml = shell.innerHTML
+  expect(projHtml).toContain('Scan now')
+  expect(projHtml).toContain('42 repositories')
+  expect(projHtml).toContain('data-roots')
+  expect(projHtml).toContain('/home/ada/src')
+  expect(projHtml).toContain('/mnt/hdd2/projects')
+  expect(projHtml).toContain('Copy Remove')
+  expect(projHtml).toContain('data-setup-harness')
+  expect(projHtml).toContain('class="setup-tile on" data-copy-cmd="reflex-roots harness pi" data-copy-label="pi" aria-pressed="true"')
+  expect(projHtml).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness claude"')
+  expect(projHtml).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness codex"')
+  expect(projHtml).toContain('class="setup-tile off" disabled aria-disabled="true" title="grok is not installed">grok</button>')
+  expect(projHtml).toContain('<code>reflex-roots harness &lt;agent&gt;</code>')
+  expect(projHtml).not.toContain('&amp;lt;')
+  expect(projHtml).not.toMatch(/\bMac\b|needs you/i)
+
+  await shell.dispatch('input', {target: {id: 'rootsAddPath', value: 'relative/dir'}})
+  await dispatchDoc('click', {
+    target: {closest: (s) => (s === '[data-roots-add]' ? makeEl('rootsAddBtn') : null)},
+  })
+  expect(clipboard).toHaveLength(0)
+
+  await shell.dispatch('input', {target: {id: 'rootsAddPath', value: '/mnt/work\\bad'}})
+  await dispatchDoc('click', {
+    target: {closest: (s) => (s === '[data-roots-add]' ? makeEl('rootsAddBtn') : null)},
+  })
+  expect(clipboard).toHaveLength(0)
+
+  await shell.dispatch('input', {target: {id: 'rootsAddPath', value: '/mnt/work'}})
+  await dispatchDoc('click', {
+    target: {closest: (s) => (s === '[data-roots-add]' ? makeEl('rootsAddBtn') : null)},
+  })
+  expect(clipboard.at(-1)).toBe("reflex-roots add '/mnt/work'")
+
+  const tileBtn = makeEl('tileBtn')
+  tileBtn.dataset = {copyCmd: 'reflex-roots harness claude', copyLabel: 'claude'}
+  await dispatchDoc('click', {
+    target: {closest: (s) => (s === '[data-copy-cmd]' ? tileBtn : null)},
+  })
+  expect(clipboard.at(-1)).toBe('reflex-roots harness claude')
+
+  await openPane('setup')
+  expect(fetches.some((u) => u.includes('/api/decision/ping'))).toBe(true)
+  expect(getEl('setupLatency').textContent).toBe('37 ms')
+  await openPane('about')
+  await openPane('setup')
+  const setupHtml = shell.innerHTML
+  expect(setupHtml).toContain('data-your-setup')
+  expect(setupHtml).toContain('Ada Lovelace')
+  expect(setupHtml).toContain('<b>42</b><span>repos</span>')
+  expect(setupHtml).toContain('<b>3</b><span>agents</span>')
+  expect(setupHtml).toContain('<b>pi</b><span>starts new</span>')
+  expect(setupHtml).toContain('<span>Gemini Decision</span>')
+  expect(setupHtml).toContain('37 ms')
+  expect(setupHtml).toContain('data-agent-status')
+  const agentStatusSlice = setupHtml.slice(setupHtml.indexOf('data-agent-status'))
+  expect(agentStatusSlice).toContain('codex doesn&#39;t yet, so it shows without a status.')
+  expect(agentStatusSlice).not.toMatch(/\b(amp|opencode|agy|grok)\b/)
+  expect(setupHtml).not.toMatch(/\bMac\b|needs you/i)
+})
+
+test('Non-Linux hub hides Linux Setup & Roots UI even from a Linux browser', async () => {
+  const {shell, fetches, docEl, openPane} = await bootWebApp({
+    hubOs: '',
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'claude'},
+  })
+  expect(docEl.dataset.hubOs).toBe('')
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(false)
+  expect(fetches.some((u) => u.endsWith('memory.json'))).toBe(false)
+
+  await openPane('projects')
+  expect(shell.innerHTML).toContain('42 repositories')
+  expect(shell.innerHTML).not.toContain('data-roots')
+  expect(shell.innerHTML).not.toContain('data-setup-harness')
+
+  await openPane('setup')
+  expect(shell.innerHTML).not.toContain('data-your-setup')
+  expect(shell.innerHTML).not.toContain('data-agent-status')
+})
+
+test('Roots list refreshes while a Roots button is focused or when blurred, and pauses only while typing in #rootsAddPath', async () => {
+  const {shell, document, openPane, setFocused, setSetup, tickAwake} = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+  })
+
+  await openPane('projects')
+  const rootsBtn = makeEl('')
+  rootsBtn.closest = (sel) => (sel.split(',').some((s) => s.trim() === '[data-roots]') ? makeEl('roots') : null)
+  document.activeElement = rootsBtn
+
+  setSetup({...SAMPLE_SETUP, roots: [...SAMPLE_SETUP.roots, '/mnt/new']})
+  await tickAwake()
+  expect(shell.innerHTML).toContain('/mnt/new')
+
+  const rootsInput = makeEl('rootsAddPath')
+  rootsInput.closest = (sel) => (sel.split(',').some((s) => s.trim() === '[data-roots]') ? makeEl('roots') : null)
+  document.activeElement = rootsInput
+  setFocused(true)
+
+  setSetup({...SAMPLE_SETUP, roots: [...SAMPLE_SETUP.roots, '/mnt/new', '/mnt/typing']})
+  await tickAwake()
+  expect(shell.innerHTML).not.toContain('/mnt/typing')
+
+  setFocused(false)
+  await tickAwake()
+  expect(shell.innerHTML).toContain('/mnt/typing')
+
+  setSetup({...SAMPLE_SETUP, roots: [...SAMPLE_SETUP.roots, '/mnt/new', '/mnt/typing', '/mnt/after-blur']})
+  await tickAwake()
+  expect(shell.innerHTML).toContain('/mnt/after-blur')
+})
+
+test('Updating setup.json + /api/config refreshes the active Projects harness tile and Your setup card live', async () => {
+  const {shell, openPane, setSetup, setConfig, tickAwake} = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+  })
+
+  await openPane('projects')
+  expect(shell.innerHTML).toContain('class="setup-tile on" data-copy-cmd="reflex-roots harness pi" data-copy-label="pi" aria-pressed="true"')
+  expect(shell.innerHTML).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness claude"')
+
+  setSetup({...SAMPLE_SETUP, harness: 'claude'})
+  setConfig({harness: 'claude'})
+  await tickAwake()
+  expect(shell.innerHTML).toContain('class="setup-tile on" data-copy-cmd="reflex-roots harness claude" data-copy-label="claude" aria-pressed="true"')
+  expect(shell.innerHTML).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness pi"')
+
+  await openPane('setup')
+  expect(shell.innerHTML).toContain('<b>claude</b><span>starts new</span>')
+
+  setSetup({...SAMPLE_SETUP, harness: 'codex'})
+  await tickAwake()
+  setConfig({harness: 'codex'})
+  await tickAwake()
+  expect(shell.innerHTML).toContain('<b>codex</b><span>starts new</span>')
+})
+
+test('Profile choices from /api/config drive New sessions start with tiles and skip unreachable setup.json polling', async () => {
+  const profileChoices = ['claude[personal]', 'claude[work]', 'codex[team]', 'pi', 'pi-fabric', 'opencode']
+  const {shell, fetches, clipboard, dispatchDoc, openPane, setConfig, tickAwake} = await bootWebApp({
+    hubOs: 'linux',
+    setup: {
+      ...SAMPLE_SETUP,
+      harness: 'agy',
+      installed: ['claude', 'pi'],
+    },
+    state: SAMPLE_STATE,
+    config: {
+      harness: 'claude[work]',
+      choices: profileChoices,
+    },
+  })
+
+  await openPane('projects')
+  const html = shell.innerHTML
+  expect(html).toContain(
+    'class="setup-tile on" data-copy-cmd="reflex-roots harness &#39;claude[work]&#39;" data-copy-label="claude[work]" aria-pressed="true"',
+  )
+  expect(html).toContain(
+    'class="setup-tile" data-copy-cmd="reflex-roots harness &#39;claude[personal]&#39;" data-copy-label="claude[personal]"',
+  )
+  expect(html).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness pi" data-copy-label="pi"')
+  expect(html).toContain(
+    'class="setup-tile off" disabled aria-disabled="true" title="codex is not installed">codex[team]</button>',
+  )
+  expect(html).not.toContain('data-copy-label="claude"')
+  expect(html).not.toContain('>codex</button>')
+  expect(html).not.toContain('>agy</button>')
+  expect(html).not.toContain('>amp</button>')
+  expect(html).not.toContain('>grok</button>')
+
+  const workBtn = makeEl('workBtn')
+  workBtn.dataset = {copyCmd: "reflex-roots harness 'claude[work]'", copyLabel: 'claude[work]'}
+  await dispatchDoc('click', {
+    target: {closest: (s) => (s === '[data-copy-cmd]' ? workBtn : null)},
+  })
+  expect(clipboard.at(-1)).toBe("reflex-roots harness 'claude[work]'")
+
+  const beforeConfigPolls = fetches.filter((u) => u.includes('/api/config')).length
+  await tickAwake()
+  const afterConfigPolls = fetches.filter((u) => u.includes('/api/config')).length
+  expect(afterConfigPolls).toBe(beforeConfigPolls)
+
+  setConfig({
+    harness: 'claude[work]',
+    choices: ['claude[work]', 'pi', 'opencode'],
+  })
+  await dispatchDoc('visibilitychange')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(shell.innerHTML).not.toContain('codex[team]')
+  expect(shell.innerHTML).not.toContain('claude[personal]')
+  expect(shell.innerHTML).toContain(
+    'class="setup-tile off" disabled aria-disabled="true" title="opencode is not installed">opencode</button>',
+  )
+})

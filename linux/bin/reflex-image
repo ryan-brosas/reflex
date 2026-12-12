@@ -1,0 +1,270 @@
+#!/bin/sh
+# reflex-image: an image for a request typed into the Ask bar.
+#
+# Reads the clipboard with wl-paste: a file copied in a file manager keeps
+# its own path, image data (a screenshot, an image copied from a page) is
+# written as a PNG of at most 2048 px on the long side in
+# $XDG_RUNTIME_DIR/reflex (0700, yours alone, gone at logout), and plain
+# text on the clipboard is left for the field to paste. Each path printed is
+# one the Ask bar shows as a chip and names in the prompt as
+# [image: <path>]. With --on MACHINE each file goes to that machine's
+# /tmp/Reflex first (the Mac's Attachments.copy) and the path there is
+# printed, so an agent there can open it.
+#
+#   reflex-image                       the clipboard's image, as a PNG path
+#   reflex-image --clip                the same; text on the clipboard is not one
+#   reflex-image --text                the clipboard's text (ctrl+v pastes it)
+#   reflex-image --exists PATH…        the ones still there (a draft's chips)
+#   reflex-image [--on MACHINE] PATH…  these image files, as they are
+#
+# Exit: 0 with output; 2 a bad argument; 3 nothing to give (text on the
+# clipboard, or nothing at all); 4 an image could not be read; 5 the copy to
+# the machine failed. One path per line.
+set -eu
+
+# The token is never used here, and an hc call starts a stopped core, which
+# keeps its environment for every agent terminal (as reflex-machines does).
+unset REFLEX_TOKEN
+
+usage() {
+  cat <<'EOF'
+reflex-image: an image for a request typed into the Ask bar.
+
+  reflex-image                       the clipboard's image, as a PNG path
+  reflex-image --clip                the same; text on the clipboard is not one
+  reflex-image --text                the clipboard's text (ctrl+v pastes it)
+  reflex-image --exists PATH…        the ones still there (a draft's chips)
+  reflex-image [--on MACHINE] PATH…  these image files, as they are
+
+Exit: 0 with output; 2 a bad argument; 3 nothing to give; 4 an image could
+not be read; 5 the copy to the machine failed. One path per line.
+EOF
+}
+
+say() { echo "reflex-image: $1" >&2; }
+
+# The PNGs go in the bar's own folder under the runtime directory: private
+# to you, and cleared at logout.
+runtime=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
+out=$runtime/reflex
+list=
+
+mode=files
+machine=
+
+cleanup() { [ -z "$list" ] || rm -f "$list"; }
+trap cleanup EXIT
+
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--clip" ]; then
+    mode=clip
+  elif [ "$1" = "--text" ]; then
+    mode=text
+  elif [ "$1" = "--exists" ]; then
+    mode=exists
+  elif [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
+    usage
+    exit 0
+  elif [ "$1" = "--on" ]; then
+    [ $# -ge 2 ] || {
+      say "--on needs a machine"
+      exit 2
+    }
+    machine=$2
+    shift
+  elif [ "${1#--on=}" != "$1" ]; then
+    machine=${1#--on=}
+  elif [ "$1" = "--" ]; then
+    shift
+    break
+  elif [ "${1#-}" != "$1" ]; then
+    say "unknown option $1"
+    exit 2
+  else
+    break
+  fi
+  shift
+done
+
+# The machine is one hc knows: its name, and nothing that reaches that
+# machine's shell as anything but a word (it is printed here, never run).
+if [ -n "$machine" ] && ! printf '%s\n' "$machine" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._-]{0,63}'; then
+  say "not a machine name: $machine"
+  exit 2
+fi
+
+resizer() {
+  if command -v magick > /dev/null 2>&1; then
+    printf 'magick\n'
+  elif command -v convert > /dev/null 2>&1; then
+    printf 'convert\n'
+  else
+    return 1
+  fi
+}
+
+# png SRC DEST ALREADY_PNG: as PNG, longest side at most 2048 px (plenty to
+# read, kinder on the agent's context). Without ImageMagick only a file that
+# is already a PNG can be taken.
+png() {
+  if r=$(resizer); then
+    "$r" "$1" -strip -resize '2048x2048>' "png:$2"
+  elif [ "${3:-0}" = 1 ] && [ -s "$1" ]; then
+    cp "$1" "$2"
+  else
+    say "this image needs ImageMagick (magick or convert)"
+    return 1
+  fi
+}
+
+# The Mac's name for a pasted image: image-<UTC stamp>-<4 hex>.png
+# (Attachments.save).
+new_name() {
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  uniq=$(od -An -N2 -tx2 < /dev/urandom | tr -d ' \n')
+  printf 'image-%s-%s.png\n' "$stamp" "$uniq"
+}
+
+# prepare SRC ALREADY_PNG: the PNG it wrote, in the bar's folder.
+prepare() {
+  mkdir -p "$out" || return 1
+  chmod 700 "$out" 2> /dev/null || true
+  dest=$out/$(new_name)
+  png "$1" "$dest" "${2:-0}" || {
+    rm -f "$dest"
+    return 1
+  }
+  printf '%s\n' "$dest"
+}
+
+# An image this takes: by its extension, as the Mac asks NSImage to read it.
+is_image() {
+  case $(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]') in
+    *.png | *.jpg | *.jpeg | *.gif | *.webp | *.bmp | *.tif | *.tiff | *.avif | *.heic) return 0 ;;
+  esac
+  return 1
+}
+
+has_type() {
+  printf '%s\n' "${types:-}" | grep -qx "$1"
+}
+
+# The clipboard's files, from its text/uri-list: file:// URIs, images only.
+# They keep their own paths, percent escapes and all (the bar decodes them),
+# as a file copied in a file manager does on the Mac.
+clip_files() {
+  found=0
+  while IFS= read -r uri; do
+    case $uri in file:*) ;; *) continue ;; esac
+    is_image "$uri" || continue
+    printf '%s\n' "$uri"
+    found=1
+  done < "$list"
+  [ "$found" = 1 ]
+}
+
+# The clipboard's image data, written as PNG.
+clip_data() {
+  type=
+  for t in image/png image/jpeg image/webp image/gif image/bmp image/tiff; do
+    if has_type "$t"; then
+      type=$t
+      break
+    fi
+  done
+  [ -n "$type" ] || return 3
+  raw=$(mktemp "${TMPDIR:-/tmp}/reflex-clip.XXXXXX") || return 4
+  if ! wl-paste --type "$type" > "$raw" 2> /dev/null || [ ! -s "$raw" ]; then
+    rm -f "$raw"
+    say "the clipboard's image could not be read"
+    return 4
+  fi
+  already=0
+  if [ "$type" = image/png ]; then
+    already=1
+  fi
+  prepare "$raw" "$already" || {
+    rm -f "$raw"
+    return 4
+  }
+  rm -f "$raw"
+}
+
+clip() {
+  types=$(wl-paste --list-types 2> /dev/null) || types=""
+  [ -n "$types" ] || return 3
+  # A file copied in a file manager wins, as on the Mac (Attachments.read).
+  if has_type text/uri-list; then
+    list=$(mktemp "${TMPDIR:-/tmp}/reflex-uri.XXXXXX") || return 4
+    if wl-paste --type text/uri-list 2> /dev/null | tr -d '\r' > "$list"; then
+      if clip_files; then
+        return 0
+      fi
+    fi
+  fi
+  # Plain text on the clipboard is for the field.
+  if has_type text/plain || has_type 'text/plain;charset=utf-8'; then
+    return 3
+  fi
+  clip_data
+}
+
+clip_text() {
+  body=$(wl-paste --no-newline 2> /dev/null) || body=""
+  [ -n "$body" ] || return 3
+  printf '%s' "$body"
+}
+
+# upload FILE MACHINE: the file there, in /tmp/Reflex (the Mac's
+# Attachments.copy), and its path there. The name goes inside that machine's
+# shell, so only [A-Za-z0-9._-] pass.
+upload() {
+  base=${1##*/}
+  if ! printf '%s\n' "$base" | grep -Eqx '[A-Za-z0-9._-]{1,128}'; then
+    say "this name can't go to $2: $base"
+    return 5
+  fi
+  # $d and $f here are that machine's, not this one's.
+  if ! there=$(hc exec --on "$2" --timeout 120 -i sh -c "d=/tmp/Reflex; mkdir -p \"\$d\" || exit 1; f=\"\$d/$base\"; cat > \"\$f\" || exit 1; printf \"%s\n\" \"\$f\"" < "$1"); then
+    say "could not copy it to $2"
+    return 5
+  fi
+  [ -n "$there" ] || return 5
+  printf '%s\n' "$there"
+}
+
+case $mode in
+  text) clip_text || exit $? ;;
+  clip) clip || exit $? ;;
+  files)
+    if [ $# -eq 0 ]; then
+      say "nothing to do: --clip, --text, or the image files"
+      exit 2
+    fi
+    for p in "$@"; do
+      if [ ! -f "$p" ] || ! is_image "$p"; then
+        say "not an image file: $p"
+        exit 4
+      fi
+    done
+    for p in "$@"; do
+      if [ -n "$machine" ]; then
+        upload "$p" "$machine" || exit 5
+      else
+        printf '%s\n' "$p"
+      fi
+    done
+    ;;
+  exists)
+    # The ones still there: a draft keeps its chips between runs, and a file
+    # that went is no chip (nothing to print, exit 3).
+    found=0
+    for p in "$@"; do
+      if [ -f "$p" ] && is_image "$p"; then
+        printf '%s\n' "$p"
+        found=1
+      fi
+    done
+    [ "$found" = 1 ] || exit 3
+    ;;
+esac

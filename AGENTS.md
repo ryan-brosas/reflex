@@ -9,6 +9,7 @@ This fork owns the **Linux / Omarchy integration** for Reflex (upstream macOS ap
 Before changing architecture or terminology, read:
 - `linux/docs/adr/0001-native-shell-plugin.md` — everyday Linux bar/Peek surfaces live in the native Omarchy QML plugin (`linux/plugin/reflex.rail`); inbox, feed, and settings use the existing `web/` UI via `reflex-web`; `reflexd` stays the single state owner.
 - `linux/docs/adr/0002-settings-not-daemon-edits.md` — keep `daemon/` unchanged for Linux defaults. Pass Linux paths, sockets, credentials, and scan behavior through `linux/systemd/`, `linux/bin/`, and `linux/install.sh`.
+- `linux/docs/adr/0004-allowlisted-daemon-endpoints.md` — amends 0002: `reflexd` may add narrow, OS-neutral, token-authenticated endpoints (`/api/settings`, `/api/action`, `/api/session-reply`) with an explicit allowlist and tests. Linux paths, systemd and desktop commands still live in `linux/`.
 - `linux/GLOSSARY.md` — canonical UI and doc terms (`Agent`, `hc`, `Machine`, `Hub`, `Rail`, `Bead`, `Waiting`, `Peek`, `Ask bar`).
 
 ## Repository Layout
@@ -19,14 +20,18 @@ Before changing architecture or terminology, read:
   - `reflex` — points shared `scripts/reflex.sh` at `~/.local/share/reflex` (including inside `~/.reflex/profiles/*` homes).
   - `reflex-scan` — wraps `scripts/reflex-scan.sh`; when `REFLEX_ROOTS` is unset or `auto`, dynamically discovers `$HOME` and mounted drives under `/mnt/*`, `/media/*`, `/media/$USER/*`, `/run/media/$USER/*` (default depth 5) and keeps existing local non-git folders from `usage.tsv` indexed.
   - `reflex-machines.sh` — scans connected remote `hc` machines hourly and asks `reflexd` to merge.
+  - `reflex-machines-ui` — writes `$REFLEX_DATA/machines.json`, the rows the web Settings' Machines card reads (each machine's label, ssh target, session, link word and reason, hc's state/why/version), and does what a row's buttons stand for: `--retry NAME` (drop that tunnel, clear its failures, reopen it now, the Mac's `Machines.reconnect`) and `--remove NAME` (`herdr machine remove`, then only its tunnel, `Machines.remove`); run every 30 s by `reflex-machines-ui.timer`.
+  - `reflex-index` — reads your saved Claude, pi, pi-fabric and Codex session files (yours and each `reflex profile` home's) plus agy's, opencode's and amp's databases into `$REFLEX_DATA/sessions.tsv` in the shape `daemon/src/past.ts` reads, leaves out sessions live in herdr, marks `claude --bg` sessions running/background/elsewhere, and asks `reflexd` to reindex when the session folders change; run every half minute by `reflex-sessions.timer`.
+  - `reflex-session-remove` — deletes one session the indexer listed: the id (letters, digits, `.`, `_`, `-` only, checked again here) is stopped with `claude stop` first when claude still has it (a running or background `claude --bg` row) and then removed with `claude rm`, the pair the Mac's Background Remove runs; a caller (the rail, the web UI) passes the id as one argv word.
   - `reflex-web` — opens/focuses the web UI using a single-use auth grant (no token in URLs or `.desktop` launchers).
   - `reflex-decision-key` — stores and tests the TypeSafe Jev key in the desktop keyring (`secret-tool`).
   - `reflex-attach` — opens/focuses one terminal per `hc` pane after validating the pane ID.
+  - `reflex-bus` — answers other machines' bus requests (`reflex home ...`, `reflex on MACHINE ...`, `reflex move self --to M`): `reflex bus listen`/`claim`/`reply` for the verbs it can answer, and `pending`/`approve`/`decline` for the ones that are yours (Run / Show / Send / Move, or Not Now, in Peek). It keeps one `bus listen` per machine (this one and every machine reflexd lists as connected) and answers where the request was found. Run by `reflex-bus.service` and by the rail while the shell is up.
   - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match; a build that fails to load is replaced by the previous one, so the rail stays on the bar.
-- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`.
+- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`, `reflex-machines-tunnel.service`, `reflex-machines-ui.service`, `reflex-machines-ui.timer`, `reflex-sessions.service`, `reflex-sessions.timer`, `reflex-bus.service` (the bus responder, for when the shell is down), `reflex-mesh.service`, `reflex-mesh.timer` (`reflex mesh sync` every 60 s).
 - `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
-- `linux/tests/` — hermetic shell tests (`test-*.sh`) and live stack E2E (`e2e/rail.sh`).
-- `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal or zero unless fixing an upstream bug.
+- `linux/tests/` — hermetic shell tests (`test-*.sh`, including `test-bus.sh` for the responder) and live stack E2E (`e2e/rail.sh`).
+- `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal: an upstream bug fix, or an allowlisted endpoint under ADR 0004.
 - `web/` — shared browser UI served by `reflexd` (inbox, feed, settings, New Session folder picker).
 - `scripts/` — shared POSIX scripts (`reflex-scan.sh`, `reflex.sh`, `reflex-feed.sh`, `reflex-gate.sh`).
 
@@ -49,7 +54,7 @@ Run the full check suite before committing or pushing:
 ./linux/check.sh
 ```
 
-Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify`, JSON/manifest validation, `omarchy plugin validate` when installed, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, `scripts/test-session-folders.sh`, and rail `bun test`):
+Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify`, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse with Qt 6 `qmlformat` when installed, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, `scripts/test-session-folders.sh`, and rail `bun test`):
 ```sh
 ./linux/check.sh --linux-only
 ```
@@ -64,12 +69,12 @@ Live Omarchy stack E2E (requires running `reflexd`, `hc`, and Omarchy shell):
 ./linux/tests/e2e/rail.sh
 ```
 
-CI runs `.github/workflows/ci.yml` on `ubuntu-latest` (`linux` and `daemon` jobs).
+CI runs `.github/workflows/ci.yml` on every PR and on pushes to `main`: `linux` (`check.sh --linux-only` with a pinned `omarchy-plugin-validate`), `qml` (rail QML parse in an `archlinux` container, the Qt Omarchy runs), and `daemon`.
 
 ## Conventions & Guardrails
 
 - **Shell scripts**: write POSIX `#!/bin/sh` where possible (Bash only when arrays/bashisms are required, e.g., `reflex-decision-key`). Every script in `linux/` must pass `shellcheck` with zero warnings and avoid `eval` on untrusted paths or pane IDs.
 - **Secrets**: never put `REFLEX_TOKEN` in URLs, CLI argv, `.desktop` files, systemd unit files, or logs. Pass tokens to `curl` via stdin (`-H @-`) and store Jev keys in `secret-tool` only.
 - **QML / Rail logic**: keep pure logic in `Rail.js` with unit coverage in `linux/plugin/reflex.rail/tests/rail.test.mjs`. Keep `Rail.js` starting with `.pragma library` (Qt QML requirement).
-- **Daemon boundary**: honor ADR 0002 — prefer `linux/` wrappers and unit config over editing `daemon/src/`.
+- **Daemon boundary**: honor ADR 0002 as amended by ADR 0004 — prefer `linux/` wrappers and unit config; add to `daemon/src/` only an OS-neutral, allowlisted, authenticated endpoint the Mac app could adopt, with tests.
 - **Git hygiene**: work on feature branches off `main`; never commit `.pi/`, `build/`, `.env`, or `~/.local/share/reflex` runtime files. Include `Why:` and `Proof:` in commit messages.

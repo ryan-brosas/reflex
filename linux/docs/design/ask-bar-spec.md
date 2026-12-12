@@ -78,8 +78,12 @@ closes), failed.
   the rail's Ask glyph, which stops opening the web app (D43 ends).
 - Keys: the Mac's ⌘ becomes ctrl. ctrl+enter send and open; ctrl+1..9 that
   row; ctrl+backspace twice closes a session; ctrl+z brings back the last
-  unsent request; tab / shift+tab, ctrl+n / ctrl+p and ↑↓ choose; esc clears,
-  then closes.
+  unsent request; ctrl+shift+enter a dry run (where Enter would send the
+  words, TypeSafe's ms, nothing sent — the Mac's Try routing, here in the bar);
+  tab / shift+tab, ctrl+n / ctrl+p and ↑↓ choose; esc clears, then closes.
+- Opening puts back what the bar was left holding: a request stays until you
+  send it or esc lets it go (ctrl+z still restores drafts after that, or after
+  a shell restart). Alt+enter adds a line; ↑↓ remember the caret.
 - Cut from v1 (later): "Choose…" any folder (needs the desktop's folder
   picker), pasted images, Mac-only machines (Boat sandboxes), Profiles
   accounts (D49). Kept: sessions, folders, new folder, resume, commands, @vps.

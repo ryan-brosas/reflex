@@ -1,0 +1,129 @@
+#!/bin/sh
+# reflex-add-folder: remember a folder the Ask bar started in, so the index
+# finds it next time and it shows up in search and folder rows (the Mac's
+# Settings.addFolder, Settings.swift:174).
+#
+# One absolute path per line goes in $REFLEX_DATA/folders.txt (the file
+# REFLEX_FOLDERS_FILE names), without duplicates, written whole and then
+# renamed into place so a scan never reads half of it. A folder inside
+# REFLEX_ROOTS is already found by the scan, so it is not added; "auto" means
+# $HOME and the mounts under /mnt, /media and /run/media/$USER, as
+# reflex-scan finds them. Reads REFLEX_ROOTS from the environment, else from
+# the last line in $REFLEX_DATA/reflexd.env.
+#
+#   reflex-add-folder PATH   remember PATH (prints it when added), or nothing if already covered or remembered
+#
+# Exit: 0 done (or already covered); 2 a bad path or argument.
+set -eu
+
+say() { echo "reflex-add-folder: $1" >&2; }
+usage() { echo "usage: reflex-add-folder PATH" >&2; exit 2; }
+
+[ $# -eq 1 ] || usage
+path=$1
+
+# Absolute, and a real folder: this is handed to the scan as a folder to read,
+# so a relative path, a newline or a missing folder has no meaning here.
+case $path in
+  /*) ;;
+  *) say "not an absolute path: $path"; exit 2 ;;
+esac
+case $path in
+  *'
+'*) say "a path with a newline is refused"; exit 2 ;;
+esac
+if [ ${#path} -gt 1024 ]; then
+  say "a path longer than 1024 characters is refused"
+  exit 2
+fi
+# Trailing slashes go, but the filesystem root stays and is refused with them:
+# a root is not a project.
+while :; do
+  case $path in
+    */) path=${path%/} ;;
+    *) break ;;
+  esac
+done
+if [ -z "$path" ]; then
+  say "the root folder is not a project"
+  exit 2
+fi
+if [ ! -d "$path" ]; then
+  say "not a folder: $path"
+  exit 2
+fi
+
+data=${REFLEX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/reflex}
+
+# The roots the index scans. The shell that opens the Ask bar has none in its
+# own environment, so the same file reflexd was given answers instead.
+roots=${REFLEX_ROOTS:-}
+if [ -z "$roots" ] && [ -r "$data/reflexd.env" ]; then
+  roots=$(sed -n 's/^REFLEX_ROOTS=//p' "$data/reflexd.env" | tail -n 1) || roots=""
+fi
+roots=${roots:-auto}
+case $roots in
+  \"*\") roots=${roots#\"}; roots=${roots%\"} ;;
+  \'*\') roots=${roots#\'}; roots=${roots%\'} ;;
+esac
+
+covered=0
+if [ "$roots" = auto ]; then
+  # The places reflex-scan discovers: home and the mount points under the
+  # usual mount bases. Unmatched globs stay literal and match nothing.
+  set -- "$HOME" /mnt/* /media/* "/run/media/${USER:-}"/*
+else
+  old_ifs=$IFS
+  IFS=:
+  # shellcheck disable=SC2086 # a colon-separated list, as the scan reads it
+  set -- $roots
+  IFS=$old_ifs
+fi
+for root do
+  case $root in
+    /*) ;;
+    *) continue ;;
+  esac
+  while :; do
+    case $root in
+      */) root=${root%/} ;;
+      *) break ;;
+    esac
+  done
+  [ -n "$root" ] || continue
+  case $path in
+    "$root"|"$root"/*)
+      covered=1
+      break
+      ;;
+  esac
+done
+
+# Already found by a root: nothing to remember, and no re-index to ask for.
+if [ "$covered" = 1 ]; then
+  exit 0
+fi
+
+if [ ! -d "$data" ]; then
+  (umask 077 && mkdir -p "$data")
+fi
+file=$data/folders.txt
+
+# Already remembered exactly: nothing changed, and no re-index is needed.
+if [ -f "$file" ] && grep -Fx "$path" "$file" > /dev/null 2>&1; then
+  exit 0
+fi
+
+tmp=$(mktemp "$data/.folders.XXXXXX")
+cleanup() { [ -z "${tmp:-}" ] || rm -f "$tmp"; }
+trap cleanup EXIT
+{
+  if [ -f "$file" ]; then
+    cat "$file"
+  fi
+  printf '%s\n' "$path"
+} > "$tmp"
+chmod 600 "$tmp" 2> /dev/null || true
+mv "$tmp" "$file"
+tmp=
+printf '%s\n' "$path"

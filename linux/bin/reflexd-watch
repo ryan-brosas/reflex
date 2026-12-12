@@ -1,0 +1,155 @@
+#!/bin/sh
+# reflexd-watch: restart reflexd when it is stuck -- not answering at all, or
+# answering with herdr-core "unreachable" while the core is there.
+#
+# Run every 20 s by reflexd-watch.timer. systemd restarts reflexd when the
+# process exits (reflexd.service); a wedged daemon never exits, so the bar
+# keeps drawing stale beads and the web UI gets no answer. Both halves of the
+# Mac's DaemonWatch (app/Sources/Reflex/Stalls.swift) are here:
+#
+#   - not answering: /api/state is asked with Client.answers' 8 s deadline,
+#     once more as the Mac does, and reflexd is restarted when both asks get
+#     nothing back;
+#   - answering, but wrong: `herdr:false` for over 30 s while the core is up
+#     means the core is not the problem, reflexd is ("...but it answers").
+#
+# Either way at most one restart every two minutes, and never before writing
+# down what it looked like. A token the daemon refuses counts as an answer:
+# its socket is alive, and a restart would change nothing.
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
+stamp=$state/restarted-at
+herdrstamp=$state/herdr-off-since
+# The kernel's AF_UNIX table, which core_up reads; a test may point this at a
+# file of its own.
+procnet=${REFLEX_PROC_NET_UNIX:-/proc/net/unix}
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+port=$(setting REFLEX_PORT)
+port=${port:-47823}
+token=$(setting REFLEX_TOKEN)
+# The core reflexd polled: reflexd.env first, as it overrides the unit's own
+# REFLEX_CORE_SOCKET (reflexd-watch.service sets the default one).
+core=$(setting REFLEX_CORE_SOCKET)
+core=${core:-${REFLEX_CORE_SOCKET:-}}
+case $core in %t/*) core=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/${core#%t/} ;; esac
+# With the legacy herdr backend, `herdr:false` is about herdr, not the core,
+# so there is nothing for the second half to check.
+backend=$(setting REFLEX_BACKEND)
+backend=${backend:-${REFLEX_BACKEND:-core}}
+
+# A stopped unit is a crash, which reflexd.service restarts. Only a running
+# one can be wedged.
+active=$(systemctl --user is-active reflexd 2> /dev/null || true)
+[ "$active" = active ] || exit 0
+
+pid=$(systemctl --user show reflexd -p MainPID 2> /dev/null | sed -n 's/^MainPID=//p')
+case $pid in ''|0|*[!0-9]*) pid= ;; esac
+
+# A daemon that has only just started gets a moment to come up
+# (DaemonWatch: 30 s after launch).
+age=$(ps -o etimes= -p "${pid:-0}" 2> /dev/null | tr -d ' ')
+case $age in ''|*[!0-9]*) age=999 ;; esac
+[ "$age" -ge 30 ] || exit 0
+
+mkdir -p "$state"
+chmod 700 "$state" 2> /dev/null || true
+
+# At most one restart every two minutes, whatever this sees.
+now=$(date +%s)
+last=$(sed 's/^0*//' "$stamp" 2> /dev/null | tail -n 1)
+case $last in ''|*[!0-9]*) last=0 ;; esac
+[ $((now - last)) -ge 120 ] || exit 0
+
+# Whether herdr-core is up. reflexd's own test is a `server.status` round trip
+# (hc.ts: up), but no hc call can stand in for it here: any hc call starts a
+# stopped core (linux/docs/design/MAP.md), which would make this probe always
+# say yes and restart a reflexd that is right. So it reads the kernel's AF_UNIX
+# table instead: a listening entry (flags 00010000, accepting connections) on
+# the core's socket path means a live core is there, and the socket file a dead
+# core leaves behind has none.
+core_up() {
+  [ -n "$core" ] || return 1
+  awk -v p=" $core" '$4 == "00010000" && substr($0, length($0) - length(p) + 1) == p { live = 1 } END { exit !live }' \
+    "$procnet" 2> /dev/null
+}
+
+nl='
+'
+# One ask of /api/state: the token on curl's stdin, never in its arguments, and
+# the body kept, since the body is what says whether reflexd is still right
+# about the core. Only a 2xx carrying reflexd's own state, or a refused token,
+# is an answer; a 500 or a stranger on the port is silence, not a daemon.
+ask() {
+  out=$(printf 'X-Reflex-Token: %s\n' "$token" |
+    curl -sS -m 8 -H @- -w "$nl%{http_code}" "http://127.0.0.1:$port/api/state" 2> /dev/null) || out=
+  code=${out##*"$nl"}
+  body=${out%"$nl"*}
+  case $code in 2?? | 401) ;; *) code=000 ;; esac
+  herdr=
+  agents=
+  case $body in *'"herdr":true'*) herdr=1 ;; *'"herdr":false'*) herdr=0 ;; esac
+  case $body in *'"agents":['*) agents=1 ;; esac
+}
+
+for _ in 1 2; do
+  ask
+  # A refused token: the socket is alive and this cannot be fixed here.
+  [ "$code" = 401 ] && exit 0
+  # reflexd answered with its own state: nothing is wedged, see half two.
+  [ -n "$herdr" ] && [ -n "$agents" ] && break
+done
+
+if [ -n "$herdr" ] && [ -n "$agents" ]; then
+  # It answered. Half two: a daemon that answers and still says the core is
+  # gone, while the core answers, is the wrong one.
+  if [ "$herdr" = 1 ] || [ "$backend" = herdr ]; then
+    rm -f "$herdrstamp"
+    exit 0
+  fi
+  since=$(sed 's/^0*//' "$herdrstamp" 2> /dev/null | tail -n 1)
+  case $since in ''|*[!0-9]*) since=0 ;; esac
+  # First sight of it: the clock starts now, it has 30 s to come back.
+  if [ "$since" -eq 0 ]; then
+    printf '%s\n' "$now" > "$herdrstamp"
+    exit 0
+  fi
+  [ $((now - since)) -gt 30 ] || exit 0
+  # Only when the core is there too: then it is reflexd that is wrong.
+  core_up || exit 0
+  why="said herdr-core was unreachable for $((now - since)) s, but the core is up"
+else
+  # Asked twice, 8 s each, and nothing came back: it holds the socket and
+  # answers nobody.
+  why="stopped answering on 127.0.0.1:$port/api/state: two asks, 8 s each, got nothing"
+fi
+
+# The evidence, so the reason survives the restart: open files and a stack
+# sample, then one line in the journal saying why (Stalls.recover).
+file=$state/reflexd-stuck-$(date -u +%Y%m%dT%H%M%SZ).txt
+{
+  printf 'reflexd %s\nat %s (pid %s)\n' "$why" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${pid:-?}"
+  if [ -n "$pid" ] && [ -r "/proc/$pid/status" ]; then
+    printf -- '--- /proc/%s/status\n' "$pid"
+    sed -n '1,20p' "/proc/$pid/status"
+    printf -- '--- open files (/proc/%s/fd)\n' "$pid"
+    find "/proc/$pid/fd" -maxdepth 1 -printf '%p -> %l\n' 2> /dev/null | head -n 200
+    if command -v gdb > /dev/null 2>&1; then
+      printf -- '--- backtrace\n'
+      gdb -batch -nx -ex 'thread apply all bt' -p "$pid" 2> /dev/null | head -n 400
+    fi
+  fi
+} > "$file" || true
+
+# The newest five only: names sort by their UTC stamp.
+find "$state" -maxdepth 1 -name 'reflexd-stuck-*.txt' | sort -r |
+  tail -n +6 | while IFS= read -r old; do rm -f "$old"; done
+
+printf '%s\n' "$now" > "$stamp"
+rm -f "$herdrstamp"
+printf 'reflexd %s; restarted it (pid %s; evidence in %s)\n' \
+  "$why" "${pid:-?}" "$file" >&2
+systemctl --user restart reflexd

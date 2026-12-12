@@ -1,0 +1,131 @@
+#!/bin/sh
+# reflex-gate-idle: how long this session's screen has been idle, in whole
+# seconds, for the Permission Guard's away rule. The rail pushes it to reflexd
+# every 15 s as `/api/gate/config`'s idleSec (Client-2.6), so "When away: auto"
+# can wait until you have really stepped away.
+#
+#   reflex-gate-idle      -> 125
+#   reflex-gate-idle 600  -> 600      (the away threshold, for a source that
+#                                      can only say "away")
+#
+# Sources, in order, because no single one answers on every desktop here:
+#
+#   1. org.freedesktop.ScreenSaver.GetSessionIdleTime on the session bus, with
+#      dbus-send, then gdbus: real seconds, on the desktops that implement it.
+#      Hyprland does not (hypridle consumes ext-idle-notify-v1 and exports no
+#      such name), so on Omarchy there is usually nothing here.
+#   2. logind's own idle mark for this session: IdleSinceHint is the
+#      microsecond timestamp it went idle, so now minus that is real seconds.
+#      logind watches your input devices itself and needs no desktop support,
+#      which is what makes the away rule work under Hyprland.
+#   3. logind's IdleHint alone: yes/no rather than a duration. "yes" answers
+#      with the away threshold (the time at which the rule trips); "no" is not
+#      an answer at all, so the sources after this one still run. Nothing on
+#      Hyprland calls logind's SetIdleHint, so on Omarchy it is always "no":
+#      taking it would mean Present for ever.
+#   4. Hyprland's own screens, for a session logind says nothing about (an
+#      Omarchy session started from a TTY): with every monitor's DPMS off you
+#      are not at the machine, so that answers with the away threshold, and a
+#      screen that is still on answers 0. hyprctl prints compact JSON, so the
+#      match allows the whitespace jq would add as well as its absence.
+#
+# Prints 0 and exits 3 when no source answered: an idle time that could not be
+# read must never read as away, and the rail says the away rule cannot trip
+# here instead of showing Present for ever.
+set -u
+
+threshold=${1:-600}
+case $threshold in
+  '' | *[!0-9]*) threshold=600 ;;
+esac
+[ "$threshold" -ge 30 ] || threshold=30
+
+# 1. The session bus, in milliseconds.
+idle_ms=""
+if command -v dbus-send > /dev/null 2>&1; then
+  idle_ms=$(dbus-send --session --print-reply --dest=org.freedesktop.ScreenSaver \
+    /ScreenSaver org.freedesktop.ScreenSaver.GetSessionIdleTime 2> /dev/null |
+    sed -n 's/.*uint32 \([0-9][0-9]*\)$/\1/p' | head -n 1)
+fi
+
+if [ -z "$idle_ms" ] && command -v gdbus > /dev/null 2>&1; then
+  idle_ms=$(gdbus call --session --dest org.freedesktop.ScreenSaver \
+    --object-path /ScreenSaver --method org.freedesktop.ScreenSaver.GetSessionIdleTime 2> /dev/null |
+    sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p' | head -n 1)
+fi
+
+case ${idle_ms:-} in
+  '' | *[!0-9]*) ;;
+  *)
+    printf '%s\n' "$((idle_ms / 1000))"
+    exit 0
+    ;;
+esac
+
+# 2 and 3. logind. Its own answer for this session; without XDG_SESSION_ID the
+# newest session listed for this user, which is the seat you are at.
+session=${XDG_SESSION_ID:-}
+if [ -z "$session" ] && command -v loginctl > /dev/null 2>&1; then
+  session=$(loginctl list-sessions --no-legend 2> /dev/null |
+    awk -v u="${USER:-}" 'NF >= 3 && $3 == u { s = $1 } END { if (s != "") print s }')
+fi
+
+# One property of that session, as its value (older logind prints
+# "Name=value", newer ones the value alone with --value).
+session_prop() {
+  out=$(loginctl show-session "$session" -p "$1" 2> /dev/null) || return 1
+  out=$(printf '%s\n' "$out" | head -n 1)
+  case $out in
+    "$1"=*) out=${out#*=} ;;
+  esac
+  printf '%s\n' "$out"
+}
+
+idle=""
+if [ -n "$session" ] && command -v loginctl > /dev/null 2>&1; then
+  if since=$(session_prop IdleSinceHint); then
+    case $since in
+      '' | *[!0-9]*) since=0 ;;
+    esac
+    if [ "$since" -gt 0 ]; then
+      now=$(date +%s)
+      idle=$((now - since / 1000000))
+      [ "$idle" -ge 0 ] || idle=0
+      [ "$idle" -le 86400 ] || idle=86400
+    elif hint=$(session_prop IdleHint); then
+      # IdleHint knows only whether you are away, never for how long. "yes" is
+      # an answer (the threshold); "no" is not, because on Hyprland nothing
+      # ever sets it: the DPMS source below still has to run, and answering 0
+      # here would show Present for ever.
+      case $hint in
+        yes | true | 1) idle=$threshold ;;
+        *) idle="" ;;
+      esac
+    fi
+  fi
+fi
+
+if [ "$idle" != "" ]; then
+  printf '%s\n' "$idle"
+  exit 0
+fi
+
+# 4. Hyprland: every monitor with DPMS off is a machine nobody is at. A screen
+# still on is you, here. hyprctl prints compact JSON ("dpmsStatus":true with no
+# space after the colon), which is why this allows any whitespace there rather
+# than the one space a sample would show; a monitor list with no such field is
+# no answer.
+if command -v hyprctl > /dev/null 2>&1; then
+  monitors=$(hyprctl monitors -j 2> /dev/null)
+  if printf '%s' "$monitors" | grep -Eq '"dpmsStatus"[[:space:]]*:[[:space:]]*true'; then
+    printf '0\n'
+    exit 0
+  fi
+  if printf '%s' "$monitors" | grep -Eq '"dpmsStatus"[[:space:]]*:[[:space:]]*false'; then
+    printf '%s\n' "$threshold"
+    exit 0
+  fi
+fi
+
+printf '0\n'
+exit 3

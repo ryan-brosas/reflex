@@ -1,0 +1,147 @@
+{
+  "id": "settings-profiles",
+  "model": "cliproxyapi/claude-sonnet-5-5",
+  "agent": "ac2ebb9c7ec545f799438fa56efb0480",
+  "status": "completed",
+  "result": {
+    "worker": "settings-profiles",
+    "items": [
+      {
+        "feature": "Keep awake while agents work (never sleep mid-run; battery floor; display option)",
+        "macRef": "app/Sources/Reflex/KeepAwake.swift:96",
+        "macEvidence": "let r = IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),",
+        "linuxStatus": "missing",
+        "linuxRef": "",
+        "linuxEvidence": "",
+        "target": "linux-bin",
+        "omarchyHook": "systemd-inhibit --what=sleep:idle held by a small user service that follows reflexd's working-agent count; battery floor from /sys/class/power_supply",
+        "blocker": "I did not check how Linux learns the working count. The rail Service.qml already has it, so an inhibitor could start there. The Mac mode, battery and display options would need new Linux settings keys.",
+        "effort": "M",
+        "value": "high",
+        "why": "A laptop running Omarchy would suspend or idle-lock in the middle of a long agent run, and nothing on Linux stops that today."
+      },
+      {
+        "feature": "Terminal theme follows the Omarchy theme (and light or dark), not a fixed Tokyo Night list",
+        "macRef": "app/Sources/Reflex/Themes.swift:262",
+        "macEvidence": "for app in [\"/Applications/Ghostty.app\", NSHomeDirectory() + \"/Applications/Ghostty.app\"] {",
+        "linuxStatus": "partial",
+        "linuxRef": "web/app.js:67",
+        "linuxEvidence": "const THEMES = {",
+        "target": "web-ui",
+        "omarchyHook": "~/.config/omarchy/current/theme (colors.toml, or the terminal config it generates) read by reflexd or a small linux-bin helper; the theme-set hook (hooks.md) triggers a refresh",
+        "blocker": "I did not open the omarchy skill files, so I did not confirm the colors file name. Linux would need a small endpoint or file the web UI can read, since ADR 0002 forbids daemon edits.",
+        "effort": "M",
+        "value": "high",
+        "why": "The web terminal and Reflex Settings would match whichever Omarchy theme you switch to, instead of a hardcoded Tokyo Night."
+      },
+      {
+        "feature": "Terminal font family picker (monospace families only)",
+        "macRef": "app/Sources/Reflex/SettingsView.swift:513",
+        "macEvidence": "Picker(selection: $themes.fontFamily) {",
+        "linuxStatus": "missing",
+        "linuxRef": "web/app.js:2256",
+        "linuxEvidence": "function renderSettingsTab() {",
+        "target": "web-ui",
+        "omarchyHook": "omarchy-font-current / fc-list :spacing=mono to pick the default; web terminal uses a CSS font-family",
+        "blocker": "The web Settings page only has font size. The font would come from the same helper as the theme item above. Fonts must be installed on the machine that opens the browser.",
+        "effort": "S",
+        "value": "low",
+        "why": "The web terminal would use your Omarchy mono font instead of a browser default."
+      },
+      {
+        "feature": "Routing: choose the decision provider (TypeSafe, OpenRouter, Vercel AI Gateway), and the long-context toggle",
+        "macRef": "app/Sources/Reflex/Daemon.swift:116",
+        "macEvidence": "env[\"DECISION_PROVIDER\"] = s.jevProvider",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/systemd/reflexd.service:29",
+        "linuxEvidence": "Environment=DECISION_PROVIDER=typesafe",
+        "target": "env-only",
+        "omarchyHook": "DECISION_PROVIDER and JEV_CREDENTIAL_COMMAND in reflexd.env, with one secret-tool entry per provider (service dev.reflex.<provider>)",
+        "blocker": "reflex-decision-key stores only the TypeSafe key and the unit's credential command looks up only that service. Only the default is wired, so other providers need more secret-tool lookups, the matching key variables, and a restart.",
+        "effort": "S",
+        "value": "medium",
+        "why": "You could point Ask and the Peek decisions at OpenRouter or Vercel without hand-editing the unit."
+      },
+      {
+        "feature": "Routing: Apply & Test of the key, with a status chip and a custom credential command (e.g. 1Password)",
+        "macRef": "app/Sources/Reflex/RoutingPane.swift:405",
+        "macEvidence": "? \"Optional JSON argv (e.g. 1Password CLI) that prints a key instead of storing one in Keychain.\")",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/systemd/reflexd.service:30",
+        "linuxEvidence": "Environment='JEV_CREDENTIAL_COMMAND=[\"secret-tool\",\"lookup\",\"service\",\"dev.reflex.jev\"]'",
+        "target": "web-ui",
+        "omarchyHook": "secret-tool store/lookup/clear, and a command override in reflexd.env",
+        "blocker": "The web Settings page has no Routing section. reflex-decision-key covers the CLI side. A web form must post to reflexd without editing daemon/ (the secret would have to go through a linux-bin helper).",
+        "effort": "M",
+        "value": "medium",
+        "why": "You could set, replace, test and remove the key from the Settings page, not only a terminal command."
+      },
+      {
+        "feature": "Profiles pane: list, sign in, make default, and remove harness profiles, with the lease holder and generation",
+        "macRef": "app/Sources/Reflex/ProfilesPane.swift:439",
+        "macEvidence": "struct ProfilesPane: View {",
+        "linuxStatus": "partial",
+        "linuxRef": "scripts/reflex.sh:73",
+        "linuxEvidence": "#   reflex profile new|login|run|exec|ls|default|shell|adopt|rm ...",
+        "target": "web-ui",
+        "omarchyHook": "reflex profile ls --json style output, shown in web Settings",
+        "blocker": "deferred D49. The CLI and the keys layer already work on Linux (keys/src/keychain.ts returns null off darwin, and profiles.md describes the Linux file store). Only the page is missing.",
+        "effort": "M",
+        "value": "medium",
+        "why": "You could see which Claude, Codex or pi logins this machine holds and which one is the default, without the CLI."
+      },
+      {
+        "feature": "Settings page covers only appearance, theme, font size and phone keyboard prefs, not the daemon settings",
+        "macRef": "app/Sources/Reflex/SettingsView.swift:303",
+        "macEvidence": "private struct KeepAwakeSection: View {",
+        "linuxStatus": "missing",
+        "linuxRef": "web/app.js:2256",
+        "linuxEvidence": "function renderSettingsTab() {",
+        "target": "web-ui",
+        "omarchyHook": "reflexd.env keys (REFLEX_HARNESS, REFLEX_NEW_ROOT, REFLEX_ROOTS, REFLEX_THRESHOLD) edited by a linux-bin helper, then systemctl --user restart reflexd",
+        "blocker": "I saw no web endpoint that writes these. Writing them means a linux-bin helper that edits the 0600 env file and restarts reflexd, which ADR 0002 permits. Tokens must stay out of argv.",
+        "effort": "L",
+        "value": "low",
+        "why": "Default harness, new-session root and scan roots could change from the browser instead of editing reflexd.env."
+      }
+    ],
+    "skipped": [
+      {
+        "feature": "Launch at login, Dock icon, Cmd-Tab, menu-bar mode, edge delay",
+        "reason": "Mac-only (SMAppService, Dock). On Linux, systemd already starts reflexd and the rail is the bar."
+      },
+      {
+        "feature": "Gate settings (away mode, undo ms, shadow)",
+        "reason": "Part of Permission Guard (D8, deferred). The unit already pins REFLEX_GATE_MODE=off."
+      },
+      {
+        "feature": "Phone, remote and HTTPS toggles",
+        "reason": "D9 phone over Tailscale is deferred."
+      },
+      {
+        "feature": "Desktop streaming encoder settings",
+        "reason": "Out of scope for v1 (voxl desktop streaming)."
+      },
+      {
+        "feature": "Sparkle automatic updates toggle",
+        "reason": "Out of scope for v1."
+      },
+      {
+        "feature": "Importing Ghostty-format theme files",
+        "reason": "Omarchy themes would replace it, since the Omarchy theme item above covers the same need."
+      }
+    ]
+  },
+  "error": null,
+  "turns": 11,
+  "toolCalls": 26,
+  "ms": 62008,
+  "note": "",
+  "usage": {
+    "input": 35941,
+    "output": 8446,
+    "cacheRead": 238721,
+    "cacheWrite": 0,
+    "cost": 0.1802141
+  }
+}

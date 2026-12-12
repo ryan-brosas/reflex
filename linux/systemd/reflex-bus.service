@@ -1,0 +1,21 @@
+# The Linux end of Reflex's machine bus (linux/bin/reflex-bus): answers
+# `reflex home ...`, `reflex on MACHINE ...` and `reflex move self` from
+# sessions this machine moved, so the agent gets an answer instead of waiting
+# out its deadline. The rail runs the same helper while the Omarchy shell is
+# up; the bus claim decides which of them answers one request, so this unit is
+# for when the shell is down. Your token is not here: the helper reads it from
+# reflexd.env for curl only.
+[Unit]
+Description=Reflex: answer other machines' requests
+After=reflexd.service
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex-bus
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

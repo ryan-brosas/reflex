@@ -1,0 +1,421 @@
+#!/bin/sh
+# reflex-tailscale: this machine on your tailnet, and HTTPS for reflexd.
+# The Linux side of app/Sources/Reflex/Tailnet.swift (detect, serveStatus,
+# ensureHTTPS, disableHTTPS). tailscaled itself is asked, never guessed from
+# network interfaces: a headless tailscaled in userspace mode has no 100.x
+# interface at all, and in that mode tailnet connections arrive on localhost,
+# so reflexd can stay on 127.0.0.1 and still be reachable from your tailnet
+# only.
+#
+# Tailscale Serve wraps reflexd in trusted TLS (https://<machine>.ts.net
+# [:port]) without disturbing a port another service owns, and HTTPS is what
+# lets browsers stream a desktop, read the clipboard and lock the keyboard.
+#
+#   reflex-tailscale            the best address this machine has; notices
+#                               without changing anything, and writes
+#                               <data>/tailscale.json for web Settings
+#   reflex-tailscale --status   the same, one line per fact
+#   reflex-tailscale --base     the base URL reflex-web should open
+#   reflex-tailscale --on       turn HTTPS on: tailscale serve on the first
+#                               free port of 443, 8443, 10000
+#   reflex-tailscale --off      remove ONLY Reflex's own Serve port, leaving
+#                               every other service's Serve port alone
+#   reflex-tailscale --check    exit 0 when a phone could reach this machine,
+#                               else say why (Pairing.start)
+#
+# Nothing here runs at login, and install.sh only reads: a Serve port exposes
+# reflexd on your tailnet, so turning it on is your command.
+#
+# REFLEX_DATA (default ~/.local/share/reflex) holds reflexd.env and
+# tailscale.json.
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+statefile=$data/tailscale.json
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1; }
+
+mode=status
+case ${1:-} in
+  '') ;;
+  --status) mode=status ;;
+  --base) mode=base ;;
+  --check) mode=check ;;
+  --on) mode=on ;;
+  --off) mode=off ;;
+  *)
+    echo "usage: reflex-tailscale [--status|--base|--on|--off|--check]" >&2
+    exit 2
+    ;;
+esac
+
+if ! command -v jq > /dev/null 2>&1; then
+  echo "reflex-tailscale: needs jq (package jq)" >&2
+  exit 1
+fi
+
+port=$(setting REFLEX_PORT)
+case $port in
+  '' | *[!0-9]*) port=47823 ;;
+esac
+
+# Where reflexd listens. linux/systemd/reflexd.service pins REFLEX_BIND=127.0.0.1
+# and install.sh's reflexd.env never overrides it, so unset means only this
+# machine and tailscaled can connect; anything else is a bind the person chose
+# (Pairing-1.3's REFLEX_BIND=0.0.0.0). A name or address is only offered below
+# when it actually reaches that bind: a plain-http URL to this Wi-Fi or to the
+# tailnet name is dead while reflexd holds loopback.
+bind=$(setting REFLEX_BIND)
+case $bind in
+  '' | 127.* | ::1 | '[::1]' | localhost) bind_loopback=1 ;;
+  *) bind_loopback='' ;;
+esac
+
+# The CLI: on PATH (pacman, snap and both installers put it there), else the
+# usual spots. The daemon's list (daemon/src/voxl.ts TAILSCALE_CLIS) is the
+# Mac's and knows no /usr/bin, so that gap is an upstream PR, not a daemon
+# edit (ADR 0002); this finds the Linux install itself.
+ts_cli() {
+  if command -v tailscale > /dev/null 2>&1; then
+    command -v tailscale
+    return 0
+  fi
+  for c in /usr/bin/tailscale /usr/local/bin/tailscale /snap/bin/tailscale \
+    "$HOME/.local/bin/tailscale" "$HOME/go/bin/tailscale"; do
+    if [ -x "$c" ]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# tailscaled's own socket answers the same JSON for a headless daemon with no
+# CLI installed (Tailnet.sockets). -m keeps a dead socket from hanging.
+ts_socket() {
+  for s in /var/run/tailscale/tailscaled.sock /var/run/tailscaled.socket; do
+    if [ -S "$s" ]; then
+      printf '%s\n' "$s"
+      return 0
+    fi
+  done
+  return 1
+}
+
+lan_ip() {
+  addr=$(ip -4 route get 1.1.1.1 2> /dev/null | sed -n 's/.* src \([0-9][0-9.]*\).*/\1/p' | head -n 1)
+  if [ -z "$addr" ]; then
+    addr=$(hostname -I 2> /dev/null | awk '{print $1}')
+  fi
+  case $addr in
+    '' | 127.*) addr='' ;;
+  esac
+  printf '%s' "$addr"
+}
+
+cli=$(ts_cli) || cli=''
+sock=''
+if [ -z "$cli" ]; then
+  sock=$(ts_socket) || sock=''
+fi
+
+# The status JSON, from the CLI first and tailscaled's socket second.
+ts_status_json() {
+  if [ -n "$cli" ]; then
+    out=$("$cli" status --json 2> /dev/null || true)
+    if [ -n "$out" ]; then
+      printf '%s' "$out"
+      return 0
+    fi
+  fi
+  if [ -n "$sock" ]; then
+    curl -fs -m 2 --unix-socket "$sock" -H 'Host: local-tailscaled.sock' \
+      http://local-tailscaled.sock/localapi/v0/status 2> /dev/null || true
+  fi
+  return 0
+}
+
+ts_json=$(ts_status_json)
+ts_state=''
+dns=''
+ip=''
+tun=''
+if [ -n "$ts_json" ]; then
+  ts_state=$(printf '%s' "$ts_json" | jq -r '.BackendState // empty' 2> /dev/null || true)
+  dns=$(printf '%s' "$ts_json" | jq -r '(.Self.DNSName // empty) | sub("\\.$"; "")' 2> /dev/null || true)
+  ip=$(printf '%s' "$ts_json" | jq -r '((.Self.TailscaleIPs // []) | map(select(contains(":") | not)) | .[0]) // empty' 2> /dev/null || true)
+  tun=$(printf '%s' "$ts_json" | jq -r 'if .TUN == false then "userspace" else "tun" end' 2> /dev/null || true)
+fi
+
+# What Serve already holds: every TCP and Web port, and the Web key whose
+# handler proxies to reflexd (Tailnet.serveStatus). A status that cannot be read
+# is not an empty one: with no list of taken ports, picking 443 could steal a
+# port another service owns, so that case refuses instead (Tailnet.swift:149).
+serve_json=''
+serve_failed=''
+occupied=''
+served=''
+if [ -n "$cli" ]; then
+  if serve_out=$("$cli" serve status --json 2> /dev/null); then
+    serve_json=$serve_out
+  else
+    serve_failed=1
+  fi
+fi
+if [ -n "$serve_json" ]; then
+  occupied=$(printf '%s' "$serve_json" | jq -r '(((.TCP // {}) | keys) + (((.Web // {}) | keys) | map(split(":") | .[-1]))) | .[]' 2> /dev/null || true)
+  # shellcheck disable=SC2016 # jq binds $e and $lp; the shell does not expand them
+  served=$(printf '%s' "$serve_json" | jq -r --argjson lp "$port" '
+    [ (.Web // {}) | to_entries[] as $e
+      | (($e.value.Handlers // {}) | to_entries[])
+      | ((.value.Proxy // empty) | sub("/+$"; ""))
+      | select(test("^http://(127\\.0\\.0\\.1|localhost|\\[::1\\]):" + ($lp | tostring) + "$"))
+      | $e.key ]
+    | first // empty' 2> /dev/null || true)
+fi
+
+serve_port=''
+serve_host=''
+if [ -n "$served" ]; then
+  serve_port=${served##*:}
+  serve_host=${served%:*}
+  case $serve_port in
+    '' | *[!0-9]*) serve_port='' ;;
+  esac
+  case $serve_host in
+    *[!A-Za-z0-9.-]*) serve_host='' ;;
+  esac
+  if [ -z "$serve_port" ] || [ -z "$serve_host" ]; then
+    served=''
+  fi
+fi
+
+# The states the Mac turns into sentences (Tailnet.ensureHTTPS,
+# SettingsView.swift:1610-1621), plus "not installed" and a Serve status that
+# could not be read.
+kind=''
+msg=''
+https=''
+next_port=''
+if [ -z "$cli" ] && [ -z "$sock" ]; then
+  kind=no-cli
+  msg='Tailscale is not installed. Install it on this machine and your phone, or let them meet over this Wi-Fi.'
+elif [ -z "$cli" ]; then
+  kind=no-cli
+  msg='The tailscale CLI is not installed, so HTTPS cannot be turned on here (tailscaled is running). Install the tailscale package.'
+elif [ -z "$ts_state" ] || [ "$ts_state" != Running ]; then
+  kind=off
+  if [ -z "$ts_state" ]; then
+    msg='Tailscale is installed but not answering. Start it: sudo systemctl enable --now tailscaled, then: tailscale up'
+  else
+    msg="Tailscale is not running on this machine ($ts_state). Start it: tailscale up"
+  fi
+elif [ -z "$dns" ]; then
+  kind=no-magicdns
+  msg='MagicDNS is not enabled on your tailnet. Enable MagicDNS and HTTPS in the Tailscale admin console (DNS) to use HTTPS.'
+elif [ -n "$serve_failed" ]; then
+  kind=serve-unreadable
+  msg='Could not read "tailscale serve status"; nothing was changed. Run: tailscale serve status'
+elif [ -n "$served" ]; then
+  kind=on
+  if [ "$serve_port" = 443 ]; then
+    https="https://$serve_host"
+  else
+    https="https://$serve_host:$serve_port"
+  fi
+else
+  for cand in 443 8443 10000; do
+    if ! printf '%s\n' "$occupied" | grep -qx "$cand"; then
+      next_port=$cand
+      break
+    fi
+  done
+  if [ -z "$next_port" ]; then
+    kind=ports-taken
+    msg='All Tailscale Serve HTTPS ports (443, 8443, 10000) are already in use.'
+  else
+    kind=serve-off
+  fi
+fi
+
+# The best address a phone could use now: the HTTPS Serve name, else the
+# tailnet name, else the LAN IP, else loopback (Pairing.start's ladder) - each
+# one gated on reflexd being reachable there. A Serve HTTPS port reaches
+# reflexd wherever it binds, and in userspace mode tailscaled itself forwards
+# tailnet connections to localhost, so only those two rungs survive a loopback
+# bind; the Mac reaches this state by setting remote and binding 0.0.0.0
+# (Daemon.swift:76-79), which the Linux unit does not.
+lan=$(lan_ip)
+base_host=${dns:-$ip}
+base_url=''
+compute_base() {
+  if [ -n "$https" ]; then
+    base_url=$https
+  elif [ -z "$bind_loopback" ]; then
+    if [ -n "$base_host" ]; then
+      base_url="http://$base_host:$port"
+    elif [ -n "$lan" ]; then
+      base_url="http://$lan:$port"
+    else
+      base_url="http://127.0.0.1:$port"
+    fi
+  elif [ "$tun" = userspace ] && [ -n "$base_host" ]; then
+    base_url="http://$base_host:$port"
+  else
+    base_url="http://127.0.0.1:$port"
+  fi
+}
+compute_base
+
+# The plain-words state web Settings reads (like awake.json), written whole or
+# not at all, so a half-written file never reaches a screen.
+write_state() {
+  mkdir -p "$data" 2> /dev/null || true
+  serve_port_json=0
+  if [ -n "$serve_port" ]; then
+    serve_port_json=$serve_port
+  fi
+  # shellcheck disable=SC2016 # jq binds $at ... $message; the shell does not
+  if jq -n --argjson at "$(date +%s)" --arg state "$kind" --arg cli "$cli" \
+    --arg host "${dns:-}" --arg ip "${ip:-}" --arg mode "${tun:-}" \
+    --arg base "$base_url" --argjson port "$serve_port_json" --arg message "$msg" \
+    '{at:$at,state:$state,cli:$cli,host:$host,ip:$ip,mode:$mode,base:$base,port:$port,message:$message}' \
+    > "$statefile.new" 2> /dev/null; then
+    mv "$statefile.new" "$statefile"
+  fi
+  return 0
+}
+
+say() { printf '%s\n' "$1"; }
+
+# What a person asked for and did not get (a Serve port, a certificate) also
+# lands in a notification, the way reflex-web's say() does.
+tell() {
+  echo "reflex-tailscale: $1" >&2
+  if command -v omarchy-notification-send > /dev/null 2>&1; then
+    omarchy-notification-send -u critical Reflex "$1" > /dev/null 2>&1 || true
+  fi
+}
+
+host_line() {
+  if [ -n "$dns" ] && [ -n "$ip" ]; then
+    say "Tailscale: $dns ($ip)"
+  elif [ -n "$dns" ]; then
+    say "Tailscale: $dns"
+  elif [ -n "$ip" ]; then
+    say "Tailscale: $ip"
+  fi
+}
+
+# Turn HTTPS on: an existing handler for reflexd is reused, else the first free
+# port of 443, 8443, 10000 (never one another service owns).
+if [ "$mode" = on ]; then
+  case $kind in
+    on)
+      write_state
+      say "Tailscale HTTPS is already on: $https"
+      exit 0
+      ;;
+    serve-off)
+      if serve_err=$("$cli" serve --bg --yes "--https=$next_port" "http://127.0.0.1:$port" 2>&1 > /dev/null); then
+        if [ "$next_port" = 443 ]; then
+          https="https://$dns"
+        else
+          https="https://$dns:$next_port"
+        fi
+        kind=on
+        serve_port=$next_port
+        serve_host=$dns
+        compute_base
+        write_state
+        say "Tailscale HTTPS is on: $https (Serve port $serve_port)"
+        say 'Other Serve ports were left alone; reflex-tailscale --off removes this one.'
+        exit 0
+      fi
+      low=$(printf '%s' "$serve_err" | tr '[:upper:]' '[:lower:]')
+      case $low in
+        *https*"not enabled"*)
+          kind=no-https
+          msg='HTTPS certificates are not enabled on your tailnet yet. Enable HTTPS in the Tailscale admin console (DNS).'
+          ;;
+        *)
+          msg=${serve_err:-"tailscale serve exited nonzero."}
+          ;;
+      esac
+      write_state
+      tell "$msg"
+      exit 1
+      ;;
+  esac
+  # Nothing to add: the tailnet cannot carry an HTTPS name yet.
+  write_state
+  tell "$msg"
+  exit 1
+fi
+
+# Remove ONLY the Serve port that forwards to reflexd (Tailnet.disableHTTPS).
+if [ "$mode" = off ]; then
+  if [ -n "$serve_failed" ]; then
+    tell 'Could not read "tailscale serve status"; nothing was changed. Run: tailscale serve status'
+    exit 1
+  fi
+  if [ -n "$served" ]; then
+    if "$cli" serve "--https=$serve_port" off > /dev/null 2>&1; then
+      say "Tailscale HTTPS off: Serve port $serve_port removed; other ports untouched."
+      kind=serve-off
+      https=''
+      served=''
+      removed_port=$serve_port
+      serve_port=''
+      serve_host=''
+      compute_base
+      msg="Tailscale HTTPS is off (port $removed_port removed); reflex-tailscale --on turns it back on."
+      write_state
+      exit 0
+    fi
+    tell "could not remove Serve port $serve_port; run: tailscale serve --https=$serve_port off"
+    exit 1
+  fi
+  say 'Tailscale HTTPS is already off: nothing in Serve points at reflexd.'
+  exit 0
+fi
+
+# Could a phone reach this machine at all (Pairing.start / Pairing-1.3)? Only
+# when the address the ladder would hand out is one a phone can open: an HTTPS
+# Serve name, or plain http on a name or address that reaches reflexd's bind.
+# A tailnet name or a LAN IP beside a loopback bind is not reachable, so saying
+# so would promise a link that cannot connect.
+if [ "$mode" = check ]; then
+  case $base_url in
+    http://127.0.0.1:* | http://localhost:* | 'http://[::1]:'*) ;;
+    *)
+      exit 0
+      ;;
+  esac
+  echo "Your phone cannot reach this machine yet. Install Tailscale on both machines, or allow this Wi-Fi: REFLEX_BIND=0.0.0.0 in $envfile (plain http, unencrypted)."
+  exit 1
+fi
+
+if [ "$mode" = base ]; then
+  printf '%s\n' "$base_url"
+  exit 0
+fi
+
+write_state
+case $kind in
+  on)
+    host_line
+    if [ "$tun" = userspace ]; then
+      say 'Tailscale is in userspace mode: no interface; tailnet traffic arrives on localhost.'
+    fi
+    say "Tailscale HTTPS: $https"
+    ;;
+  serve-off)
+    host_line
+    say "Tailscale HTTPS is off; reflex-tailscale --on serves reflexd on the first free port (443, 8443, 10000)."
+    ;;
+  *)
+    say "Tailscale: $msg"
+    ;;
+esac
+exit 0

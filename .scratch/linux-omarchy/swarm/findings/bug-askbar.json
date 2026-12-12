@@ -1,0 +1,19 @@
+{
+  "id": "bug-askbar",
+  "model": "cliproxyapi/oc/deepseek-v4.1-flash",
+  "agent": "de00702fb9a7427a9cabe0b742c17078",
+  "status": "timedOut",
+  "result": null,
+  "error": null,
+  "turns": 62,
+  "toolCalls": 78,
+  "usage": {
+    "input": 197864,
+    "output": 77270,
+    "cacheRead": 6425216,
+    "cacheWrite": 0,
+    "cost": 0
+  },
+  "session": "t2hk",
+  "ms": 1800085
+}

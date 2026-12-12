@@ -1,0 +1,819 @@
+#!/bin/sh
+# reflex-move: move a live agent, or a whole machine's agents, to another
+# machine the way the Mac's move does (app/Sources/Reflex/HerdrMove.swift).
+# Reflex closes the agent here and resumes the same session there, after
+# copying everything it needs to be the same session: its project
+# (`reflex sync`), the paths its work needs (`reflex bring`), your logins when
+# Reflex made the machine (`reflex creds`) and its conversation
+# (`reflex session`), then the lines it wrote before the close, copied again.
+#
+#   reflex-move PANE --to MACHINE [PATH...]   one agent; PATHs are what it said
+#                                            its work needs besides its project
+#   reflex-move --machine FROM --to TO       every session on FROM, one at a time
+#   reflex-move state                        what is moving, as JSON (Peek reads it)
+#   reflex-move dismiss PANE                 clear PANE's note
+#   reflex-move cancel PANE                  drop PANE's queued move
+#
+# A turn may start while the files go: nothing is closed mid-turn. An agent
+# that is mid-turn (or waiting on you) when the copy is done is queued instead
+# ("Moves to X once this turn ends"), and the rail runs the same command again
+# when its turn ends (Service.qml's move queue, MoveButton-1.4). A resume that
+# does not go brings it back where it was, so an agent is never lost
+# (HerdrMove-1.2).
+#
+# Its notes are the progress line a move shows (MoveButton-1.5) and why it
+# stopped (HerdrMove-1.3): $REFLEX_DATA/move.json, one entry per pane, written
+# by rename so a reader never sees half of one. Nothing here reads, prints or
+# passes the token except to curl on stdin (-H @-): never in argv, a URL, a
+# unit file or a log. No daemon change: reflexd's /api/state, /api/config,
+# /api/close and /api/resume are what any rail already uses (ADR 0002).
+# jq binds $pane, $e, $m, $s, $cwd and the rest in these filters: they are
+# jq's, not the shell's, which is what SC2016 asks about.
+# shellcheck disable=SC2016
+set -u
+
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+state=$data/move.json
+port=$(sed -n 's/^REFLEX_PORT=["'"'"']\{0,1\}\([^"'"'"']*\)["'"'"']\{0,1\}$/\1/p' "$envfile" 2>/dev/null | tail -n 1)
+port=${port:-47823}
+token=$(sed -n 's/^REFLEX_TOKEN=["'"'"']\{0,1\}\([^"'"'"']*\)["'"'"']\{0,1\}$/\1/p' "$envfile" 2>/dev/null | tail -n 1)
+
+# This machine's own reflex (the command the shell and agents run), or the
+# copy install.sh lays down when PATH has none yet.
+reflex_bin=${REFLEX_REFLEX:-}
+if [ -z "$reflex_bin" ]; then
+  if command -v reflex > /dev/null 2>&1; then reflex_bin=reflex; else reflex_bin=$data/bin/reflex; fi
+fi
+
+# What the move is on: set by the caller (one pane, or one machine's list).
+pane=""
+to="."
+src="."
+_cpid=""
+_cpgid=0
+_ef=""
+_of=""
+_mpid=""
+
+say() { echo "reflex-move: $*" >&2; }
+die() {
+  say "$*"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+reflex-move PANE --to MACHINE [PATH...]   move one agent
+reflex-move --machine FROM --to TO        every session on FROM
+reflex-move state                        what is moving, as JSON
+reflex-move dismiss PANE                 clear PANE's note
+reflex-move cancel PANE                  drop PANE's queued move
+EOF
+}
+
+# reflexd, the token on stdin (-H @-): never in argv, a URL or a log.
+api() { # api PATH
+  [ -n "$token" ] || return 1
+  printf 'X-Reflex-Token: %s\n' "$token" | curl -fsS -m 10 -H @- "http://127.0.0.1:$port$1"
+}
+
+api_post() { # api_post PATH JSON
+  [ -n "$token" ] || return 1
+  printf 'X-Reflex-Token: %s\nContent-Type: application/json\n' "$token" |
+    curl -fsS -m 120 -H @- -d "$2" "http://127.0.0.1:$port$1"
+}
+
+# Post JSON to reflexd and check the body JSON (HTTP 200 can carry ok:false or a
+# dispatch object with numeric id on /api/resume). Sets _api_out, _api_err, _api_did.
+api_post_check() { # api_post_check PATH JSON [REQUIRE_OK]
+  _api_out=""
+  _api_err=""
+  _api_did=""
+  _api_out=$(api_post "$1" "$2") || return 1
+  printf '%s' "$_api_out" | jq -e . > /dev/null 2>&1 || {
+    _api_err="unexpected response from reflexd"
+    return 1
+  }
+  _api_ok=$(printf '%s' "$_api_out" | jq -r 'if has("ok") then (.ok | tostring) else "" end' 2> /dev/null)
+  if [ "$_api_ok" = "false" ]; then
+    _api_err=$(printf '%s' "$_api_out" | jq -r '.error // .message // .detail // ""' 2> /dev/null)
+    return 1
+  fi
+  if [ "${3:-0}" = "1" ]; then
+    [ "$_api_ok" = "true" ] || {
+      _api_err=$(printf '%s' "$_api_out" | jq -r '.error // .message // .detail // ""' 2> /dev/null)
+      return 1
+    }
+    return 0
+  fi
+  if [ "$_api_ok" != "true" ] && ! printf '%s' "$_api_out" | jq -e '(.id? | type) == "number"' > /dev/null 2>&1; then
+    _api_err=$(printf '%s' "$_api_out" | jq -r '.error // .message // .detail // ""' 2> /dev/null)
+    return 1
+  fi
+  _api_did=$(printf '%s' "$_api_out" | jq -r 'if (.id? | type) == "number" then (.id | tostring) else "" end' 2> /dev/null)
+  return 0
+}
+
+first_line_file() { # first_line_file FILE
+  [ -s "${1:-}" ] || return 0
+  awk 'NF { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print substr($0, 1, 160); exit }' "$1" 2> /dev/null || true
+}
+
+# A value out of JSON, as text ("" when it is not there).
+field() { # field JSON KEY
+  printf '%s' "$1" | jq -r --arg k "$2" '(.[$k] // "") | if type == "string" then . else tostring end' 2>/dev/null
+}
+
+# A pane id as the rail and linux/bin/reflex-attach take it: a letter or
+# digit first, then letters, digits, . _ : - (max 64 chars per segment) and
+# optional / for another machine.
+valid_pane() { # valid_pane ID
+  [ $# -eq 1 ] || return 1
+  case $1 in "" | *..* | */ | */*/*) return 1 ;; esac
+  case $1 in *[!A-Za-z0-9._:/-]*) return 1 ;; esac
+  case $1 in
+    */*)
+      _vp1=${1%%/*}
+      _vp2=${1#*/}
+      ;;
+    *)
+      _vp1=$1
+      _vp2=ok
+      ;;
+  esac
+  case $_vp1 in [A-Za-z0-9]*) ;; *) return 1 ;; esac
+  case $_vp2 in [A-Za-z0-9]*) ;; *) return 1 ;; esac
+  [ "${#_vp1}" -ge 1 ] && [ "${#_vp1}" -le 64 ] && [ "${#_vp2}" -ge 1 ] && [ "${#_vp2}" -le 64 ]
+}
+
+# This machine, or a machine reflexd lists as connected.
+machines() {
+  api /api/config 2>/dev/null |
+    jq -r '(.machineStates // {}) as $s
+      | (.machines // []) | if type == "array" then . else [] end
+      | map(select(type == "string"))
+      | map(select(($s[.] // "connected") == "connected")) | .[]' 2>/dev/null
+}
+
+known_machine() { # known_machine NAME
+  case $1 in "." | here | home | "this machine") return 0 ;; esac
+  [ -n "$1" ] || return 1
+  machines | grep -qxF -- "$1"
+}
+
+# The machine's name ("." for this one), or 1 when reflexd does not list it.
+resolve_machine() { # resolve_machine NAME
+  lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case $lower in "" | "." | here | home | "this machine") printf '.\n' ;;
+  *)
+    known_machine "$1" || return 1
+    printf '%s\n' "$1"
+    ;;
+  esac
+}
+
+# Only a machine Reflex here made (scripts/reflex.sh's ours(), HerdrCore.swift:283):
+# scripts/reflex.sh's creds refuses shared sandboxes without --any, and another
+# tool's machine is not ours to fill.
+made_by_reflex() { # made_by_reflex NAME
+  [ -n "$1" ] || return 1
+  [ -f "$data/boat/machines/$1" ]
+}
+
+# The agent reflexd knows as PANE, as JSON, or nothing.
+agent_of() { # agent_of PANE
+  api /api/state 2>/dev/null |
+    jq -c --arg p "$1" '(.agents // []) | map(select(.pane == $p)) | .[0] // empty' 2>/dev/null
+}
+
+# The machine a pane is on, as reflexd keeps it: "<machine>/<pane>" for
+# another machine, its own id for this one (daemon/src/herdr.ts:36).
+agent_machine() { # agent_machine PANE
+  case $1 in */*) printf '%s\n' "${1%%/*}" ;; *) printf '.\n' ;; esac
+}
+
+# The folder basename of a cwd path (without trailing slashes).
+folder_of() { # folder_of CWD
+  _f=$(printf '%s' "$1" | sed 's|/*$||')
+  _f=${_f##*/}
+  [ -n "$_f" ] || _f=$1
+  printf '%s\n' "$_f"
+}
+
+# The name the Mac gives an agent ("<kind> in <folder>").
+name_of() { # name_of KIND CWD
+  printf '%s in %s\n' "$1" "$(folder_of "$2")"
+}
+
+# The place, as the Mac's notes name it ("this machine", or the machine's
+# name).
+place_of() { # place_of MACHINE
+  case $1 in .) printf 'this machine\n' ;; *) printf '%s\n' "$1" ;; esac
+}
+
+# One entry in the state file, serialized with flock and written via unique temp
+# file + rename so concurrent writers never clobber updates and readers never
+# see a partial file.
+state_put_pane() { # state_put_pane PANE PHASE NOTE
+  [ -n "$1" ] || return 0
+  mkdir -p "$data" 2> /dev/null || return 0
+  _e=$(jq -nc --arg pane "$1" --arg to "$to" --arg phase "$2" --arg note "$3" --argjson at "$(date +%s)" \
+    '{pane: $pane, to: $to, phase: $phase, note: $note, at: $at}' 2> /dev/null) || return 0
+  (
+    flock -w 10 9 || exit 1
+    _old='{}'
+    [ -s "$state" ] && _old=$(cat "$state" 2> /dev/null)
+    _tmp=$(mktemp "$state.tmp.XXXXXX" 2> /dev/null) || exit 1
+    if printf '%s' "$_old" |
+      jq -c --arg pane "$1" --argjson e "$_e" 'if type == "object" then . + {($pane): $e} else {($pane): $e} end' > "$_tmp" 2> /dev/null && [ -s "$_tmp" ]; then
+      mv -f "$_tmp" "$state"
+    else
+      rm -f "$_tmp"
+    fi
+  ) 9> "$state.lock"
+}
+
+state_put() { # state_put PHASE NOTE
+  state_put_pane "$pane" "$1" "$2"
+}
+
+# Update an existing move note only while the pane is still tracked (not dismissed).
+# Returns 0 on update, 2 if the note was already dismissed/deleted.
+state_put_active() { # state_put_active PHASE NOTE
+  [ -n "$pane" ] || return 2
+  mkdir -p "$data" 2> /dev/null || return 0
+  _e=$(jq -nc --arg pane "$pane" --arg to "$to" --arg phase "$1" --arg note "$2" --argjson at "$(date +%s)" \
+    '{pane: $pane, to: $to, phase: $phase, note: $note, at: $at}' 2> /dev/null) || return 0
+  _rc=0
+  (
+    flock -w 10 9 || exit 1
+    [ -s "$state" ] || exit 2
+    _old=$(cat "$state" 2> /dev/null)
+    printf '%s' "$_old" | jq -e --arg pane "$pane" 'type == "object" and has($pane)' > /dev/null 2>&1 || exit 2
+    _tmp=$(mktemp "$state.tmp.XXXXXX" 2> /dev/null) || exit 1
+    if printf '%s' "$_old" |
+      jq -c --arg pane "$pane" --argjson e "$_e" '. + {($pane): $e}' > "$_tmp" 2> /dev/null && [ -s "$_tmp" ]; then
+      mv -f "$_tmp" "$state"
+    else
+      rm -f "$_tmp"
+    fi
+  ) 9> "$state.lock" || _rc=$?
+  return "$_rc"
+}
+
+# Atomically move a note from an old (closed) pane to its recovered live pane.
+state_move_note() { # state_move_note OLD_PANE NEW_PANE PHASE NOTE
+  [ -n "$2" ] || { state_del "$1"; return 0; }
+  mkdir -p "$data" 2> /dev/null || return 0
+  _e=$(jq -nc --arg pane "$2" --arg to "$to" --arg phase "$3" --arg note "$4" --argjson at "$(date +%s)" \
+    '{pane: $pane, to: $to, phase: $phase, note: $note, at: $at}' 2> /dev/null) || return 0
+  (
+    flock -w 10 9 || exit 1
+    _old='{}'
+    [ -s "$state" ] && _old=$(cat "$state" 2> /dev/null)
+    _tmp=$(mktemp "$state.tmp.XXXXXX" 2> /dev/null) || exit 1
+    if printf '%s' "$_old" |
+      jq -c --arg old "$1" --arg pane "$2" --argjson e "$_e" '(if type == "object" then del(.[$old]) else {} end) + {($pane): $e}' > "$_tmp" 2> /dev/null && [ -s "$_tmp" ]; then
+      mv -f "$_tmp" "$state"
+    else
+      rm -f "$_tmp"
+    fi
+  ) 9> "$state.lock"
+}
+
+# The pane's note, gone (the × on it, a finished move, or a move the rail drops).
+state_del() { # state_del PANE
+  [ -n "$1" ] || return 0
+  mkdir -p "$data" 2> /dev/null || return 0
+  (
+    flock -w 10 9 || exit 1
+    [ -s "$state" ] || exit 0
+    _tmp=$(mktemp "$state.tmp.XXXXXX" 2> /dev/null) || exit 1
+    if jq -c --arg pane "$1" 'if type == "object" then del(.[$pane]) else {} end' "$state" > "$_tmp" 2> /dev/null && [ -s "$_tmp" ]; then
+      mv -f "$_tmp" "$state"
+    else
+      rm -f "$_tmp"
+    fi
+  ) 9> "$state.lock"
+}
+
+# Its conversation, and the folder it is read in there (a Mac's Boat.session).
+# Run twice: before the close, while it is still here, and after it, for the
+# lines it wrote since. Keep stderr separate so warnings never corrupt stdout.
+session_copy() { # session_copy MACHINE KIND SESSION CWD FROM [PROFILE]
+  if [ -n "${6:-}" ]; then
+    "$reflex_bin" session "$1" "$2" "$3" "$4" --from "$5" --profile "$6"
+  else
+    "$reflex_bin" session "$1" "$2" "$3" "$4" --from "$5"
+  fi
+}
+
+parse_session_out() { # parse_session_out OUT DEFAULT_SESS
+  _line=$(printf '%s\n' "$1" | awk 'NF { l = $0 } END { print l }')
+  rcwd=$(printf '%s' "$_line" | cut -f 1)
+  rsess=$(printf '%s' "$_line" | cut -s -f 2)
+  [ -n "$rsess" ] || rsess=$2
+  case $rcwd in /*) return 0 ;; *) return 1 ;; esac
+}
+
+# The pane's agent gone from reflexd (the Mac waits 10 s for its close,
+# HerdrMove.swift:239).
+wait_gone() { # wait_gone PANE
+  _i=0
+  while [ "$_i" -lt 10 ]; do
+    [ -z "$(agent_of "$1")" ] && return 0
+    sleep 1
+    _i=$((_i + 1))
+  done
+  return 1
+}
+
+# Its session up on MACHINE (the Mac waits 60 s for target, 30 s for recovery,
+# HerdrMove.swift:273-274,295). Prints the live pane id on success.
+# Optional 5th arg DISPATCH_ID stops early if a failure receipt appears for it.
+wait_session() { # wait_session SESSION MACHINE [EXCLUDE_PANE] [DEFAULT_LIMIT] [DISPATCH_ID]
+  _i=0
+  _excl=${3:-}
+  _def=${4:-60}
+  _did=${5:-}
+  wait_err=""
+  case $_did in "" | *[!0-9]*) _did="" ;; esac
+  _limit=${REFLEX_MOVE_WAIT:-$_def}
+  case $_limit in "" | *[!0-9]*) _limit=$_def ;; esac
+  [ "$_limit" -gt 0 ] || _limit=$_def
+  while [ "$_i" -lt "$_limit" ]; do
+    _st=$(api /api/state 2> /dev/null) || _st=""
+    _found=$(printf '%s' "$_st" | jq -r --arg s "$1" --arg m "$2" --arg x "$_excl" '
+      [(.agents // [])[] | select(
+        .session == $s
+        and (($x == "") or ((.pane // "") != $x))
+        and (
+          if $m == "." then (((.pane // "") | test("/")) | not) and ((.machine // "") == "")
+          else (((.pane // "") | startswith($m + "/")) or ((.machine // "") == $m))
+          end
+        )
+      ) | (.pane // "")] | .[0] // empty' 2> /dev/null)
+    if [ -n "$_found" ] && valid_pane "$_found"; then
+      printf '%s\n' "$_found"
+      return 0
+    fi
+    if [ -n "$_did" ]; then
+      _werr=$(printf '%s' "$_st" | jq -r --argjson did "$_did" '
+        (.receipts // [])[] | select(.id == $did and .ok == false) | (.detail // "resume failed")
+      ' 2> /dev/null | head -n 1)
+      if [ -n "$_werr" ]; then
+        wait_err=$_werr
+        return 1
+      fi
+    fi
+    sleep 1
+    _i=$((_i + 1))
+  done
+  return 1
+}
+
+# Why a move stopped, on the pane's note and in one line out: the reason is
+# what Peek shows and what the rail's notification says (HerdrMove-1.3).
+fail_move() { # fail_move WHY
+  state_put failed "$1"
+  printf '%s\n' "$1"
+  return 1
+}
+
+# Variant for pre-close failures: never resurrects a note that was dismissed.
+fail_copy() { # fail_copy WHY
+  if ! state_put_active failed "$1"; then
+    printf 'cancelled\n'
+    return 1
+  fi
+  printf '%s\n' "$1"
+  return 1
+}
+
+run_cancellable() { # run_cancellable STDOUT_FILE STDERR_FILE CMD [ARGS...]
+  _ro=$1
+  _re=$2
+  shift 2
+  _cpid=""
+  _cpgid=0
+  if command -v setsid > /dev/null 2>&1; then
+    _cpgid=1
+    setsid "$@" > "$_ro" 2> "$_re" < /dev/null &
+  else
+    "$@" > "$_ro" 2> "$_re" < /dev/null &
+  fi
+  _cpid=$!
+  _crc=0
+  wait "$_cpid" || _crc=$?
+  _cpid=""
+  _cpgid=0
+  return "$_crc"
+}
+
+preclose_cleanup() {
+  rm -f "${_ef:-}" "${_of:-}"
+  _ef=""
+  _of=""
+  trap - INT TERM
+}
+
+cancel_preclose() {
+  trap - INT TERM
+  if [ -n "${_cpid:-}" ]; then
+    if [ "${_cpgid:-0}" = 1 ]; then
+      kill -TERM "-$_cpid" 2> /dev/null || true
+    elif command -v pkill > /dev/null 2>&1; then
+      pkill -TERM -P "$_cpid" 2> /dev/null || true
+    fi
+    kill -TERM "$_cpid" 2> /dev/null || true
+    _cpid=""
+    _cpgid=0
+  fi
+  rm -f "${_ef:-}" "${_of:-}"
+  _ef=""
+  _of=""
+  state_del "$pane"
+  printf 'cancelled\n'
+  exit 143
+}
+
+# A move that failed after the close: the session again, where it was, in its
+# own folder (HerdrMove.swift:296), migrating the failure note to the live pane.
+back_here() { # back_here PREFIX KIND CWD SESSION PROFILE
+  _c=$3
+  [ "$src" = . ] || _c=$(printf '%s:%s' "$src" "$3")
+  if [ -n "${5:-}" ]; then
+    _b=$(jq -nc --arg cwd "$_c" --arg kind "$2" --arg session "$4" --arg profile "$5" --arg label "resume $2" \
+      '{cwd: $cwd, kind: $kind, session: $session, label: $label} + (if $profile == "" then {} else {profile: $profile} end)')
+  else
+    _b=$(jq -nc --arg cwd "$_c" --arg kind "$2" --arg session "$4" --arg label "resume $2" \
+      '{cwd: $cwd, kind: $kind, session: $session, label: $label}')
+  fi
+  _recovered=""
+  if api_post_check /api/resume "$_b" 0; then
+    _recovered=$(wait_session "$4" "$src" "$pane" 30 "$_api_did") || _recovered=""
+  fi
+  if [ -n "$_recovered" ]; then
+    _msg="$1: $2 is back where it was."
+    state_move_note "$pane" "$_recovered" failed "$_msg"
+    say "recovered-pane=$_recovered"
+    say "$2 is back where it was"
+    printf '%s\n' "$_msg"
+  else
+    state_del "$pane"
+    _msg="$1: $2 did not come back — resume it from Recent sessions."
+    say "recovered-pane=none"
+    say "$pane did not come back: resume it from Recent sessions"
+    printf '%s\n' "$_msg"
+  fi
+  return 1
+}
+
+# One agent, in the Mac's order (HerdrMove.swift:203-290): the checks, the
+# copy, the turn that may have started, the close, its lines since, and the
+# resume there.
+move_one() { # move_one PANE [PATH...]
+  pane=$1
+  shift
+  valid_pane "$pane" || {
+    printf 'no agent %s to move\n' "$pane"
+    return 1
+  }
+  place=$(place_of "$to")
+  agent=$(agent_of "$pane")
+  [ -n "$agent" ] || {
+    state_del "$pane"
+    printf 'no agent %s to move any more\n' "$pane"
+    return 1
+  }
+  kind=$(field "$agent" kind)
+  cwd=$(field "$agent" cwd)
+  sess=$(field "$agent" session)
+  profile=$(field "$agent" profile)
+  case $kind in
+    claude | pi | pi-fabric | codex) ;;
+    *)
+      fail_move "Reflex resumes claude, pi, pi-fabric and codex, not ${kind:-nothing}"
+      return 1
+      ;;
+  esac
+  [ -n "$sess" ] || {
+    fail_move "Reflex doesn't know this session's id yet"
+    return 1
+  }
+  [ -n "$cwd" ] || {
+    fail_move "reflexd doesn't know $pane's folder: not moving it"
+    return 1
+  }
+  folder=$(folder_of "$cwd")
+  name="$kind in $folder"
+  if [ "$(agent_machine "$pane")" = "$to" ]; then
+    state_del "$pane"
+    printf 'it is already here: nothing to move\n'
+    return 0
+  fi
+  # A turn may already be running before any copy work starts (HerdrMove-1.2).
+  case $(field "$agent" status) in
+    idle | done | finished) ;;
+    *)
+      state_put queued "Moves to $place once this turn ends"
+      printf 'queued\n'
+      return 0
+      ;;
+  esac
+  mkdir -p "$data" 2> /dev/null || {
+    fail_move "cannot create $data"
+    return 1
+  }
+  _ef=$(mktemp "$data/move.err.XXXXXX" 2> /dev/null) || {
+    fail_move "cannot create temp file in $data"
+    return 1
+  }
+  _of=$(mktemp "$data/move.out.XXXXXX" 2> /dev/null) || {
+    rm -f "$_ef"
+    _ef=""
+    fail_move "cannot create temp file in $data"
+    return 1
+  }
+  : > "$_ef"
+  : > "$_of"
+  trap cancel_preclose INT TERM
+  state_put copying "Copying $folder to $place…"
+  if ! run_cancellable /dev/null "$_ef" "$reflex_bin" sync "$to" "$cwd" --from "$src"; then
+    _why=$(first_line_file "$_ef")
+    preclose_cleanup
+    fail_copy "Not moved: copying $folder to $place failed${_why:+: $_why}"
+    return 1
+  fi
+  if [ $# -gt 0 ]; then
+    if ! state_put_active copying "Copying what it needs to $place ($# items)…"; then
+      preclose_cleanup
+      printf 'cancelled\n'
+      return 1
+    fi
+    for p in "$@"; do
+      run_cancellable /dev/null /dev/null "$reflex_bin" bring "$to" "$p" --from "$src" ||
+        say "copying $p to $place failed; it goes without it"
+    done
+  fi
+  if [ "$to" != . ] && made_by_reflex "$to"; then
+    if ! state_put_active copying "Copying your logins to $place…"; then
+      preclose_cleanup
+      printf 'cancelled\n'
+      return 1
+    fi
+    if ! run_cancellable /dev/null "$_ef" "$reflex_bin" creds "$to"; then
+      _why=$(first_line_file "$_ef")
+      preclose_cleanup
+      fail_copy "Not moved: copying your logins to $place failed${_why:+: $_why}"
+      return 1
+    fi
+  fi
+  if ! state_put_active copying "Copying this conversation to $place…"; then
+    preclose_cleanup
+    printf 'cancelled\n'
+    return 1
+  fi
+  : > "$_ef"
+  : > "$_of"
+  _sc_rc=0
+  if [ -n "$profile" ]; then
+    run_cancellable "$_of" "$_ef" "$reflex_bin" session "$to" "$kind" "$sess" "$cwd" --from "$src" --profile "$profile" || _sc_rc=$?
+  else
+    run_cancellable "$_of" "$_ef" "$reflex_bin" session "$to" "$kind" "$sess" "$cwd" --from "$src" || _sc_rc=$?
+  fi
+  if [ "$_sc_rc" != 0 ]; then
+    _why=$(first_line_file "$_ef")
+    preclose_cleanup
+    fail_copy "Not moved: copying the conversation to $place failed${_why:+: $_why}"
+    return 1
+  fi
+  there=$(cat "$_of")
+  rm -f "$_of"
+  _of=""
+  parse_session_out "$there" "$sess" || {
+    preclose_cleanup
+    fail_copy "Not moved: copying the conversation to $place returned no folder"
+    return 1
+  }
+  # A turn may have started while the files went: nothing is closed mid-turn
+  # (HerdrMove.swift:249). What is copied stays; the next run adds to it.
+  now=$(agent_of "$pane")
+  [ -n "$now" ] || {
+    preclose_cleanup
+    state_del "$pane"
+    printf 'no agent %s to move any more\n' "$pane"
+    return 1
+  }
+  case $(field "$now" status) in
+    idle | done | finished) ;;
+    *)
+      if ! state_put_active queued "Moves to $place once this turn ends"; then
+        preclose_cleanup
+        printf 'cancelled\n'
+        return 1
+      fi
+      preclose_cleanup
+      printf 'queued\n'
+      return 0
+      ;;
+  esac
+  if ! state_put_active closing "Moving $kind to $place…"; then
+    preclose_cleanup
+    printf 'cancelled\n'
+    return 1
+  fi
+  trap - INT TERM
+  if ! api_post_check /api/close "$(jq -nc --arg pane "$pane" '{pane: $pane}')" 1; then
+    rm -f "$_ef"
+    _cmsg=$_api_err
+    [ -n "$_cmsg" ] || _cmsg="reflexd would not close it"
+    fail_move "$name didn't close: $_cmsg"
+    return 1
+  fi
+  wait_gone "$pane" || {
+    rm -f "$_ef"
+    fail_move "$name didn't close: it's still there, unmoved."
+    return 1
+  }
+  # The lines it wrote since: copied again after the close.
+  : > "$_ef"
+  if ! there=$(session_copy "$to" "$kind" "$sess" "$cwd" "$src" "$profile" 2> "$_ef"); then
+    _why=$(first_line_file "$_ef")
+    rm -f "$_ef"
+    back_here "Not moved (copying the conversation to $place failed${_why:+: $_why})" "$kind" "$cwd" "$sess" "$profile"
+    return 1
+  fi
+  parse_session_out "$there" "$sess" || {
+    rm -f "$_ef"
+    back_here "Not moved (copying the conversation to $place returned no folder)" "$kind" "$cwd" "$sess" "$profile"
+    return 1
+  }
+  if [ "$to" = . ]; then target=$rcwd; else target=$(printf '%s:%s' "$to" "$rcwd"); fi
+  state_put starting "Starting $kind on $place…"
+  body=$(jq -nc --arg cwd "$target" --arg kind "$kind" --arg session "$rsess" --arg profile "$profile" --arg label "move $kind" \
+    '{cwd: $cwd, kind: $kind, session: $session, label: $label} + (if $profile == "" then {} else {profile: $profile} end)')
+  if ! api_post_check /api/resume "$body" 0; then
+    rm -f "$_ef"
+    _bmsg=$_api_err
+    [ -n "$_bmsg" ] || _bmsg="reflexd didn't start it on $place"
+    back_here "$_bmsg" "$kind" "$cwd" "$sess" "$profile"
+    return 1
+  fi
+  if ! wait_session "$rsess" "$to" "" 60 "$_api_did" > /dev/null; then
+    rm -f "$_ef"
+    _bmsg=$wait_err
+    [ -n "$_bmsg" ] || _bmsg="$name didn't come up on $place"
+    back_here "$_bmsg" "$kind" "$cwd" "$sess" "$profile"
+    return 1
+  fi
+  rm -f "$_ef"
+  state_del "$pane"
+  printf 'moved\n'
+  return 0
+}
+
+# Every session on one machine, one at a time (Settings → Machines →
+# Sessions, SettingsView-2.2): a busy one is queued, never closed mid-turn.
+move_machine() { # move_machine FROM TO
+  from=$(resolve_machine "$1") ||
+    die "No machine called $1 here (reflex home machines lists them; \"here\" is where Reflex runs)."
+  tgt=$(resolve_machine "$2") ||
+    die "No machine called $2 here (reflex home machines lists them; \"here\" is where Reflex runs)."
+  [ "$from" = "$tgt" ] && die "FROM and TO are the same machine: nothing to move."
+  src=$from
+  to=$tgt
+  list=$(api /api/state 2> /dev/null |
+    jq -r --arg m "$from" '(.agents // [])[]
+      | (.pane // "") as $p
+      | select(
+          (if $m == "." then (($p | test("/")) | not) else ($p | startswith($m + "/")) end)
+          and (.kind == "claude" or .kind == "pi" or .kind == "pi-fabric" or .kind == "codex")
+          and ((.session // "") != "")
+        )
+      | $p' 2> /dev/null)
+  [ -n "$list" ] || die "no sessions on $(place_of "$from") to move"
+  moved=0
+  queued=0
+  failed=0
+  mkdir -p "$data" 2> /dev/null || die "cannot create $data"
+  panefile=$(mktemp "$data/move.list.XXXXXX" 2> /dev/null) || die "cannot create temp file in $data"
+  _merr=$(mktemp "$data/move.merr.XXXXXX" 2> /dev/null) || {
+    rm -f "$panefile"
+    die "cannot create temp file in $data"
+  }
+  _mout=$(mktemp "$data/move.mout.XXXXXX" 2> /dev/null) || {
+    rm -f "$panefile" "$_merr"
+    die "cannot create temp file in $data"
+  }
+  cleanup_machine() {
+    rm -f "${panefile:-}" "${_merr:-}" "${_mout:-}"
+  }
+  cancel_machine() {
+    trap - INT TERM EXIT
+    if [ -n "${_mpid:-}" ]; then
+      kill -TERM "$_mpid" 2> /dev/null || true
+      wait "$_mpid" 2> /dev/null || true
+      _mpid=""
+    fi
+    cleanup_machine
+    exit 143
+  }
+  trap cancel_machine INT TERM
+  trap cleanup_machine EXIT
+  printf '%s\n' "$list" > "$panefile" || die "cannot write $panefile"
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    : > "$_merr"
+    : > "$_mout"
+    _mpid=""
+    _mrc=0
+    ( move_one "$p" ) > "$_mout" 2> "$_merr" < /dev/null &
+    _mpid=$!
+    wait "$_mpid" || _mrc=$?
+    _mpid=""
+    out=$(cat "$_mout" 2> /dev/null)
+    if [ "$_mrc" = 0 ]; then
+      case $(printf '%s' "$out" | tail -n 1) in
+        queued) queued=$((queued + 1)) ;;
+        *) moved=$((moved + 1)) ;;
+      esac
+    else
+      failed=$((failed + 1))
+      _why=$(printf '%s\n' "$out" | awk 'NF { l = $0 } END { print substr(l, 1, 160) }')
+      [ -n "$_why" ] || _why=$(first_line_file "$_merr")
+      say "$p: ${_why:-not moved}"
+    fi
+  done < "$panefile"
+  cleanup_machine
+  trap - INT TERM EXIT
+  printf '%d moved, %d queued, %d not moved\n' "$moved" "$queued" "$failed"
+  [ "$failed" = 0 ]
+}
+
+case ${1:-} in
+  "" | -h | --help | help)
+    usage
+    exit 2
+    ;;
+  state)
+    if [ -s "$state" ]; then cat "$state"; else printf '{}\n'; fi
+    ;;
+  queue)
+    shift
+    [ $# -ge 3 ] || die "queue PANE --to MACHINE [--waiting]"
+    pane=$1
+    shift
+    if [ "${1:-}" != --to ] || [ -z "${2:-}" ]; then die "queue PANE --to MACHINE [--waiting]"; fi
+    tgt=$2
+    shift 2
+    waiting=0
+    if [ "${1:-}" = --waiting ]; then
+      waiting=1
+      shift
+    fi
+    [ $# -eq 0 ] || die "queue PANE --to MACHINE [--waiting]"
+    valid_pane "$pane" || die "no pane $pane"
+    to=$(resolve_machine "$tgt") ||
+      die "No machine called $tgt here (reflex home machines lists them; \"here\" is where Reflex runs)."
+    if [ "$waiting" = 1 ]; then
+      state_put queued "Waiting to move to $(place_of "$to")…"
+    else
+      state_put queued "Moves to $(place_of "$to") once this turn ends"
+    fi
+    printf 'queued\n'
+    ;;
+  dismiss | cancel)
+    cmd=$1
+    shift
+    [ $# -ge 1 ] || die "$cmd needs a pane"
+    valid_pane "$1" || die "no pane $1"
+    state_del "$1"
+    ;;
+  --machine)
+    shift
+    [ $# -ge 1 ] || die "--machine needs a machine"
+    frm=$1
+    shift
+    if [ "${1:-}" != --to ] || [ -z "${2:-}" ]; then die "--machine FROM --to TO"; fi
+    tgt=$2
+    shift 2
+    [ $# -eq 0 ] || die "--machine FROM --to TO takes no paths"
+    move_machine "$frm" "$tgt"
+    ;;
+  *)
+    pane=$1
+    shift
+    if [ "${1:-}" != --to ] || [ -z "${2:-}" ]; then die "PANE --to MACHINE [PATH...]"; fi
+    tgt=$2
+    shift 2
+    valid_pane "$pane" || die "no pane $pane"
+    to=$(resolve_machine "$tgt") ||
+      die "No machine called $tgt here (reflex home machines lists them; \"here\" is where Reflex runs)."
+    # Where its files are: this machine, or the one its pane is on.
+    src=$(agent_machine "$pane")
+    move_one "$pane" "$@"
+    ;;
+esac
+

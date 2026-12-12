@@ -10,33 +10,150 @@
 # the old one, and reflexd restarts, because its warm Jev session keeps the
 # key it first read.
 #
-#   reflex-decision-key           enter or replace the key, then check it
-#   reflex-decision-key --check   only check the stored key
+# One keyring entry per model, as Settings.jevService has it: dev.reflex.jev
+# for TypeSafe, dev.reflex.jev.<model> for the others. reflex-route picks the
+# entry for the model you named, so you do not need --service by hand.
+#
+#   reflex-decision-key                     enter or replace the key, then check it
+#   reflex-decision-key --check             only check the stored key
+#   reflex-decision-key --stdin             read the key from stdin, no prompt
+#   reflex-decision-key --remove            delete the stored key, then restart reflexd
+#   reflex-decision-key --service <name>    store it under that keyring entry
+#
+# The check prints reflex-doctor's jev-fabric rows first when that script is
+# installed beside this one, so an old or missing jev-fabric says so instead
+# of looking like a rejected key (Onboarding-2.3, SettingsView-4.3).
 set -u
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 envfile=$data/reflexd.env
-attrs=(service dev.reflex.jev)
+service=dev.reflex.jev
+mode=save
+
+usage() {
+  cat << 'EOF'
+reflex-decision-key                     enter or replace the key, then check it
+reflex-decision-key --check             only check the stored key
+reflex-decision-key --stdin             read the key from stdin, no prompt
+reflex-decision-key --remove            delete the stored key, then restart reflexd
+reflex-decision-key --service <name>    store it under that keyring entry (dev.reflex.jev)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check) mode=check ;;
+    --stdin) mode=stdin ;;
+    --remove) mode=remove ;;
+    --service)
+      shift
+      service=${1:-}
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "reflex-decision-key: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+if [ -z "$service" ]; then
+  echo "reflex-decision-key: --service needs a name, like dev.reflex.jev.gemini" >&2
+  exit 2
+fi
+attrs=(service "$service")
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+# reflexd's error in words you can act on (Onboarding.plain, as the Ask bar
+# tells them apart): no key yet, jev-fabric not answering, the provider too
+# slow; anything else as reflexd said it.
+plain() {
+  local e
+  e=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case $e in
+    *"missing provider key"* | *credential* | *"api key"* | *api_key* | *401* | *403* | *unauthorized*)
+      printf '%s\n' "No TypeSafe key yet — paste one: rerun this script and enter it."
+      ;;
+    *"no response"* | *"not found"* | *"no such file"*)
+      printf '%s\n' "jev-fabric isn't answering — install it, then run this script again."
+      ;;
+    *timeout* | *"timed out"*)
+      printf '%s\n' "TypeSafe took too long — check your connection, then try again."
+      ;;
+    *) printf '%s\n' "${1:-no answer}" ;;
+  esac
+}
 
 port=$(setting REFLEX_PORT)
 base=http://127.0.0.1:${port:-47823}
 
-if ! command -v secret-tool > /dev/null 2>&1; then
-  echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
-  exit 1
+# reflexd keeps the key it read at start, so a changed keyring needs a restart.
+restart_reflexd() {
+  if systemctl --user is-active --quiet reflexd 2> /dev/null; then
+    echo "Restarting reflexd so it reads the new key..."
+    systemctl --user restart reflexd
+    i=0
+    until curl -fs -m 2 -o /dev/null "$base/api/health" 2> /dev/null; do
+      i=$((i + 1))
+      [ "$i" -lt 30 ] || break
+      sleep 0.5
+    done
+  fi
+}
+
+if [ "$mode" = remove ]; then
+  if ! command -v secret-tool > /dev/null 2>&1; then
+    echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
+    exit 1
+  fi
+  if ! secret-tool lookup "${attrs[@]}" > /dev/null 2>&1; then
+    echo "No key is stored for $service, so nothing was removed."
+    exit 0
+  fi
+  if ! secret-tool clear "${attrs[@]}"; then
+    echo "secret-tool could not remove the key. Is your keyring unlocked?"
+    exit 1
+  fi
+  echo "Removed the key for $service from your keyring."
+  restart_reflexd
+  exit 0
 fi
 
-if [ "${1:-}" != --check ]; then
-  echo "Reflex decision key: the TypeSafe API key the Ask bar uses to route tasks."
-  echo "Get one from your TypeSafe account (https://typesafe.ai; look for API keys)."
-  stored=
-  if secret-tool lookup "${attrs[@]}" > /dev/null 2>&1; then
-    stored=1
-    echo "A key is already stored. Paste a new one to replace it, or press Enter to keep it."
+# reflexd hands each task to jev-fabric, so make sure it is there and that its
+# installer actually changed something: reflex-tools says 'It ran, but
+# jev-fabric is still X.' when it did not (Onboarding.swift:1100, :1118).
+rtools=$(dirname "$(readlink -f "$0")")/reflex-tools
+if [ "$mode" != check ] && [ -x "$rtools" ] && ! command -v jev-fabric > /dev/null 2>&1; then
+  echo "jev-fabric is missing, and reflexd routes every task through it. Installing it..."
+  "$rtools" ensure jev || echo "  install it with: $("$rtools" command jev)"
+fi
+
+if [ "$mode" != check ]; then
+  # Storing needs the keyring; --check only asks reflexd; the pacman line is
+  # the fallback when Reflex's own installer is not the way you want it.
+  if ! command -v secret-tool > /dev/null 2>&1; then
+    echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
+    exit 1
   fi
-  IFS= read -rsp 'Paste the key (hidden), then press Enter: ' key
-  echo
+  key=
+  stored=
+  if [ "$mode" = stdin ]; then
+    echo "Reflex decision key: read from stdin, stored for $service."
+    key=$(cat)
+  else
+    echo "Reflex decision key: the TypeSafe API key the Ask bar uses to route tasks."
+    echo "Get one from your TypeSafe account (https://typesafe.ai; look for API keys)."
+    if secret-tool lookup "${attrs[@]}" > /dev/null 2>&1; then
+      stored=1
+      echo "A key is already stored. Paste a new one to replace it, or press Enter to keep it."
+    fi
+    IFS= read -rsp 'Paste the key (hidden), then press Enter: ' key
+    echo
+  fi
   key=${key//[[:space:]]/}
   if [ -z "$key" ]; then
     if [ -z "$stored" ]; then
@@ -46,21 +163,28 @@ if [ "${1:-}" != --check ]; then
     echo "Kept the stored key."
   elif printf '%s' "$key" | secret-tool store --label='Reflex decision key' "${attrs[@]}"; then
     echo "Stored in your keyring."
-    if systemctl --user is-active --quiet reflexd 2> /dev/null; then
-      echo "Restarting reflexd so it reads the new key..."
-      systemctl --user restart reflexd
-      i=0
-      until curl -fs -m 2 -o /dev/null "$base/api/health" 2> /dev/null; do
-        i=$((i + 1))
-        [ "$i" -lt 30 ] || break
-        sleep 0.5
-      done
-    fi
+    restart_reflexd
   else
     echo "secret-tool could not store the key. Is your keyring unlocked?"
     exit 1
   fi
   unset key
+fi
+
+# A missing or old jev-fabric fails exactly like a rejected key, so ask the
+# doctor for its jev-fabric rows first and print them: "This is 0.9.0.
+# TypeSafe needs 0.10.0 or later" says which one it is, where reflexd's own
+# answer cannot (Onboarding-2.3, SettingsView-4.3). The doctor owns that
+# check, so both surfaces print the same line. Absent (a checkout without
+# install.sh run yet), skip it and let the live check speak.
+doctor=$data/bin/reflex-doctor
+if [ -x "$doctor" ]; then
+  if jevout=$(REFLEX_DATA="$data" "$doctor" --jev 2>&1); then jevrc=0; else jevrc=$?; fi
+  if [ -n "$jevout" ]; then printf '%s\n' "$jevout"; fi
+  if [ "$jevrc" != 0 ]; then
+    echo "The decision model cannot answer until jev-fabric is fixed above."
+    exit 1
+  fi
 fi
 
 # The token goes to curl on stdin, never in its arguments.
@@ -75,6 +199,7 @@ if [ "$(jq -r '.ok' <<< "$out" 2> /dev/null)" = true ]; then
   echo "ok: the decision model answered in $(jq -r '.ms' <<< "$out") ms. The Ask bar can route tasks."
   exit 0
 fi
-echo "The check failed: $(jq -r '.error // "no answer"' <<< "$out" 2> /dev/null)"
+why=$(jq -r '.error // ""' <<< "$out" 2> /dev/null)
+echo "The check failed: $(plain "$why")"
 echo "Rerun to enter a different key: $0"
 exit 1

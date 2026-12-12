@@ -13,6 +13,9 @@ Item {
 
   property string mark: "idle"
   property bool remote: false
+  // The bead a right click opened its menu on: a text-12% plate behind it
+  // (Paper board 8), so the menu says which bead it belongs to.
+  property bool plated: false
   property color foreground: "#efefef"
   property color ground: "#000000"
   readonly property real u: width / 12
@@ -78,6 +81,18 @@ Item {
     radius: width / 2
     color: "transparent"
     border.width: w * root.u
+    antialiasing: true
+  }
+
+  // The plate, behind every mark: 16 units on the 12-unit box.
+  Rectangle {
+    visible: root.plated
+    x: -2 * root.u
+    y: -2 * root.u
+    width: 16 * root.u
+    height: width
+    radius: 4 * root.u
+    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
     antialiasing: true
   }
 

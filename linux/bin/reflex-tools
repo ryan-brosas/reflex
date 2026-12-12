@@ -1,0 +1,629 @@
+#!/bin/sh
+# reflex-tools: install and update the CLIs Reflex runs on - herdr-core (hc),
+# herdr, jev-fabric, and instabox and boat where their CLI is there - and say
+# whether an update actually took. The Mac app does this from Setup
+# (app/Sources/Reflex/Onboarding.swift: install(), updateCore(); the deadline
+# and the one-line failure are app/Sources/Reflex/CLIUpdates.swift).
+#
+#   reflex-tools status                what is installed, where, and which version
+#   reflex-tools ensure [TOOL...]      install what is missing, update what is there
+#   reflex-tools update [TOOL...]      update in place with the tool's own updater
+#   reflex-tools install TOOL...       run that tool's installer
+#   reflex-tools command TOOL          print the install command, to copy and run
+#   reflex-tools path TOOL             the copy that is in use
+#   reflex-tools version TOOL          the x.y.z it reports
+#   reflex-tools say-failure N [ERR [OUT]]   one line from a failed command
+#
+# Tools: core (hc), herdr, jev (jev-fabric), instabox, boat.
+#
+# Every vendor command runs under `timeout 180` with stdin closed, so a hung
+# download is stopped and named instead of blocking forever
+# (CLIUpdates.runCommand). Its output is kept, then the version is read again
+# and the published release asked: a core that is already current says
+# "herdr-core 0.9.2 is the latest." and is no failure, while one that ran and
+# stayed behind says "It ran, but herdr-core is still 0.9.1." - a no new
+# release is told apart from an installer that did nothing, and the copy in use
+# and the updater's own last line are named instead of guessed. A failure is
+# one short line: the last meaningful stderr line, else stdout (boat
+# self-update writes JSON errors there), ANSI and ✗/!/> marks stripped, a
+# {"error":...}/{"message":...} payload unwrapped, cut to 160 characters, else
+# "it stopped with status N." (CLIUpdates.extractFailureMessage). herdr-core is
+# updated in the session reflexd pins (HC_SESSION in reflexd.service), not a
+# shell's default one (Onboarding.swift:753). reflexd restarts only when
+# jev-fabric actually changed, because its warm session keeps the version it
+# started with.
+set -u
+
+deadline=${REFLEX_TOOLS_TIMEOUT:-180}
+work=
+cleanup() { [ -z "$work" ] || rm -rf "$work"; }
+trap cleanup EXIT INT TERM HUP
+work=$(mktemp -d) || {
+  echo "reflex-tools: no temporary folder to work in" >&2
+  exit 1
+}
+
+usage() {
+  cat << 'USAGE'
+reflex-tools status                what is installed, where, and which version
+reflex-tools ensure [TOOL...]      install what is missing, update what is there
+reflex-tools update [TOOL...]      update in place with the tool's own updater
+reflex-tools install TOOL...       run that tool's installer
+reflex-tools command TOOL          print the install command, to copy and run
+reflex-tools path TOOL             the copy that is in use
+reflex-tools version TOOL          the x.y.z it reports
+reflex-tools say-failure N [ERR [OUT]]   one line from a failed command
+
+Tools: core (hc), herdr, jev (jev-fabric), instabox, boat.
+USAGE
+}
+
+# The binary a tool runs as: herdr-core ships as `hc`.
+binary_of() {
+  case $1 in
+    core) echo hc ;;
+    jev) echo jev-fabric ;;
+    herdr | instabox | boat) echo "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+# What the tool is called on screen.
+label_of() {
+  case $1 in
+    core) echo herdr-core ;;
+    jev) echo jev-fabric ;;
+    herdr | instabox | boat) echo "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Where its installer comes from (Onboarding.swift, Tool.source).
+install_url() {
+  case $1 in
+    core) echo https://releases.herdr.dev/core/install.sh ;;
+    herdr) echo https://herdr.dev/install.sh ;;
+    jev) echo https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh ;;
+    instabox) echo https://instabox.sh/install.sh ;;
+    boat) echo https://boat.dev/install ;;
+    *) return 1 ;;
+  esac
+}
+
+# The command that installs it, to print and to copy (Tool.command).
+install_command() {
+  url=$(install_url "$1") || return 1
+  printf 'curl -fsSL %s | sh\n' "$url"
+}
+
+# The command that updates an installed copy (Tool.updateCommand).
+update_command() {
+  case $1 in
+    core) echo "hc update" ;;
+    herdr) echo "herdr update" ;;
+    instabox) echo "instabox update" ;;
+    boat) echo "boat self-update" ;;
+    jev) install_command jev ;;
+    *) return 1 ;;
+  esac
+}
+
+# Where the tool that is actually in use lives, or nothing.
+path_of() {
+  bin=$(binary_of "$1") || return 1
+  command -v "$bin" 2> /dev/null || true
+}
+
+# The x.y.z a specific binary path reports (CLIUpdates.parseSemver).
+# instabox uses `version` with update check & telemetry disabled; boat uses
+# `--no-update --version` with BOAT_NO_UPDATE=1 so probing never triggers
+# auto-update (Onboarding.swift:606-611, :660-663).
+version_of_path() {
+  t=$1
+  bin=$2
+  [ -x "$bin" ] || return 0
+  case $t in
+    instabox)
+      env INSTABOX_NO_UPDATE_CHECK=1 INSTABOX_NO_TELEMETRY=1 "$bin" version < /dev/null 2> /dev/null
+      ;;
+    boat)
+      env BOAT_NO_UPDATE=1 "$bin" --no-update --version < /dev/null 2> /dev/null
+      ;;
+    *)
+      "$bin" --version < /dev/null 2> /dev/null
+      ;;
+  esac | grep -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' | head -n 1 || true
+}
+
+# The x.y.z the copy on PATH reports.
+version_of() {
+  p=$(path_of "$1") || return 1
+  [ -n "$p" ] || return 0
+  version_of_path "$1" "$p"
+}
+
+# The last meaningful line of a stream: ANSI colour off, repeated ✗/!/> marks
+# and whitespace/\r trimmed from the ends, a JSON error/message unwrapped,
+# cut to 160 characters. Prints nothing when the stream had nothing to say.
+meaningful_line() {
+  esc=$(printf '\033')
+  cr=$(printf '\r')
+  say=$(sed \
+    -e "s/${esc}\[[0-9;]*[A-Za-z]//g" \
+    -e 't a' \
+    -e ':a' \
+    -e 's/^[[:space:]]\{1,\}//; t a' \
+    -e "s/^${cr}//; t a" \
+    -e 's/^✗//; t a' \
+    -e 's/^[!>]//; t a' \
+    -e 's/[[:space:]]\{1,\}$//; t a' \
+    -e "s/${cr}\$//; t a" \
+    -e 's/✗$//; t a' \
+    -e 's/[!>]$//; t a' |
+    grep -v '^$' | tail -n 1 || true)
+  [ -n "$say" ] || return 0
+  case $say in
+    \{*\})
+      json=
+      if command -v jq > /dev/null 2>&1; then
+        json=$(printf '%s' "$say" | jq -r 'if (.error | type) == "string" and (.error | length) > 0 then .error
+          elif (.error | type) == "object" and (.error.message | type) == "string" and (.error.message | length) > 0 then .error.message
+          elif (.message | type) == "string" and (.message | length) > 0 then .message
+          else empty end' 2> /dev/null || true)
+      else
+        # Fallback when jq is absent: unwrap {"error":"x"},
+        # {"error":{"message":"x"}}, or {"message":"x"} (error before message).
+        json=$(printf '%s' "$say" |
+          sed -n 's/.*"error"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)
+        if [ -z "$json" ]; then
+          json=$(printf '%s' "$say" |
+            sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tail -n 1)
+        fi
+      fi
+      [ -z "$json" ] || say=$json ;;
+  esac
+  printf '%s\n' "$say" | cut -c 1-160
+}
+
+# CLIUpdates.extractFailureMessage: stderr first, then stdout, then the status.
+# ERR defaults to stdin; OUT is only read when stderr had nothing.
+say_failure() {
+  status=${1:-0}
+  errf=${2:--}
+  if [ "$errf" = - ]; then
+    line=$(meaningful_line)
+  elif [ -f "$errf" ]; then
+    line=$(meaningful_line < "$errf")
+  else
+    line=
+  fi
+  if [ -z "$line" ] && [ -n "${3:-}" ] && [ -f "$3" ]; then
+    line=$(meaningful_line < "$3")
+  fi
+  printf '%s\n' "${line:-it stopped with status $status.}"
+}
+
+# CLIUpdates.runCommand: the vendor command with stdin closed and a hard
+# deadline, its output kept so a failure can be one line. Anything that is
+# still running at the deadline is stopped, and the command is named.
+run_bounded() {
+  what=$1
+  shift
+  errf=$work/err
+  outf=$work/out
+  : > "$errf"
+  : > "$outf"
+  st=0
+  timeout "$deadline" "$@" < /dev/null > "$outf" 2> "$errf" || st=$?
+  case $st in
+    0) return 0 ;;
+    124 | 137)
+      echo "reflex-tools: $what did not finish in ${deadline}s, so it was stopped." >&2
+      return "$st" ;;
+  esac
+  echo "reflex-tools: $what failed: $(say_failure "$st" "$errf" "$outf")" >&2
+  return "$st"
+}
+
+# The installer through a pipe: without pipefail a failed download is an empty
+# script, which "succeeds" (Onboarding.swift:1100). Falling back to a checked
+# download and then running it when bash is not there.
+run_installer() {
+  what=$1
+  url=$2
+  if command -v bash > /dev/null 2>&1; then
+    run_bounded "$what" bash -o pipefail -c "curl -fsSL \"\$1\" | sh" sh "$url"
+    return $?
+  fi
+  script=$work/installer.sh
+  rm -f "$script"
+  run_bounded "curl $url" curl -fsSL "$url" -o "$script" || return $?
+  [ -s "$script" ] || {
+    echo "reflex-tools: $what: the installer downloaded empty, so it did not run." >&2
+    return 1
+  }
+  run_bounded "$what" sh "$script"
+}
+
+# jev-fabric is what reflexd asks to route a task; its running session keeps
+# the version it started with, so only a jev change needs a restart.
+restart_daemon() {
+  if ! command -v systemctl > /dev/null 2>&1; then
+    echo "Restart reflexd so it reads the new jev-fabric: systemctl --user restart reflexd" >&2
+    return 0
+  fi
+  unit=${XDG_CONFIG_HOME:-${HOME:-}/.config}/systemd/user/reflexd.service
+  if [ ! -f "$unit" ]; then
+    # A first install: there is nothing running yet, so the one reflexd starts
+    # is the one that reads the new jev-fabric.
+    echo "reflexd is not installed yet, so it starts on the new jev-fabric."
+    return 0
+  fi
+  if systemctl --user restart reflexd 2> /dev/null; then
+    echo "Restarted reflexd so it picks up the new jev-fabric."
+  else
+    echo "Could not restart reflexd; run: systemctl --user restart reflexd" >&2
+  fi
+}
+
+# The session herdr-core runs as: HC_SESSION in env, then reflexd.env (the
+# persistent override EnvironmentFile in reflexd.service), then reflexd.service
+# itself. `hc update` moves the core of the session it is given, so say it
+# instead of letting the shell's default pick a different core
+# (Onboarding.swift:753). Defaults to the unit's own default, `default`.
+core_session() {
+  if [ -n "${HC_SESSION:-}" ]; then
+    printf '%s\n' "$HC_SESSION"
+    return 0
+  fi
+  envfile=${REFLEX_DATA:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/reflex}/reflexd.env
+  if [ -f "$envfile" ]; then
+    pinned=$(sed -n "s/^HC_SESSION=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
+    if [ -n "$pinned" ]; then
+      printf '%s\n' "$pinned"
+      return 0
+    fi
+  fi
+  unit=${XDG_CONFIG_HOME:-${HOME:-}/.config}/systemd/user/reflexd.service
+  if [ -f "$unit" ]; then
+    # Double quotes here, with the quotes systemd allows around a value
+    # optional: written any other way the `\)` can fall outside the quotes
+    # and lose its backslash, and sed then sees an unmatched `\(`.
+    pinned=$(sed -n "s/^Environment=HC_SESSION=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$unit" | tail -n 1)
+    if [ -n "$pinned" ]; then
+      printf '%s\n' "$pinned"
+      return 0
+    fi
+  fi
+  echo default
+}
+
+# instabox's npm release endpoint (CLIUpdates.instaboxReleaseURL).
+instabox_release_url() {
+  base=$(printf '%s' "${INSTABOX_NPM_REGISTRY:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  [ -n "$base" ] || base=https://registry.npmjs.org
+  while :; do
+    case $base in
+      */) base=${base%/} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s/instabox/latest\n' "$base"
+}
+
+# boat's release-check URL from BOAT_API_URL, config.json, or prod default
+# (CLIUpdates.boatReleaseURL, with linux-<arch>).
+boat_release_url() {
+  api_url=https://boat.dev
+  channel=prod
+  cfg=${XDG_CONFIG_HOME:-${HOME:-}/.config}/ascii/boat/config.json
+  if [ -f "$cfg" ]; then
+    cfg_api=
+    cfg_chan=
+    if command -v jq > /dev/null 2>&1; then
+      cfg_api=$(jq -r 'if (.api_url | type) == "string" then .api_url else empty end' "$cfg" 2> /dev/null || true)
+      cfg_chan=$(jq -r 'if (.channel | type) == "string" then .channel else empty end' "$cfg" 2> /dev/null || true)
+    else
+      cfg_api=$(sed -n 's/.*"api_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | head -n 1 || true)
+      cfg_chan=$(sed -n 's/.*"channel"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | head -n 1 || true)
+    fi
+    cfg_api=$(printf '%s' "$cfg_api" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    cfg_chan=$(printf '%s' "$cfg_chan" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -z "$cfg_api" ] || api_url=$cfg_api
+    [ -z "$cfg_chan" ] || channel=$cfg_chan
+  fi
+  env_api=$(printf '%s' "${BOAT_API_URL:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  [ -z "$env_api" ] || api_url=$env_api
+  while :; do
+    case $api_url in
+      */) api_url=${api_url%/} ;;
+      *) break ;;
+    esac
+  done
+  case $(uname -m 2> /dev/null || echo x86_64) in
+    aarch64 | arm64) arch=arm64 ;;
+    *) arch=x64 ;;
+  esac
+  printf '%s/api/boat/cli/version?platform=linux-%s&channel=%s\n' "$api_url" "$arch" "$channel"
+}
+
+# The newest published release of a tool, or nothing when it cannot be read
+# (Onboarding.swift:559-595, CLIUpdates.parseReleaseJSON).
+latest_of() {
+  page=
+  case $1 in
+    core) url=https://releases.herdr.dev/core/latest.json ;;
+    herdr) url=https://herdr.dev/latest.json ;;
+    jev) url=https://github.com/fabric-runtime/jev-fabric/releases/latest page=1 ;;
+    instabox) url=$(instabox_release_url) ;;
+    boat) url=$(boat_release_url) ;;
+    *) return 0 ;;
+  esac
+  command -v curl > /dev/null 2>&1 || return 0
+  if [ -n "$page" ]; then
+    answer=$(curl -fsSIL -m 10 -o /dev/null -w '%{url_effective}' "$url" 2> /dev/null || true)
+    [ -n "$answer" ] || return 0
+    printf '%s\n' "$answer" | grep -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' | head -n 1 || true
+    return 0
+  fi
+  answer=$(curl -fsSL -m 10 "$url" 2> /dev/null || true)
+  [ -n "$answer" ] || return 0
+  if command -v jq > /dev/null 2>&1; then
+    ver=$(printf '%s' "$answer" | jq -r 'if (.version | type) == "string" then .version else empty end' 2> /dev/null || true)
+  else
+    ver=$(printf '%s' "$answer" |
+      sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' |
+      head -n 1 || true)
+  fi
+  printf '%s\n' "$ver" | grep -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' | head -n 1 || true
+}
+
+# Is $1 an older version than $2? (Onboarding.older(v, than:))
+is_older() {
+  a=$1
+  b=$2
+  [ "$a" = "$b" ] && return 1
+  i=1
+  while [ "$i" -le 3 ]; do
+    x=$(printf '%s' "$a" | cut -d. -f"$i")
+    y=$(printf '%s' "$b" | cut -d. -f"$i")
+    case $x in '' | *[!0-9]*) x=0 ;; esac
+    case $y in '' | *[!0-9]*) y=0 ;; esac
+    [ "$x" -lt "$y" ] && return 0
+    [ "$x" -gt "$y" ] && return 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# What the command just run said, in one line: its last meaningful output.
+last_said() {
+  said=$(meaningful_line < "$work/out" 2> /dev/null || true)
+  [ -n "$said" ] || said=$(meaningful_line < "$work/err" 2> /dev/null || true)
+  printf '%s\n' "$said"
+}
+
+# An updater that found nothing to do says so itself ("herdr-core 0.9.2 is up
+# to date (latest release: 0.9.2)"), which is the healthy case, not a miss.
+says_current() {
+  said=$(last_said | tr '[:upper:]' '[:lower:]')
+  case $said in
+    *"up to date"* | *"up-to-date"* | *"already the latest"* | *"already latest"*) return 0 ;;
+  esac
+  return 1
+}
+
+# The installer or updater ran: is the tool there, and did the version move?
+# A version that did not move is only a failure when the tool is behind the
+# release its own updater read (Onboarding.swift:740 guards "still" with
+# `before != self.coreLatest`); an up-to-date core is not reported as a failed
+# install.
+verify() {
+  t=$1
+  before=$2
+  name=$(label_of "$t")
+  now_path=$(path_of "$t")
+  if [ -z "$now_path" ]; then
+    echo "It ran, but $name was not found on PATH." >&2
+    echo "  put ~/.local/bin on PATH, or run: $(install_command "$t")" >&2
+    return 1
+  fi
+  after=$(version_of "$t")
+  if [ -n "$before" ] && [ -z "$after" ]; then
+    echo "It ran, but $name does not report a version now; it is not the one to run." >&2
+    echo "  install it again with: $(install_command "$t")" >&2
+    return 1
+  fi
+  if [ -n "$before" ] && [ "$after" = "$before" ]; then
+    # Nothing moved. Ask the published release: at or above it, the tool is
+    # current and this is a success; below it, the updater ran and did not
+    # move it, which is the "It ran, but ..." case.
+    latest=$(latest_of "$t")
+    if [ -n "$latest" ] && ! is_older "$after" "$latest"; then
+      echo "$name $after is the latest."
+      return 0
+    fi
+    if [ -z "$latest" ] && says_current; then
+      echo "$name $after is up to date: $(last_said)"
+      return 0
+    fi
+    echo "It ran, but $name is still $before." >&2
+    echo "  the $name in use is $now_path." >&2
+    bin=$(binary_of "$t")
+    local_bin=${HOME:-}/.local/bin/$bin
+    if [ -n "${HOME:-}" ] && [ -x "$local_bin" ]; then
+      real_now=$(readlink -f "$now_path" 2> /dev/null || printf '%s\n' "$now_path")
+      real_local=$(readlink -f "$local_bin" 2> /dev/null || printf '%s\n' "$local_bin")
+      if [ "$real_now" != "$real_local" ]; then
+        local_ver=$(version_of_path "$t" "$local_bin")
+        if [ -n "$local_ver" ] && is_older "$after" "$local_ver"; then
+          echo "  $now_path ($after) comes earlier on PATH than $local_bin ($local_ver); put ~/.local/bin first on PATH or remove $now_path." >&2
+        fi
+      fi
+    fi
+    said=$(last_said)
+    [ -z "$said" ] || echo "  it said: $said" >&2
+    [ -n "$latest" ] || echo "  could not read $name's latest release, so a newer one may be out." >&2
+    return 1
+  fi
+  if [ "$t" = jev ]; then
+    restart_daemon
+  fi
+  echo "$name: ${before:-not installed} -> ${after:-unknown} ($now_path)"
+}
+
+install_tool() {
+  t=$1
+  name=$(label_of "$t") || {
+    echo "reflex-tools: unknown tool: $t" >&2
+    return 2
+  }
+  url=$(install_url "$t")
+  before=$(version_of "$t")
+  echo "Installing $name (from $url)..."
+  run_installer "$name" "$url" || return $?
+  verify "$t" "$before"
+}
+
+update_tool() {
+  t=$1
+  name=$(label_of "$t") || {
+    echo "reflex-tools: unknown tool: $t" >&2
+    return 2
+  }
+  bin=$(binary_of "$t")
+  # The copy in use, by path: it is the one whose version was read, so the
+  # updater and the re-read are about the same binary.
+  now=$(command -v "$bin" 2> /dev/null || true)
+  if [ -z "$now" ]; then
+    echo "$name is not installed, so there is nothing to update."
+    echo "  install it with: $(install_command "$t")"
+    case $t in core) return 1 ;; esac
+    return 0
+  fi
+  before=$(version_of "$t")
+  echo "Updating $name${before:+ (this is $before)}: $(update_command "$t")"
+  if [ "$t" = core ]; then
+    echo "Your agents keep running: hc update swaps the binary and restarts the core in place."
+  fi
+  st=0
+  case $t in
+    core)
+      # In the session reflexd pins, so the core that is updated is the one
+      # your agents run under (Onboarding.swift:753).
+      session=$(core_session)
+      run_bounded "hc update" env "HC_SESSION=$session" "$now" update || st=$?
+      ;;
+    herdr) run_bounded "herdr update" "$now" update || st=$? ;;
+    instabox) run_bounded "instabox update" "$now" update || st=$? ;;
+    boat) run_bounded "boat self-update" env -u BOAT_NO_UPDATE "$now" self-update || st=$? ;;
+    jev) run_installer "$name" "$(install_url jev)" || st=$? ;;
+  esac
+  [ "$st" = 0 ] || return "$st"
+  verify "$t" "$before"
+}
+
+# One button per tool: Update when it is installed, Install when it is not.
+ensure_tool() {
+  t=$1
+  bin=$(binary_of "$t") || {
+    echo "reflex-tools: unknown tool: $t" >&2
+    return 2
+  }
+  if command -v "$bin" > /dev/null 2>&1; then
+    update_tool "$t"
+  else
+    install_tool "$t"
+  fi
+}
+
+status_all() {
+  for t in core herdr jev instabox boat; do
+    name=$(label_of "$t")
+    now_path=$(path_of "$t")
+    if [ -n "$now_path" ]; then
+      printf '%s %s (%s)\n' "$name" "$(version_of "$t")" "$now_path"
+    else
+      printf '%s not installed: %s\n' "$name" "$(install_command "$t")"
+    fi
+  done
+}
+
+cmd=${1:-}
+[ -n "$cmd" ] || {
+  usage >&2
+  exit 2
+}
+shift
+# Help anywhere (`reflex update --help`) prints usage and runs nothing.
+for a in "$@"; do
+  case $a in -h | --help) usage; exit 0 ;; esac
+done
+bad=0
+case $cmd in
+  status) status_all ;;
+  command)
+    [ $# = 1 ] || {
+      usage >&2
+      exit 2
+    }
+    install_command "$1" ;;
+  path)
+    [ $# = 1 ] || {
+      usage >&2
+      exit 2
+    }
+    path_of "$1" ;;
+  version)
+    [ $# = 1 ] || {
+      usage >&2
+      exit 2
+    }
+    version_of "$1" ;;
+  say-failure)
+    [ $# -ge 1 ] || {
+      usage >&2
+      exit 2
+    }
+    say_failure "$@" ;;
+  install)
+    [ $# -gt 0 ] || {
+      usage >&2
+      exit 2
+    }
+    for t in "$@"; do install_tool "$t" || bad=$?; done
+    exit "$bad" ;;
+  update)
+    if [ $# -gt 0 ]; then
+      for t in "$@"; do update_tool "$t" || bad=$?; done
+    else
+      for t in core jev herdr instabox boat; do
+        case $t in
+          herdr | instabox | boat)
+            command -v "$(binary_of "$t")" > /dev/null 2>&1 || continue ;;
+        esac
+        update_tool "$t" || bad=$?
+      done
+    fi
+    exit "$bad" ;;
+  ensure)
+    if [ $# -gt 0 ]; then
+      for t in "$@"; do ensure_tool "$t" || bad=$?; done
+    else
+      # Install what Reflex needs; only update herdr, instabox and boat where
+      # their CLI is already there (Onboarding.swift:1684: absent rows are
+      # skipped, not installed behind your back).
+      for t in core jev herdr instabox boat; do
+        case $t in
+          herdr | instabox | boat)
+            command -v "$(binary_of "$t")" > /dev/null 2>&1 || continue ;;
+        esac
+        ensure_tool "$t" || bad=$?
+      done
+    fi
+    exit "$bad" ;;
+  -h | --help | help) usage ;;
+  *)
+    usage >&2
+    exit 2 ;;
+esac

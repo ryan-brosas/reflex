@@ -1,0 +1,11 @@
+# Share the machines herdr-core reaches with your other machines soon after
+# login, then every 60 s (the Mac's Mesh.swift does the same).
+[Unit]
+Description=Reflex: share the machines herdr-core reaches every 60 s
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=60s
+
+[Install]
+WantedBy=timers.target

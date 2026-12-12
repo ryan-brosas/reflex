@@ -67,7 +67,7 @@
 #   reflex feed [SUBCOMMAND...]     read your personalized For You feed (for agents and you), reply, or resolve
 #   reflex gate log|deferred|state  inspect persisted permission decisions & deferred actions
 #   reflex permissions [ARGS...]    shortcut for `reflex gate log` (works on remote boxes too)
-#   reflex keys install             this Mac: reflex-keys (the login holder) and its service
+#   reflex keys install             this machine: reflex-keys (the login holder) and its service
 #   reflex keys send MACHINE        reflex-keys there, to receive logins
 #   reflex keys ARGS...             reflex-keys itself (seed SPEC, hold SPEC --on M, status)
 #   reflex profile new|login|run|exec|ls|default|shell|adopt|rm ...
@@ -93,7 +93,16 @@ set -eu
 # (instabox's installer puts it here.)
 [ -d "$HOME/.local/bin" ] && case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac
 export INSTABOX_NO_UPDATE_CHECK=1
-DATA=${REFLEX_DATA:-"$HOME/Library/Application Support/Reflex"}
+# reflexd's data folder. The Mac app writes to Application Support; on Linux
+# reflexd's unit, install.sh and linux/bin/reflex all use ~/.local/share/reflex,
+# and agents in hc terminals have no REFLEX_DATA of their own, so this does too.
+reflex_data() { # reflex_data HOME
+  case "$(uname)" in
+    Darwin) printf '%s\n' "$1/Library/Application Support/Reflex" ;;
+    *) printf '%s\n' "$1/.local/share/reflex" ;;
+  esac
+}
+DATA=${REFLEX_DATA:-$(reflex_data "$HOME")}
 DIR="$DATA/boat"
 TEMPLATE=${REFLEX_TEMPLATE:-reflex-template}
 # The service new machines and the template are on: instabox (instabox.sh,
@@ -712,6 +721,23 @@ peers() {
     for (@{$j->{machines}}) { print "$_->{name}\n" if $_->{state} eq "connected" && !$_->{temporary} }'
 }
 SHARED='$HOME/Library/Application Support/Reflex/boat/shared'
+# Where a machine keeps Reflex's own folder (the Mac app's Library, or Linux's
+# REFLEX_DATA), and the machines it shares with yours: under that folder, or
+# REFLEX_SHARED where it is set. Both probes run on the far side of rsh, so
+# $HOME is that machine's; the Mac's paths stay the fallback.
+REFLEX_DIR_PROBE='d=${REFLEX_DATA:-$HOME/.local/share/reflex}; [ -d "$d" ] || d="$HOME/Library/Application Support/Reflex"; [ -d "$d" ] && printf "%s\n" "$d"'
+SHARED_PROBE='if [ -n "${REFLEX_SHARED:-}" ]; then printf "%s\n" "$REFLEX_SHARED"
+elif [ -n "${REFLEX_DATA:-}" ]; then printf "%s\n" "$REFLEX_DATA/boat/shared"
+elif [ -d "$HOME/.local/share/reflex" ]; then printf "%s\n" "$HOME/.local/share/reflex/boat/shared"
+else printf "%s\n" "$HOME/Library/Application Support/Reflex/boat/shared"; fi'
+# Another machine's, when it answers with a plain absolute path (a path with a
+# quote, $ or backtick in it is no path to put inside an rsh line).
+shared_of() { # shared_of MACHINE
+  _so=$(rsh "$1" "$SHARED_PROBE" 2>/dev/null) || _so=
+  case $_so in /*) ;; *) _so= ;; esac
+  case $_so in *[\"\$\`\\]*) _so= ;; esac
+  printf '%s\n' "${_so:-$SHARED}"
+}
 BOAT_LOGIN="$HOME/Library/Application Support/ascii/boat/config.json"
 
 # The boat CLI on PEER when it's logged in there (its path), else nothing.
@@ -747,17 +773,21 @@ mesh_sync() {
   _me=$(scutil --get LocalHostName 2>/dev/null || hostname -s)
   _boat=$(command -v boat 2>/dev/null || true)
   _ib=$(command -v instabox 2>/dev/null || true)
+  # This machine's own shared folder: where another Reflex's "shared with this
+  # machine" marker is read (a peer's is not on this filesystem).
+  _mysh=${REFLEX_SHARED:-${REFLEX_DATA:-$HOME/.local/share/reflex}/boat/shared}
   hc machine ls --json > "$T/mine.json" 2>/dev/null || die "herdr-core isn't answering"
   for p in $(peers); do
-    rsh "$p" "[ -d \"\$HOME/Library/Application Support/Reflex\" ]" >/dev/null 2>&1 || continue
+    rsh "$p" "$REFLEX_DIR_PROBE" >/dev/null 2>&1 || continue
     rsh "$p" 'export PATH="$HOME/.local/bin:$PATH"; hc machine ls --json' > "$T/theirs.json" 2>/dev/null || continue
-    _from=$(rsh "$p" "cd \"$SHARED\" 2>/dev/null && grep -lx $(q "$_me") * 2>/dev/null; true" 2>/dev/null || true)
+    _sh=$(shared_of "$p")
+    _from=$(rsh "$p" "cd \"$_sh\" 2>/dev/null && grep -lx $(q "$_me") * 2>/dev/null; true" 2>/dev/null || true)
     _pb=$(peer_boat "$p")
     _pi=$(peer_instabox "$p")
     if [ -z "$_pb" ] && [ -n "$_boat" ] && boat status --check --no-update >/dev/null 2>&1; then
       give_boat "$p" "$_boat" && _pb=$(peer_boat "$p")
     fi
-    ME="$_me" PEER="$p" PB="$_pb" BOAT="$_boat" PI="$_pi" IB="$_ib" FROM="$_from" perl -MJSON::PP -e '
+    ME="$_me" PEER="$p" PB="$_pb" BOAT="$_boat" PI="$_pi" IB="$_ib" FROM="$_from" MYSH="$_mysh" perl -MJSON::PP -e '
       sub load { local $/; open my $f, "<", shift or return []; JSON::PP->new->decode(<$f>)->{machines} // [] }
       my @mine = @{ load($ARGV[0]) }; my @theirs = @{ load($ARGV[1]) };
       my %from = map { $_ => 1 } grep { length } split /\n/, $ENV{FROM};
@@ -769,8 +799,11 @@ mesh_sync() {
       for my $m (@mine) {
         next unless $m->{state} eq "connected";
         next if $m->{name} eq $ENV{PEER} || lc($m->{host} // "") eq lc($peer->{host} // "-");
-        # (Shared with this Mac by another: that one shares it.)
-        next if -e "$ENV{HOME}/Library/Application Support/Reflex/boat/shared/$m->{name}";
+        # (Shared with this machine by another: that one shares it. The
+        # marker is read from this machine folder, never from the peer: where
+        # the other one keeps its own (another home, another OS) is no path
+        # here.)
+        next if -e "$ENV{HOME}/Library/Application Support/Reflex/boat/shared/$m->{name}" || -e "$ENV{MYSH}/$m->{name}";
         my $t = $theirs{$m->{name}};
         my ($id) = ($m->{target} // "") =~ /^\S*boat ssh (bx_\w+)$/;
         my ($ib) = ($m->{target} // "") =~ /^\S*instabox ssh (m_\w+) --$/;
@@ -803,12 +836,12 @@ mesh_sync() {
     while IFS="$(printf '\t')" read -r _do _n _via _temp; do
       case $_do in
         add)
-          rsh "$p" "export PATH=\"\$HOME/.local/bin:\$PATH\"; hc machine rm $(q "$_n") >/dev/null 2>&1; hc machine add --via $(q "$_via") --name $(q "$_n") $_temp --install --json >/dev/null 2>&1 && mkdir -p \"$SHARED\" && echo $(q "$_me") > \"$SHARED/\"$(q "$_n")" >/dev/null 2>&1 \
+          rsh "$p" "export PATH=\"\$HOME/.local/bin:\$PATH\"; hc machine rm $(q "$_n") >/dev/null 2>&1; hc machine add --via $(q "$_via") --name $(q "$_n") $_temp --install --json >/dev/null 2>&1 && mkdir -p \"$_sh\" && echo $(q "$_me") > \"$_sh/\"$(q "$_n")" >/dev/null 2>&1 \
             && say "$p reaches $_n now" || say "couldn't share $_n with $p" ;;
         mark)
-          rsh "$p" "mkdir -p \"$SHARED\" && echo $(q "$_me") > \"$SHARED/\"$(q "$_n")" >/dev/null 2>&1 && say "$p shows $_n now" || true ;;
+          rsh "$p" "mkdir -p \"$_sh\" && echo $(q "$_me") > \"$_sh/\"$(q "$_n")" >/dev/null 2>&1 && say "$p shows $_n now" || true ;;
         drop)
-          rsh "$p" "export PATH=\"\$HOME/.local/bin:\$PATH\"; hc machine rm $(q "$_n") >/dev/null 2>&1; rm -f \"$SHARED/\"$(q "$_n")" >/dev/null 2>&1 \
+          rsh "$p" "export PATH=\"\$HOME/.local/bin:\$PATH\"; hc machine rm $(q "$_n") >/dev/null 2>&1; rm -f \"$_sh/\"$(q "$_n")" >/dev/null 2>&1 \
             && say "$p no longer has $_n" || true ;;
       esac
     done < "$T/plan"
@@ -819,7 +852,8 @@ mesh_sync() {
 machine_unshare() { # machine_unshare NAME
   _me=$(scutil --get LocalHostName 2>/dev/null || hostname -s)
   for p in $(peers); do
-    rsh "$p" "export PATH=\"\$HOME/.local/bin:\$PATH\"; [ \"\$(cat \"$SHARED/\"$(q "$1") 2>/dev/null)\" = $(q "$_me") ] || exit 0; hc machine rm $(q "$1") >/dev/null 2>&1; rm -f \"$SHARED/\"$(q "$1")" >/dev/null 2>&1 || true
+    _sh=$(shared_of "$p")
+    rsh "$p" "export PATH=\"\$HOME/.local/bin:\$PATH\"; [ \"\$(cat \"$_sh/\"$(q "$1") 2>/dev/null)\" = $(q "$_me") ] || exit 0; hc machine rm $(q "$1") >/dev/null 2>&1; rm -f \"$_sh/\"$(q "$1")" >/dev/null 2>&1 || true
   done
 }
 
@@ -2143,16 +2177,47 @@ SH
 }
 
 # reflex-keys (keys/): the credential holder. On a Mac, the app's binary,
-# linked into ~/.local/bin and run as a LaunchAgent (`reflex-keys watch`); on a
+# linked into ~/.local/bin and run as a LaunchAgent (`reflex-keys watch`); on
+# Linux, the binary linux/install.sh builds, run as reflex-keys.service; on a
 # box, one script its Bun runs (boxes only receive, so no service there).
 KEYS_LABEL=dev.reflex.keys
-keys_bin() { # this Mac's reflex-keys: the app's, else a checkout's build
+keys_bin() { # this machine's reflex-keys: the app's/installed copy, else a checkout's build
+  if [ "$(uname)" = Linux ]; then
+    for _k in "$HERE/../bin/reflex-keys" "$HERE/../build/reflex-keys-linux-x64"; do
+      [ -x "$_k" ] && { (cd "$(dirname "$_k")" && printf '%s/%s' "$(pwd -P)" "$(basename "$_k")"); return 0; }
+    done
+    return 1
+  fi
   for _k in "$HERE/../reflex-keys" "$HERE/../build/reflex-keys"; do [ -x "$_k" ] && { (cd "$(dirname "$_k")" && printf '%s/%s' "$(pwd -P)" "$(basename "$_k")"); return 0; }; done
   return 1
 }
 keys_js() { for _k in "$HERE/reflex-keys.js" "$HERE/../build/reflex-keys.js"; do [ -f "$_k" ] && { printf '%s' "$_k"; return 0; }; done; return 1; }
 
-keys_install() { # this Mac: the command, and the service that keeps it running
+keys_install() { # this machine: the command, and the service that keeps it running
+  # Linux: linux/install.sh built reflex-keys into share/bin, and its `watch`
+  # runs as reflex-keys.service, the service the Mac's LaunchAgent is
+  # (Boat.installKeys, app/Sources/Reflex/Boat.swift:240).
+  if [ "$(uname)" = Linux ]; then
+    _dst="$HOME/.local/bin/reflex-keys"
+    _kb=$(keys_bin) || _kb=
+    if [ -n "$_kb" ]; then
+      mkdir -p "$HOME/.local/bin"
+      _dst_real=$(cd "$HOME/.local/bin" && pwd -P)/reflex-keys
+      if [ "$_kb" != "$_dst_real" ]; then
+        if [ ! -e "$_dst" ] || [ -L "$_dst" ]; then
+          ln -sfn "$_kb" "$_dst"
+        else
+          say "left your own ~/.local/bin/reflex-keys; Reflex's is $_kb"
+        fi
+      fi
+    elif [ ! -x "$_dst" ]; then
+      die "keys install: no reflex-keys here (linux/install.sh builds it)"
+    fi
+    systemctl --user enable --now reflex-keys.service ||
+      die "keys install: systemctl couldn't enable reflex-keys.service (run linux/install.sh first)"
+    echo "reflex-keys: ~/.local/bin/reflex-keys, running as reflex-keys.service"
+    return 0
+  fi
   [ "$(uname)" = Darwin ] || die "keys install: a Mac's (a box gets it with skill install --on)"
   _kb=$(keys_bin) || die "keys install: no reflex-keys here (scripts/build-app.sh builds it)"
   mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents" "$HOME/.reflex/keys"
@@ -2225,7 +2290,8 @@ feed_cmd() { # feed_cmd post|feed ARGS...
   _fsub=$1; shift
   _real_home=$HOME
   case "$_real_home" in */.reflex/profiles/*/*/home) _real_home=${_real_home%/.reflex/profiles/*/*/home} ;; esac
-  _fsock=${REFLEX_FEED_SOCKET:-"${REFLEX_DATA:-$_real_home/Library/Application Support/Reflex}/feed.sock"}
+  _fdata=${REFLEX_DATA:-$(reflex_data "$_real_home")}
+  _fsock=${REFLEX_FEED_SOCKET:-"$_fdata/feed.sock"}
   if [ -x "$HERE/reflex-feed.sh" ] && [ -S "$_fsock" ]; then
     exec "$HERE/reflex-feed.sh" "$_fsub" "$@"
   fi

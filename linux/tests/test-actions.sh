@@ -1,0 +1,559 @@
+#!/bin/sh
+# Hermetic tests for linux/bin/reflex-actions, systemd units, and install.sh wiring.
+set -eu
+
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+runner="$repo/linux/bin/reflex-actions"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-actions.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
+
+export HOME="$tmp/home"
+export REFLEX_DATA="$tmp/data"
+export REFLEX_WEB="$tmp/data/web"
+mkdir -p "$HOME/.local/share" "$REFLEX_DATA/actions/queue" "$REFLEX_DATA/actions/running" "$REFLEX_DATA/actions/done" "$REFLEX_WEB"
+mkdir -p "$tmp/bin"
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 1
+}
+
+assert_mode_0600() {
+  mode=$(stat -c '%a' "$1")
+  [ "$mode" = 600 ] || fail "$1: expected mode 600, got $mode"
+}
+
+cat > "$REFLEX_DATA/reflexd.env" <<'ENV'
+REFLEX_PORT=18888
+REFLEX_TOKEN=tok-secret-123
+ENV
+chmod 600 "$REFLEX_DATA/reflexd.env"
+
+cat > "$tmp/bin/common_guard.sh" <<'SH'
+[ -z "${REFLEX_TOKEN:-}" ] || { echo "LEAKED REFLEX_TOKEN" >&2; exit 98; }
+[ -z "${HC_TERMINAL_ID:-}" ] || { echo "LEAKED HC_TERMINAL_ID" >&2; exit 98; }
+SH
+
+make_stub() {
+  name=$1
+  cat > "$tmp/bin/$name" <<EOF
+#!/bin/sh
+set -eu
+. "$tmp/bin/common_guard.sh"
+printf '%s %s\n' "$name" "\$*" >> "\$TEST_CALLS"
+EOF
+  cat >> "$tmp/bin/$name"
+  chmod +x "$tmp/bin/$name"
+}
+
+make_stub systemctl <<'STUB'
+if [ "${TEST_KILL_PPID:-0}" = "1" ]; then
+  kill -TERM "$PPID"
+  exit 1
+fi
+case "$*" in
+  "--user restart reflexd") echo "restarted reflexd" ;;
+  "--user is-active --quiet omarchy-shell") exit 4 ;;
+  *) echo "unexpected systemctl: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub journalctl <<'STUB'
+[ "$*" = "--user -u reflexd -n 200 --no-pager -o short" ] || { echo "bad journalctl: $*" >&2; exit 2; }
+printf 'Apr 01 line1\nApr 01 line2\n'
+STUB
+
+make_stub omarchy <<'STUB'
+[ -n "${OMARCHY_PATH:-}" ] || { echo "OMARCHY_PATH missing" >&2; exit 2; }
+case "$*" in
+  "plugin list --json") printf '[{"id":"reflex.rail","enabled":true,"active":false}]\n' ;;
+  "plugin enable reflex.rail --section right --index 0") echo "enabled reflex.rail" ;;
+  *) echo "unexpected omarchy: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub omarchy-shell <<'STUB'
+case "$*" in
+  "shell ping") echo "ok" ;;
+  "status") echo "Usage: omarchy-shell <target> <method> [args...]" >&2; exit 1 ;;
+  *) exit 2 ;;
+esac
+STUB
+
+make_stub reflex-rail-sync <<'STUB'
+echo "synced rail"
+STUB
+
+make_stub reflex-doctor <<'STUB'
+[ $# -eq 1 ] && [ "${1:-}" = "--json" ] || { echo "reflex-doctor expected --json, got: $*" >&2; exit 2; }
+if [ "${DOCTOR_PLAIN:-0}" = "1" ]; then
+  echo "doctor: plain fallback output"
+  exit 1
+fi
+printf '[{"id":"hc","ok":true,"title":"hc running"}]\n'
+exit 1
+STUB
+
+make_stub reflex-updates <<'STUB'
+case "${1:-}" in
+  "") printf 'herdr\t1.0\t1.1\tbehind\n' > "$REFLEX_DATA/updates.tsv"; echo "checked" ;;
+  "--update")
+    case "${2:-}" in
+      herdr-core|herdr|jev-fabric|jev|all) echo "updated ${2}" ;;
+      *) echo "bad update tool: ${2:-}" >&2; exit 2 ;;
+    esac
+    ;;
+  *) echo "bad reflex-updates args: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub reflex-machines-ui <<'STUB'
+case "${1:-}" in
+  --retry|--remove) [ $# -eq 2 ] || exit 2; echo "machines $1 $2" ;;
+  *) exit 2 ;;
+esac
+STUB
+
+make_stub reflex-machine-add <<'STUB'
+if [ -n "${TEST_EXPECT_SSH_AUTH_SOCK:-}" ] && [ "${SSH_AUTH_SOCK:-}" != "$TEST_EXPECT_SSH_AUTH_SOCK" ]; then
+  echo "SSH_AUTH_SOCK mismatch: got '${SSH_AUTH_SOCK:-}', want '$TEST_EXPECT_SSH_AUTH_SOCK'" >&2
+  exit 2
+fi
+case "${1:-}" in
+  --test) [ $# -eq 2 ] || exit 2; echo "tested $2" ;;
+  --add) [ $# -eq 2 ] || exit 2; echo "added $2" ;;
+  *) echo "bad machine-add: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub reflex-move <<'STUB'
+[ $# -eq 4 ] && [ "$1" = "--machine" ] && [ "$3" = "--to" ] || { echo "bad move: $*" >&2; exit 2; }
+echo "moved $2 to $4"
+STUB
+
+make_stub reflex-gate-hooks <<'STUB'
+case "${1:-}" in
+  status) [ "${2:-}" = "--json" ] || exit 2; printf '{"claude":"installed"}\n' ;;
+  install|uninstall)
+    act=$1
+    shift
+    for h in "$@"; do
+      case "$h" in
+        agy|claude|codex|pi|opencode) ;;
+        *) echo "bad harness: $h" >&2; exit 2 ;;
+      esac
+    done
+    if [ "$act" = "install" ] && { [ $# -eq 0 ] || [ $# -eq 2 ]; }; then
+      printf 'agy: not on PATH, left alone\n'
+      printf '{"agy":false,"claude":true,"pi":false}\n'
+      jq -cn --arg act "$act" --args '{agy:false,claude:true,pi:true,harnesses:$ARGS.positional}' -- "$@"
+    else
+      jq -cn --arg act "$act" --args '{changed:$act,harnesses:$ARGS.positional}' -- "$@"
+    fi
+    ;;
+  *) echo "bad hooks: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub reflex-remote <<'STUB'
+case "${1:-}" in
+  pair) printf 'Open this:\n  http://192.168.1.50:8080/?p=paircode999\n' ;;
+  sign-out) echo "signed out" ;;
+  *) echo "bad reflex-remote: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub qrencode <<'STUB'
+[ "${1:-}" = "-t" ] && [ "${2:-}" = "SVG" ] && [ $# -eq 2 ] || { echo "bad qrencode args: $*" >&2; exit 2; }
+url=$(cat)
+case "$url" in
+  https://*|http://*) printf '<svg>%s</svg>\n' "$url" ;;
+  *) exit 2 ;;
+esac
+STUB
+
+make_stub reflex-tailscale <<'STUB'
+case "${1:-}" in
+  --on|--off) [ $# -eq 1 ] || exit 2; echo "tailscale $1" ;;
+  *) exit 2 ;;
+esac
+STUB
+
+make_stub reflex <<'STUB'
+case "${1:-}:${2:-}" in
+  profiles:)
+    [ $# -eq 1 ] || exit 2
+    printf '{"profiles":["claude[work]"]}\n' > "$REFLEX_WEB/profiles.json"
+    echo "refreshed profiles"
+    ;;
+  profiles:default)
+    if [ "${3:-}" = "--on" ]; then
+      [ $# -eq 5 ] || exit 2
+      echo "default $5 on $4"
+    else
+      [ $# -eq 3 ] || exit 2
+      echo "default $3"
+    fi
+    ;;
+  profile:rm) [ $# -eq 4 ] && [ "${4:-}" = "--yes" ] || { echo "missing --yes" >&2; exit 2; }; echo "removed $3" ;;
+  profile:login) [ $# -ge 3 ] || exit 2; echo "login $*" ;;
+  *) echo "bad reflex: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub xdg-terminal-exec <<'STUB'
+[ "${1:-}" = "--app-id=reflex.profile.login" ] || exit 2
+[ "${2:-}" = "--title=Reflex Login" ] || exit 2
+[ "${3:-}" = "--" ] || exit 2
+shift 3
+printf '%s\n' "$@" > "$TEST_DETACHED"
+STUB
+
+make_stub reflex-open-in <<'STUB'
+[ "${1:-}" = "--list" ] && [ $# -eq 1 ] || exit 2
+printf '{"preferred":"attach","machine":"","ssh":false,"targets":[{"id":"attach","name":"Open terminal","kind":"herdr"},{"id":"files","name":"Files","kind":"files"}]}\n'
+STUB
+
+make_stub fc-list <<'STUB'
+[ "${1:-}" = ":spacing=mono" ] && [ "${2:-}" = "family" ] || exit 2
+printf 'JetBrainsMono Nerd Font, JetBrainsMono NF\nDejaVu Sans Mono\nDejaVu Sans Mono\n'
+STUB
+
+make_stub curl <<'STUB'
+case "$*" in
+  *"tok-secret-123"*) echo "SECRET LEAKED IN CURL ARGV" >&2; exit 99 ;;
+esac
+hdr=$(cat)
+printf '%s\n' "$hdr" | grep -qxE '(X-Reflex-Token: tok-secret-123|Authorization: Bearer tok-secret-123)' || { echo "bad curl stdin hdr: $hdr" >&2; exit 2; }
+printf '%s\n' "$*" | grep -qE '127\.0\.0\.1:(18888|47823)/api/reindex' || { echo "bad curl url: $*" >&2; exit 2; }
+printf '{"ok":true}\n'
+STUB
+
+export TEST_CALLS="$tmp/calls.log"
+export TEST_DETACHED="$tmp/detached.argv"
+: > "$TEST_CALLS"
+
+enqueue() {
+  printf '%s\n' "$2" > "$REFLEX_DATA/actions/queue/$1.json"
+  chmod 600 "$REFLEX_DATA/actions/queue/$1.json"
+}
+
+run_runner() {
+  sys=${1:-/usr/bin:/bin}
+  PATH="$tmp/bin:$sys" REFLEX_TOKEN="should-be-stripped" HC_TERMINAL_ID="999" OMARCHY_PATH="/usr/share/omarchy" "$runner"
+}
+
+assert_ok() {
+  df="$REFLEX_DATA/actions/done/$1.json"
+  [ -f "$df" ] || fail "missing done/$1.json"
+  [ ! -e "$REFLEX_DATA/actions/running/$1.json" ] || fail "left running/$1.json"
+  assert_mode_0600 "$df"
+  jq -e "${2:-.ok == true}" "$df" >/dev/null || fail "$1 failed jq assertion: ${2:-.ok == true} ($(cat "$df"))"
+}
+
+assert_fail() {
+  df="$REFLEX_DATA/actions/done/$1.json"
+  [ -f "$df" ] || fail "missing done/$1.json for expected failure"
+  [ ! -e "$REFLEX_DATA/actions/running/$1.json" ] || fail "left running/$1.json"
+  assert_mode_0600 "$df"
+  jq -e '.ok == false' "$df" >/dev/null || fail "$1 unexpectedly succeeded: $(cat "$df")"
+}
+
+cat > "$REFLEX_DATA/memory.json" <<'MEM'
+{"sends":[{"at":1000,"text":"hi","target":"proj"},{"at":2000,"text":"run tests","target":"api"}],"corrections":[{"at":3000,"text":"fix","jev":"no","chose":"yes"}]}
+MEM
+chmod 600 "$REFLEX_DATA/memory.json"
+cat > "$REFLEX_DATA/folders.txt" <<'FOLDERS'
+/srv/app
+/srv/app2
+/srv/a\nb
+FOLDERS
+chmod 600 "$REFLEX_DATA/folders.txt"
+
+enqueue 0000000000000002 '{"id":"0000000000000002","action":"log","args":[],"at":200,"local":true}'
+enqueue 0000000000000001 '{"id":"0000000000000001","action":"restart","args":[],"at":100,"local":true}'
+printf '{"action":"restart"}\n' > "$REFLEX_DATA/actions/queue/nothex.json"
+ln -s "$REFLEX_DATA/actions/queue/0000000000000001.json" "$REFLEX_DATA/actions/queue/00000000000000ff.json"
+ln -s "$REFLEX_DATA/actions/queue/does-not-exist.json" "$REFLEX_DATA/actions/queue/00000000000000fe.json"
+mkdir -p "$REFLEX_DATA/actions/queue/00000000000000fd.json"
+run_runner
+assert_ok 0000000000000001 '.text | contains("restarted reflexd")'
+assert_ok 0000000000000002 '.text | contains("Apr 01 line1")'
+for qname in nothex.json 00000000000000ff.json 00000000000000fe.json 00000000000000fd.json; do
+  [ ! -e "$REFLEX_DATA/actions/queue/$qname" ] && [ ! -L "$REFLEX_DATA/actions/queue/$qname" ] || fail "skipped queue entry $qname was not quarantined out of queue/"
+  find "$REFLEX_DATA/actions/rejected" -maxdepth 1 -name "${qname}.*" | grep -q . || fail "missing quarantined entry for $qname in rejected/"
+done
+[ ! -e "$REFLEX_DATA/actions/done/00000000000000ff.json" ] || fail "symlink queue file must not produce done entry"
+[ ! -e "$REFLEX_DATA/actions/done/00000000000000fe.json" ] || fail "dangling symlink must not produce done entry"
+[ ! -e "$REFLEX_DATA/actions/done/00000000000000fd.json" ] || fail "directory must not produce done entry"
+first_call=$(head -n 1 "$TEST_CALLS")
+[ "$first_call" = "systemctl --user restart reflexd" ] || fail "expected at=100 restart first, got: $first_call"
+rm -rf "$REFLEX_DATA/actions/rejected"/*
+
+enqueue 0000000000000003 '{"id":"0000000000000003","action":"railStatus","args":[],"at":10,"local":true}'
+enqueue 0000000000000004 '{"id":"0000000000000004","action":"railEnable","args":[],"at":11,"local":true}'
+enqueue 0000000000000005 '{"id":"0000000000000005","action":"doctor","args":[],"at":12,"local":true}'
+enqueue 0000000000000006 '{"id":"0000000000000006","action":"updatesCheck","args":[],"at":13,"local":true}'
+enqueue 0000000000000007 '{"id":"0000000000000007","action":"update","args":["jev-fabric"],"at":14,"local":true}'
+enqueue 0000000000000008 '{"id":"0000000000000008","action":"machineRetry","args":["vps1"],"at":15,"local":true}'
+enqueue 0000000000000009 '{"id":"0000000000000009","action":"machineRemove","args":["vps1"],"at":16,"local":true}'
+enqueue 000000000000000a '{"id":"000000000000000a","action":"machineTest","args":["root@example.com"],"at":17,"local":true}'
+enqueue 000000000000000b '{"id":"000000000000000b","action":"machineAdd","args":["dev@10.0.0.5"],"at":18,"local":true}'
+enqueue 000000000000000c '{"id":"000000000000000c","action":"move","args":[".","vps1"],"at":19,"local":true}'
+enqueue 000000000000000d '{"id":"000000000000000d","action":"hooksStatus","args":[],"at":20,"local":true}'
+enqueue 000000000000000e '{"id":"000000000000000e","action":"hooksInstall","args":[],"at":21,"local":true}'
+enqueue 000000000000000f '{"id":"000000000000000f","action":"hooksInstall","args":["claude","pi"],"at":22,"local":true}'
+enqueue 0000000000000010 '{"id":"0000000000000010","action":"hooksRemove","args":["codex"],"at":23,"local":true}'
+enqueue 0000000000000011 '{"id":"0000000000000011","action":"pair","args":[],"at":24,"local":true}'
+enqueue 0000000000000012 '{"id":"0000000000000012","action":"rotateToken","args":[],"at":25,"local":true}'
+enqueue 0000000000000013 '{"id":"0000000000000013","action":"tailscaleOn","args":[],"at":26,"local":true}'
+enqueue 0000000000000014 '{"id":"0000000000000014","action":"tailscaleOff","args":[],"at":27,"local":true}'
+enqueue 0000000000000015 '{"id":"0000000000000015","action":"profileDefault","args":["claude[work]"],"at":28,"local":true}'
+enqueue 0000000000000016 '{"id":"0000000000000016","action":"profileDefault","args":["claude[]","vps1"],"at":29,"local":true}'
+enqueue 0000000000000017 '{"id":"0000000000000017","action":"profileRemove","args":["claude[work]"],"at":30,"local":true}'
+enqueue 0000000000000018 '{"id":"0000000000000018","action":"profileLogin","args":["pi[work]","anthropic"],"at":31,"local":true}'
+enqueue 0000000000000019 '{"id":"0000000000000019","action":"profilesRefresh","args":[],"at":32,"local":true}'
+enqueue 000000000000001a '{"id":"000000000000001a","action":"memoryList","args":[],"at":33,"local":true}'
+enqueue 000000000000001b '{"id":"000000000000001b","action":"memoryRemove","args":["send:0"],"at":34,"local":true}'
+enqueue 000000000000001c '{"id":"000000000000001c","action":"openInList","args":[],"at":35,"local":true}'
+enqueue 000000000000001d '{"id":"000000000000001d","action":"fontsList","args":[],"at":36,"local":true}'
+enqueue 000000000000001e '{"id":"000000000000001e","action":"folderRemove","args":["/srv/app"],"at":37,"local":true}'
+run_runner
+
+assert_ok 0000000000000003 '.data.shellActive == true and .data.installed == true and .data.enabled == true and ((.data | has("active")) | not) and .text == "Rail enabled and running."'
+assert_ok 0000000000000004 '(.text | contains("enabled reflex.rail")) and (.text | contains("synced rail")) and .data.synced == true'
+assert_ok 0000000000000005 '.data[0].id == "hc" and .data[0].ok == true'
+assert_ok 0000000000000006 '.data[0].tool == "herdr" and .data[0].state == "behind"'
+assert_ok 0000000000000007 '.text | contains("updated jev-fabric")'
+assert_ok 0000000000000008 '.text | contains("machines --retry vps1")'
+assert_ok 0000000000000009 '.text | contains("machines --remove vps1")'
+assert_ok 000000000000000a '.text | contains("tested root@example.com")'
+assert_ok 000000000000000b '.text | contains("added dev@10.0.0.5")'
+assert_ok 000000000000000c '.text | contains("moved . to vps1")'
+assert_ok 000000000000000d '.data.claude == "installed"'
+assert_ok 000000000000000e '.data.pi == true and .data.harnesses == [] and (.text | contains("not on PATH"))'
+assert_ok 000000000000000f '.data.pi == true and .data.harnesses == ["claude","pi"] and (.text | contains("not on PATH"))'
+assert_ok 0000000000000010 '.data.changed == "uninstall" and .data.harnesses == ["codex"]'
+grep -qxF 'reflex-gate-hooks install' "$TEST_CALLS" || fail "missing bare hooks install call"
+grep -qxF 'reflex-gate-hooks install claude pi' "$TEST_CALLS" || fail "missing exact harnesses in hooks install call"
+grep -qxF 'reflex-gate-hooks uninstall codex' "$TEST_CALLS" || fail "missing exact harness in hooks uninstall call"
+assert_ok 0000000000000011 '.data.url == "http://192.168.1.50:8080/?p=paircode999" and (.data.svg | contains("<svg>http://192.168.1.50:8080/?p=paircode999</svg>"))'
+assert_ok 0000000000000012 '.text | contains("signed out")'
+assert_ok 0000000000000013 '.text | contains("tailscale --on")'
+assert_ok 0000000000000014 '.text | contains("tailscale --off")'
+assert_ok 0000000000000015 '.text | contains("default claude[work]")'
+assert_ok 0000000000000016 '.text | contains("default claude[] on vps1")'
+assert_ok 0000000000000017 '.text | contains("removed claude[work]")'
+assert_ok 0000000000000018 '.text | contains("pi[work]")'
+assert_ok 0000000000000019 '.data.profiles[0] == "claude[work]"'
+assert_ok 000000000000001a '.data.sends[0].id == "send:0" and .data.sends[1].id == "send:1" and .data.corrections[0].id == "corr:0"'
+assert_ok 000000000000001b '(.data.sends | length) == 1 and .data.sends[0].text == "run tests"'
+assert_ok 000000000000001c '.data.preferred == "attach" and .data.targets[1].id == "files"'
+assert_ok 000000000000001d '.data == ["DejaVu Sans Mono","JetBrainsMono NF","JetBrainsMono Nerd Font"]'
+assert_ok 000000000000001e '.text | contains("Removed folder /srv/app")'
+
+assert_mode_0600 "$REFLEX_DATA/memory.json"
+jq -e '(.sends | length) == 1 and ((.sends[0] | has("id")) | not)' "$REFLEX_DATA/memory.json" >/dev/null || fail "memoryRemove persisted wrong shape"
+grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove accidentally removed /srv/app2"
+! grep -qxF '/srv/app' "$REFLEX_DATA/folders.txt" || fail "folderRemove did not remove /srv/app"
+
+i=0
+while [ "$i" -lt 40 ] && [ ! -s "$TEST_DETACHED" ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
+[ -s "$TEST_DETACHED" ] || fail "detached profileLogin never wrote argv"
+grep -qxF 'pi[work]' "$TEST_DETACHED" || fail "missing profile spec in detached argv"
+grep -qxF 'anthropic' "$TEST_DETACHED" || fail "missing provider in detached argv"
+
+# Test default REFLEX_PORT=47823 when REFLEX_PORT is unset in reflexd.env, missing qrencode,
+# backslash folderRemove, doctor plain-text fallback, and railEnable without reflex-rail-sync
+printf 'REFLEX_TOKEN=tok-secret-123\n' > "$REFLEX_DATA/reflexd.env"
+enqueue 000000000000001f '{"id":"000000000000001f","action":"memoryForget","args":[],"at":38,"local":true}'
+rm -f "$tmp/bin/qrencode"
+mkdir -p "$tmp/sysbin"
+for util in awk basename cat chmod cp date dirname find grep head id jq mkdir mktemp mv rm sed setsid sort stat touch tr wc; do
+  [ -x "/usr/bin/$util" ] && ln -sfn "/usr/bin/$util" "$tmp/sysbin/$util"
+done
+enqueue 0000000000000020 '{"id":"0000000000000020","action":"pair","args":[],"at":39,"local":true}'
+enqueue 0000000000000021 '{"id":"0000000000000021","action":"folderRemove","args":["/srv/a\\nb"],"at":40,"local":true}'
+enqueue 0000000000000022 '{"id":"0000000000000022","action":"doctor","args":[],"at":41,"local":true}'
+DOCTOR_PLAIN=1 run_runner "$tmp/sysbin"
+assert_ok 000000000000001f '(.data.sends | length) == 0 and (.data.corrections | length) == 0'
+assert_mode_0600 "$REFLEX_DATA/memory.json"
+assert_ok 0000000000000020 '.data.url == "http://192.168.1.50:8080/?p=paircode999" and .data.svg == null'
+assert_ok 0000000000000021 '.text | contains("Removed folder /srv/a\\nb")'
+! grep -qxF '/srv/a\nb' "$REFLEX_DATA/folders.txt" || fail "folderRemove did not remove backslash path"
+grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove removed /srv/app2"
+assert_ok 0000000000000022 '.data.exitCode == 1 and (.text | contains("doctor: plain fallback output"))'
+grep -q '127\.0\.0\.1:47823/api/reindex' "$TEST_CALLS" || fail "expected default port 47823 in reindex curl call"
+
+mkdir -p "$tmp/nosync/bin"
+cp "$runner" "$tmp/nosync/bin/reflex-actions"
+chmod +x "$tmp/nosync/bin/reflex-actions"
+mv "$tmp/bin/reflex-rail-sync" "$tmp/reflex-rail-sync.bak"
+enqueue 0000000000000023 '{"id":"0000000000000023","action":"railEnable","args":[],"at":42,"local":true}'
+PATH="$tmp/bin:$tmp/sysbin" REFLEX_TOKEN="should-be-stripped" HC_TERMINAL_ID="999" OMARCHY_PATH="/usr/share/omarchy" "$tmp/nosync/bin/reflex-actions"
+mv "$tmp/reflex-rail-sync.bak" "$tmp/bin/reflex-rail-sync"
+assert_ok 0000000000000023 '.data.synced == false and (.text | contains("Skipped reflex-rail-sync"))'
+
+# 3. Refusal tests: zero stub calls allowed!
+: > "$TEST_CALLS"
+enqueue bad0000000000001 '{"id":"bad0000000000001","action":"exec","args":["id"],"at":1,"local":true}'
+enqueue bad0000000000002 'not valid json {'
+enqueue bad0000000000003 '{"id":"0000000000000000","action":"restart","args":[],"at":1,"local":true}'
+enqueue bad0000000000004 '{"id":"bad0000000000004","action":"rotateToken","args":[],"at":1,"local":false}'
+enqueue bad0000000000005 '{"id":"bad0000000000005","action":"tailscaleOn","args":[],"at":1}'
+enqueue bad0000000000006 '{"id":"bad0000000000006","action":"tailscaleOff","args":[],"at":1,"local":false}'
+enqueue bad0000000000007 '{"id":"bad0000000000007","action":"update","args":["bogus"],"at":1,"local":true}'
+enqueue bad0000000000008 '{"id":"bad0000000000008","action":"folderRemove","args":["relative/path"],"at":1,"local":true}'
+enqueue bad0000000000009 '{"id":"bad0000000000009","action":"folderRemove","args":["/srv/../etc"],"at":1,"local":true}'
+enqueue bad000000000000a '{"id":"bad000000000000a","action":"machineAdd","args":[";id"],"at":1,"local":true}'
+enqueue bad000000000000b '{"id":"bad000000000000b","action":"machineAdd","args":["a..b"],"at":1,"local":true}'
+enqueue bad000000000000c '{"id":"bad000000000000c","action":"move","args":["-bad","vps1"],"at":1,"local":true}'
+enqueue bad000000000000d '{"id":"bad000000000000d","action":"profileRemove","args":["claude[]"],"at":1,"local":true}'
+enqueue bad000000000000e '{"id":"bad000000000000e","action":"profileRemove","args":["claude[a..b]"],"at":1,"local":true}'
+enqueue bad000000000000f '{"id":"bad000000000000f","action":"memoryRemove","args":["--help"],"at":1,"local":true}'
+enqueue bad0000000000010 '{"id":"bad0000000000010","action":"hooksInstall","args":["claude","pi","codex","agy"],"at":1,"local":true}'
+enqueue bad0000000000011 '{"id":"bad0000000000011","action":"hooksInstall","args":["bogus"],"at":1,"local":true}'
+enqueue bad0000000000012 '{"id":"bad0000000000012","action":"profileDefault","args":["claude[work]","-bad"],"at":1,"local":true}'
+enqueue bad0000000000013 '{"id":"bad0000000000013","action":"update","args":["--help"],"at":1,"local":true}'
+enqueue bad0000000000014 '{"id":"bad0000000000014","action":"update","args":["reflex"],"at":1,"local":true}'
+enqueue bad0000000000015 '{"id":"bad0000000000015","action":"pair","args":[],"at":1,"local":false}'
+run_runner
+[ ! -s "$TEST_CALLS" ] || fail "refused requests still called stubs: $(cat "$TEST_CALLS")"
+for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15; do
+  case "$bid" in
+    ?) assert_fail "bad000000000000$bid" ;;
+    ??) assert_fail "bad00000000000$bid" ;;
+  esac
+done
+jq -e '.text == "Change this on the desktop itself." and ((.text | contains("running/")) | not)' \
+  "$REFLEX_DATA/actions/done/bad0000000000004.json" >/dev/null || fail "bad error message on rotateToken refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000004.json")"
+jq -e '.text == "Change this on the desktop itself."' \
+  "$REFLEX_DATA/actions/done/bad0000000000015.json" >/dev/null || fail "bad error message on non-local pair refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000015.json")"
+
+# 4. Pruning: keep at most 50 recent files, and delete > 1 hour old independently
+rm -f "$REFLEX_DATA/actions/done"/*.json
+n=1
+while [ "$n" -le 55 ]; do
+  hex=$(printf '0000000000001%03x' "$n")
+  printf '{"ok":true,"text":"n=%d"}\n' "$n" > "$REFLEX_DATA/actions/done/$hex.json"
+  touch -d "$((56 - n)) seconds ago" "$REFLEX_DATA/actions/done/$hex.json"
+  n=$((n + 1))
+done
+run_runner
+kept=$(find "$REFLEX_DATA/actions/done" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d '[:space:]')
+[ "$kept" -eq 50 ] || fail "expected exactly 50 done files after count pruning, got $kept"
+[ ! -e "$REFLEX_DATA/actions/done/0000000000001001.json" ] || fail "oldest file 1001 not count-pruned"
+[ ! -e "$REFLEX_DATA/actions/done/0000000000001005.json" ] || fail "oldest file 1005 not count-pruned"
+[ -e "$REFLEX_DATA/actions/done/0000000000001006.json" ] || fail "file 1006 should be kept"
+
+rm -f "$REFLEX_DATA/actions/done"/*.json
+n=1
+while [ "$n" -le 5 ]; do
+  hex=$(printf '0000000000002%03x' "$n")
+  printf '{"ok":true,"text":"age=%d"}\n' "$n" > "$REFLEX_DATA/actions/done/$hex.json"
+  n=$((n + 1))
+done
+touch -d '2 hours ago' "$REFLEX_DATA/actions/done/0000000000002001.json"
+touch -d '2 hours ago' "$REFLEX_DATA/actions/done/0000000000002002.json"
+printf '{}' > "$REFLEX_DATA/actions/rejected/old.json.1"
+printf '{}' > "$REFLEX_DATA/actions/rejected/fresh.json.2"
+touch -d '2 hours ago' "$REFLEX_DATA/actions/rejected/old.json.1"
+run_runner
+[ ! -e "$REFLEX_DATA/actions/done/0000000000002001.json" ] || fail "aged done file 2001 not pruned"
+[ ! -e "$REFLEX_DATA/actions/done/0000000000002002.json" ] || fail "aged done file 2002 not pruned"
+kept=$(find "$REFLEX_DATA/actions/done" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d '[:space:]')
+[ "$kept" -eq 3 ] || fail "expected 3 fresh done files after age pruning, got $kept"
+[ ! -e "$REFLEX_DATA/actions/rejected/old.json.1" ] || fail "aged rejected entry not pruned"
+[ -e "$REFLEX_DATA/actions/rejected/fresh.json.2" ] || fail "fresh rejected entry should be kept"
+rm -f "$REFLEX_DATA/actions/rejected/fresh.json.2"
+
+# 4b. Stale running/ recovery (interrupted runner)
+printf '{"id":"dead000000000001","action":"restart","args":[],"at":1,"local":true}\n' > "$REFLEX_DATA/actions/running/dead000000000001.json"
+touch -d '15 minutes ago' "$REFLEX_DATA/actions/running/dead000000000001.json"
+printf '{"id":"beef000000000002","action":"restart","args":[],"at":2,"local":true}\n' > "$REFLEX_DATA/actions/running/beef000000000002.json"
+run_runner
+assert_fail dead000000000001
+jq -e '.text == "Interrupted."' "$REFLEX_DATA/actions/done/dead000000000001.json" >/dev/null || fail "stale running file did not report Interrupted."
+[ -f "$REFLEX_DATA/actions/running/beef000000000002.json" ] || fail "fresh running file was wrongly reaped"
+[ ! -e "$REFLEX_DATA/actions/done/beef000000000002.json" ] || fail "fresh running file must not have done entry"
+rm -f "$REFLEX_DATA/actions/running/beef000000000002.json"
+
+# 4c. SIGTERM trap must exit immediately, record Interrupted., and clean TMP_DIR
+mkdir -p "$tmp/sigtmp"
+: > "$TEST_CALLS"
+enqueue feed000000000001 '{"id":"feed000000000001","action":"restart","args":[],"at":1,"local":true}'
+enqueue feed000000000002 '{"id":"feed000000000002","action":"log","args":[],"at":2,"local":true}'
+term_rc=0
+TMPDIR="$tmp/sigtmp" TEST_KILL_PPID=1 run_runner || term_rc=$?
+[ "$term_rc" -eq 143 ] || fail "expected SIGTERM exit 143, got $term_rc"
+assert_fail feed000000000001
+jq -e '.text == "Interrupted."' "$REFLEX_DATA/actions/done/feed000000000001.json" >/dev/null || fail "SIGTERM did not mark active running action Interrupted."
+[ -f "$REFLEX_DATA/actions/queue/feed000000000002.json" ] || fail "SIGTERM did not stop before second queued action"
+[ ! -e "$REFLEX_DATA/actions/done/feed000000000002.json" ] || fail "second action should not have completed after SIGTERM"
+! grep -q 'journalctl' "$TEST_CALLS" || fail "journalctl ran after SIGTERM"
+[ -z "$(ls -A "$tmp/sigtmp")" ] || fail "SIGTERM left temp dir behind"
+rm -f "$REFLEX_DATA/actions/queue/feed000000000002.json"
+
+# 4d. SSH_AUTH_SOCK discovery when systemd user environment lacks it
+if command -v python3 >/dev/null 2>&1; then
+  mkdir -p "$tmp/sshrun"
+  chmod 700 "$tmp/sshrun"
+  python3 - "$tmp/sshrun/ssh-agent.socket" <<'PY' &
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+s.listen(1)
+time.sleep(5)
+PY
+  py_pid=$!
+  i=0
+  while [ "$i" -lt 40 ] && [ ! -S "$tmp/sshrun/ssh-agent.socket" ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -S "$tmp/sshrun/ssh-agent.socket" ] || fail "test ssh-agent socket did not appear"
+  enqueue face000000000001 '{"id":"face000000000001","action":"machineTest","args":["root@example.com"],"at":1,"local":true}'
+  SSH_AUTH_SOCK="" XDG_RUNTIME_DIR="$tmp/sshrun" TEST_EXPECT_SSH_AUTH_SOCK="$tmp/sshrun/ssh-agent.socket" run_runner
+  kill "$py_pid" >/dev/null 2>&1 || true
+  wait "$py_pid" 2>/dev/null || true
+  assert_ok face000000000001 '.text | contains("tested root@example.com")'
+fi
+
+# 5. Unit & install wiring checks
+grep -q 'reflex-actions' "$repo/linux/install.sh" || fail "install.sh missing reflex-actions"
+grep -q 'reflex-rail-sync' "$repo/linux/install.sh" || fail "install.sh missing reflex-rail-sync"
+grep -q 'plugin\.new/reflex\.rail' "$repo/linux/install.sh" || fail "install.sh missing plugin copy"
+grep -q 'reflex-actions.path' "$repo/linux/install.sh" || fail "install.sh missing reflex-actions.path"
+grep -q 'reflex-actions.service' "$repo/linux/install.sh" || fail "install.sh missing reflex-actions.service"
+! grep -q 'actions.*web' "$repo/linux/install.sh" || fail "install.sh must not link actions into web"
+awk '
+  /^\[Unit\]/ { sec = "unit"; next }
+  /^\[/ { sec = "other"; next }
+  sec == "unit" && /^StartLimitIntervalSec=0$/ { ok_unit = 1 }
+  sec == "other" && /^TimeoutStartSec=600$/ { ok_svc = 1 }
+  END { exit !(ok_unit && ok_svc) }
+' "$repo/linux/systemd/reflex-actions.service" || fail "reflex-actions.service missing StartLimitIntervalSec=0 under [Unit] or TimeoutStartSec=600"
+grep -q 'watchChanges: true' "$repo/linux/plugin/reflex.rail/Service.qml" || fail "Service.qml missing watchChanges"
+awk '
+  /id: memoryFile/ { in_mem = 1; next }
+  in_mem && /\}/ { exit !ok }
+  in_mem && /watchChanges: true/ { w = 1 }
+  in_mem && /onFileChanged: reload\(\)/ { f = 1 }
+  in_mem { ok = (w && f) }
+' "$repo/linux/plugin/reflex.rail/Service.qml" || fail "Service.qml memoryFile must watchChanges and reload"
+if command -v systemd-analyze >/dev/null 2>&1; then
+  u=$tmp/unit
+  mkdir -p "$u/run" "$u/.local/share/reflex/bin"
+  printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-actions"
+  chmod +x "$u/.local/share/reflex/bin/reflex-actions"
+  env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$u/run" HOME="$u" \
+    systemd-analyze --user verify \
+    "$repo/linux/systemd/reflex-actions.path" \
+    "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
+fi
+
+echo "PASS: all 29 actions, refusals, pruning, and unit wiring verified."

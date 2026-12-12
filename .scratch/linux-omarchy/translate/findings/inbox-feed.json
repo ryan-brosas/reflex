@@ -1,0 +1,123 @@
+{
+  "id": "inbox-feed",
+  "model": "cliproxyapi/claude-sonnet-5-5",
+  "agent": "ccde54503eda4af195134a712435c5cc",
+  "status": "completed",
+  "result": {
+    "worker": "inbox-feed",
+    "items": [
+      {
+        "feature": "Finished agent's last reply shown as prose in the inbox",
+        "macRef": "app/Sources/Reflex/Replies.swift:29",
+        "macEvidence": "guard item.kind == \"ready\", let a = agents.first(where: { $0.pane == item.pane }),",
+        "linuxStatus": "missing",
+        "linuxRef": "web/app.js:1669",
+        "linuxEvidence": "const g = gist(i.body)",
+        "target": "upstream-daemon",
+        "omarchyHook": "none; the web inbox would show reply text from a daemon field",
+        "blocker": "The Mac app reads ~/.claude/projects/*.jsonl and ~/.pi/agent/sessions/*.jsonl itself. The web UI can't read files. Under ADR 0002 the daemon has to serve it. daemon/src/context.ts already parses both file layouts, so upstream could add a `reply` field to ready inbox items.",
+        "effort": "L",
+        "value": "high",
+        "why": "A finished-agent item would show what the agent said, not a terminal screen scrape."
+      },
+      {
+        "feature": "Feed posts count toward the inbox badge and the For You count",
+        "macRef": "app/Sources/Reflex/InboxView.swift:296",
+        "macEvidence": "case .forYou: return liveAsks.count + store.feed.forYou.count",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/plugin/reflex.rail/Rail.js:130",
+        "linuxEvidence": "if (it && (it.kind === \"reply\" || it.kind === \"ready\" || it.kind === \"note\")) out.inboxCount++",
+        "target": "rail-qml",
+        "omarchyHook": "BarWidget.qml right-click entry that opens reflex-web, plus a count badge",
+        "blocker": "D38 defers the native Inbox popup. This item is only a count badge. inboxCount is built in Rail.js and passed at Service.qml:669, but grep finds it in no QML other than Service.qml, so the bar never draws it. The count also leaves out feed.open, which state.feed carries (web/app.js:842).",
+        "effort": "S",
+        "value": "high",
+        "why": "You can see from the bar that agents have left posts or decisions for you in the feed, without opening the web app."
+      },
+      {
+        "feature": "Alert when an agent posts a new open feed item (decision, blocker, review, question)",
+        "macRef": "app/Sources/Reflex/InboxView.swift:546",
+        "macEvidence": "case \"decision\", \"question\": return Tone.blocked",
+        "linuxStatus": "missing",
+        "linuxRef": "linux/plugin/reflex.rail/Service.qml:544",
+        "linuxEvidence": "\"omarchy-notification-send\", \"--app-name\", \"Reflex\", \"-g\", \"\\uf08e\", \"-u\", \"normal\", \"--transient\",",
+        "target": "rail-qml",
+        "omarchyHook": "omarchy-notification-send with an action that runs reflex-web",
+        "blocker": "The existing notification path covers waits only. The Service already polls state.feed.rev and open, so a rise in open could raise a notification. A body for it needs one /api/feed fetch.",
+        "effort": "M",
+        "value": "high",
+        "why": "A blocker or decision an agent puts in the feed reaches you instead of waiting unseen in the web tab."
+      },
+      {
+        "feature": "Feed scripts find reflexd's socket on Linux in every shell",
+        "macRef": "scripts/reflex-feed.sh:32",
+        "macEvidence": "DATA_DIR=\"${REFLEX_DATA:-$REAL_HOME/Library/Application Support/Reflex}\"",
+        "linuxStatus": "broken",
+        "linuxRef": "linux/bin/reflex:9",
+        "linuxEvidence": "REFLEX_DATA=${REFLEX_DATA:-$home/.local/share/reflex}",
+        "target": "env-only",
+        "omarchyHook": "~/.config/environment.d/reflex.conf (REFLEX_DATA=%h/.local/share/reflex) or a uwsm env line",
+        "blocker": "REFLEX_DATA is set only by the reflexd unit (linux/systemd/reflexd.service:12) and the linux/bin/reflex wrapper. install.sh:52 installs scripts/reflex-feed.sh and reflex-gate.sh as they are. An agent started in a plain terminal calls them without REFLEX_DATA and gets ~/Library/Application Support/Reflex/feed.sock, which does not exist on Linux.",
+        "effort": "S",
+        "value": "medium",
+        "why": "An agent started by hand can still post to the feed and the gate, where today it would fail silently."
+      },
+      {
+        "feature": "Notification when an agent finishes (ready item), not only when it waits",
+        "macRef": "app/Sources/Reflex/InboxView.swift:702",
+        "macEvidence": "case \"decision\": return \"Decision\"",
+        "linuxStatus": "partial",
+        "linuxRef": "linux/plugin/reflex.rail/Rail.js:130",
+        "linuxEvidence": "if (it && (it.kind === \"reply\" || it.kind === \"ready\" || it.kind === \"note\")) out.inboxCount++",
+        "target": "rail-qml",
+        "omarchyHook": "omarchy-notification-send --transient, with a click that runs reflex-web",
+        "blocker": "Rail.js counts ready and reply items but nothing notifies on them. It would need a de-dupe by item id and a setting so it stays quiet. If the reply text from item 1 lands, it can serve as the notification body.",
+        "effort": "M",
+        "value": "medium",
+        "why": "You hear that a long task finished while you are in another workspace."
+      }
+    ],
+    "skipped": [
+      {
+        "feature": "Feed keyboard shortcuts (j/k, m, h, f, c, space, arrows)",
+        "reason": "web/app.js:5890-5980 already binds them"
+      },
+      {
+        "feature": "Feed video playback, fullscreen, stories, carousel, position restore",
+        "reason": "web/app.js has feedFullscreen, feedCarouselIdx and saved feed position"
+      },
+      {
+        "feature": "Reply composer with image attach, paste and drop",
+        "reason": "web/app.js:2982 has attach, paste and drop for images"
+      },
+      {
+        "feature": "Markdown rendering of feed posts (FeedMarkdownView)",
+        "reason": "web/app.js renders posts and replies with renderInlineMd, so no Linux gap"
+      },
+      {
+        "feature": "Native Inbox popup from the rail",
+        "reason": "D38, deferred by the user"
+      },
+      {
+        "feature": "Open a post's file attachments in the default app (NSWorkspace.open)",
+        "reason": "grep finds no file-attachment code in web/app.js, but this is a small gap. A browser can't launch local files, so a fix needs a daemon route or a reflex-web helper that runs xdg-open. Low value for now."
+      },
+      {
+        "feature": "Fullscreen AVPlayer window with hidden menu bar and dock",
+        "reason": "The Mac window chrome has no Omarchy equivalent. The browser's own fullscreen covers it."
+      }
+    ]
+  },
+  "error": null,
+  "turns": 9,
+  "toolCalls": 27,
+  "ms": 68356,
+  "note": "",
+  "usage": {
+    "input": 38729,
+    "output": 9212,
+    "cacheRead": 196647,
+    "cacheWrite": 0,
+    "cost": 0.1892427
+  }
+}

@@ -1,0 +1,19 @@
+# Claude's background sessions in Reflex's inbox (see
+# linux/bin/reflex-bg-watch, app/Sources/Reflex/BackgroundWatch.swift): a note
+# when one stops working, so a finish that no pane shows is not missed.
+# Started by reflex-bg-watch.timer every 30 s; one run keeps looking every 8 s
+# while a background session works.
+[Unit]
+Description=Reflex: note Claude's background sessions when they stop
+After=reflexd.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+# No claude on this box: nothing to watch, and no failed unit to explain.
+ExecCondition=/bin/sh -c 'command -v claude > /dev/null 2>&1'
+ExecStart=%h/.local/share/reflex/bin/reflex-bg-watch
+# A run looks for a few minutes while a session works (8 s a look), then the
+# timer starts it again; this only stops one that hung on Claude.
+TimeoutStartSec=10min

@@ -1,0 +1,129 @@
+#!/bin/sh
+# reflex-core-up: start herdr-core again when it has stopped answering.
+#
+# The Linux side of app/Sources/Reflex/HerdrCore.swift:213 (CoreServer.ensure):
+# reflex-core.timer runs this every 20 s while you are logged in. A core that
+# answers is left alone, terminals and agents and all (ADR 0001); a core that
+# has gone away is started the way reflexd.service's ExecStartPre starts it,
+# without the token, for the session reflexd watches (HC_SESSION).
+#
+# Asking hc for the status is what starts a stopped core, so that is the check
+# and the start in one; `hc server start` follows only when the status call
+# itself failed. A core that will not come up is tried again after 20 s, then
+# 40 s, then a minute, and never later than a minute: never faster than the
+# Mac's 20 s floor (HerdrServer.swift:17), so a crash-looping core is not
+# hammered, and one that comes back is picked up within a minute.
+#
+# Its own exit: 0 when the core answers (or was started), 1 when it does not.
+#
+#   reflex-core-up           one check, maybe one start
+#   reflex-core-up --force   try now, even if the last try just failed
+#
+# Off, forever: REFLEX_START_CORE=0 in ~/.local/share/reflex/reflexd.env, the
+# Mac's Settings > Setup switch (startCore). Then the core is yours to run.
+#
+# REFLEX_DATA: this install's folder (~/.local/share/reflex).
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+state=$data/core-watch
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+# systemd hands this unit the Environment= values and then the env file, which
+# overrides them; a run from your own shell has neither. So the environment
+# wins, the env file answers next, and the defaults are the unit's.
+val() {
+  v=
+  case $1 in
+    REFLEX_START_CORE) v=${REFLEX_START_CORE:-} ;;
+    HC_SESSION) v=${HC_SESSION:-} ;;
+  esac
+  [ -n "$v" ] || v=$(setting "$1")
+  printf '%s' "$v"
+}
+
+force=0
+case ${1:-} in
+  "") ;;
+  --force) force=1 ;;
+  *)
+    echo "usage: reflex-core-up [--force]" >&2
+    exit 2
+    ;;
+esac
+
+# The switch is off (the Mac's startCore): nothing here starts a core you run
+# yourself. Anything else, including unset, keeps it on.
+case "$(val REFLEX_START_CORE)" in
+  0 | no | false | off) exit 0 ;;
+esac
+
+# A core started here keeps this environment for every agent terminal it
+# starts, so no token may be in it (reflexd.service's ExecStartPre does the
+# same).
+unset REFLEX_TOKEN
+
+mkdir -p "$state"
+
+if ! command -v hc > /dev/null 2>&1; then
+  # Refuse to pretend it can start a core that is not installed
+  # (HerdrCore.swift:204). Said once, not every 20 s.
+  if [ ! -e "$state/no-hc" ]; then
+    : > "$state/no-hc"
+    echo "herdr-core: hc is not installed, so nothing here can start it" >&2
+  fi
+  exit 0
+fi
+rm -f "$state/no-hc"
+
+session=$(val HC_SESSION)
+HC_SESSION=${session:-default}
+export HC_SESSION
+
+# A wedged socket must not hold the timer (the Mac's run() has a timeout too).
+bounded=0
+command -v timeout > /dev/null 2>&1 && bounded=1
+bound() { # bound SECONDS COMMAND...
+  secs=$1
+  shift
+  if [ "$bounded" = 1 ]; then
+    timeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
+# The backoff, kept across runs: strikes so far, and when the next try is due.
+now=$(date +%s)
+strikes=$(cat "$state/strikes" 2> /dev/null || echo 0)
+case $strikes in '' | *[!0-9]*) strikes=0 ;; esac
+due=$(cat "$state/due" 2> /dev/null || echo 0)
+case $due in '' | *[!0-9]*) due=0 ;; esac
+if [ "$force" = 0 ] && [ "$now" -lt "$due" ]; then
+  exit 0
+fi
+
+reset() {
+  printf '0\n' > "$state/strikes"
+  printf '0\n' > "$state/due"
+}
+
+if bound 20 hc server status --json > /dev/null 2> "$state/err"; then
+  reset
+  exit 0
+fi
+
+if bound 30 hc server start > /dev/null 2>&1; then
+  reset
+  echo "herdr-core: started it again"
+  exit 0
+fi
+
+strikes=$((strikes + 1))
+delay=$((strikes * 20))
+[ "$delay" -le 60 ] || delay=60
+printf '%s\n' "$strikes" > "$state/strikes"
+printf '%s\n' "$((now + delay))" > "$state/due"
+echo "herdr-core: not answering, and hc server start failed; trying again in $delay s" >&2
+exit 1

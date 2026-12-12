@@ -15,6 +15,7 @@ import type {Socket} from 'node:net'
 import {tmpdir} from 'node:os'
 import {dirname, extname, join} from 'node:path'
 import {gunzipSync, gzipSync} from 'node:zlib'
+import {enqueueAction, readActionStatus} from './action-queue.ts'
 import {CameraRelay, type CamRole} from './cam-relay.ts'
 import * as Core from './core.ts'
 import {CoreChannel, CoreStreamClient} from './core-stream.ts'
@@ -33,11 +34,16 @@ import * as Link from './link.ts'
 import type {Action, Agent, Dispatch, Folder, Msg, Opt, Reply, State} from './model.ts'
 import {emptyState, showStatus, spec} from './model.ts'
 import * as P from './past.ts'
+import type {ReplyGot} from './replies.ts'
+import {readReply, REPLY_KINDS, replyResponse} from './replies.ts'
 import * as R from './route.ts'
+import {isLocalRequest, readSettings, writeSettings} from './settings-store.ts'
 import {isEmpty, lines, orElse, readU32, showU32, trim} from './str.ts'
 import * as Term from './term.ts'
 import {TermWsSession} from './term-ws.ts'
 import {LOCAL_DESKTOP_ID, normalizeMachineId, VOXL_PRESETS, VoxlManager, type VoxlWsBridge} from './voxl.ts'
+
+export {isLocalRequest} from './settings-store.ts'
 
 // Config
 // ------
@@ -399,6 +405,8 @@ export class Daemon {
   private recentClosedPanes = new Map<string, number>()
   private lastDownMachines = new Set<string>()
   private activityPingedAt = new Map<string, number>()
+  private replyPaths = new Map<string, {session: string; kind: string; profile: string; path: string}>()
+  private replyInflight = new Map<string, Promise<ReplyGot | null>>()
   private stateClients = new Set<ServerWebSocket<WsData>>()
   private lastPushedState = ''
   private pushScheduled = false
@@ -1533,7 +1541,7 @@ export class Daemon {
   sendText = (pane: string, text: string): Promise<Res<J>> =>
     Term.core(pane) ? Link.typed(this.cfg.link, pane, text) : Herdr.sendText(at(this.cfg, pane), Term.bare(pane), text)
 
-  async endpoint(ep: string, req: Http.Req, body: J): Promise<string | Buffer> {
+  async endpoint(ep: string, req: Http.Req, body: J, local = false): Promise<string | Buffer> {
     const c = this.cfg
     const t = (k: string) => Js.textAt(body, k)
     const ok = (json: string) => Http.json(200, json)
@@ -1545,6 +1553,58 @@ export class Daemon {
       case '/api/config':
         await this.refreshConfigMachines()
         return ok(JSON.stringify({ok: true, ...this.getClientConfig()}))
+      case '/api/settings': {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          return ok(JSON.stringify({ok: true, settings: readSettings(c.data), local}))
+        }
+        if (req.method !== 'POST') {
+          return Http.json(405, '{"ok":false,"error":"method not allowed"}')
+        }
+        let patch: unknown
+        if (trim(req.body)) {
+          try {
+            patch = JSON.parse(req.body) as unknown
+          } catch {
+            return Http.json(400, '{"ok":false,"error":"invalid JSON body"}')
+          }
+        } else {
+          patch = body.t === 'obj' && body.fields.length > 0 ? jToUnknown(body) : {}
+        }
+        const res = writeSettings(c.data, patch, local)
+        if (!res.ok) {
+          const status = res.forbidden ? 403 : 400
+          const errObj = res.key !== undefined ? {ok: false, error: res.error, key: res.key} : {ok: false, error: res.error}
+          return Http.json(status, JSON.stringify(errObj))
+        }
+        return ok(JSON.stringify(res))
+      }
+      case '/api/action': {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          try {
+            const res = readActionStatus(c.data, Http.query(req, 'id'))
+            if (!res.ok) return Http.json(res.status, JSON.stringify({ok: false, error: res.error}))
+            return ok(JSON.stringify(res))
+          } catch {
+            return Http.json(500, '{"ok":false,"error":"could not read action"}')
+          }
+        }
+        if (req.method !== 'POST') {
+          return Http.json(405, '{"ok":false,"error":"method not allowed"}')
+        }
+        let payload: unknown
+        try {
+          payload = JSON.parse(req.body) as unknown
+        } catch {
+          return Http.json(400, '{"ok":false,"error":"invalid JSON body"}')
+        }
+        try {
+          const res = enqueueAction(c.data, payload, local)
+          if (!res.ok) return Http.json(res.forbidden ? 403 : 400, JSON.stringify({ok: false, error: res.error}))
+          return ok(JSON.stringify(res))
+        } catch {
+          return Http.json(500, '{"ok":false,"error":"could not queue action"}')
+        }
+      }
       case '/api/route': {
         const clientCfg = this.getClientConfig()
         const reqSpec = R.splitSpec(t('harness'))
@@ -1860,11 +1920,77 @@ export class Daemon {
         writeFileSync(outPath, buf, {mode: 0o600})
         return ok(JSON.stringify({ok: true, path: outPath, bytes: buf.length}))
       }
+      case '/api/session-reply': {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return Http.json(405, '{"ok":false,"error":"method not allowed"}')
+        }
+        const pane = Http.query(req, 'pane')
+        const since = Http.query(req, 'since')
+        if (!pane || pane.length > 256 || /[\x00-\x1f\x7f]/.test(pane)) {
+          return ok('{"ok":true}')
+        }
+        const agents = this.context()?.agents ?? []
+        const agent = agents.find((a) => a.pane === pane)
+        if (!agent || !REPLY_KINDS.has(agent.kind)) {
+          return ok('{"ok":true}')
+        }
+        const machine = Herdr.machine(agent.pane)
+        if (machine && this.lastDownMachines.has(machine)) {
+          return ok('{"ok":true}')
+        }
+        const alone = !agents.some(
+          (o) =>
+            o.pane !== agent.pane &&
+            (o.kind === 'pi' || o.kind === 'pi-fabric') &&
+            Herdr.machine(o.pane) === machine &&
+            o.cwd === agent.cwd,
+        )
+        const cached = this.replyPaths.get(pane)
+        const known =
+          cached && cached.session === agent.session && cached.kind === agent.kind && cached.profile === agent.profile
+            ? cached.path
+            : ''
+        const key = `${pane}\n${agent.kind}\n${agent.session}\n${agent.profile}\n${since}\n${known}`
+        const got = await this.sharedReply(key, () =>
+          readReply(
+            {pane: agent.pane, kind: agent.kind, session: agent.session, cwd: agent.cwd, profile: agent.profile, machine},
+            known,
+            since,
+            {home: c.home, coreSock: c.core, alone},
+          ),
+        )
+        if (got) {
+          this.replyPaths.set(pane, {session: agent.session, kind: agent.kind, profile: agent.profile, path: got.path})
+          if (this.replyPaths.size > 512) {
+            const live = new Set(agents.map((a) => a.pane))
+            for (const k of this.replyPaths.keys()) {
+              if (!live.has(k)) this.replyPaths.delete(k)
+            }
+          }
+        } else if (known) {
+          this.replyPaths.delete(pane)
+        }
+        return ok(JSON.stringify(replyResponse(got)))
+      }
       case 'static':
         return this.serveStatic(req.path === '/' || req.path === '' ? 'index.html' : req.path.slice(1))
       default:
         return Http.json(404, '{"ok":false,"error":"no such endpoint"}')
     }
+  }
+
+  // Two paired devices can poll one pane at once; share one read instead of
+  // running two remote machine.exec calls for it.
+  private sharedReply(key: string, run: () => Promise<ReplyGot | null>): Promise<ReplyGot | null> {
+    const pending = this.replyInflight.get(key)
+    if (pending) return pending
+    const started = Promise.resolve().then(run)
+    this.replyInflight.set(key, started)
+    const settle = () => {
+      if (this.replyInflight.get(key) === started) this.replyInflight.delete(key)
+    }
+    void started.then(settle, settle)
+    return started
   }
 
   authenticateRequest(req: Request): {authenticated: boolean; cookieAuth: boolean; sameOrigin: boolean; viaQueryToken: boolean} {
@@ -2067,8 +2193,9 @@ export class Daemon {
     url.searchParams.forEach((value, name) => query.push({name, value}))
     const parsedReq: Http.Req = {method: req.method, path: pathname, query, headers, body: bodyText}
     const parsedBody = Js.read(bodyText)
+    const local = isLocalRequest(req, server.requestIP(req))
 
-    const rawResp = await this.endpoint(ep, parsedReq, parsedBody.ok ? parsedBody.v : Js.EMPTY_OBJ)
+    const rawResp = await this.endpoint(ep, parsedReq, parsedBody.ok ? parsedBody.v : Js.EMPTY_OBJ, local)
     const respStr = typeof rawResp === 'string' ? rawResp : rawResp.toString('utf8')
     const splitAt = respStr.indexOf('\r\n\r\n')
     const head = splitAt >= 0 ? respStr.slice(0, splitAt) : ''
@@ -2193,7 +2320,7 @@ export class Daemon {
     const open = ep === 'static' || ep === '/api/health' || ep === '/api/pair'
     if (!open && Http.token(req) !== this.cfg.token) return Http.json(401, '{"ok":false,"error":"bad token"}')
     const b = Js.read(req.body)
-    return this.endpoint(ep, req, b.ok ? b.v : Js.EMPTY_OBJ)
+    return this.endpoint(ep, req, b.ok ? b.v : Js.EMPTY_OBJ, false)
   }
 
   conn(s: Socket) {
@@ -2259,6 +2386,8 @@ function contentLength(head: string): number {
 const ENDPOINTS = new Set([
   '/api/state',
   '/api/config',
+  '/api/settings',
+  '/api/action',
   '/api/route',
   '/api/candidates',
   '/api/explain',
@@ -2307,9 +2436,32 @@ const ENDPOINTS = new Set([
   '/api/auth/cookie',
   '/api/auth/grant',
   '/api/upload',
+  '/api/session-reply',
 ])
 
 const isTrue = (s: string) => s === 'true' || s === '1'
+
+function jToUnknown(v: J): unknown {
+  switch (v.t) {
+    case 'null':
+      return null
+    case 'bool':
+      return v.v
+    case 'num':
+      return Number(v.lex)
+    case 'str':
+      return v.v
+    case 'arr':
+      return v.items.map(jToUnknown)
+    case 'obj': {
+      const out: Record<string, unknown> = {}
+      for (const [k, val] of v.fields) {
+        Object.defineProperty(out, k, {value: jToUnknown(val), enumerable: true, writable: true, configurable: true})
+      }
+      return out
+    }
+  }
+}
 
 const safeName = (s: string) => /^[a-zA-Z0-9._-]*$/.test(s)
 

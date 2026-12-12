@@ -5,8 +5,6 @@ on:
     branches:
       - main
   pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -38,8 +36,32 @@ jobs:
             sudo apt-get install -y shellcheck jq
           fi
 
+      - name: Fetch omarchy-plugin-validate (pinned)
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL -o "$bin/omarchy-plugin-validate" \
+            https://raw.githubusercontent.com/basecamp/omarchy/b7e900cedd0c98e843aba4ae3ec301172044238a/bin/omarchy-plugin-validate
+          echo "b6f6aba33a329a5ccd339050fbb2ce82272b791dd1f0d6a28c1837caa035b8c4  $bin/omarchy-plugin-validate" | sha256sum -c -
+          chmod +x "$bin/omarchy-plugin-validate"
+          echo "$bin" >> "$GITHUB_PATH"
+
       - name: Run Linux lints, unit verification, and tests
         run: ./linux/check.sh --linux-only
+
+  qml:
+    name: Rail QML parse (Arch Qt)
+    runs-on: ubuntu-latest
+    # The Qt Omarchy runs. Ubuntu's older Qt rejects QML the rail ships with.
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 declarative
+        run: pacman -Syu --noconfirm --needed qt6-declarative
+
+      - name: Parse rail plugin QML
+        run: sh linux/tests/qml-parse.sh
 
   daemon:
     name: Daemon typecheck, tests & Linux build

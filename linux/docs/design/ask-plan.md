@@ -267,8 +267,9 @@ Row      + kind command { token: "/pi" | "/new" | "@vps", apply: Tokens part }
          + kind newFolder { id "new", path: <parent>/<name>, name }
 Enter    + { act: apply, apply } | { act: name, name } | { act: badName }
          start gets isNew
-Service  harnesses: config choices that are plain kinds and on PATH (one
-         `sh -c 'command -v'` with the names as argv, when choices change);
+Service  harnesses: config choices kept as specs; a profile rides on its
+         harness being on PATH (one `sh -c 'command -v'` with the kind as
+         argv, when choices change);
          machines: [{name, state}]; newParent from reflexd.env
          REFLEX_NEW_ROOT, else the first explicit REFLEX_ROOTS entry, else
          $HOME.
@@ -312,8 +313,9 @@ Seams measured 2026-12-11:
 ```
 Draft      { text, harness: "" | kind, machine: "" | name, newFolder }
            a request (ask mode, typing or failed, words typed); kept in
-           $XDG_RUNTIME_DIR/reflex-ask-draft.json (0700: yours; survives
-           a shell restart, not a logout); memory only without it
+           ~/.local/state/reflex/ask-draft.json (0700 folder: yours;
+           survives a logout and a reboot, as the Mac's Draft file does);
+           memory only without it
 PickAbove  null | { id, title, guess }   scrolled > 8 px, the answer is
            for these words, the pick is listed above the first row shown
 Footer     + offline: amber, "reflexd offline", hint
@@ -331,6 +333,10 @@ Rules:
 - Esc clearing a request, and the bar closing with one unsent, keep it
   as the draft; ctrl+z on an empty field brings it back with its tokens;
   anywhere else ctrl+z is the field's own undo.
+- Opening the bar puts back what it was left holding: a request waits until
+  you send it or Esc lets it go (ctrl+z then brings it back, as after a shell
+  restart). Alt+Enter adds a line; ↑↓ remember the caret, so a ↓ ↓ ↑ comes back
+  one row while the caret has not moved.
 - The "↑ TypeSafe's pick" button selects the pick and scrolls to it.
 - askNoAnswer (IPC, for the e2e): lands "TypeSafe could not answer" for
   the words typed, as reflexd says it; it can't send anywhere.

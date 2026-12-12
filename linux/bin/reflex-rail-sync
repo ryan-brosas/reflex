@@ -7,8 +7,9 @@
 # and, when the code changed, restarts the shell: Quickshell keeps a plugin's
 # old code across a plugin reload, so a restart is the one way to fresh code.
 # Then waits until the plugin answers over IPC with that hash. Also puts the
-# checkout's reflex-attach, which a bead click runs, in Reflex's bin. Used by
-# install.sh, the e2e test and while developing (the rail is dogfooded).
+# checkout's reflex-open-in, which a bead click runs, and its reflex-attach,
+# which that runs for the terminal, in Reflex's bin. Used by install.sh, the
+# e2e test and while developing (the rail is dogfooded).
 #
 # A build that does not load (one QML error and the whole plugin is gone,
 # rail and all) is not left on the bar: the build it replaced is put back,
@@ -23,8 +24,16 @@
 #
 # REFLEX_SYNC_WAIT: seconds to wait for a build to answer (20).
 set -eu
-repo=$(cd "$(dirname "$0")/../.." && pwd)
-src=$repo/linux/plugin/reflex.rail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+if [ -d "$repo/linux/plugin/reflex.rail" ]; then
+  src=$repo/linux/plugin/reflex.rail
+elif [ -d "$here/../plugin/reflex.rail" ]; then
+  src=$here/../plugin/reflex.rail
+else
+  echo "reflex-rail-sync: plugin source not found" >&2
+  exit 1
+fi
 plugins=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins
 dest=$plugins/reflex.rail
 prev=${XDG_STATE_HOME:-$HOME/.local/state}/reflex-rail-sync/prev
@@ -51,10 +60,23 @@ if [ "$hash" != "$had" ] || [ -L "$dest" ]; then
   echo "reflex-rail-sync: installed $hash"
 fi
 
+state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
+if mkdir -p "$state" 2> /dev/null; then
+  chmod 700 "$state" 2> /dev/null || true
+fi
+
 share=$HOME/.local/share/reflex
-if [ -d "$share/bin" ] && ! cmp -s "$repo/linux/bin/reflex-attach" "$share/bin/reflex-attach"; then
-  install -m 755 "$repo/linux/bin/reflex-attach" "$share/bin/reflex-attach"
-  echo "reflex-rail-sync: installed reflex-attach"
+# A bead click runs reflex-open-in (Service.open -> openWith), and that runs
+# reflex-attach for the terminal: both come from this checkout, the way
+# install.sh puts them, or a click queues a Process for a missing file and
+# the rail looks dead rather than broken.
+if [ -d "$share/bin" ]; then
+  for b in reflex-attach reflex-open-in; do
+    if [ -f "$repo/linux/bin/$b" ] && ! cmp -s "$repo/linux/bin/$b" "$share/bin/$b"; then
+      install -m 755 "$repo/linux/bin/$b" "$share/bin/$b"
+      echo "reflex-rail-sync: installed $b"
+    fi
+  done
 fi
 
 [ "${1:-}" = --no-wait ] && exit 0
