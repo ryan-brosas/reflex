@@ -125,7 +125,9 @@ if STUB_GRANT='abc";rm -rf x;"' "$subject" --open 2>/dev/null; then fail "bad gr
 # the Permission Guard's Settings section has to hang off the platform check: a
 # Mac that sees it would offer knobs it does not have.
 grep -qF 'if (isLinuxHost) h += renderGateSection()' web/app.js || fail "the Permission Guard section is not gated on Linux"
-grep -qF "} else if (next === 'settings' && isLinuxHost) {" web/app.js || fail "the Permission Guard is read on every platform"
+# Opening Settings reads the Guard only on Linux (the settings branch also
+# reads rows every platform has, so the check sits on the call itself).
+grep -qF "if (isLinuxHost) void loadGate()" web/app.js || fail "the Permission Guard is read on every platform"
 
 echo "ok: reflex-web"
 

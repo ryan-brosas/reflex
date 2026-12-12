@@ -111,7 +111,13 @@ for want in reflexd-watch.service reflexd-watch.timer reflexd-crash-notify.servi
   linux/bin/reflexd-watch linux/bin/reflexd-crash-notify; do
   grep -q "$want" linux/install.sh || fail "install.sh does not install $want"
 done
-grep -q 'enable --quiet reflexd.service reflex-machines.timer reflexd-watch.timer' linux/install.sh ||
-  fail "install.sh does not enable the watch timer"
+# The enable command may wrap with backslashes as more units join it: read
+# it as one line, and want the watch timer in that command itself.
+enable_cmd=$(sed -e ':a' -e '/\\$/{N' -e 's/\\\n//' -e 'ba' -e '}' linux/install.sh |
+  grep 'systemctl --user enable --quiet ')
+case " $enable_cmd " in
+  *" reflexd.service "*" reflexd-watch.timer "*) ;;
+  *) fail "install.sh does not enable the watch timer" ;;
+esac
 
 echo "ok: crash notice"
