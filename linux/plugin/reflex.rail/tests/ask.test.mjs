@@ -487,7 +487,7 @@ test("a profile's default: a spec kept whole, a token, a start in its profile", 
   expect(plain(Ask.spawnBody("/mnt/hdd2/projects/reflex", "claude[tom]", "claude[tom]", "", true))).toEqual({ cwd: "/mnt/hdd2/projects/reflex", kind: "claude", profile: "tom", text: "" })
   // A draft keeps the spec, so ctrl+z brings back the profile too.
   const d = Ask.draftOf({ mode: "ask", request: words, phase: "typing", tokens: tok({ harness: "claude[tom]" }) })
-  expect(plain(Ask.parseDraft(JSON.stringify(d)))).toEqual({ text: words, harness: "claude[tom]", machine: "", newFolder: false })
+  expect(plain(Ask.parseDraft(JSON.stringify(d)))).toEqual({ text: words, harness: "claude[tom]", machine: "", newFolder: false, images: [] })
 })
 
 test("modes: / lists commands, @ machines, a token asks", () => {
@@ -839,7 +839,7 @@ test("no decision key (board 6, state 10): amber, no pick, you choose and it sti
 
 test("draft: the last request you didn't send, its summary, saved and read back", () => {
   const k = { machine: "", harness: "claude", newFolder: false }
-  expect(plain(Ask.draftOf({ mode: "ask", request: "  fix the rail  ", phase: "typing", tokens: k }))).toEqual({ text: "fix the rail", harness: "claude", machine: "", newFolder: false })
+  expect(plain(Ask.draftOf({ mode: "ask", request: "  fix the rail  ", phase: "typing", tokens: k }))).toEqual({ text: "fix the rail", harness: "claude", machine: "", newFolder: false, images: [] })
   expect(Ask.draftOf({ mode: "ask", request: words, phase: "failed", tokens: {} }).text).toBe(words)
   // A lookup, nothing typed, or a request already on its way: nothing to keep.
   expect(Ask.draftOf({ mode: "search", request: "reflex", phase: "typing", tokens: {} })).toBe(null)
@@ -857,7 +857,7 @@ test("draft: the last request you didn't send, its summary, saved and read back"
   expect(Ask.parseDraft("null\n")).toBe(null)
   expect(Ask.parseDraft("{")).toBe(null)
   expect(Ask.parseDraft(JSON.stringify({ text: " " }))).toBe(null)
-  expect(plain(Ask.parseDraft(JSON.stringify({ text: "go", harness: "Bad Kind", machine: "-x", newFolder: true })))).toEqual({ text: "go", harness: "", machine: "", newFolder: true })
+  expect(plain(Ask.parseDraft(JSON.stringify({ text: "go", harness: "Bad Kind", machine: "-x", newFolder: true })))).toEqual({ text: "go", harness: "", machine: "", newFolder: true, images: [] })
   expect(Ask.parseDraft(JSON.stringify({ text: "go", machine: "vps", newFolder: true })).newFolder).toBe(false)
   // The footer on an empty bar: ctrl+z brings it back.
   const f = { mode: "search", text: "", count: 3, selected: null, armed: "", problem: "", phase: "typing", lost: Ask.summary(d) }
@@ -1039,4 +1039,116 @@ test("starting beads: the starts with no agent yet, newest first", () => {
   ])
   expect(plain(Ask.starting({}))).toEqual([])
   expect(plain(Ask.starting(null))).toEqual([])
+})
+
+// Paper board 9: images pasted or dropped on the Ask bar.
+test("an image is a file: a drop keeps its path, a pasted one is a PNG", () => {
+  expect(Ask.isImageFile("/p/a.png")).toBe(true)
+  expect(Ask.isImageFile("/p/a.JPEG")).toBe(true)
+  expect(Ask.isImageFile("/p/a.webp")).toBe(true)
+  expect(Ask.isImageFile("/p/a.svg")).toBe(false)
+  expect(Ask.isImageFile("/p/notes.txt")).toBe(false)
+  expect(Ask.isImageFile("")).toBe(false)
+  // Paths only, each once, in their order.
+  expect(Ask.imagePaths(["/a.png", "/a.png", "", 3, "relative.png", "/b.jpg"])).toEqual(["/a.png", "/b.jpg"])
+  expect(plain(Ask.imagePaths(null))).toEqual([])
+  // A drop gives a file: URI; a plain path is left as it is.
+  expect(Ask.uriPath("file:///home/me/a%20b.png")).toBe("/home/me/a b.png")
+  expect(Ask.uriPath("file://localhost/home/me/c.png")).toBe("/home/me/c.png")
+  expect(Ask.uriPath("/run/user/1000/reflex/x.png")).toBe("/run/user/1000/reflex/x.png")
+  // What reflex-image printed, one path per line.
+  expect(Ask.clipPaths("/run/user/1000/reflex/image-1-77c0.png\nfile:///home/me/a%20b.png\n\n")).toEqual([
+    "/run/user/1000/reflex/image-1-77c0.png", "/home/me/a b.png"
+  ])
+  expect(Ask.chipName("/run/user/1000/reflex/image-20261212T093114Z-77c0.png")).toBe("image-20261212T093114Z-77c0.png")
+  expect(Ask.fileUrl("/run/user/1000/reflex/a b.png")).toBe("file:///run/user/1000/reflex/a%20b.png")
+})
+
+test("the prompt: your words, then one [image: path] per image (Attachments.prompt)", () => {
+  expect(Ask.promptWith("fix it", [])).toBe("fix it")
+  expect(Ask.promptWith("fix it", null)).toBe("fix it")
+  expect(Ask.promptWith("fix it", ["/a.png"])).toBe("fix it [image: /a.png]")
+  expect(Ask.promptWith("fix it", ["/a.png", "/b.png"])).toBe("fix it [image: /a.png] [image: /b.png]")
+  // An image alone is the whole prompt.
+  expect(Ask.promptWith("", ["/a.png"])).toBe("[image: /a.png]")
+  // A path reflexd refuses is no part of it.
+  expect(Ask.promptWith("fix it", ["nope.png", "/a.png"])).toBe("fix it [image: /a.png]")
+  // And the paths go in their order, as the Mac's do.
+  expect(Ask.promptWith("go", ["/b.png", "/a.png"])).toBe("go [image: /b.png] [image: /a.png]")
+})
+
+test("an image in the bar: it asks, it has its own placeholder, and Enter sends it", () => {
+  const k = { machine: "", harness: "", newFolder: false }
+  // One or two: a request, however few the words (board 9, state 1).
+  expect(Ask.modeOf("", k, 1)).toBe("ask")
+  expect(Ask.modeOf("reflex", k, 1)).toBe("ask")
+  // The prefixes still list their own things.
+  expect(Ask.modeOf("/", k, 1)).toBe("commands")
+  expect(Ask.modeOf("@", k, 1)).toBe("machines")
+  expect(Ask.placeholder(k, en, 1)).toBe("Say what to do with it\u2026")
+  expect(Ask.placeholder(k, en, 2)).toBe("Say what to do with them\u2026")
+  expect(Ask.placeholder(k, en, 0)).toBe("Search sessions, or ask your agents\u2026")
+  expect(Ask.numberOf(2)).toBe(2)
+  expect(Ask.numberOf(["/a.png"])).toBe(1)
+  expect(Ask.numberOf(undefined)).toBe(0)
+  const session = { id: "s:t7", kind: "session", pane: "t7", agent: "pi", label: "pi \u00b7 reflex" }
+  const plan = (over) => plain(Ask.enterPlan({
+    phase: "typing", mode: "ask", request: "", selected: session, userPicked: false, thinking: false,
+    wants: false, answerText: "", kind: "pi", images: 1, ...over
+  }))
+  // No words: Enter sends the image itself (board 9, state 1: Send to pi).
+  expect(plan({})).toEqual({ act: "send", pane: "t7", text: "", label: "pi \u00b7 reflex" })
+  // reflexd down: nothing is sent, and the words and the image stay.
+  expect(plan({ offline: true })).toEqual({ act: "offline" })
+  // Copying them there (board 9, state 4): Enter again is nothing, or the
+  // copy starts over mid-flight.
+  expect(plan({ phase: "copying" })).toEqual({ act: "none" })
+  // No image and no words: Enter still opens the session's terminal.
+  expect(plan({ images: 0, mode: "search" })).toEqual({ act: "open", pane: "t7" })
+})
+
+test("its chips: the footer says how, an unreachable machine stops it, a draft keeps them", () => {
+  const row = { id: "s:t8", kind: "session", pane: "t8", agent: "pi", label: "pi \u00b7 reflex" }
+  const o = { mode: "ask", text: "", count: 2, selected: row, armed: "", problem: "", phase: "typing", kind: "pi" }
+  // Board 9, state 1: how an image got there, and how to take it off.
+  expect(plain(Ask.footer({ ...o, images: 1 }, en))).toEqual({
+    tone: "plain", icon: "", status: "", meta: "", enter: "Send to pi",
+    hints: [{ key: "ctrl+v", what: "image" }, { key: "backspace", what: "removes it" }, { key: "", what: "text pastes as text" }]
+  })
+  // A fresh answer still says what TypeSafe read, and Enter still sends.
+  expect(plain(Ask.footer({ ...o, images: 1, text: "fix it", answer: { ok: true, ms: 263 } }, en))).toMatchObject({
+    status: "TypeSafe", meta: "263 ms", enter: "Send to pi"
+  })
+  // Board 9, state 5: the machine isn't connected, so it stops here.
+  const blocked = Ask.footer({ ...o, images: 2, text: "the ring clips", imagesBlocked: "vps isn't connected, so the image can't get there." }, en)
+  expect(plain(blocked)).toMatchObject({
+    tone: "urgent", icon: "warn", status: "vps isn't connected, so the image can't get there.", enter: "Try again", hints: []
+  })
+  // Board 9, state 6: a draft back with ctrl+z says so, until you type.
+  expect(plain(Ask.footer({ ...o, images: 1, text: "fix it", restored: true }, en))).toEqual({
+    tone: "plain", icon: "", status: "your request is back \u00b7 esc lets it go", meta: "", enter: "Send to pi", hints: []
+  })
+  // Board 9, state 4: while they copy, the line above the footer says so
+  // and there is nothing to press.
+  expect(plain(Ask.footer({ ...o, images: 2, text: "go", phase: "copying" }, en))).toEqual({
+    tone: "plain", icon: "", status: "", meta: "", enter: "", hints: []
+  })
+  // A draft keeps them (board 9, state 6), as long as their paths hold.
+  const k = { machine: "", harness: "", newFolder: false }
+  const d = Ask.draftOf({ mode: "ask", request: "fix it", phase: "typing", tokens: k, images: ["/run/user/1000/reflex/a.png"] })
+  expect(plain(d)).toEqual({ text: "fix it", harness: "", machine: "", newFolder: false, images: ["/run/user/1000/reflex/a.png"] })
+  expect(plain(Ask.parseDraft(JSON.stringify(d)))).toEqual(plain(d))
+  // Closing the bar while they copy keeps them too (Esc during a copy hands
+  // the request back rather than dropping it).
+  expect(plain(Ask.draftOf({ mode: "ask", request: "fix it", phase: "copying", tokens: k, images: ["/a.png"] })).images).toEqual(["/a.png"])
+  expect(plain(Ask.parseDraft(JSON.stringify({ text: "go", images: ["/a.png", "nope.png", 4] }))).images).toEqual(["/a.png"])
+  // Esc let it go with an image and no words: ctrl+z still brings it back.
+  expect(Ask.keepOnOpen({ text: "", tokens: k, images: ["/a.png"], leftAt: 0, now: 0 })).toBe(true)
+  expect(Ask.keepOnOpen({ text: "", tokens: k, images: [], leftAt: 0, now: 0 })).toBe(false)
+  // A machine's state, as /api/config says it: "" when it is not listed.
+  const machines = [{ name: "vps", state: "connected" }, { name: "work.lan", state: "asleep" }]
+  expect(Ask.machineState(machines, "vps")).toBe("connected")
+  expect(Ask.machineState(machines, "work.lan")).toBe("asleep")
+  expect(Ask.machineState(machines, "nowhere")).toBe("")
+  expect(Ask.machineState(null, "vps")).toBe("")
 })

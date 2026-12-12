@@ -103,6 +103,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-profiles" "$repo/linux/bin/reflex-settings" \
   "$repo/linux/bin/reflex-gate-hooks" "$repo/linux/bin/reflex-gate-idle" \
   "$repo/linux/bin/reflex-gate-set" \
+  "$repo/linux/bin/reflex-image" \
   "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
