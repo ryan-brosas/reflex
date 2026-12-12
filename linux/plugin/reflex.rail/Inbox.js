@@ -135,7 +135,9 @@ function itemsOf(state, kind) {
 
 function kindOf(state, it) {
   var a = it.pane && Rail.validPane(it.pane) ? agentOf(state, it.pane) : null
-  return text(a && a.kind ? a.kind : String(it.agent || "agent").split(" \u00b7 ")[0], 24)
+  var raw = a && a.kind ? a.kind : String(it.agent || "agent").split(" \u00b7 ")[0]
+  if (a && a.profile) return text(Rail.spec(text(raw, 24), String(a.profile)), 40)
+  return text(raw, raw.indexOf("[") >= 0 ? 40 : 24)
 }
 
 // Replies: what each finished agent said last, as reflexd's "ready" item
@@ -209,35 +211,47 @@ function matches(filter) {
   var q = String(filter || "").trim().toLowerCase().slice(0, MAX_FILTER)
   if (q === "") return function () { return true }
   return function (row) {
-    var hay = [row.title, row.kind, row.folder, row.machine, row.head].join("\n").toLowerCase()
+    var hay = [row.title, row.spec, row.kind, row.folder, row.machine, row.head, row.startedBy].join("\n").toLowerCase()
     return hay.indexOf(q) >= 0
   }
 }
 
 // Every live agent, in the rail's order, its question (or title) over
-// "<kind> · <folder> · <state>" (board 11's rows, the Mac's AgentRow).
+// "<spec> · <folder> · <state>" (board 11's rows, the Mac's AgentRow).
 function agents(state, ord, filter) {
   var list = state && Array.isArray(state.agents) ? state.agents : []
+  var byPane = Object.create(null)
+  for (var b = 0; b < list.length; b++) {
+    if (list[b] && Rail.validPane(list[b].pane)) byPane[list[b].pane] = list[b]
+  }
   var order = Rail.order(Array.isArray(ord) ? ord : [], list)
   var out = []
   for (var i = 0; i < order.length && out.length < MAX_ROWS; i++) {
-    var a = agentOf(state, order[i])
+    var a = byPane[order[i]]
     if (!a) continue
     var mark = Rail.markOf(a.status)
     var kind = text(a.kind || "agent", 24)
+    var profile = text(a.profile ? String(a.profile) : "", 64)
+    var spec = text(Rail.spec(kind, profile), 40)
     var folder = text(Rail.folderOf(a.cwd), 48)
     var machine = text(Rail.machineOf(a.pane), 64)
     var asked = a.status === "blocked" ? Rail.peek(state, a.pane) : null
     var title = asked && asked.question ? text(asked.question, MAX_TITLE) : text(a.title, MAX_TITLE)
-    if (title === "") title = folder !== "" ? folder : kind
+    if (title === "") title = folder !== "" ? folder : spec
+    var up = Rail.parentOf(a.pane, byPane)
+    var startedBy = up === "" ? "" : text(Rail.titleOf(byPane[up]), 48)
     out.push({
       type: "agent",
       pane: a.pane,
       itemId: -1,
       mark: mark,
       kind: kind,
+      profile: profile,
+      spec: spec,
       folder: folder,
       machine: machine,
+      depth: 0,
+      startedBy: startedBy,
       title: title,
       head: "",
       body: "",
@@ -245,7 +259,11 @@ function agents(state, ord, filter) {
       ageMs: null
     })
   }
-  return out.filter(matches(filter))
+  var visible = out.filter(matches(filter))
+  var shown = Object.create(null)
+  for (var j = 0; j < visible.length; j++) if (byPane[visible[j].pane]) shown[visible[j].pane] = byPane[visible[j].pane]
+  for (var k = 0; k < visible.length; k++) visible[k].depth = Rail.depthOf(visible[k].pane, shown)
+  return visible
 }
 
 // The row's state words, gluing the data parts the way Rail.tooltip does.
@@ -257,7 +275,9 @@ function agentMeta(row, w) {
     : row.mark === "working" ? (words.working || "working")
     : row.mark === "done" ? (row.unread ? (words.doneUnread || "done, unread") : (words.done || "done"))
     : (words.idle || "idle")
-  return [row.kind, row.folder, row.machine, state].filter(nonEmpty).join(" \u00b7 ")
+  var parts = [row.spec || row.kind, row.folder, row.machine, state]
+  if (row.startedBy) parts.push(Rail.fill(words.startedBy || "started by {title}", { title: row.startedBy }))
+  return parts.filter(nonEmpty).join(" \u00b7 ")
 }
 
 // Board 11's All agents meta line, applied to every agent row.

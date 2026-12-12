@@ -8,6 +8,14 @@ var MAX_BEADS = 12
 var MAX_MESSAGE = 16 * 1024 * 1024
 var DEFAULT_PORT = 47823
 
+// The rail's order (the Mac's Rail.states): waiting first, then working,
+// done, idle; the ring of lost agents comes after them whatever its rank.
+var MARK_ORDER = { waiting: 0, working: 1, done: 2, idle: 3, stopped: 4 }
+
+function markRank(mark) {
+  return Object.prototype.hasOwnProperty.call(MARK_ORDER, mark) ? MARK_ORDER[mark] : 9
+}
+
 // Tone (app/Sources/Reflex/Design.swift): the theme here is all greys, so
 // state colours are fixed. Idle and stopped use the bar's own foreground.
 // route is the decision model's pick (the Ask bar's one accent).
@@ -26,6 +34,15 @@ function validPane(pane) {
 function machineOf(pane) {
   var i = String(pane).indexOf("/")
   return i < 0 ? "" : String(pane).slice(0, i)
+}
+
+// A harness spec: the kind, plus the profile it runs in ("claude[tom]"), the
+// Mac's Profiles.spec (app/Sources/Reflex/Profiles.swift:10). Ask.js's spec()
+// is this one, so the rail and the Ask bar never disagree.
+function spec(kind, profile) {
+  var k = String(kind === undefined || kind === null ? "" : kind)
+  var p = String(profile === undefined || profile === null ? "" : profile)
+  return p === "" ? k : k + "[" + p + "]"
 }
 
 // reflexd's status words (daemon/src/model.ts, hc's 7501 words) as marks.
@@ -79,15 +96,18 @@ function comparePanes(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-// Stable order: a pane keeps the place it first got; new ones go after it,
-// this machine first, then by terminal number. A state change never moves a
-// bead (seq changes with every status, so it can't be the key).
+// The place a pane first got: seen ones keep it, new ones go after them,
+// this machine first, then by terminal number; then a pane an agent started
+// sits right after its starter (nest, below). The rail's own order (ranked,
+// below) is by state; this is what breaks a tie inside a state, and it is
+// what the All agents list keeps. (seq changes with every status, so it can't
+// be the key.)
 function order(previous, agents) {
   var list = Array.isArray(agents) ? agents : []
   // No prototype: a pane may be named "constructor" or "toString".
   var live = Object.create(null)
   for (var i = 0; i < list.length; i++) {
-    if (list[i] && validPane(list[i].pane)) live[list[i].pane] = true
+    if (list[i] && validPane(list[i].pane)) live[list[i].pane] = list[i]
   }
   var kept = []
   var seen = Object.create(null)
@@ -100,11 +120,469 @@ function order(previous, agents) {
   }
   var fresh = Object.keys(live).filter(function (p) { return !seen[p] })
   fresh.sort(comparePanes)
-  return kept.concat(fresh)
+  return nest(kept.concat(fresh), live)
 }
 
-// The rail as drawn. Over MAX_BEADS, idle and done beads fold into "+N";
-// working and waiting always show.
+// The listed agent that started `pane`'s, or "": an agent's `hc run` child
+// (the Mac's SteadyRows.parent(of:), EdgeStrip.swift:1105). A pane is never
+// its own starter, and only a starter reflexd lists counts.
+function parentOf(pane, byPane) {
+  var a = byPane ? byPane[pane] : null
+  var p = a && typeof a.parent === "string" ? a.parent : ""
+  return p !== "" && p !== pane && byPane[p] ? p : ""
+}
+
+// Each pane followed by the panes it started, theirs after each, the
+// starters' own order kept (the Mac's EdgeStrip nest()). A pane whose
+// starter is not listed stays where it is, and a ring of panes that started
+// each other does not move.
+function nest(panes, byPane) {
+  var placed = Object.create(null)
+  var out = []
+  function put(p) {
+    if (placed[p]) return
+    placed[p] = true
+    out.push(p)
+    for (var i = 0; i < panes.length; i++) {
+      if (!placed[panes[i]] && parentOf(panes[i], byPane) === p) put(panes[i])
+    }
+  }
+  // Start from the panes nothing listed started (the Mac's tops), so a child
+  // is never drawn before its starter; a ring of panes that started each
+  // other has no top, and is put last in the order it came in.
+  for (var j = 0; j < panes.length; j++) if (parentOf(panes[j], byPane) === "") put(panes[j])
+  for (var m = 0; m < panes.length; m++) put(panes[m])
+  return out
+}
+
+// How far in a pane's row goes: its starters, one above the other, that are
+// listed; 3 at most (the Mac's SteadyRows.depth, deepest 3).
+var MAX_DEPTH = 3
+
+function depthOf(pane, byPane) {
+  var d = 0
+  var p = pane
+  var seen = Object.create(null)
+  seen[pane] = true
+  while (d < MAX_DEPTH) {
+    var up = parentOf(p, byPane)
+    if (up === "" || seen[up]) break
+    seen[up] = true
+    d++
+    p = up
+  }
+  return d
+}
+
+// An agent's name as the Mac writes it (EdgeStrip.swift:1678, AgentRow.title):
+// its own title, or its spec and folder when it never had one.
+function titleOf(ag) {
+  if (!ag) return ""
+  var t = String(ag.title || "").replace(/\s+/g, " ").trim()
+  if (t !== "") return t
+  var parts = [spec(ag.kind || "agent", ag.profile)]
+  var folder = folderOf(ag.cwd)
+  if (folder !== "") parts.push(folder)
+  var m = machineOf(ag.pane)
+  return parts.join(" \u00b7 ") + (m !== "" ? " on " + m : "")
+}
+
+// Typing at the bar filters the rail
+// ----------------------------------
+// The Mac keeps one `filter` string while the pointer is on the rail
+// (RailModel.filter, EdgeStrip-2.0/1.8, Panels-1.6): a letter, a digit, a
+// space, ".", "_" or "-" appends, Backspace removes the last, Esc clears it,
+// and a second Esc puts the rail away (ReflexApp-2.5). Here the string lives in
+// Service.qml, one per shell, so every bar copy and every monitor narrows the
+// same beads; what it keeps is decided here, in one place the tests cover.
+var MAX_QUERY = 40
+// The characters the Mac's key handler appends, and nothing else: a query can
+// never carry a quote, a slash or a newline into anything that reads it.
+var QUERY_CHAR = /^[A-Za-z0-9 ._-]$/
+
+function queryOf(q) {
+  return String(q === undefined || q === null ? "" : q).slice(0, MAX_QUERY)
+}
+
+// The query with one typed character on the end, or the query as it was when
+// that character is not one the filter takes (a ";" or a "/" is ignored, as
+// the Mac ignores it rather than swallowing the key), or when it is full.
+function filterAdd(query, text) {
+  var q = queryOf(query)
+  var t = String(text === undefined || text === null ? "" : text)
+  if (q.length >= MAX_QUERY || t.length !== 1 || !QUERY_CHAR.test(t)) return q
+  return q + t
+}
+
+// Backspace: the last character off, and anything else left alone.
+function filterTrim(query) {
+  return queryOf(query).slice(0, -1)
+}
+
+// Whether a bead is what the query keeps. The Mac's EdgeStrip filters its
+// list on title, folder, kind, status and machine, each a case-insensitive
+// substring (passes(_:), EdgeStrip.swift:1240), and a query of spaces or
+// nothing keeps everything. A stopped row has the same fields, so the ring
+// narrows with them.
+function matches(item, query) {
+  var q = queryOf(query).trim().toLowerCase()
+  if (q === "") return true
+  if (!item) return false
+  var parts = [
+    item.title, item.folder, item.kind, item.spec, item.machine, item.pane, item.mark,
+    item.starting ? "starting" : "",
+    item.stopped || item.why !== undefined ? "stopped" : ""
+  ]
+  return parts.join("\n").toLowerCase().indexOf(q) >= 0
+}
+
+// The beads the query keeps, in the order they came in. A state row and the
+// stopped ring carry no title; a query drops them unless it names their state.
+function filtered(beads, query) {
+  var list = Array.isArray(beads) ? beads : []
+  var q = queryOf(query)
+  if (q.trim() === "") return list.slice()
+  return list.filter(function (b) { return matches(b, q) })
+}
+
+// An index into a list of n: 0 for an empty one and never past its end, so a
+// bead a filter took away never leaves the selection on one that is not drawn.
+function clampIndex(i, n) {
+  var c = Math.floor(Number(n) || 0)
+  if (c <= 0) return 0
+  var v = Math.floor(Number(i))
+  if (!isFinite(v) || v < 0) return 0
+  return Math.min(c - 1, v)
+}
+
+// One key press while the rail holds the keyboard (EdgeStrip-2.0/1.8,
+// Panels-1.6, ReflexApp-2.5): first Esc clears an active filter and a second
+// Esc closes keys; Backspace trims; arrows move selection and reveal its ring;
+// Enter opens only when a filter or arrow selection is active; one allowed
+// character appends to the filter.
+function beadKeyStep(state, key, count) {
+  var st = state || {}
+  var query = queryOf(st.query)
+  var n = Math.max(0, Math.floor(Number(count) || 0))
+  var sel = clampIndex(st.sel, n)
+  var shown = st.shown === true
+  var k = String(key === undefined || key === null ? "" : key)
+  if (k === "esc") {
+    if (query !== "") return { result: "cleared", query: "", sel: 0, shown: false, close: false, open: false }
+    return { result: "closed", query: "", sel: 0, shown: false, close: true, open: false }
+  }
+  if (k === "back") {
+    if (query === "") return { result: "empty", query: "", sel: sel, shown: shown, close: false, open: false }
+    return { result: "ok", query: filterTrim(query), sel: sel, shown: shown, close: false, open: false }
+  }
+  if (k === "up" || k === "left" || k === "down" || k === "right") {
+    if (n === 0) return { result: "empty", query: query, sel: 0, shown: shown, close: false, open: false }
+    var next = stepIndex(sel, (k === "up" || k === "left") ? -1 : 1, n)
+    return { result: next === sel ? "no such bead" : "moved", query: query, sel: next, shown: true, close: false, open: false }
+  }
+  if (k === "enter") {
+    if (query === "" && !shown) return { result: "idle", query: "", sel: sel, shown: false, close: false, open: false }
+    if (n === 0) return { result: "empty", query: query, sel: 0, shown: shown, close: false, open: false }
+    return { result: "open", query: query, sel: sel, shown: shown, close: false, open: true }
+  }
+  var q = filterAdd(query, k)
+  if (q === query) return { result: "no such key", query: query, sel: sel, shown: shown, close: false, open: false }
+  return { result: "ok", query: q, sel: 0, shown: false, close: false, open: false }
+}
+
+// Missing hold
+// ------------
+// herdr-core leaves a machine out of its list for a poll or a few (a busy
+// sandbox answers slowly) while still calling it connected, so its agents
+// would vanish though their terminals stream on, and the machine would look
+// idle (MissingHold.swift:10). A connected machine that listed agents and now
+// lists none keeps them as last seen, up to 90 s; past that it really has
+// none. A pane dropped on purpose is forgotten at once, so it never comes
+// back as a phantom for the rest of the window: one closed here
+// (Service.qml closeAgent) or one probed with `hc get` and found ended
+// (paneGone below, MissingHold.swift:38).
+//
+// The map Service.qml keeps is three plain maps: lastOn (machine -> its
+// agents as last seen), since (machine -> when its list first came back
+// empty) and forgot (pane -> when it was dropped). Nothing here mutates:
+// each call returns a fresh map, so a QML binding sees a new value.
+var HOLD_MS = 90 * 1000
+// reflexd's own hold on a missing machine is 20 s (daemon/src/hc.ts,
+// TRANSIENT_MISSING_MS), so a dropped pane stays out longer than that and no
+// listing can put it back.
+var FORGET_MS = 30 * 1000
+
+function emptyHold() {
+  return { lastOn: Object.create(null), since: Object.create(null), forgot: Object.create(null) }
+}
+
+function mapOf(v) {
+  return v && typeof v === "object" ? v : Object.create(null)
+}
+
+// The machines reflexd calls connected (/api/config's machineStates, read by
+// Ask.machinesOf): the only ones a hold may keep (MissingHold.apply's
+// `connected`, MissingHold.swift:41). A machine it does not name is not one.
+function connectedOf(machines) {
+  var out = []
+  var list = Array.isArray(machines) ? machines : []
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i]
+    if (m && typeof m.name === "string" && m.name !== "" && m.state === "connected") out.push(m.name)
+  }
+  return out
+}
+
+// Which machines have no tunnel, as the Mac reads its machine rows: a bead of
+// one is drawn faded and says what it shows is the last seen
+// (MachinesModel.away, Machines.swift:38). A machine the list does not name,
+// or names with no state, is not away: nothing said its tunnel is down.
+function awayOf(machines) {
+  var out = Object.create(null)
+  var list = Array.isArray(machines) ? machines : []
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i]
+    if (!m || typeof m.name !== "string" || m.name === "" || m.state === "connected" || m.state === "") continue
+    out[m.name] = true
+  }
+  return out
+}
+
+// The agents held for a machine, and their panes (what Service.qml probes).
+function heldOn(hold, machine) {
+  var xs = mapOf(hold && hold.lastOn)[String(machine || "")]
+  return Array.isArray(xs) ? xs.slice() : []
+}
+
+function heldPanes(hold, machine) {
+  var xs = heldOn(hold, machine)
+  var out = []
+  for (var i = 0; i < xs.length; i++) if (xs[i] && validPane(xs[i].pane)) out.push(xs[i].pane)
+  return out
+}
+
+// Every pane currently held for a missing machine (the e2e and the probes read it).
+function holdPanes(hold) {
+  var out = []
+  var since = mapOf(hold && hold.since)
+  var machines = Object.keys(since)
+  for (var i = 0; i < machines.length; i++) out = out.concat(heldPanes(hold, machines[i]))
+  return out
+}
+
+// The machines currently missing and held (active holds in hold.since),
+// and the panes kept out of the merges.
+function holdMachines(hold) {
+  return Object.keys(mapOf(hold && hold.since))
+}
+
+function holdForgot(hold) {
+  return Object.keys(mapOf(hold && hold.forgot))
+}
+
+// What to draw and what to keep: `agents` plus those held for a connected
+// machine it left out (MissingHold.apply, MissingHold.swift:41). `started`
+// counts, per machine, the agents a hold began with, so Service.qml probes
+// exactly those (MissingHold-1.1). A pane that is not a valid address, or one
+// dropped on purpose, is in neither list.
+function holdApply(hold, agents, machines, now) {
+  var h = hold && hold.lastOn ? hold : emptyHold()
+  var t = typeof now === "number" && isFinite(now) ? now : 0
+  var list = Array.isArray(agents) ? agents : []
+  var conn = Object.create(null)
+  var names = Array.isArray(machines) ? machines : []
+  for (var c = 0; c < names.length; c++) {
+    if (typeof names[c] === "string" && names[c] !== "") conn[names[c]] = true
+  }
+  var forgot = Object.create(null)
+  var wasForgot = mapOf(h.forgot)
+  for (var fp in wasForgot) {
+    var at = wasForgot[fp]
+    if (typeof at === "number" && t - at < FORGET_MS) forgot[fp] = at
+  }
+  var listed = Object.create(null)
+  var listedAgents = []
+  for (var i = 0; i < list.length; i++) {
+    var a = list[i]
+    if (!a || !validPane(a.pane) || forgot[a.pane] !== undefined) continue
+    listedAgents.push(a)
+    var m = machineOf(a.pane)
+    if (m === "") continue
+    if (!listed[m]) listed[m] = []
+    listed[m].push(a)
+  }
+  var out = listedAgents.slice()
+  var lastOn = Object.create(null)
+  var since = Object.create(null)
+  var started = Object.create(null)
+  // Listed: not missing, so the next gap is timed from its own start.
+  for (var lm in listed) lastOn[lm] = listed[lm]
+  var was = mapOf(h.lastOn)
+  var wasSince = mapOf(h.since)
+  for (var mm in was) {
+    var kept = was[mm]
+    if (!Array.isArray(kept) || kept.length === 0 || listed[mm] || conn[mm] !== true) continue
+    var from = wasSince[mm]
+    var fresh = typeof from !== "number" || !isFinite(from) || from > t
+    if (fresh) from = t
+    // Past the limit it really has none, and the hold goes with it.
+    if (!fresh && t - from >= HOLD_MS) continue
+    var xs = []
+    for (var k = 0; k < kept.length; k++) {
+      var x = kept[k]
+      if (!x || !validPane(x.pane) || forgot[x.pane] !== undefined) continue
+      xs.push(x)
+    }
+    if (xs.length === 0) continue
+    since[mm] = from
+    lastOn[mm] = xs
+    if (fresh) started[mm] = xs.length
+    out = out.concat(xs)
+  }
+  return { hold: { lastOn: lastOn, since: since, forgot: forgot }, agents: out, listed: listedAgents, started: started }
+}
+
+// Drop one pane from every machine's held set, and keep it out of the merges
+// for a while (MissingHold.forget, MissingHold.swift:18): a pane closed on
+// purpose must not come back as a phantom for the rest of the window.
+function holdForget(hold, pane, now) {
+  var h = hold && hold.lastOn ? hold : emptyHold()
+  var p = String(pane || "")
+  var forgot = Object.create(null)
+  var wasForgot = mapOf(h.forgot)
+  for (var f in wasForgot) forgot[f] = wasForgot[f]
+  if (p !== "") forgot[p] = typeof now === "number" && isFinite(now) ? now : 0
+  var lastOn = Object.create(null)
+  var since = Object.create(null)
+  var was = mapOf(h.lastOn)
+  var wasSince = mapOf(h.since)
+  for (var m in was) {
+    var xs = was[m]
+    if (!Array.isArray(xs)) continue
+    var kept = []
+    for (var i = 0; i < xs.length; i++) if (xs[i] && xs[i].pane !== p) kept.push(xs[i])
+    // Nothing left: the machine's hold goes too.
+    if (kept.length === 0) continue
+    lastOn[m] = kept
+    if (typeof wasSince[m] === "number") since[m] = wasSince[m]
+  }
+  return { lastOn: lastOn, since: since, forgot: forgot }
+}
+
+// Drop a machine's hold (paused, turned off, or removed from the list):
+// MissingHold.forgetMachine.
+function holdForgetMachine(hold, machine) {
+  var h = hold && hold.lastOn ? hold : emptyHold()
+  var m = String(machine || "")
+  var lastOn = Object.create(null)
+  var was = mapOf(h.lastOn)
+  for (var k in was) if (k !== m) lastOn[k] = was[k]
+  var since = Object.create(null)
+  var wasSince = mapOf(h.since)
+  for (var s in wasSince) if (s !== m) since[s] = wasSince[s]
+  var forgot = Object.create(null)
+  var wasForgot = mapOf(h.forgot)
+  for (var f in wasForgot) forgot[f] = wasForgot[f]
+  return { lastOn: lastOn, since: since, forgot: forgot }
+}
+
+// The state with a connected missing machine's held agents in it (view's hold
+// argument), deduped by pane: only machines actively held in missing.since
+// that are connected in machines and have no listed agents in state.agents are
+// merged. A Service.qml that already merged them changes nothing here.
+function withHeld(state, missing, machines) {
+  if (!state || !Array.isArray(state.agents) || !missing || !missing.lastOn || !missing.since) return state
+  var conn = Object.create(null)
+  var names = connectedOf(machines)
+  for (var c = 0; c < names.length; c++) conn[names[c]] = true
+  var have = Object.create(null)
+  var listedMachines = Object.create(null)
+  var agents = []
+  for (var i = 0; i < state.agents.length; i++) {
+    var a = state.agents[i]
+    if (!a) continue
+    agents.push(a)
+    if (validPane(a.pane)) {
+      have[a.pane] = true
+      var am = machineOf(a.pane)
+      if (am !== "") listedMachines[am] = true
+    }
+  }
+  var added = []
+  var was = mapOf(missing.lastOn)
+  var since = mapOf(missing.since)
+  var sinceKeys = Object.keys(since)
+  var forgot = mapOf(missing.forgot)
+  for (var si = 0; si < sinceKeys.length; si++) {
+    var m = sinceKeys[si]
+    if (typeof since[m] !== "number" || !isFinite(since[m]) || conn[m] !== true || listedMachines[m]) continue
+    var xs = was[m]
+    if (!Array.isArray(xs)) continue
+    for (var j = 0; j < xs.length; j++) {
+      var h = xs[j]
+      if (!h || !validPane(h.pane) || have[h.pane] || forgot[h.pane] !== undefined) continue
+      have[h.pane] = true
+      added.push(h)
+    }
+  }
+  if (added.length === 0) return state
+  var next = {}
+  for (var k in state) next[k] = state[k]
+  next.agents = agents.concat(added)
+  return next
+}
+
+// Probing a held pane
+// -------------------
+// A pane the rail holds is asked about directly, so a remote one that really
+// ended, was closed elsewhere, or fell back to a plain shell leaves at once
+// instead of sitting in the held list for the 90 s (MissingHold-1.1).
+
+// The shells a terminal falls back to: what the Mac's isEndedOrShell tests
+// against (Client.swift:618).
+var SHELLS = ["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "nu", "login"]
+
+// `hc get <pane> --json`'s answer, parsed; null for anything else (a core or a
+// machine that did not answer at all), which is not an answer about the pane.
+function paneJson(text) {
+  var s = typeof text === "string" ? text : ""
+  if (s === "" || s.length > 256 * 1024) return null
+  var v
+  try { v = JSON.parse(s) } catch (e) { return null }
+  return v && typeof v === "object" && !Array.isArray(v) ? v : null
+}
+
+// It really ended: herdr-core says not_found, or finished, or the pane is back
+// at a plain shell with nothing reported (the Mac's isEndedOrShell,
+// Client.swift:624). Any other answer, or none, keeps the pane held.
+function paneGone(v) {
+  if (!v || typeof v !== "object") return false
+  var err = v.error
+  if (err && typeof err === "object") {
+    var data = err.data
+    var kind = typeof err.kind === "string" ? err.kind : (data && typeof data.kind === "string" ? data.kind : "")
+    return kind === "not_found"
+  }
+  var state = typeof v.state === "string" ? v.state : ""
+  if (state === "") return false
+  if (state !== "live") return true
+  var app = v.status && typeof v.status === "object" && typeof v.status.app === "string" ? v.status.app : ""
+  if (app !== "") return false
+  var fg = v.foreground
+  if (!fg || typeof fg !== "object" || !Array.isArray(fg.argv) || fg.argv.length === 0) return false
+  var first = String(fg.argv[0])
+  var cut = first.lastIndexOf("/")
+  var name = cut < 0 ? first : first.slice(cut + 1)
+  if (name.charAt(0) === "-") name = name.slice(1)
+  return SHELLS.indexOf(name) >= 0
+}
+
+// The rail as drawn. Past MAX_BEADS working and waiting keep a bead each (a
+// waiting bead is where a click answers the question), and done and idle fold
+// into one row per state with its count: the row says how many and opens the
+// whole list, so the bar cannot grow and no agent slips off the count (the
+// Mac's Rail.dots). Inside a state the panes switched to last come first
+// (recents, Service.qml's).
 //
 // held: the beads last drawn before reflexd went away ({beads, more}), kept
 // by Service.qml for up to 15 s. While nothing live replaces them, they
@@ -124,9 +602,26 @@ function order(previous, agents) {
 // stopped: the agents hc lost, as stoppedRows() reads them; they count as
 // content, so a rail of only lost agents never says "no agents" (the Mac's
 // MenuBar-1.4).
-function view(state, ord, connected, held, starting, stopped) {
-  var out = live(state, ord, connected, starting, stopped)
+//
+// machines: /api/config's machine list ({name, state}), as Ask.machinesOf
+// reads it. A bead on a machine whose tunnel is down is drawn faded and says
+// what it shows is the last seen (EdgeStrip-1.1).
+//
+// missing: the per-machine hold map (the MissingHold section above:
+// emptyHold, holdApply, holdForget). A machine it holds draws its agents as
+// last seen, so a connected machine that listed them and now lists none does
+// not empty its beads for a poll (Client-2.4).
+// query: what was typed at the bar (the Filter section above). It narrows what
+// is drawn, and a query that keeps nothing really draws nothing: the held
+// beads are the answer for a machine that went quiet, not for your typing.
+function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query) {
+  var st = withHeld(state, missing, machines)
+  // The held agents a state merged in bring their own places: a caller that
+  // passes an order built from the raw state still draws them.
+  var places = st === state ? ord : order(ord, st.agents)
+  var out = live(st, places, connected, starting, stopped, recents, machines, query)
   if (out.beads.length > 0 || out.more > 0) return out
+  if (queryOf(query).trim() !== "") return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return {
     beads: held.beads, more: held.more || 0, down: out.down, stale: true,
@@ -134,11 +629,13 @@ function view(state, ord, connected, held, starting, stopped) {
   }
 }
 
-function live(state, ord, connected, starting, stopped) {
+function live(state, ord, connected, starting, stopped, recents, machines, query) {
   var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true }
   if (!connected || !state || !Array.isArray(state.agents)) return out
   // Only a state reflexd sent that says the core is down is a warning.
   out.herdr = state.herdr !== false
+  // The machines with no tunnel: their beads are faded below.
+  var away = awayOf(machines)
 
   var byPane = Object.create(null)
   for (var i = 0; i < state.agents.length; i++) {
@@ -155,45 +652,180 @@ function live(state, ord, connected, starting, stopped) {
   out.posts = badge.posts
   out.urgent = badge.urgent
 
-  var all = []
-  var starts = Array.isArray(starting) ? starting : []
-  for (var s = 0; s < starts.length; s++) {
-    if (!starts[s]) continue
-    all.push({
-      pane: "", key: "start:" + clip(starts[s].id, 24), starting: true,
-      machine: clip(starts[s].machine, 64), kind: clip(starts[s].kind || "agent", 24), folder: clip(starts[s].folder, 48),
+  var starts = []
+  var startList = Array.isArray(starting) ? starting : []
+  for (var s = 0; s < startList.length; s++) {
+    if (!startList[s]) continue
+    starts.push({
+      pane: "", key: "start:" + clip(startList[s].id, 24), starting: true,
+      machine: clip(startList[s].machine, 64), kind: clip(startList[s].kind || "agent", 24),
+      profile: "", spec: clip(spec(startList[s].kind || "agent", ""), 40),
+      folder: clip(startList[s].folder, 48),
       mark: "working", askId: null, waitedMs: null
     })
   }
+  // A start on a machine that is away is faded like an agent there, and its
+  // tooltip says why: the place is unreachable, not the session gone.
+  for (var sa = 0; sa < starts.length; sa++) {
+    if (starts[sa].machine !== "" && away[starts[sa].machine] === true) starts[sa].away = true
+  }
+  // A start narrows with the panes: what was typed at the bar keeps only what
+  // it names, and a start has a kind, a folder and a machine to be named by.
+  starts = filtered(starts, query)
   var o = Array.isArray(ord) ? ord : []
+  var liveBeads = []
   for (var j = 0; j < o.length; j++) {
     var ag = byPane[o[j]]
     if (!ag) continue
     var ask = asks[ag.pane]
-    all.push({
+    var bead = {
       pane: ag.pane,
       machine: machineOf(ag.pane),
       kind: clip(ag.kind || "agent", 24),
+      // The profile it runs in, kept whole for scoping, and the spec that
+      // names it in a label ("claude[tom]").
+      profile: clip(ag.profile ? String(ag.profile) : "", 64),
+      spec: clip(spec(ag.kind || "agent", ag.profile ? String(ag.profile) : ""), 40),
       folder: clip(folderOf(ag.cwd), 48),
       mark: markOf(ag.status),
       askId: ask ? ask.id : null,
       // How long it has waited on you, by reflexd's clock (now and the ask's
       // at are both its milliseconds); the widget adds the time since.
       waitedMs: ask && typeof ask.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - ask.at) : null
-    })
+    }
+    // Its own name, when it has one: the Mac narrows its list on the agent's
+    // title too (passes(_:)), so the bar does. A bead with no title of its own
+    // keeps no field, as it is named by its spec and folder (titleOf).
+    var t = String(ag.title || "").replace(/\s+/g, " ").trim()
+    if (t !== "") bead.title = clip(t, 48)
+    liveBeads.push(bead)
   }
-
-  if (all.length > MAX_BEADS) {
-    out.beads = all.filter(function (b) { return b.mark === "working" || b.mark === "waiting" })
-    out.more = all.length - out.beads.length
+  // A bead of a machine whose tunnel is down says so: only "away" is set,
+  // so a bead on a machine that is up keeps no extra field.
+  for (var b = 0; b < liveBeads.length; b++) {
+    if (liveBeads[b].machine !== "" && away[liveBeads[b].machine] === true) liveBeads[b].away = true
+  }
+  // What the query keeps, ranked and nested after it: a folded row counts the
+  // beads the query kept, not the ones it took away.
+  liveBeads = filtered(liveBeads, query)
+  // A start has no pane yet, so it draws before the panes, as the Mac draws
+  // its starts; then waiting, working, done, idle (the Mac's Rail.ordered),
+  // a pane an agent started right under its starter (EdgeStrip nest). Past
+  // MAX_BEADS, fold done and idle before nesting so a waiting/working child
+  // of a folded starter stays in its state position with depth 0.
+  var ordered = ranked(liveBeads, o, recents)
+  if (starts.length + ordered.length > MAX_BEADS) {
+    var shown = []
+    var folded = []
+    for (var k = 0; k < ordered.length; k++) {
+      if (ordered[k].mark === "working" || ordered[k].mark === "waiting") shown.push(ordered[k])
+      else folded.push(ordered[k])
+    }
+    out.beads = starts.concat(nestBeads(shown, byPane)).concat(stateRows(folded))
   } else {
-    out.beads = all
+    out.beads = starts.concat(nestBeads(ordered, byPane))
   }
   // The lost agents are one folded ring after the live beads, and the live
-  // beads never move for it: it is not a bead per agent (board 7).
-  var ring = stoppedBead(stopped)
+  // beads never move for it: it is not a bead per agent (board 7). The ring
+  // narrows with the query, so a search never counts rows it took away.
+  var ring = stoppedBead(filtered(stopped, query))
   if (ring) out.beads = out.beads.concat([ring])
   return out
+}
+
+// The rail's order: waiting, working, done, idle (markRank), and inside a
+// state the panes switched to last first (Service.qml's recents, the Mac's
+// Recents), then the place a pane first got (order), then its id, so the
+// order never depends on the order reflexd listed them in.
+function ranked(beads, ord, recents) {
+  var recent = Object.create(null)
+  var r = Array.isArray(recents) ? recents : []
+  for (var i = 0; i < r.length; i++) {
+    if (typeof r[i] !== "string" || r[i] === "") continue
+    if (!(r[i] in recent)) recent[r[i]] = i
+  }
+  var place = Object.create(null)
+  var o = Array.isArray(ord) ? ord : []
+  for (var j = 0; j < o.length; j++) if (!(o[j] in place)) place[o[j]] = j
+  function at(map, pane) {
+    return pane !== "" && pane in map ? map[pane] : Number.MAX_SAFE_INTEGER
+  }
+  return beads.slice().sort(function (a, b) {
+    var d = markRank(a.mark) - markRank(b.mark)
+    if (d !== 0) return d
+    d = at(recent, a.pane) - at(recent, b.pane)
+    if (d !== 0) return d
+    d = at(place, a.pane) - at(place, b.pane)
+    if (d !== 0) return d
+    return comparePanes(a.pane, b.pane)
+  })
+}
+
+// The beads in the rail's order, with the panes a starter drew put directly
+// under it (EdgeStrip nest), each saying how deep it sits and which agent
+// started it. A bead's pane is the only part matched, so a state row or a
+// start (pane "") keeps its place.
+function nestBeads(beads, byPane) {
+  var list = Array.isArray(beads) ? beads : []
+  var live = byPane || Object.create(null)
+  var shown = Object.create(null)
+  var byId = Object.create(null)
+  var panes = []
+  for (var i = 0; i < list.length; i++) {
+    if (!list[i] || list[i].pane === "") continue
+    var p = list[i].pane
+    byId[p] = list[i]
+    if (live[p]) shown[p] = live[p]
+    panes.push(p)
+  }
+  var placed = nest(panes, shown)
+  var out = []
+  for (var j = 0; j < placed.length; j++) {
+    var b = byId[placed[j]]
+    var up = parentOf(placed[j], live)
+    b.depth = depthOf(placed[j], shown)
+    b.startedBy = up === "" ? "" : clip(titleOf(live[up]), 48)
+    out.push(b)
+  }
+  return out
+}
+
+// One row per state with its count, in the order the rail draws states. A row
+// is a bead to the rest of the rail (pane "", no ask), so a click opens the
+// whole list and nothing sends its empty pane anywhere.
+function stateRows(beads) {
+  var counts = Object.create(null)
+  var order = []
+  for (var i = 0; i < beads.length; i++) {
+    var m = String(beads[i].mark || "idle")
+    if (!(m in counts)) {
+      counts[m] = 1
+      order.push(m)
+    } else counts[m]++
+  }
+  order.sort(function (a, b) { return markRank(a) - markRank(b) })
+  var out = []
+  for (var j = 0; j < order.length; j++) {
+    var mark = order[j]
+    out.push({
+      pane: "", key: "state:" + mark, state: true, count: counts[mark], mark: mark,
+      machine: "", kind: "", folder: "", askId: null, waitedMs: null
+    })
+  }
+  return out
+}
+
+// A state row's tooltip: "3 working · click for All agents". words holds the
+// state word per mark ({working, waiting, done, idle, stopped}), the row's
+// own sentence ({n}, {mark}, {list}) and the list's name.
+function stateTip(row, words) {
+  if (!row || row.state !== true) return ""
+  var w = words || {}
+  var n = Math.max(1, Math.floor(Number(row.count) || 0))
+  var mark = w[row.mark] || String(row.mark || "")
+  return clip(fill(w.stateRow || "{n} {mark} \u00b7 click for {list}", {
+    n: n, mark: mark, list: w.list || "all agents"
+  }), 160)
 }
 
 // Each pane's current question: reflexd puts new items first, so the first
@@ -336,11 +968,16 @@ function peek(state, pane) {
     if (options.length) via = "keys"
   }
   var kind = clip(agent && agent.kind ? agent.kind : String(item.agent || "agent").split(" \u00b7 ")[0], 24)
+  var profile = clip(agent && agent.profile ? String(agent.profile) : "", 64)
   return {
     pane: pane,
     itemId: item.id,
     machine: machineOf(pane),
     kind: kind,
+    // The profile it runs in, and the spec that names it: Peek shows the chip
+    // beside the kind (the Mac's AgentPopout.swift:1643).
+    profile: profile,
+    spec: clip(spec(kind, profile), 40),
     head: clip(item.agent || kind, MAX_HEAD),
     mark: agent ? markOf(agent.status) : "waiting",
     waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
@@ -530,7 +1167,8 @@ function notice(state, pane, words) {
   var agent = null
   for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
   var p = peek(state, pane)
-  var kind = clip(agent && agent.kind ? agent.kind : p ? p.kind : "agent", 24)
+  var baseKind = clip(agent && agent.kind ? agent.kind : p ? p.kind : "agent", 24)
+  var kind = agent && agent.profile ? clip(spec(baseKind, String(agent.profile)), 40) : baseKind
   var parts = [fill(w.waiting || "{kind} is waiting", { kind: kind })]
   var folder = clip(folderOf(agent ? agent.cwd : ""), 48)
   if (folder) parts.push(folder)
@@ -633,8 +1271,12 @@ function whoOf(state, pane, label) {
   var agent = null
   for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
   var parts = String(label === undefined || label === null ? "" : label).split(" \u00b7 ")
+  var raw = agent && agent.kind ? agent.kind : parts[0] || "agent"
+  var kind = agent && agent.profile
+    ? clip(spec(clip(raw, 24), String(agent.profile)), 40)
+    : clip(raw, raw.indexOf("[") >= 0 ? 40 : 24)
   return {
-    kind: clip(agent && agent.kind ? agent.kind : parts[0] || "agent", 24),
+    kind: kind,
     folder: clip(agent && agent.cwd ? folderOf(agent.cwd) : parts[1] || "", 48)
   }
 }
@@ -809,6 +1451,7 @@ function stoppedRows(rows) {
       kind: clip(r.kind || "agent", 24),
       folder: clip(folderOf(r.cwd), 48),
       title: clip(stoppedTitle(r), 48),
+      mark: "stopped",
       // Why the core lost it ("stopped_by_restart", "signaled"…), or "restart"
       // for a kept terminal it gave a new shell.
       why: String(r.why || ""),
@@ -958,18 +1601,26 @@ function stoppedTip(bead, words) {
 // A bead's tooltip: "pi · herdr · vps · waiting 2m". words holds the
 // translated state words; sinceMs is the time since the state arrived; hint is
 // the line a click's place earns ("click: open Files · right-click: more").
-// Plain text: the bar's tooltip draws it as PlainText, and every part is
-// clipped.
+// A profile names the harness as "claude[tom]", and a pane an agent started
+// says which one did. A bead on a machine whose tunnel is down says so: what
+// it shows is the last seen (words.away, the Mac's EdgeStrip.swift:262). Plain
+// text: the bar's tooltip draws it as PlainText, and every part is clipped.
 function tooltip(bead, words, sinceMs, hint) {
   if (!bead) return ""
   var w = words || {}
   if (bead.stopped) return stoppedTip(bead, w)
-  var parts = [clip(bead.kind, 24)]
+  var parts = [clip(bead.spec || bead.kind, 40)]
   if (bead.folder) parts.push(clip(bead.folder, 48))
   if (bead.machine) parts.push(clip(bead.machine, 64))
   var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark)
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
+  if (bead.away) {
+    parts.push(clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120))
+  }
+  if (bead.startedBy) {
+    parts.push(clip(fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 96))
+  }
   var h = clip(hint, 96)
   if (h) parts.push(h)
   return parts.join(" \u00b7 ")
@@ -1776,6 +2427,10 @@ if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
+    spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
+    MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
+    matches: matches, filtered: filtered, clampIndex: clampIndex, beadKeyStep: beadKeyStep,
+    ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
@@ -1802,6 +2457,11 @@ if (typeof module !== "undefined") {
     gateNextUndo: gateNextUndo, gateNextAway: gateNextAway,
     OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
     CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
+    HOLD_MS: HOLD_MS, FORGET_MS: FORGET_MS, emptyHold: emptyHold, connectedOf: connectedOf,
+    awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
+    holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,
+    holdForget: holdForget, holdForgetMachine: holdForgetMachine, withHeld: withHeld,
+    SHELLS: SHELLS, paneJson: paneJson, paneGone: paneGone,
     busRequests: busRequests, busView: busView, busNote: busNote, busWhat: busWhat, busFrom: busFrom,
     busPane: busPane, busRunNote: busRunNote
   }

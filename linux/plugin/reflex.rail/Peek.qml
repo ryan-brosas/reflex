@@ -630,7 +630,7 @@ KeyboardPanel {
           Text {
             anchors.left: mark.right
             anchors.leftMargin: 8
-            anchors.right: meta.left
+            anchors.right: profileChip.left
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -640,6 +640,35 @@ KeyboardPanel {
             font.family: panel.fontFamily
             font.pixelSize: Style.font.subtitle
             font.bold: true
+          }
+
+          // A harness profile beside the kind ("claude[tom]"), so it and a
+          // plain claude session are told apart at a glance: the Mac's
+          // ProfileChip in its header (AgentPopout.swift:1643, AgentPopout-3.6).
+          Rectangle {
+            id: profileChip
+            visible: !!panel.v && !!panel.v.profile
+            anchors.right: meta.left
+            anchors.rightMargin: visible ? 8 : 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: visible ? Math.min(profileText.implicitWidth + 10, 140) : 0
+            height: 16
+            radius: Style.cornerRadius > 0 ? 8 : 0
+            color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+
+            Text {
+              id: profileText
+              anchors.centerIn: parent
+              width: Math.max(0, parent.width - 10)
+              horizontalAlignment: Text.AlignHCenter
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: panel.v ? panel.v.spec : ""
+              color: panel.foreground
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
           }
 
           Text {

@@ -48,8 +48,10 @@ Derived in `Rail.js` (pure, no Qt):
 Bead     { pane, machine: "" | "vps", kind, folder: basename(cwd),
            mark: working|waiting|done|idle|stopped, askId: number|null, since }
            blocked -> waiting; done|finished -> done; unknown -> stopped
-RailView { beads: Bead[] (at most 12), more: number ("+N"), down: boolean,
-           inboxCount: number (kept for the Inbox entry, D38; hidden in v1) }
+RailView { beads: Bead[] (at most 12; past that a state row
+           {state: true, mark, count}), more: number (always 0 now), down:
+           boolean, inboxCount: number (kept for the Inbox entry, D38; hidden
+           in v1) }
 PeekView { pane, itemId, head: "pi · herdr", machine, age: "2m",
            question: string (first 6 lines), clipped: boolean,
            options: [{key, label}] (at most 9) }
@@ -58,9 +60,11 @@ PeekView { pane, itemId, head: "pi · herdr", machine, age: "2m",
 Out: `POST /api/answer {item, key, pane}`, then Peek shows sent or failed.
 
 Rules in code, not prose:
-- Order: by `seq`, stable; a state change never moves a bead.
-- Fold (D30): over 12, idle and done beads become "+N"; working and waiting
-  always show.
+- Order: waiting, working, done, idle (the Mac's Rail.states); inside a state
+  the panes switched to last first (Service's recents), then the place the
+  pane first got (Rail.order). A state change moves a bead now.
+- Fold (D30): over 12, done and idle beads become one row per state with its
+  count; working and waiting always show.
 - Pane ids pass `^[A-Za-z0-9._:-]+(/[A-Za-z0-9._:-]+)?$` or the bead does
   nothing.
 - Every dynamic string is `Text.PlainText` and clipped to a length cap before
@@ -74,7 +78,8 @@ linux/plugin/reflex.rail/
   manifest.json     service + bar-widget, defaultSection right
   Service.qml       one per shell: FileView(env) -> WebSocket, the model, ShellIpc "reflex.rail"
                     (dump, reconnect); POST via XMLHttpRequest (slice 4)
-  BarWidget.qml     one per monitor: beads, "+N", Ask glyph; reports beads drawn
+  BarWidget.qml     one per monitor: beads, a row per folded state, Ask glyph;
+                    reports beads drawn
   Bead.qml          the approved marks drawn with QtQuick.Shapes
   Peek.qml          KeyboardPanel anchored at the waiting bead
   Rail.js           .pragma library: the derivations above

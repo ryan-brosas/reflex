@@ -34,11 +34,14 @@ Rail (bar widget, start of the right section, D28):
   - done: green dot at 62%.
   - idle: text colour at 28%, dot at 50%.
   - stopped (lost by hc): empty ring at 32%.
-  Stable order (start time); never reorders on state change.
 - Other machine: a 5px teal badge at the bead's shoulder (Mac), faded to 40%
   while that machine is unreachable. Tooltip names the machine.
-- Overflow (D30): when there are more than 12 beads, all idle and done beads
-  fold into one "+N"; working and waiting beads always show.
+- Overflow (D30): when there are more than 12 beads, working and waiting keep
+  a bead each, and the idle and done ones fold into one row per state with its
+  count (a glyph and a number); clicking any row opens the All agents list.
+- Order: waiting first, then working, done, idle; inside a state the agent you
+  switched to last comes first (the Mac's Rail.ordered). A state change moves
+  a bead now.
 - Ask glyph: Nerd Font U+F08E (arrow out of a box), the Mac's
   arrow.up.forward.app. Click or SUPER+R opens the Ask bar (boards later).
 - Tooltip (Omarchy tooltip): "pi · herdr · waiting 2m" and the question's

@@ -1,14 +1,17 @@
 import QtQuick
 import Quickshell
+import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Rail.js" as Rail
 import "Inbox.js" as InboxModel
 
-// The rail: one bead per agent, "+N" for folded ones, then Ask. Every
-// monitor's bar builds its own copy; they all draw what the one service
-// holds, and tell it how many beads they drew (the e2e test reads that).
+// The rail: one bead per agent up to MAX_BEADS (past that, working and waiting
+// keep a bead each while done and idle fold into one row per state with its
+// count), then Ask. Every monitor's bar
+// builds its own copy; they all draw what the one service holds, and tell it
+// how many beads they drew (the e2e test reads that).
 // preview, when set, is drawn instead of the service's view: the board
 // states for `omarchy agent look plugin --set preview=...`.
 BarWidget {
@@ -19,7 +22,6 @@ BarWidget {
   property var preview: null
   readonly property var railView: preview ? preview : rail ? rail.view : null
   readonly property var beads: railView ? railView.beads : []
-  readonly property int more: railView ? railView.more : 0
   readonly property bool down: !railView || railView.down
   readonly property bool stale: !!railView && railView.stale === true
   // The count on the Ask glyph (board 10): things waiting for you, live asks
@@ -50,8 +52,17 @@ BarWidget {
   }
   readonly property int stoppedCount: stoppedBead ? stoppedBead.count : 0
 
-  implicitWidth: row.implicitWidth
+  implicitWidth: Math.max(row.implicitWidth, keysMinWidth)
   implicitHeight: barSize
+
+  // The pointer on the rail holds its keys (root.keysOpen) after a beat, as
+  // the Mac's rail does while the pointer is on it. Attached to root (whose
+  // width stays at least keysMinWidth while keys are held), so narrowing the
+  // beads never pulls the hover area out from under a stationary pointer.
+  HoverHandler {
+    id: railHover
+    onHoveredChanged: root.railHovered(hovered)
+  }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -88,7 +99,12 @@ BarWidget {
       holderLost: strings.t("stopped.lostHolder"),
       shutdown: strings.t("stopped.lostShutdown"),
       stoppedCount: strings.t("stopped.count"),
-      stoppedHint: strings.t("stopped.hint")
+      stoppedHint: strings.t("stopped.hint"),
+      // A pane an agent started says which one did (Models-1.6).
+      startedBy: strings.t("startedBy"),
+      // A bead whose machine is not connected says what it shows is the last
+      // seen (EdgeStrip-1.1).
+      away: strings.t("away")
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     // A waiting bead with a question opens Peek on a click (clicked, below),
@@ -110,13 +126,38 @@ BarWidget {
     return text === "" ? "" : text + " \u00b7 " + strings.t("update.click")
   }
 
-  // A bead's click: a waiting one with a question opens Peek on this
-  // monitor; the ring opens the agents hc lost; any other opens or focuses
-  // its terminal.
+  // A state row's tooltip: how many agents are in it, and where a click goes.
+  function stateTip(row) {
+    return Rail.stateTip(row, {
+      working: strings.t("working"), waiting: strings.t("waiting"),
+      done: strings.t("done"), idle: strings.t("idle"), stopped: strings.t("stopped"),
+      stateRow: strings.t("stateRow"), list: strings.t("inbox.tab.agents")
+    })
+  }
+
+  // A state row's click: the whole list, opened on its All agents tab (the Mac
+  // opens the agents list from the row; its chips filter it).
+  function openAgents() {
+    if (!rail || preview) return
+    if (rail.openInbox(screenName)) rail.inboxSetTab("agents")
+  }
+
+  // A bead's click: a state row opens the whole list; a waiting one with a
+  // question opens Peek on this monitor; the ring opens the agents hc lost;
+  // any other opens or focuses its terminal.
   // monitor; any other runs the place picked last — its terminal until you
   // pick another in its menu (the Mac's split button, OpenIn.swift:58).
   function clicked(bead) {
     if (!rail || preview || !bead || bead.starting) return
+    // A click is an action: the rail lets go of the keys and of the filter, so
+    // a window or a card it opens takes the typing that comes next.
+    keysDwellTimer.stop()
+    keysLeaveTimer.stop()
+    if (rail.beadKeysScreen === screenName) rail.closeBeadKeys()
+    if (bead.state) {
+      openAgents()
+      return
+    }
     if (bead.stopped) {
       rail.openStopped(screenName)
       return
@@ -165,6 +206,9 @@ BarWidget {
       closeMenu()
       return
     }
+    keysDwellTimer.stop()
+    keysLeaveTimer.stop()
+    if (rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     menuPane = bead.pane
     menuOpen = true
     // Asked again on every open, so an editor installed since shows up.
@@ -284,6 +328,9 @@ BarWidget {
   property bool popoutSwitchClosing: false
   function close() {
     closeMenu()
+    keysDwellTimer.stop()
+    keysLeaveTimer.stop()
+    if (rail && rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     if (!rail) return
     if (rail.stoppedOpen && rail.stoppedScreen === screenName) rail.closeStopped()
     else if (rail.peekScreen === screenName) rail.closePeek()
@@ -330,6 +377,115 @@ BarWidget {
 
   function report() {
     if (rail && screenName !== "") rail.report(screenName, beads.length)
+  }
+
+  // The rail's keys (EdgeStrip-2.0/1.8, Panels-1.6): while the pointer rests on
+  // the rail the bar holds the keyboard, so typing narrows the beads and the
+  // arrows move between them, with no Reflex window open. The shell's
+  // KeyboardPanel holds it and hands it back when it closes (ReflexApp-2.5);
+  // Service holds the query and the selection, so every monitor's copy and
+  // every bar copy draw the same filter.
+  readonly property bool keysOpen: !!rail && !preview && !menuOpen && rail.beadKeysHeld
+    && rail.beadKeysScreen === screenName && rail.beadKeysFree
+    && (!bar || !bar.activePopout || bar.activePopout === root)
+  // Keep the visible hint card collapsed until a filter character or arrow
+  // selection is active, so hovering a bead to read its tooltip is never
+  // covered by the keys card.
+  readonly property bool keysCardShown: keysOpen && !!rail && (rail.agentQuery !== "" || rail.beadSelShown)
+  // Hold the rail's width while keys are active so narrowing beads never pulls
+  // a right-aligned rail out from under a stationary pointer mid-typing.
+  property real keysMinWidth: 0
+  onKeysOpenChanged: {
+    keysMinWidth = keysOpen ? Math.max(keysMinWidth, row.implicitWidth) : 0
+    if (!keysOpen) keysLeaveTimer.stop()
+  }
+  // A dwell past Bar.qml's 400 ms tooltipTimer, so a pointer crossing the bar
+  // never takes the keyboard and a bead's tooltip appears (and warms) before
+  // the panel's brief 75 ms Exclusive prime runs. Leaving while idle releases
+  // quickly (just enough to bridge that 75 ms prime) so moving back to a
+  // window under Hyprland follow_mouse = 1 hands focus back promptly; an
+  // active filter or arrow selection keeps a longer grace window.
+  property int keysDwell: 500
+  property int keysLeave: 150
+  property int keysLeaveActive: 400
+  Timer {
+    id: keysDwellTimer
+    interval: root.keysDwell
+    onTriggered: root.holdKeys()
+  }
+  Timer {
+    id: keysLeaveTimer
+    interval: root.keysCardShown ? root.keysLeaveActive : root.keysLeave
+    onTriggered: root.releaseKeys()
+  }
+
+  function holdKeys() {
+    if (!rail || preview || menuOpen || screenName === "") return
+    // Another bar popup owns the bar's one popout: hovering the rail does not
+    // take it away from the widget you opened.
+    if (bar && bar.activePopout && bar.activePopout !== root) return
+    rail.holdBeadKeys(screenName, true)
+  }
+
+  function releaseKeys() {
+    if (rail && rail.beadKeysScreen === screenName) rail.holdBeadKeys(screenName, false)
+  }
+
+  // The pointer is on the rail or has left it: the keys wait a beat, then are
+  // taken; leaving lets go after keysLeave (or keysLeaveActive while
+  // filtering/selecting), so a pass over the bar never takes the keyboard from
+  // the window you are typing in.
+  function railHovered(on) {
+    if (on) {
+      keysLeaveTimer.stop()
+      if (!keysOpen) keysDwellTimer.restart()
+      return
+    }
+    keysDwellTimer.stop()
+    if (keysOpen) keysLeaveTimer.restart()
+  }
+
+  // What the keys card says: the hint until something is typed, then the
+  // filter and how many beads it kept. English is only the fallback; the
+  // catalog has the words.
+  readonly property string keysWords: !rail || rail.agentQuery === ""
+    ? strings.t("rail.keys")
+    : beads.length === 0
+      ? Rail.fill(strings.t("rail.filterNone"), { q: rail.agentQuery })
+      : Rail.fill(strings.t("rail.filterOn"), { q: rail.agentQuery, n: beads.length })
+
+  // What a key on the rail does, handed to the service: Esc clears the filter
+  // and a second Esc lets go, Backspace trims it, the arrows move the
+  // selection, Enter opens the bead, and one character the filter takes is
+  // appended. j, k, h and l are words here, not arrows: they filter, as they
+  // do on the Mac.
+  function keysPressed(event) {
+    if (!rail) return
+    var active = rail.agentQuery !== "" || rail.beadSelShown
+    // Pointer left the bar while idle (no filter or arrow selection): never
+    // swallow typing meant for the app underneath; once the 75 ms Exclusive
+    // prime is done (or on Esc), release keys immediately.
+    if (!railHover.hovered && !active) {
+      if (keysPanel.focusPrimed || event.key === Qt.Key_Escape) {
+        keysLeaveTimer.stop()
+        releaseKeys()
+      }
+      return
+    }
+    var k = ""
+    if (event.key === Qt.Key_Escape) k = "esc"
+    else if (event.key === Qt.Key_Backspace) k = "back"
+    else if (event.key === Qt.Key_Up) k = "up"
+    else if (event.key === Qt.Key_Down) k = "down"
+    else if (event.key === Qt.Key_Left) k = "left"
+    else if (event.key === Qt.Key_Right) k = "right"
+    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) k = "enter"
+    else if (event.text && event.text.length === 1 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) k = event.text
+    else return
+    event.accepted = true
+    rail.beadKey(k)
+    var stillActive = rail.agentQuery !== "" || rail.beadSelShown
+    if (active && stillActive && rail.beadKeysHeld && keysLeaveTimer.running) keysLeaveTimer.restart()
   }
 
   // The service may register after the bar builds this copy; look again
@@ -409,14 +565,23 @@ BarWidget {
   }
 
   Component.onCompleted: attach()
-  Component.onDestruction: if (rail && screenName !== "") rail.report(screenName, -1)
+  Component.onDestruction: {
+    if (rail && rail.beadKeysScreen === screenName) rail.closeBeadKeys()
+    if (rail && screenName !== "") rail.report(screenName, -1)
+  }
   onBeadsChanged: report()
   onRailChanged: report()
   onScreenNameChanged: report()
 
   // Over its bead while the bead is drawn; where it last was when it is
-  // not (folded into "+N", or gone), without reading its own x.
-  readonly property real peekBeadX: peekIndex >= 0 ? row.x + beadRow.x + beadRow.leftPadding + peekIndex * 18 : -1
+  // not (folded into its state row, or gone), without reading its own x. The
+  // row's beads are not all 12 wide (a state row carries a count), so the
+  // x comes from the drawn child, not from the index times 18.
+  readonly property real peekBeadX: {
+    if (peekIndex < 0 || peekIndex >= beadRepeater.count || peekIndex >= beadRow.children.length) return -1
+    var item = beadRepeater.itemAt(peekIndex)
+    return item ? row.x + beadRow.x + item.x : -1
+  }
   property real peekX: 0
   onPeekBeadXChanged: if (peekBeadX >= 0) peekX = peekBeadX
 
@@ -426,7 +591,11 @@ BarWidget {
     for (var i = 0; i < beads.length; i++) if (menuPane !== "" && beads[i].pane === menuPane) return i
     return -1
   }
-  readonly property real menuBeadX: menuIndex >= 0 ? row.x + beadRow.x + beadRow.leftPadding + menuIndex * 18 : -1
+  readonly property real menuBeadX: {
+    if (menuIndex < 0 || menuIndex >= beadRepeater.count || menuIndex >= beadRow.children.length) return -1
+    var item = beadRepeater.itemAt(menuIndex)
+    return item ? row.x + beadRow.x + item.x : -1
+  }
   property real menuX: 0
   onMenuBeadXChanged: if (menuBeadX >= 0) menuX = menuBeadX
 
@@ -444,6 +613,64 @@ BarWidget {
     y: (root.height - height) / 2
     width: 12
     height: 12
+  }
+
+  // Where the keys card hangs: under the first bead of the row, so it says
+  // what is filtering the beads right under them.
+  Item {
+    id: keysAnchor
+    x: row.x + beadRow.x
+    y: (root.height - height) / 2
+    width: 12
+    height: 12
+  }
+
+  // The rail's keyboard surface: held while the pointer is on the beads (root
+  // takes them through holdKeys), and only a line of words on the card, since
+  // the bar itself draws the beads and their selection.
+  KeyboardPanel {
+    id: keysPanel
+    anchorItem: keysAnchor
+    bar: root.bar
+    owner: root
+    open: root.keysOpen
+    // No padding: the card is the words and nothing around them.
+    padding: 0
+    // The card takes no pointer input: the bar keeps the hover that holds
+    // these keys and the clicks that open a bead, so a resting pointer types
+    // into the filter and a click on a bead still opens that bead.
+    mask: Region {}
+    borderSpec: root.keysCardShown
+      ? Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
+      : Border.none()
+    contentWidth: root.keysCardShown ? keysPanel.fittedContentWidth(340) : 0
+    contentHeight: root.keysCardShown ? keysPanel.fittedContentHeight(keysCard.implicitHeight) : 0
+    focusTarget: keysCard
+
+    Item {
+      id: keysCard
+      anchors.fill: parent
+      implicitHeight: keysText.implicitHeight + 8
+      focus: true
+      Keys.priority: Keys.BeforeItem
+      Keys.onPressed: function (event) { root.keysPressed(event) }
+
+      Text {
+        id: keysText
+        visible: root.keysCardShown
+        anchors.left: parent.left
+        anchors.leftMargin: 8
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        text: root.keysWords
+        color: root.popupText
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+    }
   }
 
   Peek {
@@ -521,9 +748,12 @@ BarWidget {
           textFormat: Text.PlainText
           elide: Text.ElideRight
           // Board 8's header: the harness and the folder it runs in
-          // ("pi · reflex"), with its state on the right.
+          // ("pi · reflex"), with its state on the right. A profile is named
+          // in the spec, as on the bar ("claude[tom] · reflex").
           text: root.menuBead
-            ? (root.menuFolder !== "" ? root.menuBead.kind + " \u00b7 " + root.menuFolder : root.menuBead.kind)
+            ? (root.menuFolder !== ""
+                ? (root.menuBead.spec || root.menuBead.kind) + " \u00b7 " + root.menuFolder
+                : (root.menuBead.spec || root.menuBead.kind))
             : root.menuFolder
           color: root.popupText
           font.family: root.bar ? root.bar.fontFamily : Style.font.family
@@ -650,53 +880,127 @@ BarWidget {
 
   Row {
     id: row
+    x: root.fixedEdge === "end"
+      ? root.width - width
+      : root.fixedEdge === "start" ? 0 : Math.round((root.width - width) / 2)
     anchors.verticalCenter: parent.verticalCenter
+    onImplicitWidthChanged: if (root.keysOpen && implicitWidth > root.keysMinWidth) root.keysMinWidth = implicitWidth
 
     // Sizes as approved on Paper against this bar (boards 1 and 2): a 12 px
     // bead, 6 px apart, 12 px clear of the Ask glyph. Fixed, not
     // Style.space(): at this bar's font size that would draw them at 10 and 5.
     Row {
       id: beadRow
-      readonly property bool shown: root.beads.length > 0 || root.more > 0
+      readonly property bool shown: root.beads.length > 0
       anchors.verticalCenter: parent.verticalCenter
       leftPadding: shown ? 6 : 0
       rightPadding: shown ? 6 : 0
       spacing: 6
 
+      // One bead per agent, in the service's order (Rail.view, narrowed by
+      // what is typed on the rail).
       Repeater {
+        id: beadRepeater
         model: root.beads
 
-        delegate: Bead {
-          id: bead
+        delegate: Item {
+          id: cell
           required property var modelData
+          required property int index
+          readonly property bool isState: cell.modelData.state === true
           // The bar asks its target this before it shows a tooltip.
           readonly property bool tooltipHovered: hover.containsMouse
+          // The bead the arrows are on: a ring once an arrow has moved the
+          // selection, so a fresh hover leaves the row calm.
+          readonly property bool selected: root.keysOpen && root.rail.beadSelShown
+            && root.rail.beadSelAt >= 0 && cell.index === root.rail.beadSelAt
           anchors.verticalCenter: parent.verticalCenter
-          width: 12
-          height: width
-          mark: modelData.mark
-          remote: modelData.machine !== ""
-          plated: root.menuOpen && root.menuPane === modelData.pane
-          bumpedAt: root.rail && !root.preview ? (root.rail.bumps[modelData.pane] || 0) : 0
-          foreground: root.foreground
-          ground: root.ground
-          opacity: root.stale ? 0.4 : 1
+          width: cell.isState ? stateRow.implicitWidth : 12
+          height: 12
+
+          // The ring around it, under the bead so the bead keeps its colour.
+          Rectangle {
+            anchors.centerIn: parent
+            visible: cell.selected
+            width: cell.isState ? cell.width + 6 : 14
+            height: 14
+            radius: 7
+            color: "transparent"
+            border.width: 1
+            border.color: root.foreground
+            opacity: 0.7
+          }
+          // Dimmed while reflexd is not drawing (stale), and while the bead's
+          // machine has no tunnel: the Mac fades a remote glyph to 40%
+          // (Glyph.machine, EdgeStrip-1.1).
+          opacity: root.stale || cell.modelData.away === true ? 0.4 : 1
+
+          Bead {
+            id: bead
+            visible: !cell.isState
+            anchors.verticalCenter: parent.verticalCenter
+            width: 12
+            height: width
+            mark: cell.modelData.mark
+            remote: cell.modelData.machine !== ""
+            plated: root.menuOpen && root.menuPane === cell.modelData.pane
+            bumpedAt: root.rail && !root.preview ? (root.rail.bumps[cell.modelData.pane] || 0) : 0
+            foreground: root.foreground
+            ground: root.ground
+          }
+
+          // Past MAX_BEADS, one row per folded state (done, idle): its glyph
+          // and how many agents are in it (the Mac's glyph-and-count,
+          // EdgeStrip.dotRows), so no agent is folded away unseen and the row's
+          // click opens the list.
+          Row {
+            id: stateRow
+            visible: cell.isState
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+
+            Bead {
+              width: 9
+              height: width
+              anchors.verticalCenter: parent.verticalCenter
+              mark: cell.modelData.mark
+              foreground: root.foreground
+              ground: root.ground
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: String(cell.modelData.count || 0)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.7)
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+          }
 
           MouseArea {
             id: hover
             anchors.fill: parent
-            anchors.margins: -3
+            // A bead's hit area reaches 3 px into the gap (18 px pitch, touch
+            // only); a state row is wider than that, so it keeps its own box.
+            anchors.margins: cell.isState ? 0 : -3
             hoverEnabled: true
             // A right click is the bead's menu (board 8): where its folder
             // opens, Ask this agent…, Close agent.
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
             onClicked: function (mouse) {
-              if (mouse.button === Qt.RightButton) root.openMenu(bead.modelData)
-              else root.clicked(bead.modelData)
+              if (mouse.button === Qt.RightButton) {
+                if (!cell.isState) root.openMenu(cell.modelData)
+              } else root.clicked(cell.modelData)
             }
-            onEntered: if (root.bar) root.bar.showTooltip(bead, root.tip(bead.modelData))
-            onExited: if (root.bar) root.bar.hideTooltip(bead)
+            onEntered: {
+              if (!root.bar) return
+              if (cell.isState) root.bar.showTooltip(cell, root.stateTip(cell.modelData))
+              else root.bar.showTooltip(cell, root.tip(cell.modelData))
+            }
+            onExited: if (root.bar) root.bar.hideTooltip(cell)
           }
         }
       }
@@ -732,27 +1036,6 @@ BarWidget {
           onClicked: root.clicked(root.stoppedBead)
           onEntered: if (root.bar && root.stoppedBead) root.bar.showTooltip(stoppedCountBox, root.tip(root.stoppedBead))
           onExited: if (root.bar) root.bar.hideTooltip(stoppedCountBox)
-        }
-      }
-
-      Text {
-        id: moreLabel
-        readonly property bool tooltipHovered: moreHover.containsMouse
-        anchors.verticalCenter: parent.verticalCenter
-        visible: root.more > 0
-        textFormat: Text.PlainText
-        text: "+" + root.more
-        color: root.foreground
-        opacity: root.stale ? 0.4 : 1
-        font.family: root.bar ? root.bar.fontFamily : Style.font.family
-        font.pixelSize: Style.font.body
-
-        MouseArea {
-          id: moreHover
-          anchors.fill: parent
-          hoverEnabled: true
-          onEntered: if (root.bar) root.bar.showTooltip(moreLabel, strings.t("more").replace("{n}", root.more))
-          onExited: if (root.bar) root.bar.hideTooltip(moreLabel)
         }
       }
     }
