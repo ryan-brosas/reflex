@@ -703,3 +703,250 @@ test("postNotice: posted · For You, its own words, Open and Inbox", () => {
   expect(Rail.postNotice({ id: "f_a_0005", body: "y".repeat(900) }, words).body.length).toBe(300)
   for (const bad of [null, undefined, { id: "" }, { id: 7 }, "post"]) expect(Rail.postNotice(bad, words)).toBe(null)
 })
+
+test("gate: verdict badges, the Shadow prefix, and their colours", () => {
+  expect(["approve", "defer", "reject_hard", "ask", "nonsense", undefined].map((v) => Rail.gateBadge({ verdict: v })))
+    .toEqual(["Approved", "Deferred", "Blocked", "Escalated", "Escalated", "Escalated"])
+  expect(Rail.gateBadge({ verdict: "approve", shadow: true })).toBe("Shadow \u00b7 Approved")
+  // A shadow decision is logged as ask carrying what the guard would have done.
+  expect(Rail.gateBadge({ verdict: "ask", rawVerdict: "approve", shadow: true })).toBe("Shadow \u00b7 Approved")
+  expect(Rail.gateBadge(null)).toBe("")
+  expect(["approve", "defer", "reject_hard", "ask"].map((v) => Rail.gateColour({ verdict: v })))
+    .toEqual(["#40D187", "#9E7AFF", "#FFB021", "#9A9A9A"])
+  expect(Rail.gateColour({ verdict: "x" })).toBe("#9A9A9A")
+  expect(Rail.gateColour(null)).toBe("")
+  expect(Rail.gateModeName("intent")).toBe("Intent-aligned")
+  expect(Rail.gateModeName("harmless")).toBe("Harmless")
+  expect(Rail.gateModeName("")).toBe("Off")
+})
+
+test("gate: the verdict line in the board's words", () => {
+  // Board 13: "Deferred by Permission Guard: runs once the turn settles, then
+  // asks." over the command it deferred.
+  expect(Rail.gateLine({ verdict: "defer" })).toBe("Deferred by Permission Guard: runs once the turn settles, then asks.")
+  expect(Rail.gateLine({ verdict: "defer", reason: "runs once the turn settles, then asks" }))
+    .toBe("Deferred by Permission Guard: runs once the turn settles, then asks.")
+  // Board 13, shadow: "Shadow · would approve: read-only command. Nothing was
+  // answered."
+  expect(Rail.gateLine({ verdict: "approve", shadow: true, reason: "read-only command" }))
+    .toBe("Shadow \u00b7 would approve: read-only command. Nothing was answered.")
+  expect(Rail.gateLine({ verdict: "ask", rawVerdict: "reject_hard", reason: "drops a database table" }))
+    .toBe("Permission Guard blocked: drops a database table.")
+  expect(Rail.gateLine({ verdict: "approve", command: "ls -la" })).toBe("Permission Guard approved: ls -la.")
+  expect(Rail.gateLine({ verdict: "ask" })).toBe("Permission Guard escalated: a question only you can answer.")
+  // A command typed over two lines stays one line of text.
+  expect(Rail.gateLine({ verdict: "approve", reason: "ls\n  -la" })).toBe("Permission Guard approved: ls -la.")
+  // The catalog's words win where it has them.
+  expect(Rail.gateLine({ verdict: "defer" }, { defer: "Deferred by Permission Guard", "tail.defer": "asks later." }))
+    .toBe("Deferred by Permission Guard: asks later.")
+  expect(Rail.gateLine(null)).toBe("")
+})
+
+test("gate: hook chips say Hook or TUI for codex, and list the Mac's harnesses", () => {
+  expect(plain(Rail.gateHooks({ agy: false, claude: true, pi: true, opencode: false, codex: "tui" }))).toEqual([
+    { kind: "claude", installed: true, note: "" },
+    { kind: "pi", installed: true, note: "" },
+    { kind: "opencode", installed: false, note: "" },
+    { kind: "agy", installed: false, note: "" },
+    { kind: "codex", installed: false, note: "TUI" }
+  ])
+  expect(plain(Rail.gateHooks({ codex: "hook" })).pop()).toEqual({ kind: "codex", installed: true, note: "Hook" })
+  expect(Rail.gateHooks(null).length).toBe(5)
+  expect(plain(Rail.gateHooks({ claude: "yes", pi: 1 })).filter((r) => r.installed)).toEqual([])
+  expect(Rail.gateHarness("codex")).toBe(true)
+  for (const bad of ["", "claude; rm -rf ~", "Claude", "pi-fabric", null, 7]) expect(Rail.gateHarness(bad)).toBe(false)
+})
+
+test("gate: a chip's PATH check asks the harness's own name, profile or not", () => {
+  // The chips name programs, bare: those five are what the check runs.
+  expect(Rail.gateKinds()).toEqual(["claude", "pi", "opencode", "agy", "codex"])
+  expect(Rail.gateKinds()).not.toBe(Rail.gateKinds())
+  // A profile runs its kind's own program, so it answers for that kind.
+  // /api/config's choices hold nothing but specs once any profile exists
+  // (computeProfileChoices drops a kind's bare name), which is why the chips
+  // cannot read them: "claude[tom]" is claude on PATH.
+  expect(["claude[tom]", "pi"].map((h) => Rail.gateOnPath(["claude[tom]", "pi"], h))).toEqual([true, true])
+  expect(Rail.gateOnPath(["claude[tom]"], "claude")).toBe(true)
+  expect(Rail.gateOnPath(["codex"], "codex")).toBe(true)
+  expect(Rail.gateOnPath(["claude[tom]", "pi"], "codex")).toBe(false)
+  expect(Rail.gateOnPath([], "claude")).toBe(false)
+  expect(Rail.gateOnPath(null, "claude")).toBe(false)
+  expect(Rail.gateOnPath("claude", "claude")).toBe(false)
+  // A longer name is another program, and no kind is an empty string.
+  expect(Rail.gateOnPath(["claude-code"], "claude")).toBe(false)
+  expect(Rail.gateOnPath(["pi-fabric"], "pi")).toBe(false)
+  expect(Rail.gateOnPath(["pi[fabric]"], "pi-fabric")).toBe(false)
+  expect(Rail.gateOnPath(["claude"], "")).toBe(false)
+  expect(Rail.gateOnPath(["claude"], null)).toBe(false)
+  expect(Rail.gateOnPath(["claude"], 7)).toBe(false)
+})
+
+test("gate: `reflex gate status --json` is read only when it is the object", () => {
+  expect(plain(Rail.parseGateStatus('{"codex":"hook"}'))).toEqual({ codex: "hook" })
+  expect(Rail.parseGateStatus(" ")).toBe(null)
+  expect(Rail.parseGateStatus("not json")).toBe(null)
+  expect(Rail.parseGateStatus("[1]")).toBe(null)
+  expect(Rail.parseGateStatus('{"a":1}'.repeat(1000))).toBe(null)
+  expect(Rail.parseGateStatus(42)).toBe(null)
+  expect(Rail.parseGateStatus(null)).toBe(null)
+})
+
+test("gate: the knobs in reflexd.env, and the body pushed when they change", () => {
+  expect(plain(Rail.parseGate(""))).toEqual({ mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false })
+  const env = Rail.parseGate("# c\nREFLEX_GATE_MODE=harmless\nREFLEX_GATE_AWAY=on\nREFLEX_GATE_AWAY_IDLE_SEC=120\nREFLEX_UNDO_MS=2000\nREFLEX_GATE_SHADOW=1\n")
+  expect(plain(env)).toEqual({ mode: "harmless", away: "on", awayIdleSec: 120, undoMs: 2000, shadow: true })
+  expect(Rail.parseGate("REFLEX_GATE_MODE=nonsense\nREFLEX_GATE_AWAY=maybe\n")).toEqual({ mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false })
+  // reflexd keeps awayIdleSec at 30 or more and undoMs at 10000 or less.
+  expect(plain(Rail.gateConfigBody(env, 125)))
+    .toEqual({ mode: "harmless", away: "on", awayIdleSec: 120, undoMs: 2000, shadow: true, idleSec: 125 })
+  expect(plain(Rail.gateConfigBody({ mode: "intent", awayIdleSec: 1, undoMs: 99999, shadow: 1 }, -4)))
+    .toEqual({ mode: "intent", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false, idleSec: 0 })
+  // An idle time it could not read is 0: an unknown idle never reads as away.
+  expect(Rail.gateConfigBody(null, null).idleSec).toBe(0)
+  expect(Rail.gateConfigBody(null, 1e9).idleSec).toBe(86400)
+})
+
+// The web Settings page POSTs /api/gate/config and cannot write reflexd.env, so
+// the bar writes back the knobs reflexd reports that the file does not say. Only
+// values linux/bin/reflex-gate-set accepts: a refused one would retry for ever.
+test("gate: the knobs another surface changed, in reflexd.env's own keys", () => {
+  const env = plain(Rail.parseGate(""))
+  // Nothing changed: nothing to write.
+  expect(Rail.gateAdopt(env, { mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false })).toEqual([])
+  expect(Rail.gateAdopt(env, null)).toEqual([])
+  expect(Rail.gateAdopt(null, {})).toEqual([])
+  // The web set a mode, an away rule and shadow, and turned the undo delay on.
+  expect(Rail.gateAdopt(env, { mode: "intent", away: "off", awayIdleSec: 120, undoMs: 500, shadow: true })).toEqual([
+    { key: "mode", value: "intent" },
+    { key: "away", value: "off" },
+    { key: "away-idle", value: "120" },
+    { key: "undo", value: "500" },
+    { key: "shadow", value: "on" }
+  ])
+  expect(Rail.gateAdopt(plain(Rail.parseGate("REFLEX_GATE_MODE=harmless\nREFLEX_GATE_SHADOW=1\n")), { mode: "off", shadow: false }))
+    .toEqual([{ key: "mode", value: "off" }, { key: "shadow", value: "off" }])
+  // A value the helper would refuse (or a knob it does not have) is not written:
+  // no write loop over a setting that can never land.
+  expect(Rail.gateAdopt(env, { mode: "nonsense", away: "sometimes", awayIdleSec: 5, undoMs: 99999, shadow: "yes" })).toEqual([])
+  expect(Rail.gateAdopt(env, { awayIdleSec: 100000 })).toEqual([])
+  expect(Rail.gateAdopt(env, ["mode"])).toEqual([])
+})
+
+test("gate: an event is clipped, and the newest is the one Peek shows", () => {
+  const log = {
+    events: [
+      { id: "e2", at: 1700000000000, verdict: "ask", rawVerdict: "approve", shadow: true, command: "ls " + "x".repeat(600), reason: "", harness: "claude", profile: "tom", source: "hook", pane: "t7", cwd: "/mnt/hdd2/projects/reflex", session: "s1", away: false },
+      { id: "e1", at: 1, verdict: "defer" }
+    ]
+  }
+  const e = plain(Rail.gateLatest(log))
+  expect(e.verdict).toBe("approve")
+  expect(e.rawVerdict).toBe("approve")
+  expect(e.shadow).toBe(true)
+  expect(e.harness).toBe("claude")
+  expect(e.profile).toBe("tom")
+  expect(e.source).toBe("hook")
+  expect(e.command.length).toBe(400)
+  // A plain event keeps its own verdict as the raw one.
+  expect(plain(Rail.gateLatest(log)).verdict).toBe("approve")
+  expect(plain(Rail.gateEvent({ verdict: "defer" })).rawVerdict).toBe("defer")
+  expect(plain(Rail.gateEvent({ verdict: "defer" })).source).toBe("tui")
+  expect(Rail.gateLatest({ events: [] })).toBe(null)
+  expect(Rail.gateLatest({ events: [null, "x", 7] })).toBe(null)
+  expect(Rail.gateLatest(null)).toBe(null)
+  expect(Rail.gateEvent(undefined)).toBe(null)
+  expect(Rail.gateEvent("x")).toBe(null)
+})
+
+test("gate: decisions are the card's own pane, deferred-only, and how many", () => {
+  const log = {
+    events: [
+      { id: "a", at: 5, pane: "t7", verdict: "approve", rawVerdict: "approve", jevMs: 210, command: "ls" },
+      { id: "b", at: 4, pane: "vps/t1", verdict: "defer", rawVerdict: "defer", command: "gh pr merge 212" },
+      { id: "c", at: 3, pane: "t7", verdict: "ask", rawVerdict: "reject_hard", shadow: true, reason: "rm -rf ~" },
+      { id: "d", at: 2, pane: "t7", verdict: "ask", rawVerdict: "ask" }
+    ]
+  }
+  // The card's pane only: another agent's deferred command never draws here.
+  expect(Rail.gateDecisions(log, "t7").map((e) => e.id)).toEqual(["a", "c", "d"])
+  expect(Rail.gateDecisions(log, "vps/t1").map((e) => e.id)).toEqual(["b"])
+  expect(Rail.gateDecisions(log, "other")).toEqual([])
+  // An empty pane keeps every row, for a caller with no card open.
+  expect(Rail.gateDecisions(log, "").length).toBe(4)
+  // Deferred only: a deferred verdict, or a shadow ask that would have blocked.
+  expect(Rail.gateDecisions(log, "t7", true).map((e) => e.id)).toEqual(["c"])
+  expect(Rail.gateIsDeferred(Rail.gateDecisions(log, "t7")[1])).toBe(true)
+  expect(Rail.gateDeferredCount(Rail.gateDecisions(log, "t7"))).toBe(1)
+  expect(Rail.gateDeferredCount(Rail.gateDecisions(log, ""))).toBe(2)
+  expect(Rail.gateDeferredCount(null)).toBe(0)
+  // The first five, and at most the cap asked for.
+  const many = { events: Array.from({ length: 9 }, (_, i) => ({ id: "e" + i, at: 9 - i, pane: "t7", verdict: "approve" })) }
+  expect(Rail.gateDecisions(many, "t7").map((e) => e.id)).toEqual(["e0", "e1", "e2", "e3", "e4"])
+  expect(Rail.gateDecisions(many, "t7", false, 2).map((e) => e.id)).toEqual(["e0", "e1"])
+  expect(Rail.gateDecisions(null, "t7")).toEqual([])
+  expect(Rail.gateIsDeferred(null)).toBe(false)
+  // The verdict line above the card is the same scoping: this agent's newest
+  // decision, and nothing at all rather than another pane's.
+  expect(Rail.gateLatest(log, "t7").id).toBe("a")
+  expect(Rail.gateLatest(log, "vps/t1").id).toBe("b")
+  expect(Rail.gateLatest(log, "other")).toBe(null)
+  // Veto: the pane a "Veto: never run it" posts. The decision's own pane, else
+  // the pane the card is about, and nothing at all when neither is a pane.
+  expect(Rail.gateVetoPane({ pane: "t7" }, "t1")).toBe("t7")
+  expect(Rail.gateVetoPane({ pane: "vps/t7" }, "")).toBe("vps/t7")
+  expect(Rail.gateVetoPane({ pane: "" }, "t1")).toBe("t1")
+  expect(Rail.gateVetoPane(null, "vps/t1")).toBe("vps/t1")
+  expect(Rail.gateVetoPane({ pane: "../etc" }, "t1")).toBe("t1")
+  expect(Rail.gateVetoPane({ pane: "t7" }, "")).toBe("t7")
+  expect(Rail.gateVetoPane({ pane: "--help" }, "-x")).toBe("")
+  expect(Rail.gateVetoPane(null, null)).toBe("")
+  expect(Rail.gateVetoPane({ pane: "t7; rm -rf ~" }, "")).toBe("")
+  expect(Rail.gateLatest(log).id).toBe("a")
+})
+
+test("gate: Jev latency, the relative age, and the header's pills", () => {
+  expect(Rail.gateEvent({ verdict: "approve", jevMs: 212 }).jevMs).toBe(212)
+  expect(Rail.gateEvent({ verdict: "approve", jevMs: "nonsense" }).jevMs).toBe(0)
+  expect(Rail.gateEvent({ verdict: "approve", jevMs: -5 }).jevMs).toBe(0)
+  expect(Rail.gateEvent({ verdict: "approve" }).jevMs).toBe(0)
+  const e = Rail.gateEvent({ verdict: "approve", at: 1700000000000 })
+  expect(Rail.gateAgo(e, 1700000000000 + 9000)).toBe("9s")
+  expect(Rail.gateAgo(e, 1700000000000 + 3 * 60000)).toBe("3m")
+  // A decision with no time is not marked with an age at all.
+  expect(Rail.gateAgo(Rail.gateEvent({ verdict: "approve" }), 1700000000000)).toBe("")
+  // Board 13: pill Active, Shadow or Off; Offline when reflexd is not answering.
+  expect(Rail.gatePill({ shadow: false }, "harmless", true)).toBe("Active")
+  expect(Rail.gatePill({ shadow: true }, "intent", true)).toBe("Shadow")
+  expect(Rail.gatePill({ shadow: false }, "off", true)).toBe("Off")
+  expect(Rail.gatePill({}, "harmless", false)).toBe("Offline")
+  expect(Rail.gatePill(null, "harmless", true)).toBe("Active")
+  expect(Rail.gatePresence({ isAway: false }, "harmless")).toBe("Present")
+  expect(Rail.gatePresence({ isAway: true }, "intent")).toBe("Away")
+  // Off says nothing about presence, and neither does a status that never came.
+  expect(Rail.gatePresence({ isAway: true }, "off")).toBe("")
+  expect(Rail.gatePresence(null, "harmless")).toBe("")
+})
+
+test("gate: the mode tiles, When away and the TUI undo delay in the Mac's words", () => {
+  expect(Rail.gateModes().map((m) => m.mode)).toEqual(["off", "harmless", "intent"])
+  expect(plain(Rail.gateModes()[2])).toEqual({
+    mode: "intent",
+    name: "Intent-aligned",
+    detail: "Approves safe progress & workflow actions; overrides cautious harness blocks."
+  })
+  expect(Rail.gateModes({ "mode.off": "Frei" })[0].name).toBe("Frei")
+  expect(Rail.gateModes({ "modeDetail.off": "Nichts laeuft von selbst." })[0].detail).toBe("Nichts laeuft von selbst.")
+  expect(Rail.gateAwayName("auto", 600)).toBe("Auto (after 10m idle)")
+  expect(Rail.gateAwayName("auto", 120)).toBe("Auto (after 2m idle)")
+  expect(Rail.gateAwayName("auto", 1)).toBe("Auto (after 10m idle)")
+  expect(Rail.gateAwayName("on", 600)).toBe("Overnight (Away now)")
+  expect(Rail.gateAwayName("off", 600)).toBe("Always active")
+  expect(Rail.gateAwayName("auto", 600, { awayAuto: "Auto (nach {min}m)" })).toBe("Auto (nach 10m)")
+  expect([0, 500, 1000, 5000, 99999, -1].map((ms) => Rail.gateUndoName(ms)))
+    .toEqual(["Instant (0 s)", "0.5 s", "1 s", "5 s", "10 s", "Instant (0 s)"])
+  expect(Rail.gateNextUndo(0)).toBe(500)
+  expect(Rail.gateNextUndo(2000)).toBe(3000)
+  expect(Rail.gateNextUndo(5000)).toBe(0)
+  expect(Rail.gateNextUndo(99999)).toBe(0)
+  expect(["auto", "on", "off", "", null].map(Rail.gateNextAway)).toEqual(["on", "off", "auto", "auto", "auto"])
+})

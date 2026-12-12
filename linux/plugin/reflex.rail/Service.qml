@@ -17,9 +17,10 @@ import "Inbox.js" as InboxModel
 //
 // reflexd pushes its whole state over /ws/state when anything changes, so
 // nothing here polls. The timers are the reconnect backoff, which runs only
-// while the link is down, and the 15 s hold on the last beads, which
-// runs only after it went down. The WebSocket URL carries the token, so
-// it is never logged and errors are redacted before they are kept.
+// while the link is down, the 15 s hold on the last beads, which runs only
+// after it went down, and the 15 s Permission Guard push below, which runs
+// only while the link is up. The WebSocket URL carries the token, so it is
+// never logged and errors are redacted before they are kept.
 Item {
   id: root
 
@@ -320,6 +321,7 @@ Item {
       if (status !== 200 || !v) return
       if (typeof v.harness === "string" && Ask.validSpec(v.harness)) root.harness = v.harness
       root.machineList = Ask.machinesOf(v)
+      root.readGatePath()
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
       root.checkedKinds = JSON.stringify(kinds)
@@ -405,6 +407,220 @@ Item {
     return true
   }
 
+  // The Permission Guard (board 13, daemon/src/gate-runtime.ts): the knobs in
+  // reflexd.env, pushed to reflexd as soon as that file changes, with how long
+  // the screen has been idle every 15 s (Client-2.6); a knob another surface set
+  // is written back into the file, not overwritten (adoptGate); the guard's own
+  // status and its last decisions
+  // (Models-1.1, RoutingPane-3.2); and the harness hooks, read back through
+  // `reflex gate status --json` (Onboarding-1.4, RoutingPane-2.3, 3.3).
+  // Nothing here answers a permissions question: the guard does, and Peek
+  // only says what it did.
+  readonly property string gateBin: dataDir + "/bin/reflex"
+  readonly property string gateIdleBin: dataDir + "/bin/reflex-gate-idle"
+  readonly property string gateSetBin: dataDir + "/bin/reflex-gate-set"
+  property var gate: Rail.parseGate("")
+  property int idleSec: 0
+  property var gateStatus: null
+  property var gateLog: null
+  property var hookStatus: null
+  // harness -> "install" or "uninstall" while its hook is being written.
+  property var hookBusy: ({})
+  property var hookQueue: []
+  property string gateError: ""
+  property string hookError: ""
+  property int gatePushes: 0
+  property int gateReads: 0
+  property int hookChanges: 0
+  property string gateSetError: ""
+  property int gateSets: 0
+  // What the bar wrote into reflexd.env back: knobs another surface (the web
+  // Settings page) set through /api/gate/config, and the difference it wrote
+  // last, so a refused write is not retried for ever. gateAdoptQueue holds the
+  // knobs still to write, one helper call each.
+  property int gateAdopts: 0
+  property string gateAdopted: ""
+  property var gateAdoptQueue: []
+  // Veto (board 13): the pane it is about while the POST is in flight, how many
+  // it has sent, and why one was refused.
+  property bool vetoBusy: false
+  property string vetoPane: ""
+  property int vetoes: 0
+  property string vetoError: ""
+  // Deferred only (board 13): the decisions list narrows to the deferred and
+  // blocked rows of the log the card already holds, the way the Mac's row
+  // counts them off gateStatus.recent. The line above the question keeps the
+  // newest decision either way.
+  property bool gateDeferredOnly: false
+  // Whether reflex-gate-idle found something to ask. A helper that could not
+  // read an idle time prints 0 and exits 3: that is not "you are here", and
+  // the card says the away rule cannot trip instead of showing Present for
+  // ever.
+  property bool idleKnown: true
+  // Which of the Mac's five gate harnesses are programs on PATH here, so a
+  // chip fades only when its program is really missing. /api/config's choices
+  // cannot answer this: they are specs, and computeProfileChoices
+  // (daemon/src/main.ts:110) drops a kind's bare name as soon as any profile
+  // exists, which would fade claude, agy and codex on a box that has them.
+  // gateOnPathKnown stays false until the check has answered: an unanswered
+  // check must not fade every chip, or no hook could be installed at all.
+  property var gateOnPath: []
+  property bool gateOnPathKnown: false
+
+  // Peek's line: the newest decision the guard logged for the pane the card
+  // is about, never another agent's, or null.
+  readonly property var gateLast: Rail.gateLatest(gateLog, peekPane)
+  // The mode reflexd reports, else the one reflexd.env asked for.
+  readonly property string gateMode: gateStatus && typeof gateStatus.mode === "string" ? gateStatus.mode : gate.mode
+
+  // The push itself. /api/gate/config answers the guard's whole status, so
+  // this keeps that too. The token goes in a header, never the URL.
+  function pushGateConfig() {
+    if (!connected) return
+    post("/api/gate/config", Rail.gateConfigBody(gate, idleSec), function (status, v) {
+      if (status !== 200) {
+        gateError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : "HTTP " + status, token), 160)
+        return
+      }
+      gatePushes++
+      gateError = ""
+      if (v && typeof v === "object" && !Array.isArray(v)) gateStatus = v
+    })
+  }
+
+  // How long the screen has been idle, on its own: the away rule's input, sent
+  // every time it changes. Only idleSec, so a mode the web Settings page just
+  // POSTed is not sent back to what reflexd.env says.
+  function pushGateIdle() {
+    if (!connected) return
+    post("/api/gate/config", { idleSec: idleSec }, function (status, v) {
+      if (status !== 200) {
+        gateError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : "HTTP " + status, token), 160)
+        return
+      }
+      gatePushes++
+      gateError = ""
+      if (v && typeof v === "object" && !Array.isArray(v)) gateStatus = v
+    })
+  }
+
+  // What the guard has done: its status (mode, away, counts, recent) and its
+  // log (newest first), both already served by reflexd. The log is the card's
+  // own pane: its rows and its line sit above a question from that agent, so
+  // another pane's decision never describes this one. The pane is checked
+  // here and encoded, never spliced into a URL as it came.
+  function readGate() {
+    if (!connected) return
+    gateReads++
+    getJson("/api/gate/status", function (status, v) {
+      if (status !== 200 || !v || typeof v !== "object" || Array.isArray(v)) return
+      gateStatus = v
+      root.noteGateStatus(v)
+    })
+    var q = "/api/gate/log?limit=20&active=1"
+    if (peekPane !== "" && Rail.validPane(peekPane)) q += "&pane=" + encodeURIComponent(peekPane)
+    getJson(q, function (status, v) {
+      if (status === 200 && v && Array.isArray(v.events)) gateLog = v
+    })
+  }
+
+  // Veto (board 13, Models-1.1): "2 Veto: never run it". reflexd's
+  // /api/gate/veto silences the guard on that pane until the next turn, so a
+  // deferred command (`gh pr merge 212 --squash`) never runs when the turn
+  // settles. The pane is checked against Rail's own pattern and sent in the
+  // body, never spliced into a URL. One at a time: a second click while the
+  // first is in flight does nothing.
+  function vetoGate(pane) {
+    if (!connected || vetoBusy) return false
+    var p = String(pane === undefined || pane === null ? "" : pane)
+    if (!Rail.validPane(p)) return false
+    vetoPane = p
+    vetoBusy = true
+    vetoError = ""
+    post("/api/gate/veto", { pane: p }, function (status) {
+      root.vetoBusy = false
+      root.vetoPane = ""
+      if (status !== 200) {
+        root.vetoError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : "HTTP " + status, token), 160)
+        return
+      }
+      root.vetoes++
+      // The log's own row for that pane is what changed: read it back rather
+      // than guessing what the guard recorded.
+      root.readGate()
+    })
+    return true
+  }
+
+  // The board's Deferred only toggle: the card narrows the rows it holds.
+  function setGateDeferredOnly(on) {
+    var next = on === true
+    if (next === gateDeferredOnly) return false
+    gateDeferredOnly = next
+    return true
+  }
+
+  // A mode tile, a When away row, the undo delay or the shadow switch: write
+  // that one knob into reflexd.env through linux/bin/reflex-gate-set, and the
+  // envFile watch below pushes it (Client-2.6). Not restarted: the card is
+  // open above a waiting question, and a restart would drop the link under it.
+  // The key is checked against the five the guard has, and the argv is fixed.
+  function setGate(key, value) {
+    if (gateSet.running) return false
+    var k = String(key === undefined || key === null ? "" : key)
+    if (["mode", "away", "away-idle", "undo", "shadow"].indexOf(k) < 0) return false
+    gateSet.command = [gateSetBin, "--no-restart", k, String(value === undefined || value === null ? "" : value)]
+    gateSet.running = true
+    return true
+  }
+
+  // A knob reflexd reports that reflexd.env does not say was set by another
+  // surface: the web Settings page POSTs /api/gate/config, and it cannot write
+  // the file reflexd starts from. A first read that shows a difference asks for
+  // one more a second later, so a status one round trip behind the bar's own
+  // push is never mistaken for a change; a difference still there is written to
+  // the file knob by knob through linux/bin/reflex-gate-set, and the file watch
+  // pushes it back. Both surfaces then leave the same file behind.
+  function noteGateStatus(status) {
+    if (!status || typeof status !== "object") return false
+    if (adopt.running || gateAdoptQueue.length > 0) return false
+    if (Rail.gateAdopt(gate, status).length === 0) {
+      gateAdopted = ""
+      return false
+    }
+    if (!confirm.running) confirm.restart()
+    return true
+  }
+
+  function adoptGate() {
+    if (!connected) return false
+    getJson("/api/gate/status", function (status, v) {
+      if (status !== 200 || !v || typeof v !== "object" || Array.isArray(v)) return
+      var diff = Rail.gateAdopt(gate, v)
+      if (diff.length === 0) {
+        gateAdopted = ""
+        return
+      }
+      var sig = JSON.stringify(diff)
+      // A write the helper refused is not retried every 15 s, and a knob whose
+      // value cannot be written is left in reflexd's hands, not ours.
+      if (sig === gateAdopted) return
+      gateAdopted = sig
+      gateAdoptQueue = diff
+      runAdopt()
+    })
+    return true
+  }
+
+  function runAdopt() {
+    if (adopt.running || gateAdoptQueue.length === 0) return false
+    var one = gateAdoptQueue[0]
+    gateAdoptQueue = gateAdoptQueue.slice(1)
+    adopt.command = [gateSetBin, "--no-restart", String(one.key), String(one.value)]
+    adopt.running = true
+    return true
+  }
+
   Process {
     id: machine
     property var pending: null
@@ -457,6 +673,178 @@ Item {
     id: copiedClear
     interval: 2000
     onTriggered: root.copied = ""
+  }
+
+  Process {
+    id: adopt
+    stderr: StdioCollector { id: adoptErr }
+    onExited: function (code) {
+      if (code === 0) gateAdopts++
+      else gateSetError = Rail.clip(Rail.redact(String(adoptErr.text || "").trim().split("\n")[0] || ("reflex-gate-set exited " + code), token), 160)
+      root.runAdopt()
+    }
+  }
+
+  Timer {
+    id: confirm
+    interval: 1000
+    onTriggered: root.adoptGate()
+  }
+
+  Process {
+    id: gateSet
+    stderr: StdioCollector { id: gateSetErr }
+    onExited: function (code) {
+      if (code === 0) {
+        gateSetError = ""
+        gateSets++
+      } else {
+        gateSetError = Rail.clip(Rail.redact(String(gateSetErr.text || "").trim().split("\n")[0] || ("reflex-gate-set exited " + code), token), 160)
+      }
+      root.readGate()
+      root.readIdle()
+    }
+  }
+
+  // How long the screen has been idle, in whole seconds, from
+  // linux/bin/reflex-gate-idle. The away rule's own threshold goes with it, so
+  // a source that can only say "away" (logind's IdleHint) answers with it. An
+  // idle time nothing could read is 0 with idleKnown false: an unknown idle
+  // never reads as away, and the card can say the rule is not working here.
+  function readIdle() {
+    if (idleProbe.running) return
+    var away = Number(gate.awayIdleSec)
+    idleProbe.command = [gateIdleBin, String(away >= 30 ? Math.floor(away) : 600)]
+    idleProbe.running = true
+  }
+
+  Process {
+    id: idleProbe
+    stdout: StdioCollector { id: idleOut }
+    onExited: function (code) {
+      var n = code === 0 ? parseInt(String(idleOut.text).trim(), 10) : 0
+      if (!(n > 0)) n = 0
+      if (n > 86400) n = 86400
+      // 0 is the helper's own "nothing answered": the away rule cannot trip.
+      var known = code === 0
+      if (known !== root.idleKnown) root.idleKnown = known
+      if (n === root.idleSec) return
+      root.idleSec = n
+      root.pushGateIdle()
+    }
+  }
+
+  // Every 15 s while the link is up (the Mac's Client.swift:967): how long the
+  // screen has been idle, and the guard's status and log for Peek. The settings
+  // themselves are pushed when reflexd.env changes, so this tick never overwrites
+  // a mode another surface just set — the rail writes that one into reflexd.env
+  // instead (adoptGate above).
+  Timer {
+    id: gatePush
+    interval: 15000
+    repeat: true
+    running: root.connected
+    onTriggered: {
+      root.readGate()
+      root.readIdle()
+    }
+  }
+
+  // Which of the five harnesses Peek's chips list are on PATH: one check of
+  // their own names, once per config read, never a profile's spec. The chips
+  // are the only thing that asks.
+  function readGatePath() {
+    if (gatePathProbe.running) return
+    gatePathProbe.command = Ask.pathCheck(Rail.gateKinds())
+    gatePathProbe.running = true
+  }
+
+  Process {
+    id: gatePathProbe
+    stdout: StdioCollector {
+      onStreamFinished: {
+        root.gateOnPath = Ask.onPath(Rail.gateKinds(), this.text)
+        root.gateOnPathKnown = true
+      }
+    }
+  }
+
+  // The harness hooks: `reflex gate status|install|uninstall <harness>
+  // --json` (scripts/reflex-gate.sh), one harness at a time, an argv and
+  // never a shell, with the harness checked against the list the Mac has.
+  function refreshHooks() {
+    if (hookRunner.running || !connected) return
+    hookRunner.kind = ""
+    hookRunner.action = "status"
+    hookRunner.command = [gateBin, "gate", "status", "--json"]
+    hookRunner.running = true
+  }
+
+  // One chip. A second click on the same harness while its hook is being
+  // written, or on another while the runner is busy, does nothing.
+  function setHook(kind, action) {
+    if (!Rail.gateHarness(kind)) return false
+    if (action !== "install" && action !== "uninstall") return false
+    if (hookRunner.running || hookBusy[kind]) return false
+    var next = {}
+    for (var k in hookBusy) next[k] = hookBusy[k]
+    next[kind] = action
+    hookBusy = next
+    hookRunner.kind = kind
+    hookRunner.action = action
+    hookRunner.command = [gateBin, "gate", action, kind, "--json"]
+    hookRunner.running = true
+    return true
+  }
+
+  // Install All / Reinstall All / Remove All: every harness the Mac lists,
+  // one after another, so each writes its own hook file in turn.
+  function queueHooks(action) {
+    if (action !== "install" && action !== "uninstall") return
+    var rows = Rail.gateHooks(hookStatus)
+    var list = []
+    for (var i = 0; i < rows.length; i++) list.push({ kind: rows[i].kind, action: action })
+    hookQueue = list
+    runHookQueue()
+  }
+
+  function runHookQueue() {
+    if (hookRunner.running || hookQueue.length === 0) return
+    var step = hookQueue[0]
+    hookQueue = hookQueue.slice(1)
+    if (!setHook(step.kind, step.action)) hookQueue = []
+  }
+
+  function hookDone(code, action, kind, out, err) {
+    var status = Rail.parseGateStatus(out)
+    if (code === 0 && status) {
+      hookStatus = status
+      hookError = ""
+      if (kind !== "") hookChanges++
+    } else {
+      hookError = Rail.clip(Rail.redact(String(err || "").trim().split("\n")[0] || ("reflex gate " + action + " exited " + code), token), 160)
+    }
+    if (kind !== "") {
+      var next = {}
+      for (var k in hookBusy) if (k !== kind) next[k] = hookBusy[k]
+      hookBusy = next
+    }
+    Qt.callLater(root.runHookQueue)
+  }
+
+  Process {
+    id: hookRunner
+    property string kind: ""
+    property string action: "status"
+    stdout: StdioCollector { id: hookOut }
+    stderr: StdioCollector { id: hookErr }
+    onExited: function (code) {
+      var kind = hookRunner.kind
+      var action = hookRunner.action
+      hookRunner.kind = ""
+      hookRunner.action = "status"
+      root.hookDone(code, action, kind, hookOut.text, hookErr.text)
+    }
   }
 
   // A new folder is in a root: the index finds it on its next run (the
@@ -794,6 +1182,11 @@ Item {
     peekDispatch = -1
     peekShown = peekLive || Question.view(v, "")
     peekPhase = "ask"
+    // The card's guard line and its hook chips, read as it opens: a mode
+    // changed in reflexd.env or a hook installed in a terminal since the link
+    // came up is what you see.
+    root.readGate()
+    root.refreshHooks()
     return true
   }
 
@@ -1654,6 +2047,32 @@ Item {
       frontPane: frontPane,
       dismissed: dismissed,
       closed: closed,
+      gate: {
+        mode: gateMode,
+        away: gateStatus ? gateStatus.away : "",
+        isAway: gateStatus ? gateStatus.isAway : false,
+        idleSec: idleSec,
+        idleKnown: idleKnown,
+        shadow: gateStatus ? gateStatus.shadow === true : gate.shadow,
+        deferredOnly: gateDeferredOnly,
+        pushes: gatePushes,
+        reads: gateReads,
+        sets: gateSets,
+        setError: gateSetError,
+        adopts: gateAdopts,
+        vetos: vetoes,
+        vetoError: vetoError,
+        last: gateLast ? { harness: gateLast.harness, verdict: gateLast.verdict, shadow: gateLast.shadow, source: gateLast.source, jevMs: gateLast.jevMs, command: gateLast.command, reason: gateLast.reason, pane: gateLast.pane } : null,
+        decisions: gateLog && Array.isArray(gateLog.events) ? gateLog.events.length : 0,
+        error: gateError
+      },
+      hooks: {
+        status: hookStatus,
+        busy: Object.keys(hookBusy),
+        queued: hookQueue.length,
+        changed: hookChanges,
+        error: hookError
+      },
       harness: harness,
       harnesses: harnesses,
       machines: machineList,
@@ -1677,8 +2096,14 @@ Item {
     onLoaded: {
       var paths = Ask.envPaths(text())
       root.newParent = Ask.newParent(paths.newRoot, paths.roots, Quickshell.env("HOME") || "")
+      // The Permission Guard's knobs are pushed live, so a new mode or away
+      // rule here applies without restarting reflexd.
+      root.gate = Rail.parseGate(text())
       var e = Rail.parseEnv(text())
-      if (e.token === root.token && e.port === root.port && (root.connected || retry.running)) return
+      if (e.token === root.token && e.port === root.port && (root.connected || retry.running)) {
+        root.pushGateConfig()
+        return
+      }
       root.token = e.token
       root.port = e.port
       root.failures = 0
@@ -1711,6 +2136,14 @@ Item {
         // from a previous login gets replaced by what reflexd lists now.
         root.startAwake()
         root.noteAwake()
+        // The guard: your idle time now and every 15 s while the link is up;
+        // its status and log for Peek; which harnesses have hooks. The knobs
+        // are not pushed here: reflexd reads them from reflexd.env when it
+        // starts, and the file watch below pushes them when they change, so a
+        // mode the web Settings page just set is not reset by a reconnect.
+        root.readIdle()
+        root.readGate()
+        root.refreshHooks()
       } else if (status === WebSocket.Error) {
         root.lost(socket.errorString)
       } else if (status === WebSocket.Closed && socket.active) {
@@ -1792,6 +2225,14 @@ Item {
     function reconnect(): void {
       root.failures = 0
       root.connect()
+    }
+    // One harness's Permission Guard hook, and all of them: what Peek's chips
+    // and their Install All / Reinstall All / Remove All click.
+    function gateHook(kind: string, action: string): string { return root.setHook(kind, action) ? "ok" : "busy" }
+    function gateHooks(action: string): string { root.queueHooks(action); return "ok" }
+    function gateRead(): void {
+      root.readGate()
+      root.readIdle()
     }
   }
 }

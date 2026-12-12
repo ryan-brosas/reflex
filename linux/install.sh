@@ -67,10 +67,15 @@ mkdir -p "$bin" "$share" "$units"
 install -m 755 "$repo/build/reflexd-linux-x64" "$bin/reflexd.new"
 mv "$bin/reflexd.new" "$bin/reflexd"
 
-# The web UI and scripts, copied so a branch switch in the checkout cannot
-# change the running app.
+# The web UI, the scripts, their integrations and the helpers, copied so a
+# branch switch in the checkout cannot change the running app. integrations/
+# goes beside scripts/ because scripts/reflex-gate.sh writes its pi and
+# opencode hooks by copying from `$here/../integrations`: without it `reflex
+# gate install pi` answers false and writes nothing (scripts/build-app.sh does
+# the same for the Mac app).
 for d in web scripts bin integrations; do rm -rf "${share:?}/$d.new"; done
 cp -R "$repo/web" "$share/web.new"
+cp -R "$repo/integrations" "$share/integrations.new"
 # The web UI is shared with the Mac app (scripts/build-app.sh ships it), so the
 # settings row that names reflex-pair only shows where this marker sits beside
 # the page; the Mac app's copy of web/ has none.
@@ -96,6 +101,8 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-pair" \
   "$repo/linux/bin/reflex-route" \
   "$repo/linux/bin/reflex-profiles" "$repo/linux/bin/reflex-settings" \
+  "$repo/linux/bin/reflex-gate-hooks" "$repo/linux/bin/reflex-gate-idle" \
+  "$repo/linux/bin/reflex-gate-set" \
   "$share/bin.new/"
 for d in web scripts bin integrations; do
   rm -rf "${share:?}/$d"
@@ -187,11 +194,47 @@ if [ ! -f "$envfile" ]; then
       echo "# REFLEX_JEV_LONG_CONTEXT=1"
       echo "# A JSON argv that prints the key, instead of the keyring; it wins."
       echo "# DECISION_CREDENTIAL_COMMAND='[\"op\",\"read\",\"op://Vault/Jev/credential\"]'"
+      echo "# The Permission Guard: off, harmless or intent. Peek installs its"
+      echo "# per-harness hooks and shows the last verdict; the web UI's Settings"
+      echo "# page (Linux only) has the same pickers. An edit here applies live:"
+      echo "# the bar pushes these to reflexd as soon as this file changes, and"
+      echo "# how long the screen has been idle every 15 s."
+      echo "# REFLEX_GATE_MODE=off"
+      echo "# REFLEX_GATE_AWAY=auto"
+      echo "# REFLEX_GATE_AWAY_IDLE_SEC=600"
+      echo "# REFLEX_GATE_UNDO_MS=0"
+      echo "# REFLEX_GATE_SHADOW=0"
     } > "$envfile"
   )
   echo "Wrote $envfile"
 fi
 chmod 600 "$envfile"
+
+# The Permission Guard: the hooks that let Reflex answer a harness's permission
+# prompt instead of asking you, and the idle time its away rule reads. Nothing
+# is installed unless you say so here, and then only for the harnesses this
+# machine runs (the Mac's Onboarding asks the same, once). The rail's Peek
+# offers the same command per harness afterwards.
+gatemode=$(sed -n "s/^REFLEX_GATE_MODE=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
+if ! command -v python3 > /dev/null 2>&1; then
+  echo "Permission Guard: needs python3; its hooks were not offered"
+elif [ -t 0 ]; then
+  printf 'Install the Permission Guard hooks for the agent harnesses here (claude, agy, pi, opencode, codex)? [y/N] '
+  answer=
+  read -r answer || answer=
+  case $answer in
+    y | Y | yes | YES) "$share/bin/reflex-gate-hooks" install > /dev/null || true ;;
+    *) echo "Permission Guard: off; install its hooks with: $share/bin/reflex-gate-hooks install" ;;
+  esac
+else
+  echo "Permission Guard: no terminal to ask; install its hooks with: $share/bin/reflex-gate-hooks install"
+  echo "  (one harness: $share/bin/reflex gate install claude --json)"
+fi
+# A rerun says what is hooked and in which mode, without changing either.
+echo "Permission Guard: mode ${gatemode:-off} (REFLEX_GATE_MODE; set it with $share/bin/reflex-gate-set mode harmless, or in $envfile)"
+if command -v python3 > /dev/null 2>&1; then
+  "$share/bin/reflex-gate-hooks" status | sed 's/^/  /' || true
+fi
 
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
