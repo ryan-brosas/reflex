@@ -21,8 +21,8 @@ grep -qF 'cp -R "$repo/integrations"' linux/install.sh || {
   exit 1
 }
 # The loop that installs it has to name integrations/ as well, or the copy sits
-# in .new and never lands beside scripts/.
-grep -qF 'for d in web scripts bin integrations; do' linux/install.sh || {
+# in .new and never lands beside scripts/. Other folders may share the loop.
+grep -qE '^for d in web scripts bin( [a-z]+)* integrations( [a-z]+)*; do$' linux/install.sh || {
   echo "FAIL: linux/install.sh does not install integrations/ beside scripts/" >&2
   exit 1
 }
