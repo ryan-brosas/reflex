@@ -650,6 +650,7 @@ if (typeof module !== "undefined") {
     parseState: parseState, parseEnv: parseEnv, backoff: backoff, redact: redact, awake: awake,
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
+    LINE_KEYS: LINE_KEYS,
     fill: fill, arrivals: arrivals, notice: notice,
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf
