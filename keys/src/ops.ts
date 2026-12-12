@@ -329,10 +329,11 @@ export async function noticeChange(key: string, lines: string[]): Promise<boolea
 // ---- seed, hold ----------------------------------------------------------------------
 
 const leasesOf = (key: string, metas: Map<string, Meta>) => [load(key).lease, ...[...metas.values()].map(m => m.profiles[key]).filter(Boolean)] as L.Lease[]
+const canHold = (platform: string) => platform === 'darwin' || platform === 'linux'
 
 export async function seed(spec: string): Promise<string[]> {
   const p = parse(spec), store = storeFor(p), me = myId(), lines: string[] = []
-  if (os() !== 'darwin' && !process.env.REFLEX_KEYS_ANY_HOLDER) fail('a holder is a Mac for now')
+  if (!canHold(os()) && !process.env.REFLEX_KEYS_ANY_HOLDER) fail('a holder is a Mac or Linux machine for now')
   const metas = await survey()
   await withProfile(p.key, async () => {
     const s = L.seed(leasesOf(p.key, metas), me)
@@ -371,7 +372,7 @@ export async function release(spec: string, to: string): Promise<string[]> {
 // A forced takeover here: a fresh sign-in on this machine, at an epoch above all known.
 export async function takeover(spec: string): Promise<string[]> {
   const p = parse(spec), store = storeFor(p), me = myId(), lines: string[] = []
-  if (os() !== 'darwin' && !process.env.REFLEX_KEYS_ANY_HOLDER) fail('a holder is a Mac for now')
+  if (!canHold(os()) && !process.env.REFLEX_KEYS_ANY_HOLDER) fail('a holder is a Mac or Linux machine for now')
   const metas = await survey()
   await withProfile(p.key, async () => {
     const c = await store.read()
@@ -394,7 +395,7 @@ export async function hold(spec: string, on: string, force: boolean): Promise<st
     const m: Meta = metas.get(on) ?? fail(`can't reach ${on}, or it has no reflex-keys (hc machine ls); for this machine itself: --on here`)
     target = m.id; targetOs = m.os as any
   }
-  if (targetOs !== 'darwin' && !process.env.REFLEX_KEYS_ANY_HOLDER) fail(`${on} isn't a Mac: a holder is a Mac for now`)
+  if (!canHold(targetOs) && !process.env.REFLEX_KEYS_ANY_HOLDER) fail(`${on} isn't a Mac or Linux machine: a holder is a Mac or Linux machine for now`)
   const cur = leasesOf(p.key, metas).reduce((a, b) => (b.epoch > a.epoch ? b : a), L.NO_LEASE)
   if (!cur.epoch) fail(`nobody holds ${p.key}: seed it where it's signed in (reflex-keys seed ${p.key})`)
   if (cur.holder === target) return [`${p.key}: ${on} already holds it (epoch ${cur.epoch})`]
