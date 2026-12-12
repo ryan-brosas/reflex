@@ -21,6 +21,10 @@
   const QUERY_REPLY_RE =
     /^(?:\x1b\[[?>=]?[0-9;]*[cRn]|(?:\x1b\[[0-9;]+R)+|\x1b\]1[012];[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[?>]?[0-9;]*\$y|\x1bP[01]\+r[^\x1b]*\x1b\\|\x1b\[[?>]?[0-9;]*u)$/
 
+  // Without web/links.js (term.js loaded on its own, or a page cached from
+  // before links.js existed), a row's plain http(s) URL still opens.
+  const FALLBACK_URL_RE = /https?:\/\/[^\s<>"'`)\]}]+/g
+
   const TERM_FONT_FAMILY =
     '"Reflex Mono", "Reflex Symbols", "Reflex Nerd Symbols", "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, monospace'
 
@@ -921,7 +925,15 @@
       const line = buf.getLine(buf.viewportY + row)
       if (!line) return null
       const links = window.ReflexLinks
-      if (!links) return null
+      if (!links) {
+        const text = line.translateToString(true)
+        let m
+        FALLBACK_URL_RE.lastIndex = 0
+        while ((m = FALLBACK_URL_RE.exec(text))) {
+          if (col >= m.index && col <= m.index + m[0].length) return m[0].replace(/[.,;:!?)]+$/, '')
+        }
+        return null
+      }
       const cell = line.getCell(col)
       if (cell) {
         const urlId = cell.hasExtendedAttrs?.() ? cell.extended?.urlId : 0
@@ -949,7 +961,7 @@
     // (AgentPopout.swift:1166).
     _openLink(url) {
       const links = window.ReflexLinks
-      if (!links || !links.opens(url)) return false
+      if (links ? !links.opens(url) : !/^https?:\/\//i.test(String(url))) return false
       // The page is served over http, so a browser refuses a file:// link rather
       // than opening it the way the Mac opens one in Finder. Say so instead of
       // a popup that never appears.
