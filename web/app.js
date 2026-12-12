@@ -315,6 +315,7 @@
   let feedDrafts = {}
   let feedAttachments = {} // draftKey -> Array<{path, url, name}>
   let feedSending = new Set()
+  let feedUploading = new Set() // draftKey -> its attached images are still being copied
   let feedExpanded = new Set()
   let feedRepliesOpen = new Set()
   let feedCarouselIdx = new Map() // postId -> active horizontal slide index
@@ -1092,30 +1093,74 @@
     }
   }
 
+  function syncReelSendButtons(reel, postId) {
+    if (!reel || !postId) return
+    const uploading = feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId)
+    const sending = feedSending.has(postId)
+    for (const btn of reel.querySelectorAll?.('.reel-reply-send') || []) {
+      const busy = uploading || sending
+      const idleTitle = btn.getAttribute?.('data-send-title') || 'Send reply'
+      btn.disabled = busy
+      btn.classList?.toggle('uploading', uploading)
+      btn.innerHTML = uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : sending ? '…' : REEL_ICONS.send
+      btn.setAttribute?.('title', uploading ? 'Uploading image…' : idleTitle)
+    }
+  }
+
+  // A reel whose image upload is still running shows a busy send button. Done
+  // in place so a repaint never eats what the user has typed.
+  function syncFeedUploadingUi(postId) {
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    if (!track || typeof track.querySelectorAll !== 'function') return
+    for (const reel of track.querySelectorAll('.reel[data-post-id]') || []) {
+      const pid = reel.dataset?.postId
+      if (!pid || (postId && pid !== postId)) continue
+      syncReelSendButtons(reel, pid)
+    }
+    // Mac InboxView.swift:751 also holds the media while images copy.
+    updateFeedPlayback(track)
+  }
+
   async function attachImagesToFeedReply(postId, files) {
     const imgs = Array.from(files || []).filter((f) => f && (!f.type || f.type.startsWith('image/')))
     if (!postId || !imgs.length) return
-    const slideIdx = feedCarouselIdx.get(postId) || 0
-    const key = feedDraftKey(postId, slideIdx)
+    const key = feedReelDraftKey(postId)
+    if (feedUploading.has(key)) {
+      toast('Still uploading the image you attached', {bad: true})
+      return
+    }
     const cur = Array.isArray(feedAttachments[key]) ? feedAttachments[key] : []
     toast(imgs.length === 1 ? 'Uploading image…' : `Uploading ${imgs.length} images…`, {sticky: true})
+    // Mac InboxView.swift:1701 — send stays busy until the last image lands.
+    feedUploading.add(key)
+    syncFeedUploadingUi(postId)
     let added = 0
-    for (const file of imgs) {
-      if (cur.length >= 8) break
-      try {
-        const path = await uploadImageFile(file)
-        if (path) {
-          cur.push({path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
-          added++
+    try {
+      for (const file of imgs) {
+        if (cur.length >= 8) break
+        try {
+          const path = await uploadImageFile(file)
+          if (path) {
+            cur.push({path, url: feedMediaUrl({path}, ''), name: file.name || leaf(path)})
+            added++
+          }
+        } catch (err) {
+          toast(err.message || 'Image upload failed', {bad: true})
         }
-      } catch (err) {
-        toast(err.message || 'Image upload failed', {bad: true})
       }
-    }
-    if (added > 0) {
-      feedAttachments[key] = cur
-      toast(added === 1 ? `Attached ${cur[cur.length - 1].name}` : `Attached ${added} images`)
-      render(true)
+      if (added > 0) {
+        feedAttachments[key] = cur
+        toast(added === 1 ? `Attached ${cur[cur.length - 1].name}` : `Attached ${added} images`)
+      }
+    } finally {
+      feedUploading.delete(key)
+      if (added > 0) {
+        render(true)
+        const track = $('shell')?.querySelector?.('#feedTrack')
+        if (track) updateFeedPlayback(track)
+      } else {
+        syncFeedUploadingUi(postId)
+      }
     }
   }
 
@@ -1125,6 +1170,11 @@
     const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
     const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
     const dKey = feedDraftKey(postId, slideIdx)
+    // Mac InboxView.swift:1701 — nothing goes out before its images are copied.
+    if (feedUploading.has(dKey)) {
+      toast('Still uploading the image you attached', {bad: true})
+      return
+    }
     const attached = !choiceKey && Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
     const imagePaths = Array.isArray(opts.images) ? opts.images : attached.map((a) => a.path)
     if (!postId || (!body && imagePaths.length === 0) || feedSending.has(postId)) return
@@ -3899,6 +3949,15 @@
     return JSON.stringify(visuals.map((m) => [m.kind, m.path, m.machine || mach]))
   }
 
+  // The draft key a reel's composer writes and its tray reads, clamped the way
+  // replyToFeedPost clamps it.
+  function feedReelDraftKey(postId) {
+    const post = findFeedPostById(postId)
+    const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+    const idx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
+    return feedDraftKey(postId, idx)
+  }
+
   function postMetaSig(post) {
     const media = Array.isArray(post.media) ? post.media : []
     const files = media.filter((m) => m.kind === 'file')
@@ -3921,11 +3980,12 @@
       resolvedBy: post.resolvedBy,
       expanded: feedExpanded.has(post.id),
       sending: feedSending.has(post.id),
+      uploading: feedUploading.has(feedReelDraftKey(post.id)),
       visualCount: visuals.length,
       hasPlayable: visuals.some((m) => m.kind === 'video' || m.kind === 'audio'),
       files: files.map((f) => f.path),
       options: options.map((o) => [o.key, o.label, o.detail || '']),
-      attachments: (feedAttachments[feedDraftKey(post.id, feedCarouselIdx.get(post.id) || 0)] || []).map((a) => a.path),
+      attachments: (feedAttachments[feedReelDraftKey(post.id)] || []).map((a) => a.path),
       replies: replies.map((r) => [r.id || r.at, r.authorLabel || r.author, r.body || r.text, r.mediaIndex || 0, r.mediaDisplayPath || '', (r.images || []).join(',')]),
     })
   }
@@ -4142,6 +4202,8 @@
     const dKey = feedDraftKey(post.id, savedIdx)
     const draftVal = feedDrafts[dKey] ?? feedDrafts[post.id] ?? ''
     const attached = Array.isArray(feedAttachments[dKey]) ? feedAttachments[dKey] : []
+    const uploading = feedUploading.has(dKey) || feedUploading.has(post.id)
+    const sendTitle = !isOpen || hasVisuals ? 'Send comment (keeps status unchanged)' : 'Send reply and resolve'
     const attachTrayHtml = attached.length
       ? `<div class="reel-attach-tray" data-reel-attach-tray="${esc(post.id)}">${attached
           .map(
@@ -4161,7 +4223,7 @@
           <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
           <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
           <input type="text" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" value="${esc(draftVal)}" placeholder="${esc(placeholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>
-          <button type="submit" class="reel-reply-send" title="${!isOpen || hasVisuals ? 'Send comment (keeps status unchanged)' : 'Send reply and resolve'}" aria-label="Send reply"${isSending ? ' disabled' : ''}>${isSending ? '…' : REEL_ICONS.send}</button>
+          <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="${esc(sendTitle)}" title="${uploading ? 'Uploading image…' : esc(sendTitle)}" aria-label="Send reply"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
         </form>`
 
     const commentsSheetHtml = `<div class="reel-comments-layer" aria-hidden="${!repliesOpen}">
@@ -4230,7 +4292,7 @@
                 <input type="file" class="reel-reply-file" data-feed-file="${esc(post.id)}" accept="image/*" multiple hidden>
                 <input type="text" class="reel-reply-input" data-feed-draft="${esc(post.id)}" data-author-name="${esc(authorName)}" value="${esc(draftVal)}" placeholder="${esc(sheetPlaceholder)}" autocomplete="off"${isSending ? ' disabled' : ''}>
                 <button type="button" class="reel-reply-attach" data-feed-attach="${esc(post.id)}" title="Attach image (or paste / drop)" aria-label="Attach image"${isSending ? ' disabled' : ''}>${REEL_ICONS.imageAdd}</button>
-                <button type="submit" class="reel-reply-send" title="Send comment" aria-label="Send comment"${isSending ? ' disabled' : ''}>${isSending ? '…' : REEL_ICONS.send}</button>
+                <button type="submit" class="reel-reply-send${uploading ? ' uploading' : ''}" data-send-title="Send comment" title="${uploading ? 'Uploading image…' : 'Send comment'}" aria-label="Send comment"${isSending || uploading ? ' disabled' : ''}>${uploading ? '<span class="reel-spin" aria-hidden="true"></span>' : isSending ? '…' : REEL_ICONS.send}</button>
               </form>
             </div>
           </div>
@@ -4407,6 +4469,8 @@
         if (document.activeElement !== inp) inp.value = draftVal
       }
     }
+    // Opening or closing a comments sheet starts or holds the reel's media.
+    updateFeedPlayback(track)
   }
 
   function syncFeedMuteUi() {
@@ -4712,7 +4776,7 @@
     if ($('mediaLightbox') && !$('mediaLightbox').hidden) return true
     if (docReaderOpen || ($('docReader') && !$('docReader').hidden)) return true
     const postId = reel?.dataset?.postId || ''
-    if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId))) return true
+    if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId) || feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId))) return true
     if (document.activeElement?.closest?.('[data-feed-reply-form]')) return true
     return false
   }
@@ -4838,8 +4902,10 @@
     const overlay = reel.querySelector?.('.reel-overlay')
     if (overlay) overlay.classList.toggle('has-vbar', isPlayable)
 
+    if (postId) syncReelSendButtons(reel, postId)
     // Pause non-active slide videos/audio; play active video if this reel is active without restarting on UI updates
     const isReelActive = !feedActiveReelId || feedActiveReelId === reel.dataset.reelId
+    const held = isReelActive && feedPlaybackHeld(reel, postId)
     const fsVid = feedFullscreen?.vid || getNativeFullscreenVideo()
     if (!preservePlayback) {
       slides.forEach((s, i) => {
@@ -4849,7 +4915,7 @@
             if (vid !== fsVid) vid.pause?.()
           } else {
             vid.muted = feedMuted
-            if (i === clamped && isReelActive) {
+            if (i === clamped && isReelActive && !held) {
               if (slides.length > 1 && slideChanged && prevSlideIdx >= 0) vid.currentTime = 0
               if (vid.paused) vid.play?.()?.catch?.(() => {})
             } else vid.pause?.()
@@ -4857,7 +4923,7 @@
         }
         const aud = s.querySelector?.('audio')
         if (aud) {
-          if (fsVid || i !== clamped || !isReelActive) aud.pause?.()
+          if (fsVid || i !== clamped || !isReelActive || held) aud.pause?.()
           else aud.muted = feedMuted
         }
       })
@@ -5111,6 +5177,19 @@
     }
   }
 
+  // Mac InboxView.swift:751 — a reel's own media holds still while you write in
+  // its reply box, while its comments sheet is open, and while its body is
+  // expanded. Closing the sheet or blurring the box starts it again.
+  function feedPlaybackHeld(reel, postId) {
+    if (feedRepliesOpen.has(postId)) return true
+    if (feedExpanded.has(postId)) return true
+    if (feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId)) return true
+    for (const draft of reel?.querySelectorAll?.('[data-feed-draft]') || []) {
+      if (draft && document.activeElement === draft) return true
+    }
+    return false
+  }
+
   function updateFeedPlayback(track) {
     if (!track || typeof track.querySelectorAll !== 'function') return
     const reels = Array.from(track.querySelectorAll('.reel'))
@@ -5138,18 +5217,19 @@
     for (const r of reels) {
       const active = r.dataset.reelId === feedActiveReelId
       const postId = r.dataset.postId || ''
+      const held = active && feedPlaybackHeld(r, postId)
       const slideIdx = feedCarouselIdx.get(postId) || 0
       const slides = r.querySelectorAll?.('.feed-slide') || []
       slides.forEach((s, i) => {
         const vid = s.querySelector?.('video')
         if (vid) {
           vid.muted = feedMuted
-          if (active && i === slideIdx) vid.play?.()?.catch?.(() => {})
+          if (active && i === slideIdx && !held) vid.play?.()?.catch?.(() => {})
           else vid.pause?.()
         }
         const aud = s.querySelector?.('audio')
         if (aud) {
-          if (!active || i !== slideIdx) aud.pause?.()
+          if (!active || i !== slideIdx || held) aud.pause?.()
           else aud.muted = feedMuted
         }
       })
@@ -7103,6 +7183,17 @@
     for (const el of document.querySelectorAll('.reel.drop-over')) el.classList?.remove('drop-over')
   }
 
+  // Mac InboxView.swift:751 — focusing a reply box holds a reel's media and
+  // blurring it starts the media again.
+  function syncFeedDraftFocusPlayback(e) {
+    if (!e.target?.closest?.('[data-feed-draft]')) return
+    if (activeTab !== 'feed') return
+    const track = $('shell')?.querySelector?.('#feedTrack')
+    if (track) updateFeedPlayback(track)
+  }
+  document.addEventListener('focusin', syncFeedDraftFocusPlayback)
+  document.addEventListener('focusout', syncFeedDraftFocusPlayback)
+
   document.addEventListener('paste', (e) => {
     const inp = e.target?.closest?.('[data-feed-draft]')
     const items = Array.from(e.clipboardData?.items || [])
@@ -7572,6 +7663,8 @@
       if (feedExpanded.has(id)) feedExpanded.delete(id)
       else feedExpanded.add(id)
       render(true)
+      const expTrack = $('shell')?.querySelector?.('#feedTrack')
+      if (expTrack) updateFeedPlayback(expTrack)
       return
     }
     const lbImg = target.closest('[data-lightbox-src]')

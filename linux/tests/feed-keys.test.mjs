@@ -289,8 +289,16 @@ function createEl(tag, doc) {
       if (this.disabled) return
       doc._dispatch('click', {target: this, preventDefault() {}, stopPropagation() {}})
     },
-    addEventListener() {},
-    removeEventListener() {},
+    _listeners: {},
+    addEventListener(ev, fn) {
+      ;(this._listeners[ev] ??= []).push(fn)
+    },
+    removeEventListener(ev, fn) {
+      if (this._listeners[ev]) this._listeners[ev] = this._listeners[ev].filter((f) => f !== fn)
+    },
+    _dispatch(ev, payload) {
+      for (const fn of this._listeners[ev] || []) fn(payload)
+    },
     scrollTo() {},
     scrollIntoView() {},
     getBoundingClientRect: () => ({top: 0, left: 0, width: 390, height: 800}),
@@ -319,7 +327,7 @@ function createEl(tag, doc) {
   return el
 }
 
-async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], hash = '#feed'} = {}) {
+async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], hash = '#feed', uploadGate = null} = {}) {
   const docListeners = {}
   const apiPosts = []
   const openedPanes = []
@@ -387,6 +395,9 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
     if (els.has(id)) els.get(id).hidden = true
   }
 
+  const intervals = new Map()
+  let nextIntervalId = 0
+
   let wsInstance = null
   const ctx = {
     console,
@@ -409,10 +420,24 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
     encodeURIComponent,
     decodeURIComponent,
     CSS: {escape: (s) => String(s)},
+    FileReader: class {
+      readAsDataURL(file) {
+        Promise.resolve().then(() => {
+          this.result = `data:${file?.type || 'image/png'};base64,AA==`
+          this.onload?.()
+        })
+      }
+    },
     setTimeout: (fn) => ({fn}),
     clearTimeout() {},
-    setInterval: () => 1,
-    clearInterval() {},
+    setInterval: (fn, ms) => {
+      const id = ++nextIntervalId
+      intervals.set(id, {fn, ms})
+      return id
+    },
+    clearInterval(id) {
+      intervals.delete(id)
+    },
     requestAnimationFrame: (fn) => {
       fn()
       return 1
@@ -460,11 +485,14 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
       if (init?.method === 'POST' && path !== '/api/auth/cookie') {
         apiPosts.push({path, body: JSON.parse(String(init.body || '{}'))})
       }
+      // A test can hold an image upload open and watch the reply box hold still.
+      if (path.startsWith('/api/upload') && uploadGate) await uploadGate.promise
       return {
         status: 200,
         ok: true,
         text: async () => (path.startsWith('/api/media') ? '# Notes\n\nBody text.' : ''),
         json: async () => {
+          if (path.startsWith('/api/upload')) return {ok: true, path: '/tmp/attached.png'}
           if (path.startsWith('/api/feed/reply')) return {ok: true, delivered: true}
           if (path.startsWith('/api/feed/dismiss')) return {ok: true}
           if (path.startsWith('/api/feed')) return feedRef
@@ -517,6 +545,13 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
     openedPanes,
     press,
     flush,
+    tickIntervals(ms, count = 1) {
+      for (let i = 0; i < count; i++) {
+        for (const [id, entry] of [...intervals.entries()]) {
+          if (intervals.has(id) && entry.ms === ms) entry.fn()
+        }
+      }
+    },
     async pushUpdate(nextState, nextFeed) {
       if (nextState) stateRef = {...stateRef, ...nextState}
       if (nextFeed) feedRef = {...feedRef, ...nextFeed}
@@ -790,6 +825,201 @@ async function runTests() {
     app.press('Escape')
     assert.equal(app.els.get('mediaLightbox').hidden, true)
     assert.equal(app.doc.documentElement.classList.contains('feed-mode'), true)
+  }
+
+  // 7. Mac InboxView.swift:751 - a reel's media holds still while its comments
+  // sheet is open, while its reply box has focus, and while its body is
+  // expanded, and starts again when each of those closes.
+  {
+    const vidPost = samplePost({
+      id: 'p_hold',
+      media: [{path: '/repo/hold.mp4', displayPath: 'hold.mp4', kind: 'video', machine: 'box'}],
+    })
+    const app = await bootApp({forYou: [vidPost]})
+    const vidNow = () => app.shell.querySelector('.reel[data-reel-id="p_hold"] video')
+    const draftNow = () => app.shell.querySelector('.reel[data-reel-id="p_hold"] input[data-feed-draft]')
+    const expandNow = () => app.shell.querySelector('.reel[data-reel-id="p_hold"] [data-feed-expand]')
+    assert.ok(vidNow(), 'video element rendered')
+    assert.equal(vidNow().paused, false, 'video plays on mount')
+
+    // Comments sheet open holds it; closing it starts it again.
+    assert.equal(app.press('c').defaultPrevented, true)
+    assert.equal(vidNow().paused, true, 'video holds while comments are open')
+    assert.equal(app.press('c').defaultPrevented, true)
+    assert.equal(vidNow().paused, false, 'video resumes when comments close')
+
+    // Reply focus holds it; blur starts it again.
+    const input = draftNow()
+    input.focus()
+    app.doc._dispatch('focusin', {target: input})
+    assert.equal(vidNow().paused, true, 'video holds while the reply box has focus')
+    input.blur()
+    app.doc._dispatch('focusout', {target: input})
+    assert.equal(vidNow().paused, false, 'video resumes when the reply box blurs')
+
+    // Expanded body holds it; collapsing starts it again.
+    expandNow().click()
+    await app.flush()
+    assert.equal(vidNow().paused, true, 'video holds while the body is expanded')
+    expandNow().click()
+    await app.flush()
+    assert.equal(vidNow().paused, false, 'video resumes when the body collapses')
+  }
+
+  // 8. Mac InboxView.swift:1701 - while an attached image is still being
+  // copied, the send button is disabled with a spinner and a reply cannot go
+  // out; once it lands the reply carries the image.
+  {
+    let release = null
+    const uploadGate = {promise: new Promise((r) => { release = r })}
+    const app = await bootApp({forYou: [samplePost({id: 'p_up'})], uploadGate})
+    const reelNow = () => app.shell.querySelector('.reel[data-reel-id="p_up"]')
+    const sendNow = () => reelNow().querySelector('.reel-reply-send')
+    const input = reelNow().querySelector('[data-feed-draft]')
+    input.value = 'here is the shot'
+    app.doc._dispatch('input', {target: input})
+
+    app.doc._dispatch('paste', {
+      target: input,
+      preventDefault() {},
+      clipboardData: {
+        items: [{kind: 'file', type: 'image/png', getAsFile: () => ({name: 'shot.png', type: 'image/png'})}],
+      },
+    })
+    await app.flush()
+    assert.equal(sendNow().disabled, true, 'send disabled while the image uploads')
+    assert.ok(String(sendNow().innerHTML).includes('reel-spin'), 'send shows a spinner while uploading')
+
+    // A submit in that window sends nothing and says why.
+    app.doc._dispatch('submit', {target: reelNow().querySelector('[data-feed-reply-form]'), preventDefault() {}})
+    await app.flush()
+    assert.equal(app.apiPosts.filter((p) => p.path === '/api/feed/reply').length, 0, 'no reply posted mid-upload')
+    assert.ok(String(app.els.get('toast').innerHTML).includes('Still uploading'), 'toast explains the wait')
+
+    // Land the image: the send button returns and the typed text survived.
+    release({ok: true, path: '/tmp/attached.png'})
+    await app.flush()
+    assert.equal(sendNow().disabled, false, 'send enabled after the upload lands')
+    assert.equal(reelNow().querySelector('[data-feed-draft]').value, 'here is the shot')
+
+    // Now the reply goes out, and it carries the image.
+    app.doc._dispatch('submit', {target: reelNow().querySelector('[data-feed-reply-form]'), preventDefault() {}})
+    await app.flush()
+    const reply = app.apiPosts.find((p) => p.path === '/api/feed/reply')
+    assert.ok(reply, 'reply posted after the upload lands')
+    assert.equal(reply.body.body, 'here is the shot')
+    assert.deepEqual(reply.body.images, ['/tmp/attached.png'])
+  }
+
+  // 9. Multi-slide reel: slide changes while held keep video paused, mid-upload
+  // re-renders keep .uploading on both send buttons, story autoplay pauses
+  // during an upload, and switching slides mid-upload syncs .reel-reply-send.
+  {
+    const multiPost = samplePost({
+      id: 'p_multi',
+      media: [
+        {path: '/repo/s0.png', displayPath: 's0.png', kind: 'image', machine: 'box'},
+        {path: '/repo/s1.mp4', displayPath: 's1.mp4', kind: 'video', machine: 'box'},
+      ],
+      replies: [
+        {id: 'r1', author: 'user', body: 'Check slide 2', mediaIndex: 2, mediaPath: '/repo/s1.mp4', at: Date.now() - 1000},
+      ],
+    })
+    let release = null
+    const uploadGate = {promise: new Promise((r) => { release = r })}
+    const app = await bootApp({forYou: [multiPost], uploadGate})
+    const reelNow = () => app.shell.querySelector('.reel[data-reel-id="p_multi"]')
+    const vidNow = () => reelNow().querySelector('video')
+    const sendsNow = () => reelNow().querySelectorAll('.reel-reply-send')
+
+    // Jumping to a video slide via comment chip while comments sheet is open keeps it paused.
+    assert.equal(app.press('c').defaultPrevented, true)
+    const jumpBtn = reelNow().querySelector('[data-jump-slide="1"]')
+    assert.ok(jumpBtn, 'slide reference chip rendered')
+    jumpBtn.click()
+    assert.equal(reelNow().dataset.activeSlideIdx, '1')
+    assert.equal(vidNow().paused, true, 'video stays paused when jumping slides with comments open')
+    assert.equal(app.press('c').defaultPrevented, true)
+    assert.equal(vidNow().paused, false, 'video resumes once comments close')
+
+    // Tapping a story segment while body is expanded keeps the video paused.
+    reelNow().querySelector('[data-story-idx="0"]').click()
+    reelNow().querySelector('[data-feed-expand]').click()
+    await app.flush()
+    reelNow().querySelector('[data-story-idx="1"]').click()
+    assert.equal(vidNow().paused, true, 'video stays paused on slide switch while body is expanded')
+    reelNow().querySelector('[data-feed-expand]').click()
+    await app.flush()
+    assert.equal(vidNow().paused, false, 'video resumes when body collapses')
+
+    // Swiping the carousel while reply input is focused keeps the video paused.
+    reelNow().querySelector('[data-story-idx="0"]').click()
+    const draft = reelNow().querySelector('[data-feed-draft]')
+    draft.focus()
+    app.doc._dispatch('focusin', {target: draft})
+    const car = reelNow().querySelector('[data-feed-carousel]')
+    car.scrollLeft = car.clientWidth
+    car._dispatch('scroll', {})
+    assert.equal(reelNow().dataset.activeSlideIdx, '1')
+    assert.equal(vidNow().paused, true, 'video stays paused on carousel swipe while reply box has focus')
+    draft.blur()
+    app.doc._dispatch('focusout', {target: draft})
+    assert.equal(vidNow().paused, false, 'video resumes when reply box blurs')
+
+    // Start an image upload on slide 0 while unfocused: story autoplay pauses,
+    // mid-upload re-render preserves .uploading on both send buttons, and
+    // switching slides syncs .reel-reply-send for the newly active slide.
+    reelNow().querySelector('[data-story-idx="0"]').click()
+    app.doc._dispatch('paste', {
+      target: reelNow().querySelector('[data-feed-draft]'),
+      preventDefault() {},
+      clipboardData: {
+        items: [{kind: 'file', type: 'image/png', getAsFile: () => ({name: 's0.png', type: 'image/png'})}],
+      },
+    })
+    await app.flush()
+    assert.equal(sendsNow().length, 2)
+    for (const btn of sendsNow()) {
+      assert.equal(btn.disabled, true, 'send disabled during slide 0 upload')
+      assert.equal(btn.classList.contains('uploading'), true, 'send has .uploading class')
+    }
+
+    // Mid-upload chrome re-render must preserve .uploading on both composer and sheet send buttons.
+    const updated = {...multiPost, title: 'Updated mid-upload'}
+    await app.pushUpdate({feed: {rev: 2, open: 1, urgent: 1}}, {rev: 2, open: 1, urgent: 1, forYou: [updated], all: [updated], resolved: []})
+    for (const btn of sendsNow()) {
+      assert.equal(btn.disabled, true, 'send stays disabled after mid-upload re-render')
+      assert.equal(btn.classList.contains('uploading'), true, 'send keeps .uploading class after mid-upload re-render')
+      assert.ok(String(btn.innerHTML).includes('reel-spin'), 'send keeps spinner after mid-upload re-render')
+    }
+
+    // Story autoplay timer must not advance past slide 0 while upload is in flight (even unfocused).
+    app.tickIntervals(50, 120)
+    assert.equal(reelNow().dataset.activeSlideIdx, '0', 'story timer paused while upload is in flight')
+
+    // Switching to slide 1 mid-upload clears busy state for slide 1; switching back to slide 0 restores it.
+    reelNow().querySelector('[data-story-idx="1"]').click()
+    assert.equal(reelNow().dataset.activeSlideIdx, '1')
+    for (const btn of sendsNow()) {
+      assert.equal(btn.disabled, false, 'send enabled on slide 1 with no upload')
+      assert.equal(btn.classList.contains('uploading'), false, '.uploading cleared on slide 1')
+    }
+    reelNow().querySelector('[data-story-idx="0"]').click()
+    assert.equal(reelNow().dataset.activeSlideIdx, '0')
+    for (const btn of sendsNow()) {
+      assert.equal(btn.disabled, true, 'send disabled again on returning to uploading slide 0')
+      assert.equal(btn.classList.contains('uploading'), true, '.uploading restored on slide 0')
+    }
+
+    // Finish upload -> send re-enables and story timer can advance again.
+    release({ok: true, path: '/tmp/s0-attached.png'})
+    await app.flush()
+    for (const btn of sendsNow()) {
+      assert.equal(btn.disabled, false, 'send re-enabled after upload finishes')
+      assert.equal(btn.classList.contains('uploading'), false, '.uploading cleared after upload finishes')
+    }
+    app.tickIntervals(50, 120)
+    assert.equal(reelNow().dataset.activeSlideIdx, '1', 'story timer advances once upload completes')
   }
 }
 

@@ -5537,6 +5537,27 @@ html.feed-mode #feedTop {
   font-weight: 700;
 }
 
+/* An image is still being copied to the agent's machine: the send button is
+   busy, so a reply cannot leave without it (Mac InboxView.swift:1701). */
+.reel-reply-send:disabled {
+  opacity: 0.85;
+  cursor: default;
+}
+
+.reel-reply-send.uploading {
+  background: color-mix(in srgb, var(--blue) 55%, transparent);
+}
+
+.reel-spin {
+  display: block;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
+  animation: spin 0.9s linear infinite;
+}
+
 .reel-closed-pill {
   display: inline-flex;
   align-items: center;
