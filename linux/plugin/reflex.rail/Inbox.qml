@@ -43,6 +43,15 @@ KeyboardPanel {
 
   function t(key) { return strings ? strings.t(key) : key }
   function key(k) { if (rail) rail.inboxKey(k) }
+  // Remove's word on a background session's row: the first ask arms it, the
+  // same row within ten seconds removes it, and it says so while the helper
+  // runs (Sessions.swift: removeBackground).
+  function removeLabel(id) {
+    if (!rail || !id) return ""
+    if (rail.bgRemoving === id) return t("inbox.removing")
+    if (rail.bgArmed === id) return t("inbox.removeConfirm")
+    return t("inbox.remove")
+  }
   function tint(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
   function tabLabel(id) {
     if (id === "replies") return t("inbox.tab.replies")
@@ -517,6 +526,10 @@ KeyboardPanel {
               required property var modelData
               required property int index
               readonly property bool selected: index === panel.cursor
+              // A background session's note carries the session it is about:
+              // it gets its Remove, and its text leaves that word room.
+              readonly property string bgId: Rail.bgSession(modelData.pane)
+              readonly property real removeSpace: bgId !== "" ? 78 : 0
               width: parent.width
               height: Math.max(24, rowTexts.implicitHeight + 10)
               // The replies older than the newest are the ones you have read.
@@ -544,7 +557,7 @@ KeyboardPanel {
                 id: rowTexts
                 x: 24
                 y: 5
-                width: parent.width - 24 - 2
+                width: parent.width - 24 - 2 - rowItem.removeSpace
                 spacing: 2
 
                 // An agent's own title comes first, its state under it.
@@ -657,6 +670,43 @@ KeyboardPanel {
                   if (!panel.rail) return
                   panel.rail.inboxSelect(rowItem.index)
                   panel.rail.inboxKey("enter")
+                }
+              }
+
+              // Remove, drawn after the row's own hit so its click lands here
+              // and not on the row behind it. A running session is stopped
+              // first, and its worktree goes with it when that is safe
+              // (linux/bin/reflex-claude-bg).
+              Item {
+                id: rowRemove
+                visible: rowItem.bgId !== ""
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 4
+                width: rowRemoveText.implicitWidth
+                height: rowRemoveText.implicitHeight
+
+                Text {
+                  id: rowRemoveText
+                  textFormat: Text.PlainText
+                  text: panel.removeLabel(rowItem.bgId)
+                  color: panel.amber
+                  font.family: panel.fontFamily
+                  font.pixelSize: 11
+                  font.bold: true
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  anchors.margins: -5
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    if (!panel.rail) return
+                    panel.rail.inboxSelect(rowItem.index)
+                    panel.rail.inboxKey("remove")
+                  }
                 }
               }
             }

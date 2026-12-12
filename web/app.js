@@ -2002,7 +2002,7 @@
           const bg = i.pane.startsWith('bg:')
           const ag = s.agents.find((a) => a.pane === i.pane)
           const uLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((i.agent || '').split(' · ')[0], true)
-          return `<div class="row${fresh('u' + i.id)}"${bg ? '' : ` data-open="${esc(i.pane)}" role="button"`}>
+          return `<div class="row${fresh('u' + i.id)}"${bg ? ` data-open-bg="${esc(i.pane)}" role="button" tabindex="0"` : ` data-open="${esc(i.pane)}" role="button"`}>
             ${glyph(bg ? (i.title.startsWith('needs') ? 'blocked' : 'done') : i.kind === 'ready' || i.kind === 'reply' ? 'done' : 'idle')}
             ${uLogo}
             <div class="text"><div class="t1">${esc(i.agent)}</div><div class="t2">${esc(i.title)}</div>${g ? `<div class="gist">${esc(g)}</div>` : ''}</div>
@@ -5746,6 +5746,41 @@
     setTimeout(() => ctrl.refit(), 280)
   }
 
+  // A background note is Claude's own session, not a pane: opening it
+  // attaches that session, as the Mac's BackgroundWatch.open does (mode
+  // attach). The folder comes from the session index when it knows the id;
+  // without one the core starts the agent in its own home, which is the
+  // Mac's fallback too. Opening a note reads it: its inbox items go.
+  async function openBackground(pane) {
+    if (!pane || !pane.startsWith('bg:')) return
+    const id = pane.slice(3)
+    if (!id) return
+    let cwd = ''
+    try {
+      const r = await api('/api/sessions')
+      const rows = Array.isArray(r?.sessions) ? r.sessions : []
+      const hit = rows.find((s) => s && (s.id === id || s.session === id) && s.cwd)
+      if (hit) cwd = hit.cwd
+    } catch {}
+    const body = {cwd, kind: 'claude', session: id, mode: 'attach', label: 'background session'}
+    let res = null
+    try {
+      res = await api('/api/resume', body)
+    } catch {
+      res = null
+    }
+    if (!res || res.ok === false) {
+      toast((res && res.error) || 'Could not open that background session', {bad: true})
+      return
+    }
+    const ids = (state?.inbox || []).filter((i) => i.pane === pane).map((i) => i.id)
+    if (state) state.inbox = (state.inbox || []).filter((i) => i.pane !== pane)
+    render()
+    for (const item of ids) await api('/api/dismiss', {item}).catch(() => {})
+    toast('Attaching that background session…')
+    void refreshState()
+  }
+
   function closeSession(opts = {}) {
     if (!openPane) return
     openPane = ''
@@ -7219,10 +7254,11 @@
     }
     if (e.key !== 'Enter' && e.key !== ' ') return
     if (!target || target.tagName === 'BUTTON' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
-    const row = target.closest?.('.row[data-open]')
+    const row = target.closest?.('.row[data-open], .row[data-open-bg]')
     if (row && row === target) {
       e.preventDefault()
-      openSession(row.dataset.open)
+      if (row.dataset.open) openSession(row.dataset.open)
+      else void openBackground(row.dataset.openBg)
     }
   })
 
@@ -7846,7 +7882,7 @@
     }
 
     // Inbox & Agent actions
-    const act = target.closest('[data-dismiss],[data-item],[data-open],[data-clearall]')
+    const act = target.closest('[data-dismiss],[data-item],[data-open],[data-open-bg],[data-clearall]')
     if (!act) return
     if (act.dataset.dismiss) {
       e.stopPropagation()
@@ -7864,6 +7900,8 @@
       render()
       for (const id of ids) await api('/api/dismiss', {item: id}).catch(() => {})
       void refreshState()
+    } else if (act.dataset.openBg) {
+      await openBackground(act.dataset.openBg)
     } else if (act.dataset.open) {
       openSession(act.dataset.open)
     }

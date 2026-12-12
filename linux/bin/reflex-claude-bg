@@ -1,0 +1,56 @@
+#!/bin/sh
+# reflex-claude-bg: delete one of Claude's background sessions, as the Mac's
+# Sessions.removeBackground does (app/Sources/Reflex/Sessions.swift:132):
+# `claude stop` first when it still runs (rm only takes sessions that have
+# exited), then `claude rm`. What Claude made for it goes with rm — its
+# worktree too, when that is safe — and nothing else on disk is touched.
+#
+#   reflex-claude-bg <session id>
+#
+# The id is checked before it reaches claude's argv: a session id is Claude's
+# own, letters, digits, dot, dash and underscore, never an option. Exits 0
+# when the session is gone, nonzero with one line on stderr when claude
+# refused it (an unknown id, a session that will not stop).
+set -u
+id=${1:-}
+case $id in
+  '' | -* | *[!A-Za-z0-9._-]*)
+    echo "reflex-claude-bg: expected a Claude session id" >&2
+    exit 2
+    ;;
+esac
+if [ -z "${HOME:-}" ]; then
+  echo "reflex-claude-bg: HOME is not set" >&2
+  exit 2
+fi
+if ! command -v claude > /dev/null 2>&1; then
+  echo "reflex-claude-bg: claude is not on PATH" >&2
+  exit 1
+fi
+
+# The list says whether it still runs, as the Mac reads its session index.
+# Unreadable: try the stop anyway, it only tells us the session is stopped.
+list=$(cd "$HOME" && claude agents --json < /dev/null 2> /dev/null) || list=
+running=0
+if [ -n "$list" ]; then
+  st=$(printf '%s\n' "$list" | jq -r --arg id "$id" '
+    if type != "array" then empty else .[] end
+    | select((.sessionId // "") == $id)
+    | ((.state // "") | tostring | ascii_downcase) + " " + ((.status // "") | tostring | ascii_downcase)
+  ' 2> /dev/null)
+  case $st in
+    *working* | *busy*) running=1 ;;
+  esac
+fi
+
+if [ "$running" -eq 1 ]; then
+  # A stop that fails (the session finished in between) is not the removal's
+  # business: rm below is what has to work.
+  (cd "$HOME" && claude stop "$id" < /dev/null > /dev/null 2>&1) || true
+fi
+
+if ! err=$(cd "$HOME" && claude rm "$id" < /dev/null 2>&1 > /dev/null); then
+  printf 'reflex-claude-bg: %s\n' "${err:-claude rm $id failed}" >&2
+  exit 1
+fi
+exit 0

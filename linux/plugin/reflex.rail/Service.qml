@@ -870,6 +870,77 @@ Item {
     }
   }
 
+  // Claude's background sessions (app/Sources/Reflex/Sessions.swift:
+  // removeBackground). A note from reflex-bg-watch has the pane
+  // "bg:<session id>"; removing one runs `claude stop` and then `claude rm`
+  // through linux/bin/reflex-claude-bg. Two steps, as the Mac's Remove is: the
+  // first ask arms that session and the same id again within ten seconds
+  // removes it. The inbox's Notes tab draws the Remove that calls this, and
+  // IPC removeBg and `inboxKey("remove")` reach the same arming, so Rail.bgRemove
+  // is the one place the decision is made (tests/rail.test.mjs covers it).
+  readonly property string claudeBgBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-claude-bg"
+  property string bgArmed: ""
+  // The id being removed right now, "" when nothing is.
+  property string bgRemoving: ""
+  property int bgRemoved: 0
+  property string bgError: ""
+
+  function removeBackground(pane) {
+    var r = Rail.bgRemove(bgArmed, pane)
+    if (r.step === "refused") return "refused"
+    bgArmed = r.armed
+    if (r.step === "confirm") {
+      bgError = ""
+      bgArm.restart()
+      return "confirm"
+    }
+    bgArm.stop()
+    bgError = ""
+    bgRemoving = r.id
+    bgProc.pane = "bg:" + r.id
+    bgProc.command = [root.claudeBgBin, r.id]
+    bgProc.running = true
+    return "removing"
+  }
+
+  // Its notes were about a session that no longer exists: gone with it, as
+  // the Mac's seen(pane) clears the items of a pane.
+  function clearPaneNotes(pane) {
+    if (!pane || !agentState) return 0
+    var inbox = agentState.inbox || []
+    var n = 0
+    for (var i = 0; i < inbox.length; i++) {
+      var it = inbox[i]
+      if (it && String(it.pane) === String(pane) && clearItem(it.id)) n += 1
+    }
+    return n
+  }
+
+  Timer {
+    id: bgArm
+    interval: 10000
+    repeat: false
+    onTriggered: root.bgArmed = ""
+  }
+
+  Process {
+    id: bgProc
+    property string pane: ""
+    stderr: StdioCollector { id: bgProcErr }
+    onExited: function (code) {
+      root.bgRemoving = ""
+      if (code === 0) {
+        root.bgRemoved += 1
+        root.clearPaneNotes(bgProc.pane)
+        return
+      }
+      // On the card, where an answer that did not land is shown; the dump
+      // carries the same words for the e2e.
+      root.bgError = Rail.clip(bgProcErr.text.trim().split("\n")[0] || ("reflex-claude-bg exited " + code), 160)
+      root.inboxFailure = root.bgError
+    }
+  }
+
   // A new folder is in a root: the index finds it on its next run (the
   // Mac asks 4 s after the start).
   Timer {
@@ -1971,14 +2042,22 @@ Item {
     return "ok"
   }
 
-  // Enter on a row: a post opens the web feed, an agent's or reply's terminal
-  // opens (and opening it is reading it: its items are dismissed), a note
-  // opens the web app's inbox, where it lives.
+  // Enter on a row: a post opens the web feed, a background session's note the
+  // web app that attaches it (BackgroundWatch-1.5), an agent's or reply's
+  // terminal opens (and opening it is reading it: its items are dismissed), a
+  // note opens the web app's inbox, where it lives.
   function inboxOpenRow() {
     var rows = inboxRows
     var r = inboxCursor >= 0 && inboxCursor < rows.length ? rows[inboxCursor] : null
     if (!r) return "nothing"
     if (r.type === "post") {
+      inboxWeb()
+      return "web"
+    }
+    // A Claude background session has no terminal of its own here (its pane is
+    // "bg:<id>", which hc knows nothing about): the web app resumes and
+    // attaches it, and Remove on the row deletes it.
+    if (Rail.bgSession(r.pane) !== "") {
       inboxWeb()
       return "web"
     }
@@ -1993,6 +2072,18 @@ Item {
       return "web"
     }
     return "nothing"
+  }
+
+  // Remove on a background session's note (Sessions.swift: removeBackground),
+  // which the Notes tab draws on the row: the first ask arms the session and
+  // the row says so, the same row again while it is armed stops and deletes it.
+  // Any other row is left alone — Del is what clears a note, and this never
+  // falls through to the agent behind one.
+  function inboxRemoveRow() {
+    var rows = inboxRows
+    var r = inboxCursor >= 0 && inboxCursor < rows.length ? rows[inboxCursor] : (rows.length ? rows[0] : null)
+    if (!r || Rail.bgSession(r.pane) === "") return "nothing"
+    return removeBackground(r.pane)
   }
 
   // Del on a note: clear it through reflexd, never touching its agent.
@@ -2069,6 +2160,9 @@ Item {
       var r = inboxCursor >= 0 && inboxCursor < rows.length ? rows[inboxCursor] : (rows.length ? rows[0] : null)
       return r && typeof r.itemId === "number" ? (clearItem(r.itemId) ? "cleared" : "nothing") : "nothing"
     }
+    // The row's Remove, and what the e2e reaches without a click: two steps,
+    // "confirm" then "removing" (the entry in Service's IPC is removeBg).
+    if (k === "remove") return inboxRemoveRow()
     if (/^[1-9]$/.test(k)) return inboxTab === "forYou" ? inboxAnswer(k) : "nothing"
     return "no such key"
   }
@@ -2399,6 +2493,10 @@ Item {
       items: Object.keys(itemSeen),
       posts: Object.keys(postSeen),
       noticeError: noticeError,
+      bgArmed: bgArmed,
+      bgRemoving: bgRemoving,
+      bgRemoved: bgRemoved,
+      bgError: bgError,
       peek: peekPhase === "" ? null : {
         pane: peekPane,
         screen: peekScreen,
@@ -2658,5 +2756,9 @@ Item {
       root.readGate()
       root.readIdle()
     }
+    // A Claude background session's Remove (Sessions.swift:
+    // removeBackground): "confirm" arms it, the same pane again within ten
+    // seconds removes it, "refused" is not a background session.
+    function removeBg(pane: string): string { return root.removeBackground(pane) }
   }
 }

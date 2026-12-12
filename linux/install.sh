@@ -3,8 +3,8 @@
 # service, its web UI and scripts, the `reflex` command, an index of the folders
 # on your other hc machines every 15 minutes, one ssh tunnel to each herdr
 # machine so its agents show here, the sessions you can resume (every half
-# minute), the reflex skill and pi's extension, "Reflex" in the app launcher for
-# the web UI, and on
+# minute), a note when a Claude background session stops, the reflex skill and
+# pi's extension, "Reflex" in the app launcher for the web UI, and on
 # Omarchy the rail: your agents as beads in the bar, and SUPER+R for the Ask bar. Run it again to update: it rebuilds, recopies and
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 # It ends with reflex-doctor: one line per thing Reflex needs from this
@@ -97,6 +97,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
+  "$repo/linux/bin/reflex-bg-watch" "$repo/linux/bin/reflex-claude-bg" \
   "$repo/linux/bin/reflex-core-up" "$repo/linux/bin/reflexd-watch" \
   "$repo/linux/bin/reflexd-crash-notify" "$repo/linux/bin/reflex-updates" \
   "$repo/linux/bin/reflex-doctor" \
@@ -267,16 +268,17 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
   reflexd-crash-notify.service reflex-updates.service reflex-updates.timer \
-  reflex-sessions.service reflex-sessions.timer; do
+  reflex-sessions.service reflex-sessions.timer \
+  reflex-bg-watch.service reflex-bg-watch.timer; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
-  reflex-updates.timer reflex-sessions.timer
+  reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
-  reflex-updates.timer reflex-sessions.timer
+  reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
