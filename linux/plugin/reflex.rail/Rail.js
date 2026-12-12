@@ -187,6 +187,293 @@ function titleOf(ag) {
   return parts.join(" \u00b7 ") + (m !== "" ? " on " + m : "")
 }
 
+// Missing hold
+// ------------
+// herdr-core leaves a machine out of its list for a poll or a few (a busy
+// sandbox answers slowly) while still calling it connected, so its agents
+// would vanish though their terminals stream on, and the machine would look
+// idle (MissingHold.swift:10). A connected machine that listed agents and now
+// lists none keeps them as last seen, up to 90 s; past that it really has
+// none. A pane dropped on purpose is forgotten at once, so it never comes
+// back as a phantom for the rest of the window: one closed here
+// (Service.qml closeAgent) or one probed with `hc get` and found ended
+// (paneGone below, MissingHold.swift:38).
+//
+// The map Service.qml keeps is three plain maps: lastOn (machine -> its
+// agents as last seen), since (machine -> when its list first came back
+// empty) and forgot (pane -> when it was dropped). Nothing here mutates:
+// each call returns a fresh map, so a QML binding sees a new value.
+var HOLD_MS = 90 * 1000
+// reflexd's own hold on a missing machine is 20 s (daemon/src/hc.ts,
+// TRANSIENT_MISSING_MS), so a dropped pane stays out longer than that and no
+// listing can put it back.
+var FORGET_MS = 30 * 1000
+
+function emptyHold() {
+  return { lastOn: Object.create(null), since: Object.create(null), forgot: Object.create(null) }
+}
+
+function mapOf(v) {
+  return v && typeof v === "object" ? v : Object.create(null)
+}
+
+// The machines reflexd calls connected (/api/config's machineStates, read by
+// Ask.machinesOf): the only ones a hold may keep (MissingHold.apply's
+// `connected`, MissingHold.swift:41). A machine it does not name is not one.
+function connectedOf(machines) {
+  var out = []
+  var list = Array.isArray(machines) ? machines : []
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i]
+    if (m && typeof m.name === "string" && m.name !== "" && m.state === "connected") out.push(m.name)
+  }
+  return out
+}
+
+// Which machines have no tunnel, as the Mac reads its machine rows: a bead of
+// one is drawn faded and says what it shows is the last seen
+// (MachinesModel.away, Machines.swift:38). A machine the list does not name,
+// or names with no state, is not away: nothing said its tunnel is down.
+function awayOf(machines) {
+  var out = Object.create(null)
+  var list = Array.isArray(machines) ? machines : []
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i]
+    if (!m || typeof m.name !== "string" || m.name === "" || m.state === "connected" || m.state === "") continue
+    out[m.name] = true
+  }
+  return out
+}
+
+// The agents held for a machine, and their panes (what Service.qml probes).
+function heldOn(hold, machine) {
+  var xs = mapOf(hold && hold.lastOn)[String(machine || "")]
+  return Array.isArray(xs) ? xs.slice() : []
+}
+
+function heldPanes(hold, machine) {
+  var xs = heldOn(hold, machine)
+  var out = []
+  for (var i = 0; i < xs.length; i++) if (xs[i] && validPane(xs[i].pane)) out.push(xs[i].pane)
+  return out
+}
+
+// Every pane currently held for a missing machine (the e2e and the probes read it).
+function holdPanes(hold) {
+  var out = []
+  var since = mapOf(hold && hold.since)
+  var machines = Object.keys(since)
+  for (var i = 0; i < machines.length; i++) out = out.concat(heldPanes(hold, machines[i]))
+  return out
+}
+
+// The machines currently missing and held (active holds in hold.since),
+// and the panes kept out of the merges.
+function holdMachines(hold) {
+  return Object.keys(mapOf(hold && hold.since))
+}
+
+function holdForgot(hold) {
+  return Object.keys(mapOf(hold && hold.forgot))
+}
+
+// What to draw and what to keep: `agents` plus those held for a connected
+// machine it left out (MissingHold.apply, MissingHold.swift:41). `started`
+// counts, per machine, the agents a hold began with, so Service.qml probes
+// exactly those (MissingHold-1.1). A pane that is not a valid address, or one
+// dropped on purpose, is in neither list.
+function holdApply(hold, agents, machines, now) {
+  var h = hold && hold.lastOn ? hold : emptyHold()
+  var t = typeof now === "number" && isFinite(now) ? now : 0
+  var list = Array.isArray(agents) ? agents : []
+  var conn = Object.create(null)
+  var names = Array.isArray(machines) ? machines : []
+  for (var c = 0; c < names.length; c++) {
+    if (typeof names[c] === "string" && names[c] !== "") conn[names[c]] = true
+  }
+  var forgot = Object.create(null)
+  var wasForgot = mapOf(h.forgot)
+  for (var fp in wasForgot) {
+    var at = wasForgot[fp]
+    if (typeof at === "number" && t - at < FORGET_MS) forgot[fp] = at
+  }
+  var listed = Object.create(null)
+  var listedAgents = []
+  for (var i = 0; i < list.length; i++) {
+    var a = list[i]
+    if (!a || !validPane(a.pane) || forgot[a.pane] !== undefined) continue
+    listedAgents.push(a)
+    var m = machineOf(a.pane)
+    if (m === "") continue
+    if (!listed[m]) listed[m] = []
+    listed[m].push(a)
+  }
+  var out = listedAgents.slice()
+  var lastOn = Object.create(null)
+  var since = Object.create(null)
+  var started = Object.create(null)
+  // Listed: not missing, so the next gap is timed from its own start.
+  for (var lm in listed) lastOn[lm] = listed[lm]
+  var was = mapOf(h.lastOn)
+  var wasSince = mapOf(h.since)
+  for (var mm in was) {
+    var kept = was[mm]
+    if (!Array.isArray(kept) || kept.length === 0 || listed[mm] || conn[mm] !== true) continue
+    var from = wasSince[mm]
+    var fresh = typeof from !== "number" || !isFinite(from) || from > t
+    if (fresh) from = t
+    // Past the limit it really has none, and the hold goes with it.
+    if (!fresh && t - from >= HOLD_MS) continue
+    var xs = []
+    for (var k = 0; k < kept.length; k++) {
+      var x = kept[k]
+      if (!x || !validPane(x.pane) || forgot[x.pane] !== undefined) continue
+      xs.push(x)
+    }
+    if (xs.length === 0) continue
+    since[mm] = from
+    lastOn[mm] = xs
+    if (fresh) started[mm] = xs.length
+    out = out.concat(xs)
+  }
+  return { hold: { lastOn: lastOn, since: since, forgot: forgot }, agents: out, listed: listedAgents, started: started }
+}
+
+// Drop one pane from every machine's held set, and keep it out of the merges
+// for a while (MissingHold.forget, MissingHold.swift:18): a pane closed on
+// purpose must not come back as a phantom for the rest of the window.
+function holdForget(hold, pane, now) {
+  var h = hold && hold.lastOn ? hold : emptyHold()
+  var p = String(pane || "")
+  var forgot = Object.create(null)
+  var wasForgot = mapOf(h.forgot)
+  for (var f in wasForgot) forgot[f] = wasForgot[f]
+  if (p !== "") forgot[p] = typeof now === "number" && isFinite(now) ? now : 0
+  var lastOn = Object.create(null)
+  var since = Object.create(null)
+  var was = mapOf(h.lastOn)
+  var wasSince = mapOf(h.since)
+  for (var m in was) {
+    var xs = was[m]
+    if (!Array.isArray(xs)) continue
+    var kept = []
+    for (var i = 0; i < xs.length; i++) if (xs[i] && xs[i].pane !== p) kept.push(xs[i])
+    // Nothing left: the machine's hold goes too.
+    if (kept.length === 0) continue
+    lastOn[m] = kept
+    if (typeof wasSince[m] === "number") since[m] = wasSince[m]
+  }
+  return { lastOn: lastOn, since: since, forgot: forgot }
+}
+
+// Drop a machine's hold (paused, turned off, or removed from the list):
+// MissingHold.forgetMachine.
+function holdForgetMachine(hold, machine) {
+  var h = hold && hold.lastOn ? hold : emptyHold()
+  var m = String(machine || "")
+  var lastOn = Object.create(null)
+  var was = mapOf(h.lastOn)
+  for (var k in was) if (k !== m) lastOn[k] = was[k]
+  var since = Object.create(null)
+  var wasSince = mapOf(h.since)
+  for (var s in wasSince) if (s !== m) since[s] = wasSince[s]
+  var forgot = Object.create(null)
+  var wasForgot = mapOf(h.forgot)
+  for (var f in wasForgot) forgot[f] = wasForgot[f]
+  return { lastOn: lastOn, since: since, forgot: forgot }
+}
+
+// The state with a connected missing machine's held agents in it (view's hold
+// argument), deduped by pane: only machines actively held in missing.since
+// that are connected in machines and have no listed agents in state.agents are
+// merged. A Service.qml that already merged them changes nothing here.
+function withHeld(state, missing, machines) {
+  if (!state || !Array.isArray(state.agents) || !missing || !missing.lastOn || !missing.since) return state
+  var conn = Object.create(null)
+  var names = connectedOf(machines)
+  for (var c = 0; c < names.length; c++) conn[names[c]] = true
+  var have = Object.create(null)
+  var listedMachines = Object.create(null)
+  var agents = []
+  for (var i = 0; i < state.agents.length; i++) {
+    var a = state.agents[i]
+    if (!a) continue
+    agents.push(a)
+    if (validPane(a.pane)) {
+      have[a.pane] = true
+      var am = machineOf(a.pane)
+      if (am !== "") listedMachines[am] = true
+    }
+  }
+  var added = []
+  var was = mapOf(missing.lastOn)
+  var since = mapOf(missing.since)
+  var sinceKeys = Object.keys(since)
+  var forgot = mapOf(missing.forgot)
+  for (var si = 0; si < sinceKeys.length; si++) {
+    var m = sinceKeys[si]
+    if (typeof since[m] !== "number" || !isFinite(since[m]) || conn[m] !== true || listedMachines[m]) continue
+    var xs = was[m]
+    if (!Array.isArray(xs)) continue
+    for (var j = 0; j < xs.length; j++) {
+      var h = xs[j]
+      if (!h || !validPane(h.pane) || have[h.pane] || forgot[h.pane] !== undefined) continue
+      have[h.pane] = true
+      added.push(h)
+    }
+  }
+  if (added.length === 0) return state
+  var next = {}
+  for (var k in state) next[k] = state[k]
+  next.agents = agents.concat(added)
+  return next
+}
+
+// Probing a held pane
+// -------------------
+// A pane the rail holds is asked about directly, so a remote one that really
+// ended, was closed elsewhere, or fell back to a plain shell leaves at once
+// instead of sitting in the held list for the 90 s (MissingHold-1.1).
+
+// The shells a terminal falls back to: what the Mac's isEndedOrShell tests
+// against (Client.swift:618).
+var SHELLS = ["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "nu", "login"]
+
+// `hc get <pane> --json`'s answer, parsed; null for anything else (a core or a
+// machine that did not answer at all), which is not an answer about the pane.
+function paneJson(text) {
+  var s = typeof text === "string" ? text : ""
+  if (s === "" || s.length > 256 * 1024) return null
+  var v
+  try { v = JSON.parse(s) } catch (e) { return null }
+  return v && typeof v === "object" && !Array.isArray(v) ? v : null
+}
+
+// It really ended: herdr-core says not_found, or finished, or the pane is back
+// at a plain shell with nothing reported (the Mac's isEndedOrShell,
+// Client.swift:624). Any other answer, or none, keeps the pane held.
+function paneGone(v) {
+  if (!v || typeof v !== "object") return false
+  var err = v.error
+  if (err && typeof err === "object") {
+    var data = err.data
+    var kind = typeof err.kind === "string" ? err.kind : (data && typeof data.kind === "string" ? data.kind : "")
+    return kind === "not_found"
+  }
+  var state = typeof v.state === "string" ? v.state : ""
+  if (state === "") return false
+  if (state !== "live") return true
+  var app = v.status && typeof v.status === "object" && typeof v.status.app === "string" ? v.status.app : ""
+  if (app !== "") return false
+  var fg = v.foreground
+  if (!fg || typeof fg !== "object" || !Array.isArray(fg.argv) || fg.argv.length === 0) return false
+  var first = String(fg.argv[0])
+  var cut = first.lastIndexOf("/")
+  var name = cut < 0 ? first : first.slice(cut + 1)
+  if (name.charAt(0) === "-") name = name.slice(1)
+  return SHELLS.indexOf(name) >= 0
+}
+
 // The rail as drawn. Past MAX_BEADS working and waiting keep a bead each (a
 // waiting bead is where a click answers the question), and done and idle fold
 // into one row per state with its count: the row says how many and opens the
@@ -212,8 +499,21 @@ function titleOf(ag) {
 // stopped: the agents hc lost, as stoppedRows() reads them; they count as
 // content, so a rail of only lost agents never says "no agents" (the Mac's
 // MenuBar-1.4).
-function view(state, ord, connected, held, starting, stopped, recents) {
-  var out = live(state, ord, connected, starting, stopped, recents)
+//
+// machines: /api/config's machine list ({name, state}), as Ask.machinesOf
+// reads it. A bead on a machine whose tunnel is down is drawn faded and says
+// what it shows is the last seen (EdgeStrip-1.1).
+//
+// missing: the per-machine hold map (the MissingHold section above:
+// emptyHold, holdApply, holdForget). A machine it holds draws its agents as
+// last seen, so a connected machine that listed them and now lists none does
+// not empty its beads for a poll (Client-2.4).
+function view(state, ord, connected, held, starting, stopped, recents, machines, missing) {
+  var st = withHeld(state, missing, machines)
+  // The held agents a state merged in bring their own places: a caller that
+  // passes an order built from the raw state still draws them.
+  var places = st === state ? ord : order(ord, st.agents)
+  var out = live(st, places, connected, starting, stopped, recents, machines)
   if (out.beads.length > 0 || out.more > 0) return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return {
@@ -222,11 +522,13 @@ function view(state, ord, connected, held, starting, stopped, recents) {
   }
 }
 
-function live(state, ord, connected, starting, stopped, recents) {
+function live(state, ord, connected, starting, stopped, recents, machines) {
   var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true }
   if (!connected || !state || !Array.isArray(state.agents)) return out
   // Only a state reflexd sent that says the core is down is a warning.
   out.herdr = state.herdr !== false
+  // The machines with no tunnel: their beads are faded below.
+  var away = awayOf(machines)
 
   var byPane = Object.create(null)
   for (var i = 0; i < state.agents.length; i++) {
@@ -255,6 +557,11 @@ function live(state, ord, connected, starting, stopped, recents) {
       mark: "working", askId: null, waitedMs: null
     })
   }
+  // A start on a machine that is away is faded like an agent there, and its
+  // tooltip says why: the place is unreachable, not the session gone.
+  for (var sa = 0; sa < starts.length; sa++) {
+    if (starts[sa].machine !== "" && away[starts[sa].machine] === true) starts[sa].away = true
+  }
   var o = Array.isArray(ord) ? ord : []
   var liveBeads = []
   for (var j = 0; j < o.length; j++) {
@@ -276,6 +583,11 @@ function live(state, ord, connected, starting, stopped, recents) {
       // at are both its milliseconds); the widget adds the time since.
       waitedMs: ask && typeof ask.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - ask.at) : null
     })
+  }
+  // A bead of a machine whose tunnel is down says so: only "away" is set,
+  // so a bead on a machine that is up keeps no extra field.
+  for (var b = 0; b < liveBeads.length; b++) {
+    if (liveBeads[b].machine !== "" && away[liveBeads[b].machine] === true) liveBeads[b].away = true
   }
   // A start has no pane yet, so it draws before the panes, as the Mac draws
   // its starts; then waiting, working, done, idle (the Mac's Rail.ordered),
@@ -1169,8 +1481,9 @@ function stoppedTip(bead, words) {
 // translated state words; sinceMs is the time since the state arrived; hint is
 // the line a click's place earns ("click: open Files · right-click: more").
 // A profile names the harness as "claude[tom]", and a pane an agent started
-// says which one did. Plain text: the bar's tooltip draws it as PlainText, and
-// every part is clipped.
+// says which one did. A bead on a machine whose tunnel is down says so: what
+// it shows is the last seen (words.away, the Mac's EdgeStrip.swift:262). Plain
+// text: the bar's tooltip draws it as PlainText, and every part is clipped.
 function tooltip(bead, words, sinceMs, hint) {
   if (!bead) return ""
   var w = words || {}
@@ -1181,6 +1494,9 @@ function tooltip(bead, words, sinceMs, hint) {
   var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark)
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
+  if (bead.away) {
+    parts.push(clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120))
+  }
   if (bead.startedBy) {
     parts.push(clip(fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 96))
   }
@@ -2018,6 +2334,11 @@ if (typeof module !== "undefined") {
     gateNextUndo: gateNextUndo, gateNextAway: gateNextAway,
     OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
     CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
+    HOLD_MS: HOLD_MS, FORGET_MS: FORGET_MS, emptyHold: emptyHold, connectedOf: connectedOf,
+    awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
+    holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,
+    holdForget: holdForget, holdForgetMachine: holdForgetMachine, withHeld: withHeld,
+    SHELLS: SHELLS, paneJson: paneJson, paneGone: paneGone,
     busRequests: busRequests, busView: busView, busNote: busNote, busWhat: busWhat, busFrom: busFrom,
     busPane: busPane, busRunNote: busRunNote
   }

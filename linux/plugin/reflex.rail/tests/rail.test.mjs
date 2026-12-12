@@ -1576,3 +1576,124 @@ test("bus: one notification and note per request, an agent waiting on you", () =
   expect(move.body).toBe("/a\n/b\n\nMove or Not Now in Peek.")
   expect(Rail.busNote(null, {})).toBe(null)
 })
+
+// A connected machine that lists no agents keeps them as last seen for 90 s
+// (MissingHold.swift:10), which is the rail's own hold, not reflexd's 20 s.
+test("missing hold: a connected machine's agents stay 90 s, nobody else's", () => {
+  const mine = agent("t1", "working")
+  const theirs = agent("vps/t2", "working")
+  const first = Rail.holdApply(Rail.emptyHold(), [mine, theirs], ["vps"], 1000)
+  expect(plain(first.started)).toEqual({})
+  expect(first.agents.map((a) => a.pane)).toEqual(["t1", "vps/t2"])
+  // A healthy, listed remote machine is not missing and has no active hold.
+  expect(plain(Rail.holdMachines(first.hold))).toEqual([])
+  expect(plain(Rail.holdPanes(first.hold))).toEqual([])
+  // Its list comes back empty while the machine is connected: held, and the
+  // gap is timed from here.
+  const gap = Rail.holdApply(first.hold, [mine], ["vps"], 5000)
+  expect(plain(gap.started)).toEqual({ vps: 1 })
+  expect(plain(gap.agents.map((a) => a.pane))).toEqual(["t1", "vps/t2"])
+  expect(plain(Rail.holdMachines(gap.hold))).toEqual(["vps"])
+  expect(plain(Rail.heldPanes(gap.hold, "vps"))).toEqual(["vps/t2"])
+  expect(plain(Rail.holdPanes(gap.hold))).toEqual(["vps/t2"])
+  // Up to the limit, and not past it.
+  expect(Rail.holdApply(gap.hold, [mine], ["vps"], 94999).agents.length).toBe(2)
+  expect(Rail.holdApply(gap.hold, [mine], ["vps"], 95000).agents.length).toBe(1)
+  // A machine the list does not call connected is not held: a hold needs its
+  // tunnel up (MissingHold.apply's `connected`).
+  expect(Rail.holdApply(gap.hold, [mine], [], 6000).agents.length).toBe(1)
+  expect(Rail.holdApply(gap.hold, [mine], ["vps"], 6000).agents.length).toBe(2)
+  // This machine is never held: its agents leave with reflexd's list.
+  const local = Rail.holdApply(Rail.emptyHold(), [mine, agent("t2", "idle")], [], 0)
+  expect(Rail.holdApply(local.hold, [mine], [], 100).agents.map((a) => a.pane)).toEqual(["t1"])
+  // A machine that lists something again is listing, not missing.
+  const back = Rail.holdApply(gap.hold, [mine, agent("vps/t3", "idle")], ["vps"], 7000)
+  expect(plain(back.started)).toEqual({})
+  expect(plain(back.agents.map((a) => a.pane))).toEqual(["t1", "vps/t3"])
+  expect(plain(Rail.holdMachines(back.hold))).toEqual([])
+  expect(plain(Rail.holdPanes(back.hold))).toEqual([])
+  // Nothing but valid addresses is drawn or kept.
+  const junk = Rail.holdApply(Rail.emptyHold(), [null, { pane: "$(id)" }, agent("vps/t9", "idle")], ["vps"], 0)
+  expect(junk.agents.map((a) => a.pane)).toEqual(["vps/t9"])
+})
+
+test("missing hold: a pane dropped on purpose leaves at once and stays out", () => {
+  const r = Rail.holdApply(Rail.emptyHold(), [agent("vps/t2", "working"), agent("vps/t3", "idle")], ["vps"], 1000)
+  const missing = Rail.holdApply(r.hold, [], ["vps"], 1500)
+  // Dropped (closed here, or probed and found ended): out of the held set now.
+  const h = Rail.holdForget(missing.hold, "vps/t2", 2000)
+  expect(plain(Rail.heldPanes(h, "vps"))).toEqual(["vps/t3"])
+  expect(plain(Rail.holdPanes(h))).toEqual(["vps/t3"])
+  expect(plain(Rail.holdForgot(h))).toEqual(["vps/t2"])
+  // A listing that still says the pane (reflexd's own hold) does not bring it
+  // back inside the forget window (nor keep it in listed), and does after it.
+  const during = Rail.holdApply(h, [agent("vps/t2", "working")], ["vps"], 3000)
+  expect(during.agents.map((a) => a.pane)).toEqual(["vps/t3"])
+  expect(during.listed.map((a) => a.pane)).toEqual([])
+  expect(Rail.holdApply(h, [agent("vps/t2", "working")], ["vps"], 40000).agents.map((a) => a.pane)).toEqual(["vps/t2"])
+  // The last pane of a machine takes the machine's hold with it.
+  const single = Rail.holdApply(Rail.holdApply(Rail.emptyHold(), [agent("vps/t4", "idle")], ["vps"], 0).hold, [], ["vps"], 500)
+  const last = Rail.holdForget(single.hold, "vps/t4", 1000)
+  expect(plain(Rail.holdMachines(last))).toEqual([])
+  expect(plain(Rail.holdPanes(last))).toEqual([])
+  expect(plain(last.lastOn)).toEqual({})
+  // A machine that goes away from the list loses its hold (forgetMachine).
+  const forgotten = Rail.holdForgetMachine(missing.hold, "vps")
+  expect(plain(Rail.holdMachines(forgotten))).toEqual([])
+  expect(plain(Rail.holdPanes(forgotten))).toEqual([])
+  expect(plain(forgotten.lastOn)).toEqual({})
+  expect(plain(forgotten.forgot)).toEqual({})
+})
+
+test("view: a connected machine's held agents draw, and an away machine's bead is faded", () => {
+  const agents = [agent("t1", "working"), agent("vps/t2", "idle")]
+  const seen = Rail.holdApply(Rail.emptyHold(), agents, ["vps"], 1000)
+  // A non-missing hold (since is empty) does not inject panes into view.
+  const notMissing = plain(Rail.view({ agents: [agents[0]] }, ["t1"], true, null, null, null, null, [{ name: "vps", state: "connected" }], seen.hold))
+  expect(notMissing.beads.map((b) => b.pane)).toEqual(["t1"])
+  // After a missing poll (since has vps), a connected machine draws its held bead.
+  const heldState = Rail.holdApply(seen.hold, [agents[0]], ["vps"], 5000)
+  const v = plain(Rail.view({ agents: [agents[0]] }, ["t1"], true, null, null, null, null, [{ name: "vps", state: "connected" }], heldState.hold))
+  expect(v.beads.map((b) => b.pane)).toEqual(["t1", "vps/t2"])
+  expect(v.beads[1].away).toBeUndefined()
+  // A disconnected machine does not draw stale held panes from missing.
+  const disc = plain(Rail.view({ agents: [agents[0]] }, ["t1"], true, null, null, null, null, [{ name: "vps", state: "disconnected" }], heldState.hold))
+  expect(disc.beads.map((b) => b.pane)).toEqual(["t1"])
+  // A machine already listing replacement agents does not resurrect held panes.
+  const replaced = plain(Rail.view({ agents: [agents[0], agent("vps/t3", "idle")] }, ["t1", "vps/t3"], true, null, null, null, null, [{ name: "vps", state: "connected" }], heldState.hold))
+  expect(replaced.beads.map((b) => b.pane)).toEqual(["t1", "vps/t3"])
+  // Its tunnel down while reflexd still lists it: the bead keeps its place and
+  // is flagged, and the tooltip says what it shows is the last seen (EdgeStrip-1.1).
+  const away = plain(Rail.view({ agents }, ["t1", "vps/t2"], true, null, null, null, null, [{ name: "vps", state: "disconnected" }]))
+  expect(away.beads.map((b) => b.away === true)).toEqual([false, true])
+  expect(Rail.tooltip(away.beads[1], { idle: "idle", away: "On {machine} \u2014 not connected; this is what it showed last" }, 0))
+    .toBe("pi \u00b7 herdr \u00b7 vps \u00b7 idle \u00b7 On vps \u2014 not connected; this is what it showed last")
+  // A machine the list does not name is not away, as the Mac reads its rows.
+  expect(plain(Rail.view({ agents }, ["t1", "vps/t2"], true, null, null, null, null, [{ name: "other", state: "disconnected" }])).beads[1].away).toBeUndefined()
+  expect(plain(Rail.connectedOf([{ name: "vps", state: "connected" }, { name: "other", state: "" }, { name: "", state: "connected" }]))).toEqual(["vps"])
+})
+
+test("probe: what `hc get --json` says about a held pane", () => {
+  expect(Rail.paneJson('{"state":"live"}').state).toBe("live")
+  // Not JSON (a core that did not answer, or hc's own error words): no answer.
+  for (const bad of ["", "hc: server_not_running: connect: no such file or directory", "null", "[1]", null, 42]) expect(Rail.paneJson(bad)).toBe(null)
+  // It ended: not_found, finished, or back at a plain shell with nothing
+  // reported (Client.swift:624).
+  for (const gone of [
+    { error: { kind: "not_found", message: "no terminal" } },
+    { error: { data: { kind: "not_found" } } },
+    { state: "finished", reason: "exited" },
+    { state: "live", foreground: { argv: ["/bin/zsh"] } },
+    { state: "live", foreground: { argv: ["-bash"] } },
+    { state: "live", status: { app: "" }, foreground: { argv: ["/usr/bin/fish"] } },
+  ]) expect(Rail.paneGone(gone)).toBe(true)
+  // Still an agent: a live pane with an app, or one running a program that is
+  // not a shell, and an answer that says nothing about the pane.
+  for (const kept of [
+    { state: "live", status: { app: "claude" }, foreground: { argv: ["/bin/zsh"] } },
+    { state: "live", foreground: { argv: ["/opt/homebrew/bin/codex"] } },
+    { state: "live" },
+    { address: "t9x" },
+    null,
+  ]) expect(Rail.paneGone(kept)).toBe(false)
+})

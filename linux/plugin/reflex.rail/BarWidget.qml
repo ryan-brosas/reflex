@@ -91,7 +91,10 @@ BarWidget {
       stoppedCount: strings.t("stopped.count"),
       stoppedHint: strings.t("stopped.hint"),
       // A pane an agent started says which one did (Models-1.6).
-      startedBy: strings.t("startedBy")
+      startedBy: strings.t("startedBy"),
+      // A bead whose machine is not connected says what it shows is the last
+      // seen (EdgeStrip-1.1).
+      away: strings.t("away")
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     // A waiting bead with a question opens Peek on a click (clicked, below),
@@ -712,7 +715,10 @@ BarWidget {
           anchors.verticalCenter: parent.verticalCenter
           width: cell.isState ? stateRow.implicitWidth : 12
           height: 12
-          opacity: root.stale ? 0.4 : 1
+          // Dimmed while reflexd is not drawing (stale), and while the bead's
+          // machine has no tunnel: the Mac fades a remote glyph to 40%
+          // (Glyph.machine, EdgeStrip-1.1).
+          opacity: root.stale || cell.modelData.away === true ? 0.4 : 1
 
           Bead {
             id: bead

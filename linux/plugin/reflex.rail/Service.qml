@@ -19,7 +19,9 @@ import "Inbox.js" as InboxModel
 // the rail does not poll for it. The one poll is GET /api/stopped every 3 s
 // while the link is up (the Mac's Client-2.0 beat), plus once as the stopped
 // card opens and after each resume or dismiss: the lost agents are not part
-// of the pushed state. The timers are that poll, the reconnect backoff, which
+// of the pushed state. The timers are that poll, the 30 s /api/config refresh
+// (which machine is connected: the rail fades an away machine's beads by it,
+// and holds only a connected machine's agents), the reconnect backoff, which
 // runs only while the link is down, the 15 s hold on the last beads, which
 // runs only after it went down, the 15 s Permission Guard push, which runs
 // only while the link is up, and the 3 s Dismiss arm. The WebSocket URL
@@ -90,6 +92,23 @@ Item {
   // The beads last drawn before the link went down ({beads, more}), shown
   // dimmed until live agents replace them or hold runs out.
   property var held: null
+
+  // A connected machine that listed agents and now lists none keeps them as
+  // last seen for 90 s (Rail.js's MissingHold section, {lastOn, since,
+  // forgot}). Only machines /api/config calls connected are held, and a pane
+  // dropped on purpose leaves at once. reflexd's own 20 s hold on a missing
+  // machine is left alone (ADR 0002): this one is the rail's.
+  property var missingHold: Rail.emptyHold()
+  // The agents the last state listed, before the hold merged any in: the
+  // hold's own clock applies the map to these, so a held agent never counts
+  // as listed (and never renews itself).
+  property var listedAgents: []
+  // Held panes being asked about with `hc get`, one at a time
+  // (MissingHold-1.1): the queue, the pane in flight, and the counts.
+  property var probes: []
+  property string probing: ""
+  property int probed: 0
+  property int dropped: 0
   // Bar copies that draw the rail: screen name -> beads drawn.
   property var screens: ({})
 
@@ -122,7 +141,7 @@ Item {
   // the pane, or after 10 s.
   property var leaving: ({})
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents)
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold)
 
   // A bead's terminal and every other place: reflex-attach focuses the window
   // showing a pane, or opens one, and reflex-open-in runs it for the terminal
@@ -533,11 +552,35 @@ Item {
   property string newParent: ""
   property string checkedKinds: ""
 
-  function readConfig() {
+  // machinesOnly: the rail's own 30 s refresh asks for the machine list alone,
+  // which is what fades an away machine's beads and what a hold may keep. The
+  // harness, the folders and the PATH check change only when you change them,
+  // so they are read when the link comes up (and after a machine is added).
+  function readConfig(machinesOnly) {
     getJson("/api/config", function (status, v) {
       if (status !== 200 || !v) return
       if (typeof v.harness === "string" && Ask.validSpec(v.harness)) root.harness = v.harness
-      root.machineList = Ask.machinesOf(v)
+      var next = Ask.machinesOf(v)
+      // A machine no longer in the list, or no longer connected, loses its
+      // hold: what it showed last is only for a machine still reached
+      // (MissingHold.forgetMachine).
+      var alive = Rail.connectedOf(next)
+      var tracked = root.missingHold && root.missingHold.lastOn ? Object.keys(root.missingHold.lastOn) : []
+      var droppedMachines = []
+      for (var i = 0; i < tracked.length; i++) {
+        if (alive.indexOf(tracked[i]) < 0) droppedMachines.push(tracked[i])
+      }
+      root.machineList = next
+      if (droppedMachines.length > 0) {
+        root.holdTick()
+        for (var j = 0; j < droppedMachines.length; j++) {
+          var dm = droppedMachines[j]
+          if ((root.missingHold.lastOn && root.missingHold.lastOn[dm]) || (root.missingHold.since && root.missingHold.since[dm])) {
+            root.missingHold = Rail.holdForgetMachine(root.missingHold, dm)
+          }
+        }
+      }
+      if (machinesOnly === true) return
       root.readGatePath()
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
@@ -1344,6 +1387,9 @@ Item {
     post("/api/close", { pane: pane }, function (status, v) {
       if (status === 200 && v && v.ok === true) {
         closed++
+        // Closed on purpose: it leaves the hold at once, so a machine that
+        // now lists no agents never resurrects it (MissingHold-1.3).
+        dropPane(pane)
         done(true, "")
         return
       }
@@ -1352,11 +1398,141 @@ Item {
       // Client.swift:187): the click did what it asked.
       if (Rail.alreadyGone(err)) {
         closed++
+        dropPane(pane)
         done(true, "")
         return
       }
       done(false, Rail.clip(Rail.redact(err, token), 120))
     })
+  }
+
+  // A pane the rail drops now: out of the hold map, out of the state it draws
+  // and the Ask bar's list, and out of its place, so its bead leaves at once
+  // rather than at the next state (the Mac's removePaneLocally, Client.swift
+  // :812). Rail.js keeps it out of the next merges for a while, and reflexd
+  // stops listing it with its own 20 s hold.
+  function dropPane(pane) {
+    if (!Rail.validPane(pane)) return false
+    missingHold = Rail.holdForget(missingHold, pane, Date.now())
+    var s = agentState
+    if (s && Array.isArray(s.agents)) {
+      var xs = []
+      for (var i = 0; i < s.agents.length; i++) if (s.agents[i] && s.agents[i].pane !== pane) xs.push(s.agents[i])
+      if (xs.length !== s.agents.length) {
+        var next = {}
+        for (var k in s) next[k] = s[k]
+        next.agents = xs
+        agentState = next
+        if (knownState === s) knownState = next
+      }
+    }
+    if (order.indexOf(pane) >= 0) {
+      order = order.filter(function (p) { return p !== pane })
+    }
+    // Also out of the list the hold's own clock applies the map to, or the
+    // next tick would merge it back from a state reflexd has not sent again.
+    var l = listedAgents
+    if (Array.isArray(l)) {
+      var ys = []
+      for (var j = 0; j < l.length; j++) if (l[j] && l[j].pane !== pane) ys.push(l[j])
+      if (ys.length !== l.length) listedAgents = ys
+    }
+    return true
+  }
+
+  // A held pane is asked about directly, as the Mac's verifyMissing asks
+  // herdr-core (Client.swift:596): one `hc get <pane> --json`, the probe
+  // reflex-attach already makes (linux/bin/reflex-attach), under the Mac's 3 s
+  // deadline. A pane that really ended, was closed from another machine, or
+  // fell back to a plain shell leaves the rail at once (Rail.paneGone).
+  function probeHeld(panes) {
+    var list = Array.isArray(panes) ? panes : []
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i]
+      if (!Rail.validPane(p) || p === probing || probes.indexOf(p) >= 0) continue
+      probes = probes.concat([p])
+    }
+    pumpProbe()
+  }
+
+  // One probe at a time on a machine that may be slow; the queue is short.
+  function pumpProbe() {
+    if (probe.running || probes.length === 0) return
+    var p = probes[0]
+    probes = probes.slice(1)
+    probing = p
+    // The core reflexd watches, and no HC_TERMINAL_ID, as pressKeys: this is
+    // Reflex asking that core, never a terminal inside it. `timeout` is the
+    // Mac's 3 s deadline; without it the probe still ends, and an answer that
+    // never came keeps the pane held.
+    var sock = coreSocket()
+    probe.command = ["env", "-u", "HC_TERMINAL_ID", "HC_SESSION=" + coreSession()]
+      .concat(sock ? ["HC_SOCKET=" + sock] : [])
+      .concat(["timeout", "3", "hc", "get", p, "--json"])
+    probe.running = true
+  }
+
+  Process {
+    id: probe
+    stdout: StdioCollector { id: probeOut }
+    // hc's own words when it could not answer are not the pane's; they are
+    // kept out of the bar's screen and out of the log.
+    stderr: StdioCollector { id: probeErr }
+    onExited: function (code) {
+      var p = root.probing
+      root.probing = ""
+      root.probed++
+      // A slow machine, or a core that did not answer, is not an answer about
+      // the pane: only an answer that says it ended drops it (Rail.paneGone).
+      // hc get --json prints not_found JSON to stderr (exit 3) and live/finished
+      // JSON to stdout, so read stdout first and fall back to stderr.
+      if (p !== "" && Rail.paneGone(Rail.paneJson(probeOut.text) || Rail.paneJson(probeErr.text))) {
+        root.dropped++
+        root.dropPane(p)
+      }
+      Qt.callLater(root.pumpProbe)
+    }
+  }
+
+  function sameStrings(a, b) {
+    if (a.length !== b.length) return false
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+  }
+
+  // The hold's own clock: a machine that stays silent sends no state, so
+  // nothing else would expire a bead held past the 90 s (MissingHold.limit).
+  // The map is applied to the last list reflexd sent, never to the drawn one:
+  // a held agent in it would count as listed and renew itself forever.
+  function holdTick() {
+    var s = agentState
+    if (!s || Rail.holdMachines(missingHold).length === 0) return
+    var prevHeld = Rail.holdPanes(missingHold)
+    var prevForgot = Rail.holdForgot(missingHold)
+    var keep = Rail.holdApply(missingHold, listedAgents, Rail.connectedOf(machineList), Date.now())
+    var nextHeld = Rail.holdPanes(keep.hold)
+    var nextForgot = Rail.holdForgot(keep.hold)
+    var curPanes = Array.isArray(s.agents) ? s.agents.map(function (a) { return a ? a.pane : "" }) : []
+    var newPanes = keep.agents.map(function (a) { return a ? a.pane : "" })
+    var panesChanged = !sameStrings(prevHeld, nextHeld) || !sameStrings(curPanes, newPanes)
+    if (!panesChanged && sameStrings(prevForgot, nextForgot)) return
+    missingHold = keep.hold
+    if (!panesChanged) return
+    var next = {}
+    for (var k in s) next[k] = s[k]
+    next.agents = keep.agents
+    agentState = next
+    if (knownState === s) knownState = next
+    // An agent the window is out of leaves its place too, not just its bead.
+    order = Rail.order(order, keep.agents)
+  }
+
+  Timer {
+    id: holdTickTimer
+    interval: 15000
+    repeat: true
+    running: root.connected && Rail.holdMachines(root.missingHold).length > 0
+    onTriggered: root.holdTick()
   }
 
   // Stopped (agents hc lost)
@@ -2827,6 +3003,18 @@ Item {
       noteAwake()
       return
     }
+    // A connected machine that listed agents and now lists none keeps them as
+    // last seen for 90 s (Rail.js's MissingHold section, Client-2.4). The map
+    // is fed the machines /api/config calls connected, and a hold that just
+    // started is probed, so a pane that really ended leaves at once
+    // (MissingHold-1.1).
+    var keep = Rail.holdApply(missingHold, s.agents, Rail.connectedOf(machineList), Date.now())
+    missingHold = keep.hold
+    listedAgents = keep.listed
+    // What the rail draws is the merged list: a held agent keeps its bead, its
+    // place in the order, and its tooltip like any other.
+    s.agents = keep.agents
+    for (var m in keep.started) probeHeld(Rail.heldPanes(keep.hold, m))
     held = null
     hold.stop()
     order = Rail.order(order, s.agents)
@@ -2859,6 +3047,9 @@ Item {
     connected = false
     settled = false
     agentState = null
+    missingHold = Rail.emptyHold()
+    listedAgents = []
+    probes = []
     // reflexd renumbers its inbox items on a restart, so a pending id kept
     // across the drop would shadow a new item that got the same number and
     // readsOf would skip it for good. The items and posts already announced
@@ -2902,6 +3093,12 @@ Item {
       // hc answering (Models-1.3): the e2e reads the rail's own warning from it.
       herdr: view.herdr,
       holding: hold.running,
+      // The rail's own per-machine hold (Client-2.4, MissingHold-1.0): which
+      // machines, every held pane, and what the probes did.
+      missing: {
+        machines: Rail.holdMachines(missingHold), panes: Rail.holdPanes(missingHold),
+        forgot: Rail.holdForgot(missingHold), probing: probing, probed: probed, dropped: dropped
+      },
       opened: opened,
       opens: opens,
       preferred: openInPreferred,
@@ -3118,6 +3315,18 @@ Item {
     interval: 15000
     repeat: false
     onTriggered: root.held = null
+  }
+
+  // /api/config again every 30 s while the link is up: it carries each
+  // machine's state, which is what fades an away machine's beads and what a
+  // hold may keep (EdgeStrip-1.1, Client-2.4). One GET that reflexd answers
+  // from memory; nothing reads it while the link is down.
+  Timer {
+    id: configTick
+    interval: 30000
+    repeat: true
+    running: root.connected
+    onTriggered: root.readConfig(true)
   }
 
   ShellIpc {

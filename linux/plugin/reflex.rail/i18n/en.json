@@ -120,6 +120,7 @@
   "reconnecting": "reconnecting",
   "stateRow": "{n} {mark} \u00b7 click for {list}",
   "startedBy": "started by {title}",
+  "away": "On {machine} \u2014 not connected; this is what it showed last",
   "count.both": "{n} for you: {questions}, {posts} \u00b7 click the {n} for the inbox",
   "count.questions": "{n} for you: {questions} \u00b7 click the {n} for the inbox",
   "count.posts": "{n} for you: {posts} \u00b7 click the {n} for the inbox",
