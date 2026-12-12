@@ -52,7 +52,8 @@ install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
   "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
-  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" "$share/bin.new/"
+  "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
+  "$repo/linux/bin/reflexd-watch" "$repo/linux/bin/reflexd-crash-notify" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
@@ -86,12 +87,13 @@ if [ ! -f "$envfile" ]; then
 fi
 chmod 600 "$envfile"
 
-for u in reflexd.service reflex-machines.service reflex-machines.timer; do
+for u in reflexd.service reflex-machines.service reflex-machines.timer \
+  reflexd-watch.service reflexd-watch.timer reflexd-crash-notify.service; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --quiet reflexd.service reflex-machines.timer
-systemctl --user restart reflexd.service reflex-machines.timer
+systemctl --user enable --quiet reflexd.service reflex-machines.timer reflexd-watch.timer
+systemctl --user restart reflexd.service reflex-machines.timer reflexd-watch.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
@@ -99,7 +101,20 @@ i=0
 until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
   i=$((i + 1))
   [ "$i" -lt 30 ] || {
-    echo "install: reflexd did not answer; see: journalctl --user -u reflexd" >&2
+    # Another reflexd, one systemd does not own, holding the port is why every
+    # start fails; name it with its pid instead of looping, as the Mac's
+    # Daemon.clearStale finds a leftover from an earlier crash.
+    holder=
+    if command -v ss > /dev/null 2>&1; then
+      holder=$(ss -ltnp 2> /dev/null |
+        awk -v p=":$port" 'NF >= 4 && substr($4, length($4) - length(p) + 1) == p' |
+        sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    fi
+    if [ -n "$holder" ]; then
+      echo "install: another reflexd (pid $holder) holds port $port; kill $holder, or: systemctl --user stop reflexd" >&2
+    else
+      echo "install: reflexd did not answer; see: journalctl --user -u reflexd" >&2
+    fi
     exit 1
   }
   sleep 0.5

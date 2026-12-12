@@ -1,0 +1,75 @@
+#!/bin/sh
+# reflexd-crash-notify: reflexd stopped by itself; tell the user once.
+#
+# reflexd.service names this in OnFailure=, so systemd runs it each time
+# reflexd fails; systemd then starts reflexd again after a growing wait and
+# stops trying after a burst of failures. This is the Linux side of the Mac's
+# Daemon.exited (app/Sources/Reflex/Daemon.swift): what happened, in words you
+# can act on, minus the app window. One notice per crash: nothing more while
+# systemd keeps retrying after it has already told you, always when it has
+# given up. A reflexd left behind by an earlier crash, or one started by hand,
+# holding the port is named with its pid, so a restart loop explains itself
+# (Daemon.clearStale).
+set -u
+data=${REFLEX_DATA:-$HOME/.local/share/reflex}
+envfile=$data/reflexd.env
+state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
+
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+
+port=$(setting REFLEX_PORT)
+port=${port:-47823}
+
+say() {
+  if command -v omarchy-notification-send > /dev/null 2>&1; then
+    omarchy-notification-send --app-name Reflex -u critical "$1" "$2" > /dev/null 2>&1 && return 0
+  fi
+  if command -v notify-send > /dev/null 2>&1; then
+    notify-send -a Reflex -u critical "$1" "$2" > /dev/null 2>&1 && return 0
+  fi
+  echo "reflexd-crash-notify: $1: $2" >&2
+}
+
+# Who holds reflexd's port, if anyone: a second reflexd systemd does not own
+# makes every start fail with "address in use".
+holder() {
+  command -v ss > /dev/null 2>&1 || return 0
+  ss -ltnp 2> /dev/null |
+    awk -v p=":$port" 'NF >= 4 && substr($4, length($4) - length(p) + 1) == p' |
+    sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+pid=$(holder)
+mkdir -p "$state"
+
+# "activating" while systemd is still restarting it; "failed" once it has
+# given up on the burst.
+active=$(systemctl --user is-active reflexd 2> /dev/null || true)
+
+if [ -n "$pid" ]; then
+  title="Reflex cannot start"
+  body="Another reflexd (pid $pid) holds port $port. Stop it: kill $pid, or: systemctl --user stop reflexd"
+elif [ "$active" = failed ]; then
+  # "failed" is only reached once systemd has spent the start limit, and in
+  # that state it refuses a plain start with "start request repeated too
+  # quickly" for the rest of StartLimitIntervalSec (300 s). The way out clears
+  # the failed state first, so the start it names is one that works.
+  title="Reflex stopped"
+  body="reflexd could not be restarted. Start it again: systemctl --user reset-failed reflexd && systemctl --user start reflexd. Log: journalctl --user -u reflexd"
+else
+  title="Reflex stopped"
+  body="reflexd stopped; Reflex is starting it again. If it keeps stopping: journalctl --user -u reflexd"
+fi
+
+# Told once: while systemd retries, at most every ten minutes. Giving up is
+# said every time it happens, because that is the one that needs you.
+if [ "$active" != failed ]; then
+  now=$(date +%s)
+  last=$(sed 's/^0*//' "$state/crash-notified" 2> /dev/null | tail -n 1)
+  case $last in ''|*[!0-9]*) last=0 ;; esac
+  [ $((now - last)) -ge 600 ] || exit 0
+  printf '%s\n' "$now" > "$state/crash-notified"
+fi
+
+say "$title" "$body"
+echo "reflexd-crash-notify: $body" >&2

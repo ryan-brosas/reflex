@@ -1,0 +1,20 @@
+# Restart reflexd when it holds its socket but stopped answering, or when it
+# answers saying herdr-core is gone while the core is up (see
+# linux/bin/reflexd-watch). Started by reflexd-watch.timer; a wedged daemon
+# keeps its port, so systemd's own Restart= never sees anything to do.
+[Unit]
+Description=Reflex: restart reflexd when it is stuck
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+# The core reflexd polled, as reflexd.service names it; reflexd.env overrides
+# both. Without it the helper cannot tell a wrong reflexd from a stopped core,
+# and it restarts nothing.
+Environment=HC_SESSION=default
+Environment=REFLEX_CORE_SOCKET=%t/herdr-core/default.sock
+# The script lands in the data folder with the other helpers (install.sh), as
+# reflex-machines.service's does; run through sh so the unit is valid before
+# that first install.
+ExecStart=-/bin/sh -c 'exec "$REFLEX_DATA/bin/reflexd-watch"'
