@@ -54,21 +54,27 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web"
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
-  "$share/bin.new/"
+  "$repo/linux/bin/reflex-remote" "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
   mv "$share/$d.new" "$share/$d"
 done
-# The rail's keep-awake helper writes $share/awake.json, and reflexd serves
-# only $share/web (no daemon change, ADR 0002): the link is how the web
-# Settings can say "Awake - 1 agent is working".
+# The rail's keep-awake helper writes $share/awake.json and reflex-remote
+# writes $share/remote.json, but reflexd serves only $share/web (no daemon
+# change, ADR 0002): the links are how the web Settings can say "Awake - 1
+# agent is working", and show the Remote Access switch and its commands. They
+# live outside web/, so a reinstall that recopies web/ keeps them.
 ln -sfn ../awake.json "$share/web/awake.json"
+ln -sfn ../remote.json "$share/web/remote.json"
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
 else
   echo "install: left your own $bin/reflex; Reflex's is $share/bin/reflex"
 fi
+# "reflex-remote on|off|pair|sign-out" is what the web Settings prints, so the
+# bare command has to be on PATH, not only in $share/bin.
+ln -sfn "$share/bin/reflex-remote" "$bin/reflex-remote"
 
 # One private settings file with the token, made once and then kept.
 if [ ! -f "$envfile" ]; then
@@ -81,6 +87,10 @@ if [ ! -f "$envfile" ]; then
       echo "# Folders the Ask bar searches, colon-separated. \"auto\" scans \$HOME and"
       echo "# mounted drives under /mnt, /media, and /run/media/\$USER."
       echo "REFLEX_ROOTS=${REFLEX_ROOTS:-auto}"
+      echo "# Remote Access: 127.0.0.1 is this machine only; 0.0.0.0 lets your"
+      echo "# phone and other browsers reach Reflex on your network or tailnet."
+      echo "# reflex-remote on|off writes it and restarts reflexd for you."
+      echo "# REFLEX_BIND=127.0.0.1"
       echo "# The agent new tasks start with: pi, claude, codex, opencode, ..."
       echo "# REFLEX_HARNESS=pi"
       echo "# Where the Ask bar makes new project folders. Unset: the first folder"
@@ -119,6 +129,11 @@ until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
 done
 systemctl --user start --no-block reflex-machines.service
 echo "reflexd is running on 127.0.0.1:$port"
+# The web Settings shows Remote Access from remote.json, which the helper
+# writes. One run here, once the token and port are in place, so a fresh
+# install says "this machine only" and how to turn the phone on, instead of
+# saying nothing about it until you happen to run the command.
+"$bin/reflex-remote" status > /dev/null || true
 
 # The web UI (inbox, feed, settings) as an Omarchy web app. reflex-web signs
 # the window in with a single-use grant, so the launcher holds no token.

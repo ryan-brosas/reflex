@@ -24,6 +24,10 @@ Environment=REFLEX_USAGE=%h/.local/share/reflex/usage.tsv
 # own REFLEX_CORE_SOCKET in reflexd.env.
 Environment=HC_SESSION=default
 Environment=REFLEX_CORE_SOCKET=%t/herdr-core/default.sock
+# Loopback is the default: this machine only. Turning the phone and other
+# browsers on is a deliberate act - linux/bin/reflex-remote rewrites
+# REFLEX_BIND in reflexd.env and restarts this unit (the env file wins over the
+# line below), so nothing here listens on the network by itself.
 Environment=REFLEX_BIND=127.0.0.1
 Environment=REFLEX_PORT=47823
 Environment=REFLEX_HARNESS=pi
