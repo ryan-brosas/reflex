@@ -2212,7 +2212,8 @@ Item {
     doneUnread: strings.t("inbox.doneUnread"),
     working: strings.t("working"),
     done: strings.t("done"),
-    idle: strings.t("idle")
+    idle: strings.t("idle"),
+    startedBy: strings.t("startedBy")
   })
 
   readonly property var inboxQuestions: InboxModel.questions(agentState)

@@ -89,7 +89,9 @@ BarWidget {
       holderLost: strings.t("stopped.lostHolder"),
       shutdown: strings.t("stopped.lostShutdown"),
       stoppedCount: strings.t("stopped.count"),
-      stoppedHint: strings.t("stopped.hint")
+      stoppedHint: strings.t("stopped.hint"),
+      // A pane an agent started says which one did (Models-1.6).
+      startedBy: strings.t("startedBy")
     }
     var since = rail && rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
     // A waiting bead with a question opens Peek on a click (clicked, below),
@@ -552,9 +554,12 @@ BarWidget {
           textFormat: Text.PlainText
           elide: Text.ElideRight
           // Board 8's header: the harness and the folder it runs in
-          // ("pi · reflex"), with its state on the right.
+          // ("pi · reflex"), with its state on the right. A profile is named
+          // in the spec, as on the bar ("claude[tom] · reflex").
           text: root.menuBead
-            ? (root.menuFolder !== "" ? root.menuBead.kind + " \u00b7 " + root.menuFolder : root.menuBead.kind)
+            ? (root.menuFolder !== ""
+                ? (root.menuBead.spec || root.menuBead.kind) + " \u00b7 " + root.menuFolder
+                : (root.menuBead.spec || root.menuBead.kind))
             : root.menuFolder
           color: root.popupText
           font.family: root.bar ? root.bar.fontFamily : Style.font.family

@@ -530,6 +530,8 @@ KeyboardPanel {
               // it gets its Remove, and its text leaves that word room.
               readonly property string bgId: Rail.bgSession(modelData.pane)
               readonly property real removeSpace: bgId !== "" ? 78 : 0
+              readonly property int indent: modelData.type === "agent" && typeof modelData.depth === "number" && modelData.depth > 0
+                ? Math.min(Rail.MAX_DEPTH, modelData.depth) * 14 : 0
               width: parent.width
               height: Math.max(24, rowTexts.implicitHeight + 10)
               // The replies older than the newest are the ones you have read.
@@ -541,9 +543,20 @@ KeyboardPanel {
                 color: rowItem.selected ? panel.tint(panel.foreground, 0.08) : "transparent"
               }
 
+              Text {
+                visible: rowItem.indent > 0
+                x: rowItem.indent - 10
+                y: 5
+                textFormat: Text.PlainText
+                text: "\u21b3"
+                color: panel.muted
+                font.family: panel.fontFamily
+                font.pixelSize: 10
+              }
+
               Bead {
                 id: rowMark
-                x: 4
+                x: 4 + rowItem.indent
                 y: 6
                 width: 12
                 height: 12
@@ -555,9 +568,9 @@ KeyboardPanel {
 
               Column {
                 id: rowTexts
-                x: 24
+                x: 24 + rowItem.indent
                 y: 5
-                width: parent.width - 24 - 2 - rowItem.removeSpace
+                width: Math.max(0, parent.width - 24 - rowItem.indent - 2 - rowItem.removeSpace)
                 spacing: 2
 
                 // An agent's own title comes first, its state under it.

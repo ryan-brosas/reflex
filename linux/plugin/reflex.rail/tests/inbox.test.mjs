@@ -177,6 +177,37 @@ test("the filter: title, kind, folder or machine, the board's '3 of 6'", () => {
   expect(plain(Inbox.rows({ ...args, filter: "zzz" }))).toEqual([])
 })
 
+test("agents: harness profile, nested children, depth clamping, and startedBy", () => {
+  const s = {
+    now,
+    agents: [
+      agent("t1", "working", { parent: "t2", kind: "claude", profile: "tom", cwd: "/home/u/reflex", title: "child task" }),
+      agent("t2", "idle", { kind: "claude", profile: "work", cwd: "/home/u/reflex", title: "parent task" }),
+      agent("t3", "idle", { parent: "t1", cwd: "/home/u/reflex", title: "grandchild" }),
+      agent("t4", "idle", { parent: "t3", cwd: "/home/u/reflex", title: "depth3" }),
+      agent("t5", "idle", { parent: "t4", cwd: "/home/u/reflex", title: "depth4" }),
+    ],
+    inbox: [
+      { id: 10, kind: "ready", pane: "t1", agent: "claude · reflex", title: "finished", body: "Done.", options: [], at: now - 1000 },
+    ],
+  }
+  const w = { ...words, startedBy: "started by {title}" }
+  const rows = plain(Inbox.rows({ tab: "agents", state: s, ord: [], words: w }))
+  expect(rows.map((r) => r.pane + ":d" + r.depth)).toEqual(["t2:d0", "t1:d1", "t3:d2", "t4:d3", "t5:d3"])
+  expect(rows[0]).toMatchObject({ kind: "claude", profile: "work", spec: "claude[work]", startedBy: "" })
+  expect(rows[0].head).toBe("claude[work] \u00b7 reflex \u00b7 idle")
+  expect(rows[1]).toMatchObject({ kind: "claude", profile: "tom", spec: "claude[tom]", startedBy: "parent task" })
+  expect(rows[1].head).toBe("claude[tom] \u00b7 reflex \u00b7 working \u00b7 started by parent task")
+  // Filtering by profile matches the profiled row; when its starter is hidden,
+  // depth resets to 0 while startedBy still names its live starter.
+  const filtered = plain(Inbox.rows({ tab: "agents", state: s, ord: [], filter: "tom", words: w }))
+  expect(filtered.map((r) => r.pane)).toEqual(["t1"])
+  expect(filtered[0]).toMatchObject({ depth: 0, startedBy: "parent task", spec: "claude[tom]" })
+  // Replies for a profiled agent also name its profile.
+  const rep = plain(Inbox.rows({ tab: "replies", state: s, words: w }))
+  expect(rep[0].head).toBe("claude[tom] finished \u00b7 reflex")
+})
+
 test("tabs: the order, and wrapping both ways", () => {
   expect(plain(Inbox.TABS)).toEqual(["forYou", "replies", "notes", "agents"])
   expect(Inbox.nextTab("forYou", 1)).toBe("replies")

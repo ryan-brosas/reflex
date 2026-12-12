@@ -646,9 +646,10 @@ function newRow(o, w) {
   }
 }
 
-// "claude[tom]" for a profile's session, as reflex names it.
+// "claude[tom]" for a profile's session, as reflex names it. Rail.spec is
+// this rule, so the Ask bar and the rail name a profile the same way.
 function spec(kind, profile) {
-  return profile ? kind + "[" + profile + "]" : kind
+  return Rail.spec(kind, profile)
 }
 
 function tilde(path, home) {

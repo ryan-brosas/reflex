@@ -119,6 +119,7 @@
   "starting": "starting",
   "reconnecting": "reconnecting",
   "stateRow": "{n} {mark} \u00b7 click for {list}",
+  "startedBy": "started by {title}",
   "count.both": "{n} for you: {questions}, {posts} \u00b7 click the {n} for the inbox",
   "count.questions": "{n} for you: {questions} \u00b7 click the {n} for the inbox",
   "count.posts": "{n} for you: {posts} \u00b7 click the {n} for the inbox",

@@ -36,6 +36,15 @@ function machineOf(pane) {
   return i < 0 ? "" : String(pane).slice(0, i)
 }
 
+// A harness spec: the kind, plus the profile it runs in ("claude[tom]"), the
+// Mac's Profiles.spec (app/Sources/Reflex/Profiles.swift:10). Ask.js's spec()
+// is this one, so the rail and the Ask bar never disagree.
+function spec(kind, profile) {
+  var k = String(kind === undefined || kind === null ? "" : kind)
+  var p = String(profile === undefined || profile === null ? "" : profile)
+  return p === "" ? k : k + "[" + p + "]"
+}
+
 // reflexd's status words (daemon/src/model.ts, hc's 7501 words) as marks.
 // "unknown" is an agent that has not reported a state (a plain shell, or
 // before its first report): idle, as the Mac's Rail.norm draws it. "stopped"
@@ -88,7 +97,8 @@ function comparePanes(a, b) {
 }
 
 // The place a pane first got: seen ones keep it, new ones go after them,
-// this machine first, then by terminal number. The rail's own order (ranked,
+// this machine first, then by terminal number; then a pane an agent started
+// sits right after its starter (nest, below). The rail's own order (ranked,
 // below) is by state; this is what breaks a tie inside a state, and it is
 // what the All agents list keeps. (seq changes with every status, so it can't
 // be the key.)
@@ -97,7 +107,7 @@ function order(previous, agents) {
   // No prototype: a pane may be named "constructor" or "toString".
   var live = Object.create(null)
   for (var i = 0; i < list.length; i++) {
-    if (list[i] && validPane(list[i].pane)) live[list[i].pane] = true
+    if (list[i] && validPane(list[i].pane)) live[list[i].pane] = list[i]
   }
   var kept = []
   var seen = Object.create(null)
@@ -110,7 +120,71 @@ function order(previous, agents) {
   }
   var fresh = Object.keys(live).filter(function (p) { return !seen[p] })
   fresh.sort(comparePanes)
-  return kept.concat(fresh)
+  return nest(kept.concat(fresh), live)
+}
+
+// The listed agent that started `pane`'s, or "": an agent's `hc run` child
+// (the Mac's SteadyRows.parent(of:), EdgeStrip.swift:1105). A pane is never
+// its own starter, and only a starter reflexd lists counts.
+function parentOf(pane, byPane) {
+  var a = byPane ? byPane[pane] : null
+  var p = a && typeof a.parent === "string" ? a.parent : ""
+  return p !== "" && p !== pane && byPane[p] ? p : ""
+}
+
+// Each pane followed by the panes it started, theirs after each, the
+// starters' own order kept (the Mac's EdgeStrip nest()). A pane whose
+// starter is not listed stays where it is, and a ring of panes that started
+// each other does not move.
+function nest(panes, byPane) {
+  var placed = Object.create(null)
+  var out = []
+  function put(p) {
+    if (placed[p]) return
+    placed[p] = true
+    out.push(p)
+    for (var i = 0; i < panes.length; i++) {
+      if (!placed[panes[i]] && parentOf(panes[i], byPane) === p) put(panes[i])
+    }
+  }
+  // Start from the panes nothing listed started (the Mac's tops), so a child
+  // is never drawn before its starter; a ring of panes that started each
+  // other has no top, and is put last in the order it came in.
+  for (var j = 0; j < panes.length; j++) if (parentOf(panes[j], byPane) === "") put(panes[j])
+  for (var m = 0; m < panes.length; m++) put(panes[m])
+  return out
+}
+
+// How far in a pane's row goes: its starters, one above the other, that are
+// listed; 3 at most (the Mac's SteadyRows.depth, deepest 3).
+var MAX_DEPTH = 3
+
+function depthOf(pane, byPane) {
+  var d = 0
+  var p = pane
+  var seen = Object.create(null)
+  seen[pane] = true
+  while (d < MAX_DEPTH) {
+    var up = parentOf(p, byPane)
+    if (up === "" || seen[up]) break
+    seen[up] = true
+    d++
+    p = up
+  }
+  return d
+}
+
+// An agent's name as the Mac writes it (EdgeStrip.swift:1678, AgentRow.title):
+// its own title, or its spec and folder when it never had one.
+function titleOf(ag) {
+  if (!ag) return ""
+  var t = String(ag.title || "").replace(/\s+/g, " ").trim()
+  if (t !== "") return t
+  var parts = [spec(ag.kind || "agent", ag.profile)]
+  var folder = folderOf(ag.cwd)
+  if (folder !== "") parts.push(folder)
+  var m = machineOf(ag.pane)
+  return parts.join(" \u00b7 ") + (m !== "" ? " on " + m : "")
 }
 
 // The rail as drawn. Past MAX_BEADS working and waiting keep a bead each (a
@@ -175,7 +249,9 @@ function live(state, ord, connected, starting, stopped, recents) {
     if (!startList[s]) continue
     starts.push({
       pane: "", key: "start:" + clip(startList[s].id, 24), starting: true,
-      machine: clip(startList[s].machine, 64), kind: clip(startList[s].kind || "agent", 24), folder: clip(startList[s].folder, 48),
+      machine: clip(startList[s].machine, 64), kind: clip(startList[s].kind || "agent", 24),
+      profile: "", spec: clip(spec(startList[s].kind || "agent", ""), 40),
+      folder: clip(startList[s].folder, 48),
       mark: "working", askId: null, waitedMs: null
     })
   }
@@ -189,6 +265,10 @@ function live(state, ord, connected, starting, stopped, recents) {
       pane: ag.pane,
       machine: machineOf(ag.pane),
       kind: clip(ag.kind || "agent", 24),
+      // The profile it runs in, kept whole for scoping, and the spec that
+      // names it in a label ("claude[tom]").
+      profile: clip(ag.profile ? String(ag.profile) : "", 64),
+      spec: clip(spec(ag.kind || "agent", ag.profile ? String(ag.profile) : ""), 40),
       folder: clip(folderOf(ag.cwd), 48),
       mark: markOf(ag.status),
       askId: ask ? ask.id : null,
@@ -198,19 +278,21 @@ function live(state, ord, connected, starting, stopped, recents) {
     })
   }
   // A start has no pane yet, so it draws before the panes, as the Mac draws
-  // its starts; then waiting, working, done, idle (the Mac's Rail.ordered).
-  var all = starts.concat(ranked(liveBeads, o, recents))
-
-  if (all.length > MAX_BEADS) {
+  // its starts; then waiting, working, done, idle (the Mac's Rail.ordered),
+  // a pane an agent started right under its starter (EdgeStrip nest). Past
+  // MAX_BEADS, fold done and idle before nesting so a waiting/working child
+  // of a folded starter stays in its state position with depth 0.
+  var ordered = ranked(liveBeads, o, recents)
+  if (starts.length + ordered.length > MAX_BEADS) {
     var shown = []
     var folded = []
-    for (var k = 0; k < all.length; k++) {
-      if (all[k].mark === "working" || all[k].mark === "waiting") shown.push(all[k])
-      else folded.push(all[k])
+    for (var k = 0; k < ordered.length; k++) {
+      if (ordered[k].mark === "working" || ordered[k].mark === "waiting") shown.push(ordered[k])
+      else folded.push(ordered[k])
     }
-    out.beads = shown.concat(stateRows(folded))
+    out.beads = starts.concat(nestBeads(shown, byPane)).concat(stateRows(folded))
   } else {
-    out.beads = all
+    out.beads = starts.concat(nestBeads(ordered, byPane))
   }
   // The lost agents are one folded ring after the live beads, and the live
   // beads never move for it: it is not a bead per agent (board 7).
@@ -245,6 +327,35 @@ function ranked(beads, ord, recents) {
     if (d !== 0) return d
     return comparePanes(a.pane, b.pane)
   })
+}
+
+// The beads in the rail's order, with the panes a starter drew put directly
+// under it (EdgeStrip nest), each saying how deep it sits and which agent
+// started it. A bead's pane is the only part matched, so a state row or a
+// start (pane "") keeps its place.
+function nestBeads(beads, byPane) {
+  var list = Array.isArray(beads) ? beads : []
+  var live = byPane || Object.create(null)
+  var shown = Object.create(null)
+  var byId = Object.create(null)
+  var panes = []
+  for (var i = 0; i < list.length; i++) {
+    if (!list[i] || list[i].pane === "") continue
+    var p = list[i].pane
+    byId[p] = list[i]
+    if (live[p]) shown[p] = live[p]
+    panes.push(p)
+  }
+  var placed = nest(panes, shown)
+  var out = []
+  for (var j = 0; j < placed.length; j++) {
+    var b = byId[placed[j]]
+    var up = parentOf(placed[j], live)
+    b.depth = depthOf(placed[j], shown)
+    b.startedBy = up === "" ? "" : clip(titleOf(live[up]), 48)
+    out.push(b)
+  }
+  return out
 }
 
 // One row per state with its count, in the order the rail draws states. A row
@@ -425,11 +536,16 @@ function peek(state, pane) {
     if (options.length) via = "keys"
   }
   var kind = clip(agent && agent.kind ? agent.kind : String(item.agent || "agent").split(" \u00b7 ")[0], 24)
+  var profile = clip(agent && agent.profile ? String(agent.profile) : "", 64)
   return {
     pane: pane,
     itemId: item.id,
     machine: machineOf(pane),
     kind: kind,
+    // The profile it runs in, and the spec that names it: Peek shows the chip
+    // beside the kind (the Mac's AgentPopout.swift:1643).
+    profile: profile,
+    spec: clip(spec(kind, profile), 40),
     head: clip(item.agent || kind, MAX_HEAD),
     mark: agent ? markOf(agent.status) : "waiting",
     waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
@@ -619,7 +735,8 @@ function notice(state, pane, words) {
   var agent = null
   for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
   var p = peek(state, pane)
-  var kind = clip(agent && agent.kind ? agent.kind : p ? p.kind : "agent", 24)
+  var baseKind = clip(agent && agent.kind ? agent.kind : p ? p.kind : "agent", 24)
+  var kind = agent && agent.profile ? clip(spec(baseKind, String(agent.profile)), 40) : baseKind
   var parts = [fill(w.waiting || "{kind} is waiting", { kind: kind })]
   var folder = clip(folderOf(agent ? agent.cwd : ""), 48)
   if (folder) parts.push(folder)
@@ -722,8 +839,12 @@ function whoOf(state, pane, label) {
   var agent = null
   for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
   var parts = String(label === undefined || label === null ? "" : label).split(" \u00b7 ")
+  var raw = agent && agent.kind ? agent.kind : parts[0] || "agent"
+  var kind = agent && agent.profile
+    ? clip(spec(clip(raw, 24), String(agent.profile)), 40)
+    : clip(raw, raw.indexOf("[") >= 0 ? 40 : 24)
   return {
-    kind: clip(agent && agent.kind ? agent.kind : parts[0] || "agent", 24),
+    kind: kind,
     folder: clip(agent && agent.cwd ? folderOf(agent.cwd) : parts[1] || "", 48)
   }
 }
@@ -1047,18 +1168,22 @@ function stoppedTip(bead, words) {
 // A bead's tooltip: "pi · herdr · vps · waiting 2m". words holds the
 // translated state words; sinceMs is the time since the state arrived; hint is
 // the line a click's place earns ("click: open Files · right-click: more").
-// Plain text: the bar's tooltip draws it as PlainText, and every part is
-// clipped.
+// A profile names the harness as "claude[tom]", and a pane an agent started
+// says which one did. Plain text: the bar's tooltip draws it as PlainText, and
+// every part is clipped.
 function tooltip(bead, words, sinceMs, hint) {
   if (!bead) return ""
   var w = words || {}
   if (bead.stopped) return stoppedTip(bead, w)
-  var parts = [clip(bead.kind, 24)]
+  var parts = [clip(bead.spec || bead.kind, 40)]
   if (bead.folder) parts.push(clip(bead.folder, 48))
   if (bead.machine) parts.push(clip(bead.machine, 64))
   var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark)
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
+  if (bead.startedBy) {
+    parts.push(clip(fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 96))
+  }
   var h = clip(hint, 96)
   if (h) parts.push(h)
   return parts.join(" \u00b7 ")
@@ -1865,6 +1990,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
+    spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
     ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,

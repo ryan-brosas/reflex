@@ -69,9 +69,9 @@ test("view: beads, machine, ask id, wait, inbox count", () => {
   expect(v.posts).toBe(2)
   expect(v.urgent).toBe(1)
   expect(v.beads).toEqual([
-    { pane: "t2", machine: "", kind: "pi", folder: "herdr", mark: "waiting", askId: 41, waitedMs: 60000 },
-    { pane: "t1", machine: "", kind: "pi", folder: "herdr", mark: "working", askId: null, waitedMs: null },
-    { pane: "vps/t3", machine: "vps", kind: "hermes", folder: "jev", mark: "done", askId: null, waitedMs: null },
+    { pane: "t2", machine: "", kind: "pi", profile: "", spec: "pi", folder: "herdr", mark: "waiting", askId: 41, waitedMs: 60000, depth: 0, startedBy: "" },
+    { pane: "t1", machine: "", kind: "pi", profile: "", spec: "pi", folder: "herdr", mark: "working", askId: null, waitedMs: null, depth: 0, startedBy: "" },
+    { pane: "vps/t3", machine: "vps", kind: "hermes", profile: "", spec: "hermes", folder: "jev", mark: "done", askId: null, waitedMs: null, depth: 0, startedBy: "" },
   ])
   expect(v.stale).toBe(false)
 })
@@ -84,6 +84,93 @@ test("order: waiting, then working, done, idle; the panes switched to last first
   // Recents, most recently switched to first, come first inside a state.
   expect(plain(Rail.view({ agents }, ord, true, null, null, null, ["t5", "t3"])).beads.map((b) => b.pane))
     .toEqual(["t3", "t6", "t5", "t2", "t4", "t1"])
+})
+
+test("identity: a profile names the harness everywhere, from one rule", () => {
+  expect(Rail.spec("claude", "tom")).toBe("claude[tom]")
+  expect([Rail.spec("pi", ""), Rail.spec("claude", null), Rail.spec(undefined, undefined)]).toEqual(["pi", "claude", ""])
+  const agents = [agent("t2", "idle", { kind: "claude", profile: "tom", cwd: "/home/me/.hermes" })]
+  const v = plain(Rail.view({ agents }, Rail.order([], agents), true))
+  expect(v.beads[0]).toMatchObject({ kind: "claude", profile: "tom", spec: "claude[tom]" })
+  // The harness icon still reads the kind; the label and tooltip read the spec.
+  expect(Rail.tooltip(v.beads[0], { idle: "idle" }, 0)).toBe("claude[tom] \u00b7 .hermes \u00b7 idle")
+  // A spec longer than 24 characters keeps its profile and closing "]" in the tooltip.
+  const longProfile = [agent("t3", "working", { kind: "pi-fabric", profile: "work-production", cwd: "/p/app" })]
+  const lv = plain(Rail.view({ agents: longProfile }, Rail.order([], longProfile), true))
+  expect(lv.beads[0].spec).toBe("pi-fabric[work-production]")
+  expect(Rail.tooltip(lv.beads[0], { working: "working" }, 0)).toBe("pi-fabric[work-production] \u00b7 app \u00b7 working")
+  // A start drawn before its agent shows the spec it will run in.
+  const s = plain(Rail.view({ agents: [] }, [], true, null, [{ id: "3", at: 0, kind: "claude[tom]", folder: "fresh", machine: "" }]))
+  expect(s.beads[0].spec).toBe("claude[tom]")
+  expect(Rail.tooltip(s.beads[0], { starting: "starting" }, 0)).toBe("claude[tom] \u00b7 fresh \u00b7 starting")
+})
+
+test("identity: a pane an agent started sits under it and says so", () => {
+  const agents = [
+    agent("t1", "working", { parent: "t2", title: "child work", cwd: "/p/app" }),
+    agent("t2", "idle", { title: "starter" }),
+  ]
+  // hc's own numbers put t1 first; nesting puts it under its starter instead.
+  const ord = Rail.order([], agents)
+  expect(ord).toEqual(["t2", "t1"])
+  const v = plain(Rail.view({ agents }, ord, true))
+  expect(v.beads.map((b) => b.pane)).toEqual(["t2", "t1"])
+  expect(v.beads[0]).toMatchObject({ depth: 0, startedBy: "" })
+  expect(v.beads[1]).toMatchObject({ depth: 1, startedBy: "starter" })
+  expect(Rail.tooltip(v.beads[1], { working: "working" }, 0)).toBe("pi \u00b7 app \u00b7 working \u00b7 started by starter")
+  // No title: the starter is named by its spec and folder (and "on <machine>" for remote), matching Models.swift.
+  const bare = [agent("t1", "idle", { cwd: "/p/herdr" }), agent("t2", "idle", { parent: "t1" })]
+  expect(plain(Rail.view({ agents: bare }, Rail.order([], bare), true)).beads[1].startedBy).toBe("pi \u00b7 herdr")
+  const remoteBare = [
+    agent("work/t1", "idle", { kind: "claude", profile: "tom", cwd: "/p/reflex" }),
+    agent("work/t2", "working", { parent: "work/t1", cwd: "/p/reflex" }),
+  ]
+  expect(plain(Rail.view({ agents: remoteBare }, Rail.order([], remoteBare), true)).beads[1].startedBy)
+    .toBe("claude[tom] \u00b7 reflex on work")
+  // A starter that is not listed leaves its child where it was; two panes that
+  // started each other keep both, and depth stops at MAX_DEPTH.
+  expect(Rail.order([], [agent("t5", "idle", { parent: "t9" })])).toEqual(["t5"])
+  expect(Rail.order([], [agent("t5", "idle", { parent: "t9" }), agent("t9", "idle", { parent: "t5" })]).slice().sort()).toEqual(["t5", "t9"])
+  const chain = [
+    agent("t1", "idle"),
+    agent("t2", "idle", { parent: "t1" }),
+    agent("t3", "idle", { parent: "t2" }),
+    agent("t4", "idle", { parent: "t3" }),
+    agent("t5", "idle", { parent: "t4" }),
+  ]
+  const deep = plain(Rail.view({ agents: chain }, Rail.order([], chain), true)).beads
+  expect(deep.map((b) => b.pane + ":" + b.depth)).toEqual(["t1:0", "t2:1", "t3:2", "t4:3", "t5:3"])
+  expect(Rail.MAX_DEPTH).toBe(3)
+  // Past MAX_BEADS, folding done/idle happens before nesting: a waiting child
+  // of a folded idle starter stays before working beads with depth 0 (still
+  // naming its live starter), while its own working grandchild nests under it.
+  const many = [
+    agent("t1", "idle", { title: "idle starter" }),
+    agent("t2", "working"),
+    agent("t3", "blocked", { parent: "t1" }),
+    agent("t4", "working", { parent: "t3", title: "grandchild" }),
+  ]
+  for (let i = 5; i <= 14; i++) many.push(agent("t" + i, i % 2 ? "idle" : "done"))
+  const folded = plain(Rail.view({ agents: many, inbox: [] }, Rail.order([], many), true)).beads
+  expect(folded.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark + ":d" + b.depth)).toEqual([
+    "t3:waiting:d0", "t4:working:d1", "t2:working:d0", "done:5", "idle:6",
+  ])
+  expect(folded[0].startedBy).toBe("idle starter")
+  expect(folded[1].startedBy).toBe("pi \u00b7 herdr")
+})
+
+test("identity: Peek carries the profile it runs in", () => {
+  const state = {
+    now: 1000,
+    agents: [agent("t2", "blocked", { kind: "claude", profile: "tom", cwd: "/p/reflex" })],
+    inbox: [{ id: 7, kind: "ask", pane: "t2", at: 0, agent: "claude \u00b7 reflex", body: "Fix it?\n \u276f 1. Yes\n   2. No\n", options: [{ key: "1", label: "Yes" }] }],
+  }
+  const p = plain(Rail.peek(state, "t2"))
+  expect(p).toMatchObject({ kind: "claude", profile: "tom", spec: "claude[tom]" })
+  // No profile: the chip says nothing and the spec is the bare kind.
+  const plainClaude = agent("t3", "blocked", { kind: "claude" })
+  expect(plain(Rail.peek({ now: 1, agents: [plainClaude], inbox: [{ id: 8, kind: "ask", pane: "t3", at: 0, body: "q\n \u276f 1. Yes\n", options: [{ key: "1", label: "Yes" }] }] }, "t3")))
+    .toMatchObject({ kind: "claude", profile: "", spec: "claude" })
 })
 
 test("view: past 12, working and waiting keep a bead, done and idle fold into a row per state", () => {
@@ -485,7 +572,7 @@ test("pi's arrow list: not a numbered prompt, not one line, not far from the bot
 test("peek: reflexd's options, answered through reflexd", () => {
   const v = plain(Rail.peek(stateWith([ask()]), "t7"))
   expect(v).toEqual({
-    pane: "t7", itemId: 5, machine: "", kind: "pi", head: "pi \u00b7 herdr", mark: "waiting", waitedMs: 120000,
+    pane: "t7", itemId: 5, machine: "", kind: "pi", profile: "", spec: "pi", head: "pi \u00b7 herdr", mark: "waiting", waitedMs: 120000,
     question: "Do you want to proceed?", via: "reflexd",
     options: [{ key: "1", label: "Yes", keys: null }, { key: "2", label: "No", keys: null }],
   })
@@ -755,6 +842,8 @@ test("notice: who waits, where, and the question", () => {
     .toEqual({ pane: "t7", title: "pi is waiting · herdr", body: "Do you want to proceed?" })
   const vps = stateWith([ask({ pane: "vps/t7" })], [agent("vps/t7", "blocked", { kind: "claude" })])
   expect(Rail.notice(vps, "vps/t7", words).title).toBe("claude is waiting · herdr · vps")
+  const profiled = stateWith([ask({ pane: "t8" })], [agent("t8", "blocked", { kind: "claude", profile: "work-staging" })])
+  expect(Rail.notice(profiled, "t8", words).title).toBe("claude[work-staging] is waiting · herdr")
   expect(Rail.notice(stateWith([]), "t7", words).body).toBe("Waiting for your answer")
   expect(Rail.notice(stateWith([ask({ body: piBody, options: [] })]), "t7", words).body).toBe("Allow edit to daemon/src/main.ts?")
   expect(Rail.notice(stateWith([]), "$(id)", words)).toBe(null)
@@ -878,6 +967,9 @@ test("itemNotice: finished, with its folder and Open terminal; a note without bu
   // An ask is a wait and a route pick the Ask bar's: neither is news here.
   expect(Rail.itemNotice(s, { id: 15, kind: "ask", pane: "t7" }, words)).toBe(null)
   expect(Rail.itemNotice(s, { kind: "ready", pane: "t7" }, words)).toBe(null)
+  // A profiled finished agent includes its profile in the notification title.
+  const sp = { now: 1, agents: [agent("t8", "done", { kind: "claude", profile: "tom", cwd: "/mnt/hdd2/projects/reflex" })], inbox: [] }
+  expect(Rail.itemNotice(sp, readyItem({ id: 17, pane: "t8" }), words).title).toBe("claude[tom] finished · reflex")
   // A catalog that ships no words still reads.
   expect(Rail.itemNotice(s, readyItem({ id: 16 }), {}).title).toBe("pi finished · reflex")
 })

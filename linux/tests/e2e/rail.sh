@@ -206,9 +206,11 @@ done
 #    Rail.ordered), the folded states' rows after the beads, and the stopped
 #    ring last (it is not an agent). A state change moves a bead now, so its
 #    place inside its state — the recents tie-break — is not checked here.
+#    A pane an agent started sits under its starter whatever its state
+#    (Models-1.6, the Mac's nest), so only depth 0 rows are ranked here.
 if dump && jq -e --arg pane "$agent" '
     def rank: if . == "waiting" then 0 elif . == "working" then 1 elif . == "done" then 2 elif . == "idle" then 3 else 4 end;
-    ([.beads[] | select(.mark != "stopped") | .mark | rank]) as $r
+    ([.beads[] | select(.mark != "stopped") | select((.depth // 0) == 0) | .mark | rank]) as $r
     | ($r == ($r | sort))
       and ([.beads[] | select(.mark == "stopped") | .mark] as $ring
         | if ($ring | length) == 0 then true else (.beads | last | .mark) == "stopped" end)
