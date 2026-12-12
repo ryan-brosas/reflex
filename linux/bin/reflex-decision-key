@@ -22,8 +22,19 @@ setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile"
 port=$(setting REFLEX_PORT)
 base=http://127.0.0.1:${port:-47823}
 
+# reflexd hands each task to jev-fabric, so make sure it is there and that its
+# installer actually changed something: reflex-tools says 'It ran, but
+# jev-fabric is still X.' when it did not, and restarts reflexd only then
+# (Onboarding.swift:1100, :1118).
+rtools=$(dirname "$(readlink -f "$0")")/reflex-tools
+if [ "${1:-}" != --check ] && [ -x "$rtools" ] && ! command -v jev-fabric > /dev/null 2>&1; then
+  echo "jev-fabric is missing, and reflexd routes every task through it. Installing it..."
+  "$rtools" ensure jev || echo "  install it with: $("$rtools" command jev)"
+fi
+
 if [ "${1:-}" != --check ]; then
-  # Storing needs the keyring; --check only asks reflexd.
+  # Storing needs the keyring; --check only asks reflexd; the pacman line is
+  # the fallback when Reflex's own installer is not the way you want it.
   if ! command -v secret-tool > /dev/null 2>&1; then
     echo "secret-tool is missing. Install it: sudo pacman -S libsecret"
     exit 1

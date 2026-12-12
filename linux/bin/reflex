@@ -14,12 +14,22 @@ export REFLEX_DATA
 # the Reflex that moved this session over its bus, and only the Mac app answers
 # that (Mesh.swift). Here they would wait for an answer that never comes
 # (1800 s for home run) and then blame a Mac that is not there, so say it now
-# instead.
+# instead. `reflex update` is not one of the shared script's commands either:
+# it runs each tool's own updater, prints its version before and after, and
+# exits on what the update did (Onboarding.swift:738).
+self=$(readlink -f "$0")
 case ${1:-} in
   home | move | on)
     echo "reflex: $1 is not available on Linux yet: nothing here answers the Reflex that moved a session." >&2
     exit 1 ;;
+  update)
+    shift
+    tools=${self%/*}/reflex-tools
+    [ -x "$tools" ] || {
+      echo "reflex: $tools is missing; install it with linux/install.sh" >&2
+      exit 1
+    }
+    exec "$tools" update "$@" ;;
 esac
 
-self=$(readlink -f "$0")
 exec "${self%/*}/../scripts/reflex.sh" "$@"

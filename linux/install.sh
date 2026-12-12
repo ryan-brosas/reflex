@@ -6,6 +6,8 @@
 # restarts, and keeps your token and settings, and where the rail sits in your bar.
 #
 #   linux/install.sh
+#   linux/install.sh --tools                   also install or update hc and jev-fabric,
+#                                              and herdr, instabox and boat where installed
 #   REFLEX_ROOTS=/src:/work linux/install.sh   first install: limit search to these folders
 #
 # Settings live in ~/.local/share/reflex/reflexd.env (private, yours to edit;
@@ -16,17 +18,44 @@ share=${XDG_DATA_HOME:-$HOME/.local/share}/reflex
 bin=$HOME/.local/bin
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 envfile=$share/reflexd.env
+# The vendor CLIs Reflex runs on: each tool's own installer and updater, with a
+# deadline and a version re-read (linux/bin/reflex-tools).
+rtools=$repo/linux/bin/reflex-tools
 
+tools=0
+for arg in "$@"; do
+  case $arg in
+    --tools | --update) tools=1 ;;
+    -h | --help)
+      echo "usage: linux/install.sh [--tools]"
+      echo "  --tools   also install or update hc (herdr-core) and jev-fabric,"
+      echo "            and herdr, instabox and boat where they are installed"
+      exit 0 ;;
+    *)
+      echo "install: unknown option: $arg (try --tools)" >&2
+      exit 2 ;;
+  esac
+done
+
+# A missing prerequisite says which one, how to install it, and (for the tools
+# Reflex itself installs) that install.sh can do it, so the line can be copied
+# and run (Onboarding.swift:1683).
 need() {
-  command -v "$1" > /dev/null 2>&1 || {
-    echo "install: needs $1 ($2)" >&2
-    exit 1
-  }
+  command -v "$1" > /dev/null 2>&1 && return 0
+  echo "install: needs $1 ($2)" >&2
+  how=$("$rtools" command "$1" 2> /dev/null || true)
+  if [ -n "$how" ]; then
+    echo "  install it with: $how" >&2
+    echo "  or run: linux/install.sh --tools" >&2
+  else
+    echo "  install it with: $2" >&2
+  fi
+  exit 1
 }
+
 need bun "https://bun.sh"
-need hc "herdr-core"
-need jq "package jq"
 need curl "package curl"
+need jq "package jq"
 need systemctl "systemd"
 [ "$(uname -m)" = x86_64 ] || {
   echo "install: only x86_64 Linux for now" >&2
@@ -36,6 +65,36 @@ need systemctl "systemd"
   echo "install: the units expect ~/.local/share/reflex; unset XDG_DATA_HOME" >&2
   exit 1
 }
+
+# Setup installs what Reflex runs on with each tool's own installer, and
+# updates what is already there, instead of stopping because hc is missing
+# (Onboarding.swift:1684, :1686). herdr, instabox and boat are only touched
+# where their CLI is already installed: on Linux they are optional.
+if [ "$tools" = 1 ]; then
+  "$rtools" ensure || echo "install: one tool did not install or update; the line above says why" >&2
+fi
+
+# hc is what runs your agents: offer its installer before giving up.
+if ! command -v hc > /dev/null 2>&1; then
+  echo "install: needs hc (herdr-core) - nothing runs your agents without it" >&2
+  echo "  install it with: $("$rtools" command core)" >&2
+  if [ -t 0 ]; then
+    printf 'Install herdr-core now? [Y/n] '
+    read -r answer || answer=
+    case ${answer:-y} in
+      [nN]*)
+        echo "  skipped; run this when you have it: linux/install.sh --tools" >&2
+        exit 1 ;;
+      *) "$rtools" ensure core || {
+        echo "install: herdr-core did not install; the line above says why" >&2
+        exit 1
+      } ;;
+    esac
+  else
+    echo "  or run: linux/install.sh --tools" >&2
+    exit 1
+  fi
+fi
 
 echo "Building reflexd"
 (cd "$repo/daemon" && bun run --silent build:linux > /dev/null)
@@ -54,6 +113,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-web"
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
   "$repo/linux/bin/reflex-attach" "$repo/linux/bin/reflex-scan" \
   "$repo/linux/bin/reflex-awake" "$repo/linux/bin/reflex-question" \
+  "$repo/linux/bin/reflex-tools" \
   "$share/bin.new/"
 for d in web scripts bin; do
   rm -rf "${share:?}/$d"
@@ -108,15 +168,26 @@ systemctl --user restart reflexd.service reflex-machines.timer
 
 port=$(sed -n "s/^REFLEX_PORT=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" | tail -n 1)
 port=${port:-47823}
+# reflexd answering is the install working; when it does not, say the last
+# attempt's own reason, then what to do about it (Onboarding.swift:1683,
+# CLIUpdates.extractFailureMessage).
+healthlog=$(mktemp)
+trap 'rm -f "$healthlog"' EXIT INT TERM HUP
 i=0
-until curl -fs -m 2 -o /dev/null "http://127.0.0.1:$port/api/health"; do
+while :; do
+  status=0
+  curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$port/api/health" 2> "$healthlog" && break
+  status=$?
   i=$((i + 1))
   [ "$i" -lt 30 ] || {
-    echo "install: reflexd did not answer; see: journalctl --user -u reflexd" >&2
+    echo "install: reflexd did not answer on 127.0.0.1:$port: $("$rtools" say-failure "$status" "$healthlog")" >&2
+    echo "  restart it with: systemctl --user restart reflexd" >&2
+    echo "  see: journalctl --user -u reflexd" >&2
     exit 1
   }
   sleep 0.5
 done
+rm -f "$healthlog"
 systemctl --user start --no-block reflex-machines.service
 echo "reflexd is running on 127.0.0.1:$port"
 
@@ -180,3 +251,8 @@ if ! command -v secret-tool > /dev/null 2>&1 ||
   echo "To let the Ask bar route tasks, store your decision-model key once, in your own terminal:"
   echo "  $share/bin/reflex-decision-key"
 fi
+
+# The CLIs your agents run on have their own updaters. Say how to reach them;
+# none of this is omarchy-update, which only updates the desktop.
+echo "Tools: reflex update (herdr-core, herdr, jev-fabric; instabox and boat where installed)"
+echo "       $share/bin/reflex-tools status   what is installed, and which version"
