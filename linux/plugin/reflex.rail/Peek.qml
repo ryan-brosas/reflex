@@ -27,6 +27,12 @@ KeyboardPanel {
   // A request from another machine (Run / Show / Send / Move, or Not Now):
   // there is no terminal here to open, so the card says so.
   readonly property bool onBus: !!v && v.via === "bus"
+  // A route item (reflexd asking where a request should go): the Mac's route
+  // card, "Where should this go?" over the request, keyed by item id and
+  // with no pane, so there is no terminal to open on it.
+  readonly property bool routeCard: !!v && v.route === true
+  // Clear (× / del): only while the card is asking on a reflexd inbox item.
+  readonly property bool canClear: !!v && !onBus && phase === "ask"
   readonly property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.75)
   // Warnings are amber (this theme's urgent is grey) and an armed Dismiss is
   // red, as the board draws them.
@@ -214,7 +220,7 @@ KeyboardPanel {
       // the one waiting for you.
       Item {
         id: gateRule
-        visible: panel.gateText !== ""
+        visible: panel.gatePane !== "" && panel.gateText !== ""
         width: parent.width
         height: gateRow.height + 12
 
@@ -607,20 +613,25 @@ KeyboardPanel {
         }
 
         // Header: the bead, "pi · herdr", and on the right how long it has
-        // waited ("vps · 5m" for another machine), or what happened.
+        // waited ("vps · 5m" for another machine), or what happened; then the
+        // × that clears the question (the Mac's xmark, EdgeStrip.swift:1842,
+        // pressed here as del). A route item reads "Where should this go?"
+        // over "Pick where your request goes" (EdgeStrip.swift:1802).
         Item {
+          id: headBox
           width: parent.width
-          height: 20
+          height: 20 + (routeSub.visible ? routeSub.implicitHeight + 1 : 0)
 
           Bead {
             id: mark
             anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 4
             width: 12
             height: 12
             mark: !panel.v ? "waiting"
               : panel.phase === "sent" ? "working"
-              : panel.phase === "failed" && panel.rail.peekFailure === "moved" ? panel.rail.liveMark(panel.v.pane)
+              : panel.phase === "failed" && panel.rail.peekFailure === "moved" && panel.v.pane !== "" ? panel.rail.liveMark(panel.v.pane)
               : panel.v.mark
             remote: !!panel.v && panel.v.machine !== ""
             foreground: panel.foreground
@@ -628,14 +639,17 @@ KeyboardPanel {
           }
 
           Text {
+            id: headText
             anchors.left: mark.right
             anchors.leftMargin: 8
-            anchors.right: meta.left
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: meta.visible ? meta.left : (clearCap.visible ? clearCap.left : parent.right)
+            anchors.rightMargin: (meta.visible || clearCap.visible) ? 8 : 0
+            anchors.top: parent.top
+            height: 20
+            verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            text: panel.v ? panel.v.head : ""
+            text: panel.routeCard ? panel.t("peek.whereGoes") : (panel.v ? panel.v.head : "")
             color: panel.foreground
             font.family: panel.fontFamily
             font.pixelSize: Style.font.subtitle
@@ -643,14 +657,58 @@ KeyboardPanel {
           }
 
           Text {
-            id: meta
+            id: routeSub
+            visible: panel.routeCard
+            anchors.left: headText.left
+            anchors.right: headText.right
+            anchors.top: headText.bottom
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            text: panel.t("peek.pickWhere")
+            color: panel.secondary
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Item {
+            id: clearCap
+            visible: panel.canClear
             anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.top: parent.top
+            width: 18
+            height: 20
+
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "\u00d7"
+              color: clearHit.containsMouse ? panel.foreground : panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.subtitle
+            }
+
+            MouseArea {
+              id: clearHit
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: panel.key("del")
+            }
+          }
+
+          Text {
+            id: meta
+            visible: !panel.routeCard
+            anchors.right: clearCap.visible ? clearCap.left : parent.right
+            anchors.rightMargin: clearCap.visible ? 8 : 0
+            anchors.top: parent.top
+            height: 20
+            verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
             text: {
-              if (!panel.v) return ""
+              if (!panel.v || panel.routeCard) return ""
               if (panel.phase === "sent") return panel.t("working")
-              if (panel.phase === "failed") return panel.t(panel.rail.peekFailure === "moved" ? "peek.movedOn" : "peek.notSent")
+              if (panel.phase === "failed") return panel.t(panel.rail.peekFailure === "moved" ? "peek.movedOn" : panel.rail.peekFailure === "dismiss" ? "peek.notCleared" : "peek.notSent")
               var age = typeof panel.v.waitedMs === "number" ? " " + Rail.age(panel.v.waitedMs) : ""
               return panel.v.machine !== "" ? Rail.clip(panel.v.machine, 24) + " \u00b7" + age : panel.t("waiting") + age
             }
@@ -684,7 +742,7 @@ KeyboardPanel {
           }
 
           Text {
-            visible: question.truncated || (!!panel.v && panel.v.options.length === 0)
+            visible: !panel.routeCard && (question.truncated || (!!panel.v && panel.v.options.length === 0))
             width: parent.width
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
@@ -895,6 +953,7 @@ KeyboardPanel {
             lineHeight: 19
             text: !panel.rail ? "" : panel.rail.peekFailure === "moved"
               ? Rail.fill(panel.t("peek.moved"), { kind: panel.v ? panel.v.kind : "" })
+              : panel.rail.peekFailure === "dismiss" ? panel.t("peek.couldNotClear")
               : panel.t("peek.couldNotSend")
             color: panel.foreground
             font.family: panel.fontFamily
@@ -913,7 +972,8 @@ KeyboardPanel {
           }
         }
 
-        // Footer: enter opens the terminal, esc closes.
+        // Footer: enter opens the terminal, del clears the question, esc
+        // closes. A route item has no terminal, so it says del and esc only.
         Item {
           visible: panel.phase === "ask" || panel.phase === "failed"
           width: parent.width
@@ -930,7 +990,7 @@ KeyboardPanel {
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             spacing: 6
-            visible: !panel.onBus
+            visible: !panel.onBus && !panel.routeCard
             Text { textFormat: Text.PlainText; text: "enter"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
             Text { textFormat: Text.PlainText; text: panel.t("peek.openTerminal"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
           }
@@ -940,6 +1000,10 @@ KeyboardPanel {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             spacing: 6
+            visible: !!panel.v
+            Text { visible: panel.canClear; textFormat: Text.PlainText; text: "del"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
+            Text { visible: panel.canClear; textFormat: Text.PlainText; text: panel.t("peek.clear"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
+            Item { visible: panel.canClear; width: 8; height: 1 }
             Text { textFormat: Text.PlainText; text: "esc"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
             Text { textFormat: Text.PlainText; text: panel.t("peek.close"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
           }
@@ -1098,9 +1162,10 @@ KeyboardPanel {
       // "Shadow \u00b7" prefix, the command and where it came from, how long Jev
       // took and how long ago. A row opens to the full command, pane, cwd,
       // session and reason; Deferred only re-reads the log filtered to the
-      // deferred and blocked decisions.
+      // deferred and blocked decisions. No pane (a route item, a machine
+      // request): nothing to scope to, so no list rather than every agent's.
       Column {
-        visible: !!panel.rail && panel.phase !== "sent"
+        visible: !!panel.rail && panel.phase !== "sent" && panel.gatePane !== ""
         width: parent.width
         spacing: 6
 

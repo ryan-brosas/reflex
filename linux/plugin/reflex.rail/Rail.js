@@ -208,6 +208,20 @@ function asksOf(inbox) {
   return asks
 }
 
+// A route item: reflexd asking where a request should go. It has no pane
+// (reflexd posts it with kind "route" and pane ""), so asksOf never gives it
+// a bead; Peek shows it keyed by its item id. The newest when no id
+// is given (reflexd puts new items first), null when there is none.
+function routeOf(inbox, itemId) {
+  var list = Array.isArray(inbox) ? inbox : []
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (!it || it.kind !== "route" || typeof it.id !== "number" || !(it.id > 0)) continue
+    if (itemId === undefined || it.id === itemId) return it
+  }
+  return null
+}
+
 // Peek (slice 4)
 // --------------
 // An ask item's body is the screen's last 24 non-empty lines
@@ -307,6 +321,22 @@ function withFull(option, text) {
   return option
 }
 
+// The choices reflexd offers on an item: a checked key, up to nine numbered
+// plus ⇥ (its "Next" after a checkbox list's choices), even after nine.
+function optionsOf(item) {
+  var options = []
+  var given = Array.isArray(item && item.options) ? item.options : []
+  var numbered = 0
+  for (var i = 0; i < given.length; i++) {
+    var o = given[i]
+    if (!o || typeof o.key !== "string" || !/^([1-9]|\u21e5)$/.test(o.key)) continue
+    if (o.key !== "\u21e5" && ++numbered > 9) continue
+    if (o.key === "\u21e5" && options.some(function (x) { return x.key === "\u21e5" })) continue
+    options.push(withFull({ key: o.key, label: clip(o.label, MAX_LABEL), keys: null }, o.label))
+  }
+  return options
+}
+
 // The Peek card for a pane (PeekView), or null when it has no question.
 // via "reflexd": answered with POST /api/answer {item, key, pane}; via
 // "keys": a pi → list, answered with `hc keys <pane> <keys>`; "" when there
@@ -318,18 +348,7 @@ function peek(state, pane) {
   var agents = Array.isArray(state.agents) ? state.agents : []
   var agent = null
   for (var a = 0; a < agents.length; a++) if (agents[a] && agents[a].pane === pane) agent = agents[a]
-  var options = []
-  // Up to nine numbered choices, and ⇥ (reflexd's "Next" after a
-  // checkbox list's choices) even after nine of them.
-  var given = Array.isArray(item.options) ? item.options : []
-  var numbered = 0
-  for (var i = 0; i < given.length; i++) {
-    var o = given[i]
-    if (!o || typeof o.key !== "string" || !/^([1-9]|\u21e5)$/.test(o.key)) continue
-    if (o.key !== "\u21e5" && ++numbered > 9) continue
-    if (o.key === "\u21e5" && options.some(function (x) { return x.key === "\u21e5" })) continue
-    options.push(withFull({ key: o.key, label: clip(o.label, MAX_LABEL), keys: null }, o.label))
-  }
+  var options = optionsOf(item)
   var via = options.length ? "reflexd" : ""
   if (!options.length) {
     options = menuOf(item.body)
@@ -346,6 +365,35 @@ function peek(state, pane) {
     waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
     question: clip(questionOf(item.body), MAX_QUESTION),
     via: via,
+    options: options
+  }
+}
+
+// The Peek card for a route item (reflexd asking where a request should go),
+// or null when it is not in the inbox. No pane and no bead: keyed by item id,
+// the title is the Mac's route card ("Where should this go?", the request as
+// its body) and the choices are the places it may go, answered through
+// reflexd like any ask. route: true is what says so on the card.
+function peekRoute(state, itemId) {
+  if (!state || typeof itemId !== "number" || !(itemId > 0)) return null
+  var item = routeOf(state.inbox, itemId)
+  if (!item) return null
+  var options = optionsOf(item)
+  return {
+    pane: "",
+    route: true,
+    itemId: item.id,
+    machine: "",
+    // What reflexd posts the item with (agent "reflex"): the card says
+    // "reflex moved on…" and never a harness the request does not have yet.
+    kind: "reflex",
+    head: clip(item.agent || "reflex", MAX_HEAD),
+    // The Mac draws a route item in the working tone, not the waiting one:
+    // nothing is blocked on it (EdgeStrip.swift:1846).
+    mark: "working",
+    waitedMs: typeof item.at === "number" && typeof state.now === "number" ? Math.max(0, state.now - item.at) : null,
+    question: clip(String(item.body || ""), MAX_QUESTION),
+    via: options.length ? "reflexd" : "",
     options: options
   }
 }
@@ -471,6 +519,28 @@ function arrivals(state, known, quiet, front) {
   return { known: next, fresh: fresh }
 }
 
+// The route items that began since the last listing: reflexd asking where a
+// request should go. They have no pane and no bead, so Rail.arrivals never
+// sees them; a new one is announced like a wait (Service.qml arrive). known:
+// {item id: true} from the last listing; quiet: the first listing since the
+// link came up (reflexd restarts renumber its items), whose are taken as
+// known and never announced.
+function routeArrivals(inbox, known, quiet) {
+  var next = {}
+  var fresh = []
+  var was = known || {}
+  var list = Array.isArray(inbox) ? inbox : []
+  var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k) }
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i]
+    if (!it || it.kind !== "route" || typeof it.id !== "number" || !(it.id > 0)) continue
+    next[it.id] = true
+    if (quiet || has(was, String(it.id))) continue
+    fresh.push(it.id)
+  }
+  return { known: next, fresh: fresh }
+}
+
 // Seen
 // ----
 // Opening a pane's terminal reads it: its replies, notes and questions stop
@@ -539,13 +609,28 @@ function notice(state, pane, words) {
   return { pane: pane, title: argText(clip(parts.join(" \u00b7 "), 120)), body: argText(clip(question, 300)) }
 }
 
+// The notification for a route item: the Ask bar's question over the request
+// it could not place. words: { route }. No pane (there is none): it carries
+// the item id instead, which the Answer action passes after --with.
+function routeNotice(item, words) {
+  if (!item || item.kind !== "route" || typeof item.id !== "number" || !(item.id > 0)) return null
+  var w = words || {}
+  var body = String(item.body === undefined || item.body === null ? "" : item.body)
+  return {
+    pane: "",
+    item: item.id,
+    title: argText(clip(w.route || "Where should this go?", 120)),
+    body: argText(clip(body, 300))
+  }
+}
+
 // Finished, posted, and reflex's notes (board 10)
 // -----------------------------------------------
 // The Mac says one thing when a session stops working, when an agent posts to
 // your For You feed, and when reflex itself leaves a note (BackgroundWatch
 // .swift:86, Replies.swift, Client.swift:907-939). A wait is already announced
-// by Rail.arrivals; a route pick is the Ask bar's, never a session's, and is
-// never announced.
+// by Rail.arrivals, and a route pick (reflexd asking where a request should
+// go) by Rail.routeArrivals: both open Peek from their Answer.
 
 // An inbox item's kind as a notification: "finished" for a session that
 // stopped working (reflexd's "ready", daemon/src/core.ts:339; "reply" is the
@@ -1779,9 +1864,9 @@ if (typeof module !== "undefined") {
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
-    asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, choice: choice,
+    asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, peekRoute: peekRoute, routeOf: routeOf, choice: choice,
     LINE_KEYS: LINE_KEYS,
-    fill: fill, arrivals: arrivals, notice: notice,
+    fill: fill, arrivals: arrivals, notice: notice, routeArrivals: routeArrivals, routeNotice: routeNotice,
     stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, keyList: keyList,
     stepIndex: stepIndex,
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,

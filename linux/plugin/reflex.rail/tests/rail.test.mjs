@@ -503,6 +503,46 @@ test("peek: keys and labels are checked and clipped, at most nine", () => {
   expect(Rail.peek(stateWith([ask({ body: "Q\n1. " + "x".repeat(900) + "\n2. y", agent: "p".repeat(200) })]), "t7").head.length).toBe(64)
 })
 
+// A route item: reflexd asking where a request should go (daemon/src/main.ts
+// posts it with kind "route" and pane ""). It draws no bead; Peek shows it
+// keyed by item id and answers it through reflexd with pane "".
+const route = (extra) => ({
+  id: 44, kind: "route", pane: "", agent: "reflex", title: "Where should this go?",
+  body: "send the failing test fix to an agent", options: [opt("1", "pi in herdr"), opt("2", "claude in herdr")], at: 80000, ...extra,
+})
+
+test("route: no bead, and Peek keyed by item id answers through reflexd", () => {
+  const state = stateWith([ask(), route()])
+  // asksOf keeps its pane filter, so the route item never becomes a bead's ask.
+  expect(Object.keys(Rail.asksOf(state.inbox))).toEqual(["t7"])
+  const beads = Rail.view(state, Rail.order([], state.agents), true).beads
+  expect(beads.map((b) => b.pane)).toEqual(["t7"])
+  const v = plain(Rail.peekRoute(state, 44))
+  expect(v).toEqual({
+    pane: "", route: true, itemId: 44, machine: "", kind: "reflex", head: "reflex",
+    mark: "working", waitedMs: 120000, question: "send the failing test fix to an agent", via: "reflexd",
+    options: [{ key: "1", label: "pi in herdr", keys: null }, { key: "2", label: "claude in herdr", keys: null }],
+  })
+  // The card's keys are the places: choice reads them as any ask's.
+  expect(plain(Rail.choice(v, "2")).label).toBe("claude in herdr")
+  expect(Rail.choice(v, "9")).toBe(null)
+})
+
+test("route: only a listed route item by id, nothing else", () => {
+  const state = stateWith([ask(), route()])
+  expect(Rail.peekRoute(state, 5)).toBe(null)
+  expect(Rail.peekRoute(state, "44")).toBe(null)
+  expect(Rail.peekRoute(state, 0)).toBe(null)
+  expect(Rail.peekRoute(state, -1)).toBe(null)
+  expect(Rail.peekRoute(state, 4.5)).toBe(null)
+  expect(Rail.peekRoute(null, 44)).toBe(null)
+  expect(Rail.peekRoute({ agents: [], inbox: [] }, 44)).toBe(null)
+  // A route item whose body is empty still opens: the card says nothing over it.
+  expect(Rail.peekRoute(stateWith([route({ body: "" })]), 44).question).toBe("")
+  // No choices offered: nothing to press, so it says so rather than a menu.
+  expect(Rail.peekRoute(stateWith([route({ options: [] })]), 44).via).toBe("")
+})
+
 test("a bead's askId is its pane's newest question", () => {
   const s = { now: 1, agents: [agent("t7", "blocked")], inbox: [ask({ id: 9 }), ask({ id: 5 })] }
   expect(Rail.view(s, ["t7"], true, null).beads[0].askId).toBe(9)
@@ -684,6 +724,38 @@ test("arrivals: a wait on the pane whose terminal has the keys is known, never f
   // No focused pane: unchanged.
   expect(plain(Rail.arrivals(live, {}, false, "").fresh)).toEqual(["t1", "t2"])
   expect(plain(Rail.arrivals(live, {}, false).fresh)).toEqual(["t1", "t2"])
+})
+
+// Route items are announced like a wait, one per item id (Rail.notice), since
+// they have no pane for Rail.arrivals to find.
+test("routeArrivals: one notice per route item, quiet on the first listing", () => {
+  const r1 = (id) => ({ id, kind: "route", pane: "", agent: "reflex", title: "Where should this go?", body: "x", options: [] })
+  let r = Rail.routeArrivals([r1(7)], {}, true)
+  expect(plain(r)).toEqual({ known: { 7: true }, fresh: [] })
+  r = Rail.routeArrivals([r1(7)], r.known, false)
+  expect(plain(r)).toEqual({ known: { 7: true }, fresh: [] })
+  // A new one is fresh, once; the newest first as reflexd lists them.
+  r = Rail.routeArrivals([r1(9), r1(7)], r.known, false)
+  expect(plain(r)).toEqual({ known: { 9: true, 7: true }, fresh: [9] })
+  expect(plain(Rail.routeArrivals([r1(9), r1(7)], r.known, false).fresh)).toEqual([])
+  // Answered or dismissed: gone from the listing, and gone from known.
+  expect(plain(Rail.routeArrivals([r1(7)], r.known, false))).toEqual({ known: { 7: true }, fresh: [] })
+  // Anything that is not a route item with a positive id is ignored.
+  const junk = [{ id: 1, kind: "ask", pane: "t7", options: [] }, { id: 2, kind: "route", pane: "" }, { id: "3", kind: "route", pane: "" }, { id: 0, kind: "route", pane: "" }, null, { kind: "route" }]
+  expect(plain(Rail.routeArrivals(junk, {}, false))).toEqual({ known: { 2: true }, fresh: [2] })
+  expect(plain(Rail.routeArrivals(null, {}, false))).toEqual({ known: {}, fresh: [] })
+})
+
+test("routeNotice: the question over the request, its id for the action", () => {
+  const n = plain(Rail.routeNotice({ id: 44, kind: "route", body: "fix the test\nplease", agent: "reflex" }, { route: "Where should this go?" }))
+  expect(n).toEqual({ pane: "", item: 44, title: "Where should this go?", body: "fix the test please" })
+  // Never an option of omarchy-notification-send: a body starting with - is
+  // guarded the way agent text is.
+  expect(Rail.routeNotice({ id: 44, kind: "route", body: "--image=/etc/passwd" }).body).toBe("\u2060--image=/etc/passwd")
+  expect(Rail.routeNotice({ id: 44, kind: "route", body: "x".repeat(500) }).body.length).toBe(300)
+  expect(Rail.routeNotice({ id: 44, kind: "ask", body: "x" })).toBe(null)
+  expect(Rail.routeNotice({ id: "44", kind: "route", body: "x" })).toBe(null)
+  expect(Rail.routeNotice(null)).toBe(null)
 })
 
 // Seen (Client.seen, Client.swift:939)

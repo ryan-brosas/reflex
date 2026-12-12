@@ -686,7 +686,7 @@ Item {
 
   // Peek's line: the newest decision the guard logged for the pane the card
   // is about, never another agent's, or null.
-  readonly property var gateLast: Rail.gateLatest(gateLog, peekPane)
+  readonly property var gateLast: peekPane !== "" ? Rail.gateLatest(gateLog, peekPane) : null
   // The mode reflexd reports, else the one reflexd.env asked for.
   readonly property string gateMode: gateStatus && typeof gateStatus.mode === "string" ? gateStatus.mode : gate.mode
 
@@ -1746,6 +1746,11 @@ Item {
   // "send" (the answer did not go; peekDetail says why). peekShown is the
   // PeekView on the card: live while asking, frozen once a key is pressed.
   property string peekPane: ""
+  // A route item's id: reflexd asking where a request should go. It has no
+  // pane, so the card is keyed by item id instead (Rail.peekRoute), and
+  // peekPane stays "": there is no terminal to open on it and its answer
+  // posts pane "", as the Mac and the web Inbox do.
+  property int peekRouteItem: -1
   property string peekScreen: ""
   property string peekPhase: ""
   property string peekFailure: ""
@@ -1758,7 +1763,7 @@ Item {
   // Peeks opened, by what opened them: a bead click, a notification's
   // Answer, or `omarchy-shell reflex.rail peek`.
   property var peeked: ({ click: 0, notice: 0, ipc: 0 })
-  readonly property var peekBase: peekPane !== "" ? Rail.peek(agentState, peekPane) : null
+  readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane) : null)
   // Claude's own transcript for the waiting pane, read once per question:
   // the calls it is still waiting on, with the whole question, each choice's
   // description and "Question 2 of 3", which the Mac reads from the same
@@ -1799,7 +1804,7 @@ Item {
   // file here and the card reads the screen alone.
   function readPeekFile() {
     var v = peekBase
-    if (!v || callRead.running) return
+    if (!v || v.pane === "" || callRead.running) return
     if (peekCalls.pane === v.pane && peekCalls.item === v.itemId) return
     if (peekCalling === v.pane + "#" + v.itemId) return
     var a = null
@@ -1847,7 +1852,7 @@ Item {
 
   function readPeekScreen() {
     var v = peekBase
-    if (!v || (peekText.pane === v.pane && peekText.item === v.itemId)) return
+    if (!v || v.pane === "" || (peekText.pane === v.pane && peekText.item === v.itemId)) return
     var pane = v.pane
     var item = v.itemId
     if (peekReading === pane + "#" + item) return
@@ -1884,6 +1889,7 @@ Item {
     receiptWait.stop()
     peekPhase = ""
     peekPane = pane
+    peekRouteItem = -1
     peekScreen = String(screen || "")
     peekFailure = ""
     peekDetail = ""
@@ -1894,6 +1900,41 @@ Item {
     // The card's guard line and its hook chips, read as it opens: a mode
     // changed in reflexd.env or a hook installed in a terminal since the link
     // came up is what you see.
+    root.readGate()
+    root.refreshHooks()
+    return true
+  }
+
+  // Peek on a route item (reflexd asking where a request should go), keyed
+  // by its item id: the same card, one title over the request and the places
+  // it may go. Nothing to read from a pane's screen here.
+  function openRoute(itemId, screen, from) {
+    var raw = typeof itemId === "string" ? itemId.trim() : itemId
+    if (raw === "" || typeof raw === "boolean") return false
+    var id = Number(raw)
+    if (!Number.isInteger(id) || !(id > 0)) return false
+    var v = Rail.peekRoute(agentState, id)
+    if (!v || !connected) return false
+    if (inboxScreen !== "") closeInbox()
+    if (stoppedOpen) closeStopped()
+    if (peeked.hasOwnProperty(from)) {
+      var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
+      n[from]++
+      peeked = n
+    }
+    afterSent.stop()
+    receiptWait.stop()
+    peekPhase = ""
+    peekPane = ""
+    peekRouteItem = id
+    peekScreen = String(screen || "")
+    peekFailure = ""
+    peekDetail = ""
+    peekSent = null
+    peekDispatch = -1
+    busShown = ""
+    peekShown = Question.view(v, "")
+    peekPhase = "ask"
     root.readGate()
     root.refreshHooks()
     return true
@@ -1911,6 +1952,7 @@ Item {
     receiptWait.stop()
     peekPhase = ""
     peekPane = ""
+    peekRouteItem = -1
     peekShown = null
     peekSent = null
     peekDispatch = -1
@@ -2153,22 +2195,47 @@ Item {
   }
 
   // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
-  // esc closes. The card and `omarchy-shell reflex.rail peekKey` both come here.
+  // del clears the question (the card's ×, POST /api/dismiss), esc closes.
+  // The card and `omarchy-shell reflex.rail peekKey` both come here.
   function peekKey(key) {
     if (peekPhase === "") return "closed"
     if (key === "esc") {
       closePeek()
       return "ok"
     }
+    if (key === "del") return dismissPeek()
     if (key === "enter") {
-      // A machine request has no terminal here to open.
+      // A machine request has no terminal here to open, and a route item is
+      // not a session at all (no pane): neither goes anywhere.
       if (peekShown && peekShown.via === "bus") return "refused"
+      if (peekPane === "") return "refused"
       var pane = peekPane
       closePeek()
       return open(pane) ? "ok" : "refused"
     }
     if (key === "tab") return answer("\u21e5")
     return /^[1-9]$/.test(key) ? answer(key) : "no such key"
+  }
+
+  // The card's × : clear the question from the inbox without answering it
+  // (POST /api/dismiss {item}, as the Mac's QuestionCard × does and the web
+  // Inbox's does). It never presses a key on the agent: the question stops
+  // being asked here, nothing is approved. A machine request is not
+  // reflexd's to clear, so it is refused.
+  function dismissPeek() {
+    if (peekPhase !== "ask" || !peekShown) return "closed"
+    if (peekShown.via === "bus") return "refused"
+    var id = peekShown.itemId
+    if (typeof id !== "number" || !(id > 0)) return "refused"
+    peekPhase = "sending"
+    post("/api/dismiss", { item: id }, function (status, v) {
+      if (peekPhase !== "sending") return
+      // Cleared once reflexd took it (an item already gone is cleared too), so
+      // the card has nothing left to show; anything else keeps it, saying why.
+      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) closePeek()
+      else failPeek("dismiss", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))
+    })
+    return "ok"
   }
 
   // Inbox (board 11)
@@ -2492,6 +2559,7 @@ Item {
     if (s.agents.length > 0) settled = true
     arriveItems(s)
     arriveFeed(s)
+    arriveRoute(s)
     if (!r.fresh.length) return
     var now = Date.now()
     var next = {}
@@ -2539,7 +2607,7 @@ Item {
   // would make the first post of the session read as known and never heard.
   property bool postsSettled: false
   // What went out of each kind, for the dump.
-  property var noticeCounts: ({ finished: 0, posted: 0, note: 0 })
+  property var noticeCounts: ({ finished: 0, posted: 0, note: 0, route: 0 })
 
   function noticeWords() {
     return {
@@ -2571,6 +2639,40 @@ Item {
       if (!made) continue
       notices = notices.concat([noticeArgv(made)])
       counted(made.kind)
+      sent++
+    }
+    if (sent > 0) sendNotice()
+    return sent
+  }
+
+  // Route items (reflexd asking where a request should go): no pane and no
+  // bead, so they are announced like a wait, one per item id, never for the
+  // items the first listing since the link came up already held. Answer opens
+  // Peek on it (peekRouteHere), where its choices are. The title is the Mac's
+  // question over the request it could not place.
+  property var routeSeen: ({})
+  property bool routeSettled: false
+
+  function arriveRoute(s) {
+    var r = Rail.routeArrivals(s ? s.inbox : null, routeSeen, !routeSettled)
+    routeSeen = r.known
+    routeSettled = true
+    if (!r.fresh.length) return 0
+    var words = { route: strings.t("notice.route") }
+    var list = s && Array.isArray(s.inbox) ? s.inbox : []
+    var sent = 0
+    for (var i = 0; i < r.fresh.length; i++) {
+      var item = null
+      for (var j = 0; j < list.length; j++) if (list[j] && list[j].id === r.fresh[i]) item = list[j]
+      var n = Rail.routeNotice(item, words)
+      if (!n) continue
+      // The item id goes after --with, as a wait's pane does: the action reads
+      // it back (peekRouteHere) and never as a shell word.
+      notices = notices.concat([noticeArgv({
+        title: n.title, body: n.body, item: n.item,
+        actions: [{ label: strings.t("notice.answer"), ipc: "peekRouteHere" }]
+      })])
+      counted("route")
       sent++
     }
     if (sent > 0) sendNotice()
@@ -2622,7 +2724,8 @@ Item {
   // agent text and go as plain arguments (Rail.argText), and every button is a
   // fixed `omarchy-shell reflex.rail <call>`, with the pane only after --with,
   // where the script keeps untrusted words (omarchy-notification-send). A pane
-  // here is one the notice was built with, already Rail.validPane.
+  // here is one the notice was built with, already Rail.validPane; a route item
+  // has none and passes its id instead, a number Rail.routeNotice checked.
   function noticeArgv(n) {
     var argv = ["omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient", n.title, n.body]
     var actions = Array.isArray(n.actions) ? n.actions : []
@@ -2632,6 +2735,7 @@ Item {
       argv.push("--action", String(a.label || ""), "omarchy-shell", "reflex.rail", a.ipc)
     }
     if (typeof n.pane === "string" && n.pane !== "") argv.push("--with", n.pane)
+    else if (typeof n.item === "number" && n.item > 0) argv.push("--with", String(n.item))
     return argv
   }
 
@@ -2737,6 +2841,7 @@ Item {
       receiptWait.stop()
       peekPhase = ""
       peekPane = v.pane
+      peekRouteItem = -1
       peekScreen = String(screen || "")
       peekFailure = ""
       peekDetail = ""
@@ -2863,9 +2968,11 @@ Item {
     dismissing = {}
     itemSeen = ({})
     postSeen = ({})
+    routeSeen = ({})
     feedRev = -1
     itemsSettled = false
     postsSettled = false
+    routeSettled = false
     noteAwake()
     // The lost list is reflexd's: with the link down it is not known, and
     // the next listing is quiet rather than news.
@@ -2928,6 +3035,7 @@ Item {
         sent: peekSent,
         view: peekShown ? {
           itemId: peekShown.itemId,
+          route: peekShown.route === true,
           head: peekShown.head,
           question: peekShown.question,
           via: peekShown.via,
@@ -3143,6 +3251,14 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
+    // A route item (reflexd asking where a request should go): Peek on it by
+    // item id, and the Answer of its notice. No pane, so no terminal behind it.
+    function peekRoute(item: string): string {
+      return root.openRoute(item, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "ipc") ? "ok" : "no question"
+    }
+    function peekRouteHere(item: string): string {
+      return root.openRoute(item, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "notice") ? "ok" : "no question"
+    }
     // The stopped list (board 7): open it on a monitor, take a key on it, or
     // resume / dismiss one by pane (a notification's actions, and the e2e).
     function stoppedHere(screen: string): string {
