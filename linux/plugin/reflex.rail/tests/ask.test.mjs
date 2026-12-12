@@ -318,8 +318,11 @@ test("Enter: open, start, send, or wait for TypeSafe", () => {
   expect(plan({ phase: "failed" }).act).toBe("send")
   expect(Ask.paneOfStart("started rx1-42 in t2g4")).toBe("t2g4")
   expect(Ask.paneOfStart("started rx1-42 in vps/t7")).toBe("vps/t7")
+  expect(Ask.paneOfStart("resumed rx1-42 in t7")).toBe("t7")
+  expect(Ask.paneOfStart("resumed rx1-42 in vps/t7")).toBe("vps/t7")
   expect(Ask.paneOfStart("started rx1-42 but could not give it your request (x) — is it still waiting on you?")).toBe("")
   expect(Ask.paneOfStart("started x in -bad")).toBe("")
+  expect(Ask.paneOfStart("resumed x in -bad")).toBe("")
 })
 
 test("selection: only you move it; a new list keeps it; alt+tab with nothing typed", () => {
@@ -433,7 +436,7 @@ const config = {
 }
 const machines = Ask.machinesOf(config)
 const harnesses = Ask.onPath(Ask.kindsOf(config), "claude\ncodex\npi\n")
-const tok = (over = {}) => ({ machine: "", harness: "", newFolder: false, ...over })
+const tok = (over = {}) => ({ machine: "", harness: "", newFolder: false, resume: false, ...over })
 
 test("config: plain kinds, checked machines, and which kinds are on PATH", () => {
   expect(Ask.kindsOf(config)).toEqual(["claude", "codex", "agy", "pi", "amp"])
@@ -498,10 +501,11 @@ test("a profile's default: a spec kept whole, a token, a start in its profile", 
   const hs = Ask.onPath(ks, "claude\npi\n")
   expect(hs).toEqual(["claude[tom]", "pi", "pi[work]"])
   expect(Ask.onPath(ks, "pi\n")).toEqual(["pi", "pi[work]"])
-  // "/" lists them, the default first, and picking one is that harness.
+  // "/" lists them after /resume, the default first, and picking one is that harness.
   const cmds = plain(Ask.rows({ mode: "commands", request: "/", harnesses: hs, harness: "claude[tom]", kind: "claude[tom]" }, en))
-  expect(cmds.map((r) => r.id)).toEqual(["c:/claude[tom]", "c:/pi", "c:/pi[work]", "c:/new"])
+  expect(cmds.map((r) => r.id)).toEqual(["c:/resume", "c:/claude[tom]", "c:/pi", "c:/pi[work]", "c:/new"])
   expect(cmds.map((r) => r.detail)).toEqual([
+    en["ask.cmdResume"],
     "Start new sessions with claude[tom] (your default)", "Start new sessions with pi instead of claude[tom]",
     "Start new sessions with pi[work] instead of claude[tom]", "Start in a new project folder"
   ])
@@ -509,7 +513,7 @@ test("a profile's default: a spec kept whole, a token, a start in its profile", 
   // A profile keeps its own case, and the list matches it lowercased too.
   const mixed = Ask.kindsOf({ harness: "claude[Tom]", choices: ["claude[Tom]"] })
   expect(plain(Ask.rows({ mode: "commands", request: "/claude[tom]", harnesses: mixed, harness: "claude[Tom]" }, en)).map((r) => r.id)).toEqual(["c:/claude[Tom]"])
-  const plan = plain(Ask.enterPlan({ phase: "typing", mode: "commands", request: "/", selected: cmds[2] }))
+  const plan = plain(Ask.enterPlan({ phase: "typing", mode: "commands", request: "/", selected: cmds[3] }))
   expect(plan).toEqual({ act: "apply", apply: { harness: "pi[work]" } })
   // Typing it makes the same token: the whole spec, not its kind.
   const o = (over = {}) => ({ tokens: tok(), harnesses: hs, harness: "claude[tom]", machines, ...over })
@@ -582,7 +586,9 @@ test("tokens: a finished /word or a leading @word becomes one; backspace takes t
   expect(plain(Ask.tokenOf("/CODEX ", o()))).toEqual({ tokens: tok({ harness: "codex" }), rest: "" })
   expect(plain(Ask.tokenOf("/new ", o()))).toEqual({ tokens: tok({ newFolder: true }), rest: "" })
   // Not on PATH, not finished, not the whole field, or no such command.
-  for (const t of ["/amp ", "/claude", "/claude x", "/claude  ", "/resume ", "/nope ", " /claude "]) expect([t, Ask.tokenOf(t, o())]).toEqual([t, null])
+  for (const t of ["/amp ", "/claude", "/claude x", "/claude  ", "/nope ", " /claude "]) expect([t, Ask.tokenOf(t, o())]).toEqual([t, null])
+  // /resume is a command of its own: it makes the token that searches them.
+  expect(plain(Ask.tokenOf("/resume ", o()))).toEqual({ tokens: tok({ resume: true }), rest: "" })
   // A machine by name or the start of one, with the words after it.
   expect(plain(Ask.tokenOf("@vps ", o()))).toEqual({ tokens: tok({ machine: "vps" }), rest: "" })
   expect(plain(Ask.tokenOf("@WO fix the rail  ", o()))).toEqual({ tokens: tok({ machine: "work.lan" }), rest: "fix the rail" })
@@ -602,23 +608,26 @@ test("tokens: a finished /word or a leading @word becomes one; backspace takes t
 
 test("a token's x takes that one off, wherever it sits", () => {
   const all = tok({ machine: "vps", harness: "claude", newFolder: true })
-  expect(plain(Ask.removeToken(all, "machine"))).toEqual({ machine: "", harness: "claude", newFolder: true })
-  expect(plain(Ask.removeToken(all, "harness"))).toEqual({ machine: "vps", harness: "", newFolder: true })
-  expect(plain(Ask.removeToken(all, "newFolder"))).toEqual({ machine: "vps", harness: "claude", newFolder: false })
-  expect(plain(all)).toEqual({ machine: "vps", harness: "claude", newFolder: true })
+  expect(plain(Ask.removeToken(all, "machine"))).toEqual({ machine: "", harness: "claude", newFolder: true, resume: false })
+  expect(plain(Ask.removeToken(all, "harness"))).toEqual({ machine: "vps", harness: "", newFolder: true, resume: false })
+  expect(plain(Ask.removeToken(all, "newFolder"))).toEqual({ machine: "vps", harness: "claude", newFolder: false, resume: false })
+  expect(plain(all)).toEqual({ machine: "vps", harness: "claude", newFolder: true, resume: false })
   expect(Ask.removeToken(tok({ harness: "claude" }), "machine")).toBe(null)
   expect(Ask.removeToken(all, "profile")).toBe(null)
 })
 
-test("commands and machines: the board's list, your default first", () => {
+test("commands and machines: the board's list, /resume first, your default after it", () => {
   const cmds = plain(Ask.rows({ mode: "commands", request: "/", harnesses, harness: "pi" }, en))
-  expect(cmds.map((r) => r.id)).toEqual(["c:/pi", "c:/claude", "c:/codex", "c:/new"])
-  expect(cmds.map((r) => r.header)).toEqual(["Commands", "", "", ""])
+  expect(cmds.map((r) => r.id)).toEqual(["c:/resume", "c:/pi", "c:/claude", "c:/codex", "c:/new"])
+  expect(cmds.map((r) => r.header)).toEqual(["Commands", "", "", "", ""])
   expect(cmds.map((r) => r.detail)).toEqual([
+    en["ask.cmdResume"],
     "Start new sessions with pi (your default)", "Start new sessions with claude instead of pi",
     "Start new sessions with codex instead of pi", "Start in a new project folder"
   ])
-  expect(cmds[1]).toMatchObject({ kind: "command", icon: "command", title: "/claude", apply: { harness: "claude" }, pick: false })
+  expect(cmds[1]).toMatchObject({ kind: "command", icon: "command", title: "/pi", apply: { harness: "pi" }, pick: false })
+  expect(cmds[2]).toMatchObject({ kind: "command", icon: "command", title: "/claude", apply: { harness: "claude" }, pick: false })
+  expect(cmds[0]).toMatchObject({ title: "/resume", apply: { resume: true }, header: "Commands", pick: false })
   expect(Ask.rows({ mode: "commands", request: "/C", harnesses, harness: "pi" }, en).map((r) => r.id)).toEqual(["c:/claude", "c:/codex"])
   expect(Ask.rows({ mode: "commands", request: "/zz", harnesses, harness: "pi" }, en)).toEqual([])
   // Under a machine there is no /new.
@@ -632,7 +641,8 @@ test("commands and machines: the board's list, your default first", () => {
   expect(Ask.rows({ mode: "machines", request: "@w", machines }, en).map((r) => r.id)).toEqual(["c:@work.lan"])
   // Enter takes the command: it becomes a token.
   const plan = (mode, selected) => plain(Ask.enterPlan({ phase: "typing", mode, request: "/", selected }))
-  expect(plan("commands", cmds[1])).toEqual({ act: "apply", apply: { harness: "claude" } })
+  expect(plan("commands", cmds[2])).toEqual({ act: "apply", apply: { harness: "claude" } })
+  expect(plan("commands", cmds[0])).toEqual({ act: "apply", apply: { resume: true } })
   expect(plan("machines", ms[0])).toEqual({ act: "apply", apply: { machine: "vps" } })
   // No TypeSafe call for either list.
   expect(Ask.wantsAnswer(Ask.modeOf("/claude"), "/claude")).toBe(false)
@@ -894,8 +904,8 @@ test("any folder: a picker row, Enter opens it, never TypeSafe's pick", () => {
 
 test("footer: commands, machines, naming and a token with nothing typed (board 6)", () => {
   const cmds = Ask.rows({ mode: "commands", request: "/", harnesses, harness: "pi" }, en)
-  expect(plain(Ask.footer({ mode: "commands", text: "/", count: 4, selected: cmds[0] }, en))).toEqual({
-    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "@", what: "machines" }], enter: "Use /pi"
+  expect(plain(Ask.footer({ mode: "commands", text: "/", count: 5, selected: cmds[0] }, en))).toEqual({
+    tone: "plain", icon: "", status: "", meta: "", hints: [{ key: "\u2191\u2193", what: "choose" }, { key: "@", what: "machines" }], enter: "Use /resume"
   })
   const ms = Ask.rows({ mode: "machines", request: "@", machines }, en)
   expect(plain(Ask.footer({ mode: "machines", text: "@", count: 2, selected: ms[0] }, en))).toEqual({
@@ -1336,4 +1346,218 @@ test("ask bar state: default target, a fresh machine list on @, a draft that sur
   expect(service).toMatch(/readonly property string draftPath: stateDir !== "" \? stateDir \+ "\/reflex\/ask-draft\.json" : ""/)
   expect(service).not.toMatch(/XDG_RUNTIME_DIR[\s\S]{0,200}?ask-draft\.json/)
   expect(bar).toMatch(/Component\.onDestruction:\s*if \(opened\) keepDraft\(\)/)
+})
+
+// CommandBar-3.2 / SessionArchive-1.1: the earlier sessions reflexd serves
+// from sessions.tsv (reflex-index writes it) are rows of the bar, and /resume
+// searches them.
+const earlier = (id, over = {}) => ({
+  agent: "claude", id, cwd: "/home/me/apps/reflex", title: "Fix the rail", last: "and the tests",
+  ageHours: 3, state: "past", profile: "", ...over
+})
+const earlierList = (...rows) => Ask.pastsOf({ ok: true, sessions: rows })
+
+test("earlier sessions: /api/sessions as the bar keeps them", () => {
+  const list = plain(earlierList(
+    earlier("abc"),
+    earlier("def", { agent: "pi", cwd: "vps:/home/u/jev-fabric", title: "", last: "", state: "running", ageHours: 0 }),
+    earlier("ghi", { state: "weird", ageHours: -2, profile: "tom" }),
+    // Nothing reflexd could resume: no id, no agent, a cwd that is neither
+    // here nor on a machine.
+    earlier(""), earlier("x1", { agent: "" }), earlier("x2", { cwd: "relative/x" }), null, 7
+  ))
+  expect(list.map((p) => [p.id, p.agent, p.machine, p.state, p.age])).toEqual([
+    ["abc", "claude", "", "past", 3],
+    ["def", "pi", "vps", "running", 0],
+    ["ghi", "claude", "", "past", 0]
+  ])
+  expect([list[1].spec, list[1].folder]).toEqual(["pi", "jev-fabric"])
+  expect(list[2].spec).toBe("claude[tom]")
+  expect(Ask.pastsOf({ ok: false })).toEqual([])
+  expect(Ask.pastsOf(null)).toEqual([])
+})
+
+test("search over earlier sessions: live, then them, then folders; /resume alone", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const local = Ask.folders(folderList)
+  const pasts = earlierList(
+    earlier("abc", { title: "Rail e2e flakiness" }),
+    earlier("def", { agent: "pi", title: "Herdr core restart", cwd: "/home/me/herdr" }),
+    earlier("ghi", { title: "Streamvault audio", cwd: "/mnt/hdd2/projects/streamvault" })
+  )
+  // Match AskBar.qml: harness is always the default ("pi"), manual is only
+  // true when a /harness token is active, so all agents appear by default.
+  const o = { mode: "search", request: "reflex", sessions: s, pasts, folders: local, kind: "pi", harness: "pi", manual: false }
+  // The live match first, then the earlier conversation, then the folder.
+  expect(plain(Ask.rows(o, en)).map((r) => [r.id, r.header])).toEqual([
+    ["s:t7", "Open a session"],
+    ["r:abc", "Resume"],
+    ["f:/mnt/hdd2/projects/reflex", "Start in a folder"]
+  ])
+  // /resume with nothing typed: the earlier sessions alone, one header.
+  const only = plain(Ask.rows({ ...o, request: "", resumeOnly: true }, en))
+  expect(only.map((r) => [r.id, r.header])).toEqual([["r:abc", "Resume"], ["r:def", ""], ["r:ghi", ""]])
+  expect([only[0].kind, only[0].title, only[0].detail, only[0].label]).toEqual([
+    "resume", "Rail e2e flakiness", "claude \u00b7 reflex \u00b7 3 h ago", "claude \u00b7 reflex"
+  ])
+  // Typed: a live session that matches comes first from then on, no folders.
+  expect(plain(Ask.rows({ ...o, resumeOnly: true }, en)).map((r) => [r.id, r.header])).toEqual([
+    ["s:t7", "Open a session"], ["r:abc", "Resume"]
+  ])
+  // How it was saved, and a machine that is down: said on the row.
+  const states = plain(Ask.rows({ ...o, request: "", resumeOnly: true, machines: [{ name: "vps", state: "asleep" }],
+    pasts: earlierList(
+      earlier("run1", { state: "running" }),
+      earlier("bg1", { state: "background" }),
+      earlier("el1", { state: "elsewhere" }),
+      earlier("do1", { cwd: "vps:/home/u/x" })
+    ) }, en))
+  expect(states.map((r) => r.detail)).toEqual([
+    "claude \u00b7 reflex \u00b7 3 h ago \u00b7 running in the background",
+    "claude \u00b7 reflex \u00b7 3 h ago \u00b7 background, stopped",
+    "claude \u00b7 reflex \u00b7 3 h ago \u00b7 open elsewhere \u2014 forks",
+    "claude \u00b7 x \u00b7 3 h ago \u00b7 vps is down \u2014 resuming starts it first"
+  ])
+  expect(states.map((r) => [r.mode, r.chip])).toEqual([["attach", ""], ["resume", ""], ["fork", ""], ["resume", "vps"]])
+  // A @ machine and an explicit /harness token (manual: true, kind) scope
+  // the earlier sessions; the default harness alone never hides other agents.
+  expect(plain(Ask.rows({ ...o, request: "", resumeOnly: true, machine: "vps" }, en)).map((r) => r.id)).toEqual([])
+  expect(plain(Ask.rows({ ...o, request: "", resumeOnly: true, manual: true, kind: "claude" }, en)).map((r) => r.id)).toEqual(["r:abc", "r:ghi"])
+  expect(plain(Ask.rows({ ...o, request: "", resumeOnly: true, manual: true, kind: "pi" }, en)).map((r) => r.id)).toEqual(["r:def"])
+  // Nothing matches, and nothing else comes up in a /resume search.
+  expect(Ask.rows({ ...o, request: "zzz", resumeOnly: true }, en)).toEqual([])
+})
+
+// CommandBar-2.0 / CommandBar-2.1: TypeSafe's earlier conversations for a
+// request, after the folders, and its pick on top of them.
+test("a request: TypeSafe's earlier sessions come after the folders, its pick on top", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const pasts = earlierList(earlier("abc", { title: "Fix the rail" }))
+  const ans = answer({
+    decision: { decision: "go", action: { type: "resume", session: "abc", cwd: "/home/me/apps/reflex", kind: "claude" } },
+    ranked: [
+      { bp: 9800, action: { type: "resume", session: "abc", cwd: "/home/me/apps/reflex", kind: "claude" } },
+      { bp: 9700, action: { type: "prompt", pane: "t7" } },
+      { bp: 300, action: { type: "spawn", cwd: "/mnt/hdd2/projects/reflex" } },
+      // A session the list no longer holds: still a row, on what it said
+      // (daemon/src/route.ts puts label on the ranked entry and profile on action).
+      { bp: 2400, label: "pi[work] \u00b7 gone", action: { type: "resume", session: "gone", cwd: "/home/me/gone", kind: "pi", profile: "work" } }
+    ]
+  })
+  const o = { mode: "ask", request: words, sessions: s, pasts, folders: [], answer: ans, answerText: words, kind: "pi" }
+  const pick = Ask.pickOf({ ...o, local: [], indexed: true, machine: "" })
+  // A decided earlier conversation is the pick the row is there for.
+  expect(pick).toBe("r:abc")
+  const rows = plain(Ask.rows({ ...o, pick, unsure: false }, en))
+  expect([rows[0].id, rows[0].header, rows[0].pick, rows[0].bp]).toEqual(["r:abc", "TypeSafe\u2019s pick", true, 9800])
+  expect(rows.map((r) => r.id)).toEqual([
+    "r:abc", "s:t7", "s:t9", "s:vps/t3", "s:t5", "s:t2", "f:/mnt/hdd2/projects/reflex", "r:gone", "choose"
+  ])
+  expect(rows.map((r) => r.header)).toEqual([
+    "TypeSafe\u2019s pick", "Sessions", "", "", "", "", "Start in a folder", "Resume", "Other"
+  ])
+  const gone = rows.find((r) => r.id === "r:gone")
+  expect([gone.title, gone.agent, gone.profile, gone.cwd, gone.bp, gone.label]).toEqual([
+    "pi[work] \u00b7 gone", "pi", "work", "/home/me/gone", 2400, "pi[work] \u00b7 gone"
+  ])
+  // Not sure: an earlier conversation is never the guess on Enter.
+  const weak = answer({ decision: { decision: "choose" } })
+  expect(Ask.pickOf({ ...o, answer: weak, indexed: true, local: [], machine: "" })).toBe("s:t7")
+})
+
+// Sessions-1.2 / SessionArchive-1.2: Enter brings it back — attach, fork or
+// resume by how it was saved — and ctrl+enter in a lookup forks it.
+test("Enter on an earlier session: resume, fork or attach by how it was saved", () => {
+  const row = (over = {}) => ({
+    id: "r:abc", kind: "resume", session: "abc", agent: "claude", cwd: "/home/me/apps/reflex",
+    profile: "", past: "past", mode: "resume", label: "claude \u00b7 reflex", ...over
+  })
+  const base = { phase: "typing", mode: "search", request: "", selected: row(), userPicked: false, thinking: false, wants: false, answerText: "", kind: "pi" }
+  const plan = (over) => plain(Ask.enterPlan({ ...base, ...over }))
+  // A lookup: bring it back, and open its terminal once its pane is there.
+  expect(plan({})).toEqual({
+    act: "resume", session: "abc", cwd: "/home/me/apps/reflex", profile: "", agent: "claude", past: "past",
+    mode: "resume", text: "", open: true, label: "claude \u00b7 reflex"
+  })
+  expect(plan({ selected: row({ mode: "attach", past: "running" }) })).toMatchObject({ mode: "attach", past: "running" })
+  expect(plan({ selected: row({ mode: "fork", past: "elsewhere" }) })).toMatchObject({ mode: "fork", past: "elsewhere" })
+  // A stopped claude --bg session carries past: "background" in both search
+  // and ask plans so AskBar.qml hands background: true to Service.resume().
+  expect(plan({ selected: row({ mode: "resume", past: "background" }) })).toMatchObject({ act: "resume", mode: "resume", past: "background", open: true })
+  expect(plan({ mode: "ask", request: words, userPicked: true, selected: row({ mode: "resume", past: "background" }) })).toMatchObject({
+    act: "resume", mode: "resume", past: "background", text: words, open: false
+  })
+  // ctrl+enter in a lookup: a fork, not the session itself (forkSelected).
+  expect(plan({ fork: true })).toMatchObject({ act: "resume", mode: "fork", open: true, text: "" })
+  // From a request: bring it back and send the words there.
+  expect(plan({ mode: "ask", request: words, userPicked: true })).toMatchObject({ act: "resume", text: words, open: false, mode: "resume", past: "past" })
+  // reflexd down: nothing goes.
+  expect(plan({ offline: true })).toEqual({ act: "offline" })
+  // The footer's right side says how it comes back.
+  expect(Ask.enterLabel("search", row(), en, "pi", false)).toBe("Resume")
+  expect(Ask.enterLabel("ask", row(), en, "pi", false)).toBe("Resume and send")
+  expect(Ask.enterLabel("search", row({ mode: "fork" }), en, "pi", false)).toBe("Fork")
+  expect(Ask.enterLabel("ask", row({ mode: "attach" }), en, "pi", false)).toBe("Attach and send")
+  // In search mode (including /resume with nothing typed), a selected resume
+  // row advertises ctrl+enter "fork instead" (CommandBar.swift:1703).
+  expect(plain(Ask.footer({ mode: "search", text: "reflex", count: 1, selected: row() }, en)).hints).toContainEqual({
+    key: "ctrl+enter", what: "fork instead"
+  })
+  expect(plain(Ask.footer({ mode: "search", text: "", count: 2, selected: row(), lastToken: "/resume" }, en)).hints).toContainEqual({
+    key: "ctrl+enter", what: "fork instead"
+  })
+  expect(plain(Ask.footer({ mode: "ask", text: words, count: 1, selected: row() }, en)).hints).not.toContainEqual({
+    key: "ctrl+enter", what: "fork instead"
+  })
+})
+
+// CommandBar-1.2 / CommandBar-3.2: /resume is a token, and the field asks for
+// an earlier session while it is set.
+test("/resume: a token that searches earlier sessions, and nothing else", () => {
+  const k = { machine: "", harness: "", newFolder: false, resume: true }
+  expect(Ask.modeOf("", k)).toBe("search")
+  expect(Ask.modeOf("fix the rail", k)).toBe("search")
+  expect(Ask.placeholder(k, en, 0)).toBe("Find an earlier session\u2026")
+  expect(Ask.lastToken(k)).toBe("/resume")
+  // Typing "/resume " makes the token, as choosing the command does.
+  expect(plain(Ask.tokenOf("/resume ", { tokens: { machine: "", harness: "", newFolder: false }, harnesses: ["pi"], harness: "pi" })))
+    .toEqual({ tokens: k, rest: "" })
+  // Backspace takes it off first, then /new, then the harness, then @vps.
+  expect(plain(Ask.dropToken({ resume: true, newFolder: true, harness: "claude", machine: "vps" })))
+    .toEqual({ machine: "vps", harness: "claude", newFolder: true, resume: false })
+  // Its x takes just that one off.
+  expect(plain(Ask.removeToken({ machine: "vps", resume: true }, "resume")))
+    .toEqual({ machine: "vps", harness: "", newFolder: false, resume: false })
+  // Something to come back to: a lookup is only kept for 90 s.
+  expect(Ask.keepOnOpen({ text: "", tokens: k, images: [], leftAt: 0, now: 0 })).toBe(false)
+  expect(Ask.keepOnOpen({ text: "", tokens: k, images: [], leftAt: 10, now: 20 })).toBe(true)
+  // A harness token with /resume still searches.
+  expect(Ask.modeOf("", { harness: "claude", resume: true })).toBe("search")
+})
+
+// Client-1.3 / Sessions-1.4: the pieces the QML must keep wired — the list
+// read, the resume posted with its session and how, and a stopped
+// `claude --bg` restarted before it is attached.
+test("the bar's /resume is wired end to end: the list, the call, the restart", () => {
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  const service = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  expect(service).toMatch(/getJson\("\/api\/sessions", function \(status, v\) \{[\s\S]{0,200}?Ask\.pastsOf\(v\)/)
+  expect(service).toMatch(/Timer \{\n\s*id: pastsPoll\n\s*interval: 30000[\s\S]{0,160}?root\.refreshPasts\(\)/)
+  expect(bar).toMatch(/if \(service\) service\.refreshPasts\(\)/)
+  expect(bar).toMatch(/pasts: service \? service\.pasts : \[\]/)
+  expect(bar).toMatch(/resumeOnly: tokResume/)
+  // CommandBar-1.2 / SessionArchive-1.1: the earlier sessions' search is scoped
+  // by a /harness token (manual, with kind as that token's spec), never by the
+  // default harness alone, so every agent's past sessions stay findable.
+  expect(bar).toMatch(/harness: service \? service\.harness : "pi", manual: tokHarness !== "",/)
+  expect(service).toMatch(/post\("\/api\/resume", body, function \(status, v\) \{[\s\S]{0,200}?watchResume\(/)
+  expect(service).toMatch(/respawnProc\.command = \[root\.claudeBgBin, "--respawn", id\]/)
+  expect(bar).toMatch(/service\.resume\(\{[\s\S]{0,240}?background: plan\.past === "background"/)
+  // The memory of where this resume went is the row and the words, as a send's
+  // is: nothing else on a plan is remembered.
+  expect(bar).toMatch(/remember\("r:" \+ plan\.session, plan\.text\)/)
+  expect(bar).toMatch(/if \(name === "ctrl\+enter"\) return mode === "search" \? submit\(true, true\) : submit\(true\)/)
+  // The command list carries it, and the tokens row draws it.
+  expect(bar).toMatch(/"ask\.placeholderResume"/)
+  expect(bar).toMatch(/if \(root\.tokResume\) out\.push\(\{ text: "\/resume"/)
 })

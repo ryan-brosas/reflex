@@ -1,13 +1,19 @@
 #!/bin/sh
-# reflex-machines: the folders on your other machines, for the Ask bar.
+# reflex-machines: the folders and earlier sessions on your other machines,
+# for the Ask bar.
 #
 # For each machine hc reaches (`hc machine ls`, connected), runs
 # reflex-scan.sh there under that machine's home folder, and writes its
 # repositories as "<machine>:<path>" to $REFLEX_DATA/machines/<machine>.folders,
 # which reflexd merges into its folder index. Then asks reflexd to merge now.
-# The Linux side of app/Sources/Reflex/RemoteIndex.swift; run by
-# reflex-machines.timer every 15 minutes and on a refresh from the rail. A
-# failed scan keeps that machine's last list.
+# Each machine's $REFLEX_DATA/sessions.tsv (its own reflex-index's list) is
+# read the same way into machines/<machine>.sessions with the same
+# "<machine>:<path>" cwd, so a machine that is asleep or out of reach still
+# lists its earlier sessions and resuming one wakes it
+# (SessionArchive.remoteFile). The Linux side of
+# app/Sources/Reflex/RemoteIndex.swift; run by reflex-machines.timer every 15
+# minutes and on a refresh from the rail. A failed scan keeps that machine's
+# last list.
 set -u
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 scan=${REFLEX_SCAN:-$data/scripts/reflex-scan.sh}
@@ -57,6 +63,12 @@ if [ -z "$list" ] ||
   echo "reflex-machines: hc machine ls failed" >&2
   exit 1
 fi
+# Every machine hc knows, connected or not: one that is asleep keeps its last
+# session list, so resuming an earlier conversation wakes it
+# (SessionArchive.remoteFile).
+known=$(printf '%s\n' "$list" | jq -r '.machines[]? | .name // empty' 2> /dev/null) || known=$machines
+# A list with names it cannot read is no reason to forget them all.
+[ -n "$known" ] || known=$machines
 # Private to you, as Machines.open makes it: reflex-machines-tunnel's sockets
 # for those machines sit here too, and an open folder is an open way in.
 mkdir -p "$data/machines"
@@ -91,6 +103,28 @@ IFS=$old_ifs
 changed=0
 failed=0
 for m in $machines; do
+  # Its earlier sessions, as its own indexer wrote them: a machine's past
+  # conversations are listed from here even while it is asleep, and each
+  # cwd is "<machine>:<path>", as a session elsewhere is named. A failed
+  # read is only a warning: the folders below are what this run is for, and
+  # the last list stays.
+  # shellcheck disable=SC2016 # $HOME and $REFLEX_DATA expand on that machine
+  if sess=$(hc exec --on "$m" --timeout 60 -- sh -c \
+    'cat "${REFLEX_DATA:-$HOME/.local/share/reflex}/sessions.tsv" 2>/dev/null'); then
+    sessfile=$data/machines/$m.sessions
+    printf '%s\n' "$sess" | awk -F '\t' -v OFS='\t' -v m="$m" '
+      NF >= 7 && $2 != "" && substr($3, 1, 1) == "/" && $7 != "running" && $7 != "background" {
+        $3 = m ":" $3
+        print
+      }' > "$sessfile.new"
+    if cmp -s "$sessfile.new" "$sessfile"; then
+      rm -f "$sessfile.new"
+    else
+      mv "$sessfile.new" "$sessfile"
+    fi
+  else
+    echo "reflex-machines: $m: sessions failed, keeping its last list" >&2
+  fi
   # Executable, as RemoteIndex.swift runs it: the scan calls itself through xargs.
   # shellcheck disable=SC2016 # $HOME, $f and $rc expand on that machine
   out=$(hc exec --on "$m" --timeout 240 -i sh -c \
@@ -113,6 +147,21 @@ for m in $machines; do
     mv "$file.new" "$file"
     changed=1
   fi
+done
+
+# A machine hc no longer knows (removed) takes its sessions with it, as the
+# Mac's keepRemote does. Its folders are reflexd's index to merge, and they
+# are left as they are.
+nl='
+'
+for f in "$data"/machines/*.sessions; do
+  [ -f "$f" ] || continue
+  m=${f##*/}
+  m=${m%.sessions}
+  case "$nl$known$nl" in
+    *"$nl$m$nl"*) ;;
+    *) rm -f "$f" ;;
+  esac
 done
 
 if [ "$changed" = 1 ]; then

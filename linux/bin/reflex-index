@@ -16,7 +16,9 @@
 # list, the rail and Jev had no earlier session to offer. This is the Linux
 # side: it reads your saved Claude, pi, pi-fabric and Codex sessions (yours and
 # each profile's) plus agy's, opencode's and amp's, leaves out the ones live in
-# herdr (/api/state), and writes the most recent few. When the folders those
+# herdr (/api/state), merges the other machines' lists that reflex-machines.sh
+# pulled into $REFLEX_DATA/machines/<machine>.sessions (as the Mac's
+# remote-sessions.json), and writes the most recent few. When the folders those
 # sessions came from change it asks reflexd to reindex, so those folders are
 # searched too (SessionArchive.swift:155).
 #
@@ -382,6 +384,26 @@ if command -v claude > /dev/null 2>&1; then
   fi
 fi
 
+# Other machines' sessions, as reflex-machines.sh pulled them from each
+# machine's own sessions.tsv: their cwd is "<machine>:<path>", and one already
+# named so keeps its name. A machine that is asleep or out of reach still
+# lists its earlier sessions (the Mac's SessionArchive.remoteFile, merged here
+# instead of kept in a file of its own).
+remote=$tmp/remote
+: > "$remote"
+for _f in "$data"/machines/*.sessions; do
+  [ -f "$_f" ] || continue
+  _m=${_f##*/}
+  _m=${_m%.sessions}
+  case $_m in '' | *[!A-Za-z0-9._-]*) continue ;; esac
+  awk -F "$tab" -v OFS="$tab" -v m="$_m" '
+    NF >= 7 && $2 != "" && $7 != "running" && $7 != "background" {
+      if (substr($3, 1, 1) == "/") $3 = m ":" $3
+      else if (index($3, m ":/") != 1) next
+      print
+    }' "$_f" >> "$remote"
+done
+
 merged=$tmp/sessions.tsv
 awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" '
   BEGIN {
@@ -389,10 +411,14 @@ awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" '
     while ((getline l < bg) > 0) { n = split(l, p, "\t"); if (n >= 2 && p[2] != "") B[p[1]] = p[2] }
   }
   NF >= 7 {
+    # The same session twice (listed here and on a machine, or pulled into
+    # two lists): once, the first one seen.
+    if ($2 in S) next
+    S[$2] = 1
     if ($2 in L) next
-    if ($2 in B) $7 = B[$2]
+    if (substr($3, 1, 1) == "/" && ($2 in B)) $7 = B[$2]
     print
-  }' "$rows" | sort -t "$tab" -k6,6n | head -n "$limit" > "$merged"
+  }' "$rows" "$remote" | sort -t "$tab" -k6,6n | head -n "$limit" > "$merged"
 
 if cmp -s "$merged" "$out" 2>/dev/null; then
   :
@@ -404,8 +430,9 @@ else
 fi
 
 # The folders those sessions came from are reindexed when they change, so the
-# Ask bar searches them (SessionArchive.swift:155).
-cur=$(cut -f3 "$merged" 2>/dev/null | sort -u)
+# Ask bar searches them (SessionArchive.swift:155). Another machine's folder is
+# that machine's index to scan, not this one's.
+cur=$(awk -F "$tab" 'substr($3, 1, 1) == "/" { print $3 }' "$merged" 2>/dev/null | sort -u)
 prev=
 if [ -f "$folders_file" ]; then
   prev=$(cat "$folders_file" 2>/dev/null)

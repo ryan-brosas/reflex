@@ -78,7 +78,10 @@ Item {
       "ask.machineStep3", "ask.copy", "ask.copied",
       "ask.bringBack", "ask.placeholderImage", "ask.placeholderImages", "ask.imageHint", "ask.removeImage",
       "ask.textPastes", "ask.copyingImage", "ask.copyingImages", "ask.imageNotConnected", "ask.imageNotCopied",
-      "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack"]
+      "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack",
+      "ask.placeholderResume", "ask.cmdResume", "ask.resumeGroup", "ask.resume", "ask.fork", "ask.forkInstead", "ask.attach",
+      "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
+      "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -86,11 +89,14 @@ Item {
 
   readonly property string home: Quickshell.env("HOME") || ""
   // Tokens before the text (board 6): a machine (@vps), a harness
-  // (/claude), a new folder (/new). Picking one asks for the list again.
+  // (/claude), a new folder (/new), and one that looks back (/resume, which
+  // searches the earlier sessions). Picking one asks for the list again.
   property string tokMachine: ""
   property string tokHarness: ""
   property bool tokNew: false
-  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew })
+  // /resume: the words search earlier sessions, and nothing else comes up.
+  property bool tokResume: false
+  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume })
   // Settings → Machines' default target, the @ token a fresh bar starts with
   // (CommandBar.defaultMachine, CommandBar.swift:119, set on reset at :215).
   readonly property string defaultMachine: service ? service.defaultMachine : ""
@@ -128,7 +134,8 @@ Item {
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
-    mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
+    mode: mode, request: request, sessions: listed, pasts: service ? service.pasts : [],
+    resumeOnly: tokResume, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
     machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent,
@@ -299,6 +306,7 @@ Item {
     tokMachine = k.machine
     tokHarness = k.harness
     tokNew = k.newFolder
+    tokResume = !!k.resume
     field.text = rest
     field.cursorPosition = field.length
     userPicked = false
@@ -442,6 +450,9 @@ Item {
     answer = null
     answerText = ""
     localFolders = []
+    // The earlier sessions as reflexd has them now: /resume and a search
+    // over them open on a current list, not on one a tick old.
+    if (service) service.refreshPasts()
     disarm()
     front = service ? service.frontPane : ""
     opened = true
@@ -501,6 +512,7 @@ Item {
     tokMachine = defaultMachine
     tokHarness = ""
     tokNew = false
+    tokResume = false
     images = []
     imageProblem = ""
     restoredNow = false
@@ -666,13 +678,14 @@ Item {
     }
   }
 
-  // Enter (or ctrl+enter, open: send, then show its terminal).
-  function submit(openAfter) {
+  // Enter (or ctrl+enter, open: send, then show its terminal; on an earlier
+  // session in a lookup, ctrl+enter forks it instead).
+  function submit(openAfter, fork) {
     catchUp()
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent, offline: offline, images: images.length
+      parent: newParent, offline: offline, images: images.length, fork: !!fork
     })
     // A new try at it: the last image trouble is over.
     imageProblem = ""
@@ -682,14 +695,17 @@ Item {
       return "offline"
     }
     if (plan.act === "apply") {
-      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
+      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
       if (plan.apply.machine) {
         k.machine = plan.apply.machine
         k.newFolder = false
       }
       if (plan.apply.harness) k.harness = plan.apply.harness
       if (plan.apply.newFolder) k.newFolder = true
+      if (plan.apply.resume) k.resume = true
       applyTokens(k, "")
+      // /resume's list is read again as it is applied (CommandBar.swift:457).
+      if (plan.apply.resume && service) service.refreshPasts()
       return "applied"
     }
     if (plan.act === "choose") {
@@ -732,6 +748,9 @@ Item {
       }
       return withImages(plan, plan.open || !!openAfter)
     }
+    // An earlier session: no images go with a resume's own folder, they go
+    // to the agent once it is there (withImages).
+    if (plan.act === "resume") return withImages(plan, plan.open || !!openAfter)
     return "nothing"
   }
 
@@ -742,7 +761,7 @@ Item {
   // it can't read is worse than nothing.
   function withImages(plan, openAfter) {
     var paths = Ask.imagePaths(images)
-    var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : Ask.machineOfPath(plan.path)
+    var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : plan.act === "resume" ? Ask.machineOfPath(plan.cwd) : Ask.machineOfPath(plan.path)
     var going = plan.act === "send" ? "sending" : "starting"
     if (paths.length === 0 || machine === null) {
       runPlan(plan, openAfter, [])
@@ -767,6 +786,7 @@ Item {
   function runPlan(plan, openAfter, paths) {
     var text = Ask.promptWith(plan.text, paths)
     if (plan.act === "send") sendTo(plan.pane, text, plan.text, plan.label, !!openAfter)
+    else if (plan.act === "resume") resumeTo(plan, openAfter, text)
     else startIn(plan.path, text, plan.text, plan.open || !!openAfter, plan.label, !!plan.isNew)
   }
 
@@ -962,6 +982,32 @@ Item {
     })
   }
 
+  // An earlier session, brought back (the Mac's CommandBar.resume →
+  // Sessions.resume): its folder, harness and profile go with its session id
+  // and how (resume, fork or attach), and your request when you typed one.
+  // Its terminal opens once its pane is there, as a start's does (the daemon
+  // waits on the same receipt).
+  function resumeTo(plan, openAfter, text) {
+    askPause.stop()
+    sendWhenReady = false
+    forgetDraft()
+    remember("r:" + plan.session, plan.text)
+    var tk = ++ticket
+    phase = "sending"
+    phaseLabel = plan.label
+    failure = ""
+    service.resume({
+      cwd: plan.cwd, kind: plan.agent, session: plan.session, mode: plan.mode,
+      text: text, label: plan.label, profile: plan.profile || "", background: plan.past === "background"
+    }, !!openAfter, function (id, error) {
+      if (tk !== root.ticket) return
+      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
+      if (!root.opened) root.clearRequest()
+      var key = plan.mode === "fork" ? "ask.forkingLabel" : plan.mode === "attach" ? "ask.attachingLabel" : "ask.resumingLabel"
+      root.done(Rail.fill(root.t(key), { label: plan.label }))
+    })
+  }
+
   // Any folder: the shell's dialog, then a session there, with your words
   // when you typed any, its terminal open when you didn't (the Mac's
   // chooseFolder, CommandBar.swift:1187). While the dialog runs the bar is
@@ -976,7 +1022,7 @@ Item {
     choosePlan = {
       words: request, images: Ask.imagePaths(images), kind: kind,
       pick: rawPick, answerText: answerText,
-      tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew }
+      tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
     }
     choosing = true
     problem = ""
@@ -1267,8 +1313,9 @@ Item {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
     if (name === "enter") return submit(false)
-    // Send, then open the terminal (in a lookup Enter already opens it).
-    if (name === "ctrl+enter") return submit(mode !== "search")
+    // Send, then open the terminal (in a lookup Enter already opens it); on
+    // an earlier session in a lookup, a fork instead (CommandBar.forkSelected).
+    if (name === "ctrl+enter") return mode === "search" ? submit(true, true) : submit(true)
     if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
     if (name === Ask.CLOSE_KEY) return closeSelected()
@@ -1353,6 +1400,7 @@ Item {
       closing: closing,
       dropped: dropped.slice(),
       folders: localFolders.length,
+      pasts: service ? service.pasts.length : 0,
       thinking: thinking,
       asked: asked,
       reads: reads,
@@ -1657,14 +1705,15 @@ Item {
               }
             }
 
-            // The tokens, as on the board: @vps teal, /claude violet, /new green.
+            // The tokens, as on the board: @vps teal, /claude violet, /new green,
+            // /resume amber (working).
             Row {
               id: tokenRow
               x: chipRow.visible ? chipRow.width + 6 : 0
               anchors.verticalCenter: parent.verticalCenter
               height: 20
               spacing: 6
-              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew
+              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew || root.tokResume
 
               Repeater {
                 model: {
@@ -1672,6 +1721,7 @@ Item {
                   if (root.tokMachine !== "") out.push({ text: "@" + root.tokMachine, tone: Rail.colour("machine"), which: "machine" })
                   if (root.tokHarness !== "") out.push({ text: "/" + root.tokHarness, tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
+                  if (root.tokResume) out.push({ text: "/resume", tone: Rail.colour("working"), which: "resume" })
                   return out
                 }
 
@@ -2055,6 +2105,19 @@ Item {
                   // nf-fa-ellipsis-h
                   text: "\uf141"
                   color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
+
+                // An earlier session: a clock with an arrow back, as the Mac's
+                // clock.arrow.circlepath, and a moon for a running one.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "resume"
+                  textFormat: Text.PlainText
+                  // nf-fa-moon-o / nf-fa-history
+                  text: entry.modelData.icon === "background" ? "\uf186" : "\uf1da"
+                  color: Rail.colour("working")
                   font.family: root.fontFamily
                   font.pixelSize: 14
                 }

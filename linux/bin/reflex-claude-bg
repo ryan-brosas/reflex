@@ -1,17 +1,32 @@
 #!/bin/sh
-# reflex-claude-bg: delete one of Claude's background sessions, as the Mac's
-# Sessions.removeBackground does (app/Sources/Reflex/Sessions.swift:132):
-# `claude stop` first when it still runs (rm only takes sessions that have
-# exited), then `claude rm`. What Claude made for it goes with rm — its
-# worktree too, when that is safe — and nothing else on disk is touched.
+# reflex-claude-bg: bring back or delete one of Claude's background sessions.
 #
-#   reflex-claude-bg <session id>
+#   reflex-claude-bg <session id>            remove it (the default)
+#   reflex-claude-bg --respawn <session id>  restart it
+#
+# Remove is the Mac's Sessions.removeBackground
+# (app/Sources/Reflex/Sessions.swift:132): `claude stop` first when it still
+# runs (rm only takes sessions that have exited), then `claude rm`. What
+# Claude made for it goes with rm — its worktree too, when that is safe — and
+# nothing else on disk is touched.
+#
+# Respawn is `claude respawn <id>` (Sessions.respawn): a stopped `--bg`
+# session won't take --resume (Claude prints "Resume this session with…" and
+# exits), so the Ask bar's /resume restarts it here and then attaches
+# (Sessions.swift:66).
 #
 # The id is checked before it reaches claude's argv: a session id is Claude's
 # own, letters, digits, dot, dash and underscore, never an option. Exits 0
-# when the session is gone, nonzero with one line on stderr when claude
-# refused it (an unknown id, a session that will not stop).
+# when it worked, nonzero with one line on stderr when claude refused it (an
+# unknown id, a session that will not stop).
 set -u
+action='rm'
+case ${1:-} in
+  --respawn)
+    action=respawn
+    shift
+    ;;
+esac
 id=${1:-}
 case $id in
   '' | -* | *[!A-Za-z0-9._-]*)
@@ -26,6 +41,17 @@ fi
 if ! command -v claude > /dev/null 2>&1; then
   echo "reflex-claude-bg: claude is not on PATH" >&2
   exit 1
+fi
+
+# Restart it: claude brings the session back in the background, and the caller
+# attaches to it once it is up. No list is read first: a stopped session is
+# the case this is for, and respawn says so itself when the id is unknown.
+if [ "$action" = respawn ]; then
+  if ! err=$(cd "$HOME" && claude respawn "$id" < /dev/null 2>&1 > /dev/null); then
+    printf 'reflex-claude-bg: %s\n' "${err:-claude respawn $id failed}" >&2
+    exit 1
+  fi
+  exit 0
 fi
 
 # The list says whether it still runs, as the Mac reads its session index.

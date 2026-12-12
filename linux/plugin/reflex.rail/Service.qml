@@ -19,7 +19,8 @@ import "Inbox.js" as InboxModel
 // the rail does not poll for it. The one poll is GET /api/stopped every 3 s
 // while the link is up (the Mac's Client-2.0 beat), plus once as the stopped
 // card opens and after each resume or dismiss: the lost agents are not part
-// of the pushed state. The timers are that poll, the reconnect backoff, which
+// of the pushed state; and GET /api/sessions every 30 s for the earlier
+// sessions the bar's /resume lists. The timers are that poll, the reconnect backoff, which
 // runs only while the link is down, the 15 s hold on the last beads, which
 // runs only after it went down, the 15 s Permission Guard push, which runs
 // only while the link is up, and the 3 s Dismiss arm. The WebSocket URL
@@ -498,6 +499,13 @@ Item {
       var m = Ask.machineOfPath(path)
       if (m === null) return ""
       return Memory.folderTarget(kind, path, m, home)
+    }
+    // An earlier conversation: its harness, its title and its folder, as the
+    // Mac's CommandBar.describe words a resume (CommandBar.swift:971).
+    if (s.indexOf("r:") === 0) {
+      var past = Ask.pastById(pasts, s.slice(2))
+      if (!past) return ""
+      return Memory.pastTarget(past.spec, past.title, past.cwd, past.machine, home)
     }
     return ""
   }
@@ -1191,6 +1199,39 @@ Item {
     }
   }
 
+  // `claude respawn <id>`: restart a stopped background session, so a resume
+  // can attach to it (the Mac's Sessions.respawn). done(ok, why).
+  property int respawns: 0
+  property string respawnError: ""
+
+  function respawn(session, done) {
+    var id = String(session || "")
+    // The id becomes an argv word: a Claude id, never an option.
+    if (!/^[A-Za-z0-9.][A-Za-z0-9._-]{0,63}$/.test(id)) return done(false, "not a session id")
+    if (respawnProc.running) return done(false, "busy")
+    respawnProc.then = done
+    respawnProc.command = [root.claudeBgBin, "--respawn", id]
+    respawnProc.running = true
+    return true
+  }
+
+  Process {
+    id: respawnProc
+    property var then: null
+    stderr: StdioCollector { id: respawnErr }
+    onExited: function (code) {
+      var then = respawnProc.then
+      respawnProc.then = null
+      root.respawns++
+      if (code === 0) {
+        if (then) then(true, "")
+        return
+      }
+      root.respawnError = Rail.clip(Rail.redact(respawnErr.text.trim().split("\n")[0] || ("claude respawn exited " + code), root.token), 160)
+      if (then) then(false, root.respawnError)
+    }
+  }
+
   // A new folder is in a root: the index finds it on its next run (the
   // Mac asks 4 s after the start).
   Timer {
@@ -1261,6 +1302,36 @@ Item {
   function folders(q, machine, done) {
     var path = "/api/folders?q=" + encodeURIComponent(String(q || "")) + (machine ? "&machine=" + encodeURIComponent(machine) : "")
     getJson(path, function (status, v) { done(status === 200 ? Ask.folders(v) : null) })
+  }
+
+  // The earlier sessions (the Mac's SessionArchive), as reflexd serves them
+  // from sessions.tsv: the Ask bar's /resume rows and its search. Read again
+  // every half minute while the link is up, and whenever the bar opens; a
+  // list that reads the same is kept, so the rows do not rebuild for nothing.
+  property var pasts: []
+  property bool pastsCalling: false
+  property int pastsReads: 0
+
+  function refreshPasts() {
+    if (pastsCalling || !root.connected) return
+    pastsCalling = true
+    getJson("/api/sessions", function (status, v) {
+      root.pastsCalling = false
+      root.pastsReads++
+      if (status !== 200 || !v) return
+      var next = Ask.pastsOf(v)
+      if (JSON.stringify(next) === JSON.stringify(root.pasts)) return
+      root.pasts = next
+    })
+  }
+
+  Timer {
+    id: pastsPoll
+    interval: 30000
+    repeat: true
+    triggeredOnStart: true
+    running: root.connected
+    onTriggered: root.refreshPasts()
   }
 
   // One TypeSafe call (paid): reflexd ranks where the request could go.
@@ -1754,15 +1825,74 @@ Item {
   }
 
   // The resumed session is watched like a start (Ask.startStep): its terminal
-  // opens as soon as its agent shows, so you land in it.
-  function watchResume(row, id) {
+  // opens as its agent shows, so you land in it (open false when the request
+  // was a send and you did not ask to watch it).
+  function watchResume(row, id, open) {
     var next = {}
     for (var k in starts) next[k] = starts[k]
     var before = {}
     var agents = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
     for (var a = 0; a < agents.length; a++) if (agents[a] && Rail.validPane(agents[a].pane)) before[agents[a].pane] = true
-    next[id] = { open: true, at: Date.now(), cwd: Rail.stopPlace(row), kind: row.kind, before: before, pane: "", seen: false, shown: false, receiptAt: 0 }
+    next[id] = { open: open !== false, at: Date.now(), cwd: Rail.stopPlace(row), kind: row.kind, before: before, pane: "", seen: false, shown: false, receiptAt: 0 }
     starts = next
+  }
+
+  // Bring an earlier session back (the Mac's Sessions.resume, Client.resume):
+  // POST /api/resume carries its folder, harness, profile, session, how
+  // (resume, fork or attach) and the request to submit there. Its terminal
+  // opens once its agent shows, as a start's does.
+  // p: { cwd, kind, session, mode, text, label, profile, background }.
+  function resume(p, open, done) {
+    var body = resumeBody(p)
+    if (!body) return done(-1, "refused")
+    if (p && p.background === true && body.kind === "claude" && body.mode === "resume" && Ask.machineOfPath(body.cwd) === "") {
+      // A stopped `claude --bg` session here won't take --resume (Claude
+      // prints "Resume this session with…" and exits): restart it, then
+      // attach (Sessions.swift:66, Sessions.respawn). On another machine the
+      // action goes to that machine as it is; its own claude restarts it.
+      respawn(body.session, function (ok, why) {
+        if (!ok) return done(-1, why)
+        body.mode = "attach"
+        resumePost(body, open, done)
+      })
+      return true
+    }
+    return resumePost(body, open, done)
+  }
+
+  // The body /api/resume takes, from a resume's parts, or null when no
+  // session could be resumed there.
+  function resumeBody(p) {
+    var o = p || {}
+    var cwd = String(o.cwd || "")
+    var kind = String(o.kind || "")
+    if (!Ask.validPath(cwd) || !Ask.validSpec(kind)) return null
+    var session = String(o.session || "").replace(/[\u0000-\u001f]/g, "").slice(0, 1024)
+    var how = String(o.mode || "resume")
+    var body = {
+      cwd: cwd,
+      kind: kind,
+      session: session,
+      mode: how === "fork" || how === "attach" ? how : session !== "" ? "resume" : "continue",
+      text: String(o.text || ""),
+      label: Rail.clip(String(o.label || kind), 120)
+    }
+    var profile = String(o.profile || "")
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(profile)) body.profile = profile
+    return body
+  }
+
+  // The resume itself, and the watch on its dispatch. done(id, error) with
+  // reflexd's dispatch id (its receipt arrives in the state), or -1 and why.
+  function resumePost(body, open, done) {
+    post("/api/resume", body, function (status, v) {
+      if (status === 200 && v && typeof v.id === "number") {
+        watchResume({ cwd: body.cwd, machine: Ask.machineOfPath(body.cwd) || "", kind: body.kind }, v.id, !!open)
+        return done(v.id, "")
+      }
+      done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
+    })
+    return true
   }
 
   // Every 3 s while the link is up (the Mac's Client-2.0 beat); the card also

@@ -23,7 +23,7 @@ project=$HOME/.claude/projects/-home-you-app
 mkdir -p "$d/bin" "$d/data" "$project" "$d/plain"
 export REFLEX_DATA="$d/data" LOG="$d/log"
 export AGENTS="$d/agents.json" STATE="$d/state.json"
-export OFF="$d/state-off" NOFAIL="$d/note-fail" RMFAIL="$d/rm-fail"
+export OFF="$d/state-off" NOFAIL="$d/note-fail" RMFAIL="$d/rm-fail" RESPFAIL="$d/respawn-fail"
 # No real runtime dir: the watch keeps its state under $REFLEX_BG_STATE, and
 # a look neither waits between looks nor retries a reply, so a test is fast.
 unset XDG_RUNTIME_DIR
@@ -40,6 +40,12 @@ cat > "$d/bin/claude" << 'EOF'
 printf 'claude %s\n' "$*" >> "$LOG"
 case ${1:-} in
   agents) cat "$AGENTS" ;;
+  respawn)
+    if [ -e "$RESPFAIL" ]; then
+      echo "no such session" >&2
+      exit 1
+    fi
+    ;;
   rm)
     if [ -e "$RMFAIL" ]; then
       echo "no such session" >&2
@@ -254,6 +260,23 @@ if "$remove" s1 2> "$d/err"; then fail "a refused removal exited 0"; fi
 grep -qx 'reflex-claude-bg: no such session' "$d/err" || fail "a refused removal said:
 $(cat "$d/err")"
 rm -f "$RMFAIL"
+
+# --- reflex-claude-bg --respawn: restart a stopped background session
+# The id is Claude's own here too, and a refusal says why and fails.
+: > "$LOG"
+"$remove" --respawn s1 || fail "a respawn exited $?"
+grep -qx 'claude respawn s1' "$LOG" || fail "claude respawn was not run"
+grep -q 'claude agents' "$LOG" && fail "a respawn read the session list first"
+grep -qx 'claude rm s1' "$LOG" && fail "a respawn removed the session"
+if "$remove" --respawn 2> /dev/null; then fail "a respawn with no id exited 0"; fi
+if "$remove" --respawn --force 2> "$d/err"; then fail "a respawn took an option as an id"; fi
+grep -q 'expected a Claude session id' "$d/err" || fail "a respawn with a bad id said nothing"
+"$remove" --respawn '../../etc/passwd' 2> /dev/null && fail "a path was taken as a respawn's id"
+: > "$RESPFAIL"
+if "$remove" --respawn s1 2> "$d/err"; then fail "a refused respawn exited 0"; fi
+grep -qx 'reflex-claude-bg: no such session' "$d/err" || fail "a refused respawn said:
+$(cat "$d/err")"
+rm -f "$RESPFAIL"
 
 # --- no claude at all: the removal says so instead of pretending
 if PATH=$d/plain "$remove" s1 2> "$d/err"; then fail "removal without claude exited 0"; fi

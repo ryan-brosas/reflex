@@ -113,22 +113,28 @@ function machineQuery(text) {
 }
 
 // What sits before the text (CommandModel's tokens): a machine (@vps), a
-// harness (/claude), a new folder (/new).
+// harness (/claude), a new folder (/new), an earlier-session search
+// (/resume).
 function tokensOf(o) {
-  return { machine: String(o && o.machine || ""), harness: String(o && o.harness || ""), newFolder: !!(o && o.newFolder) }
+  return {
+    machine: String(o && o.machine || ""), harness: String(o && o.harness || ""),
+    newFolder: !!(o && o.newFolder), resume: !!(o && o.resume)
+  }
 }
 
 // The token set last, as it shows, or "".
 function lastToken(t) {
   var k = tokensOf(t)
-  return k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? "@" + k.machine : ""
+  return k.resume ? "/resume" : k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? "@" + k.machine : ""
 }
 
-// Backspace on an empty field: the last token off (/new, then the
-// harness, then the machine), or null with none.
+// Backspace on an empty field: the last token off (/resume, then /new,
+// then the harness, then the machine), or null with none. The Mac takes
+// resumeOnly off first, after the images (CommandBar.swift:483).
 function dropToken(t) {
   var k = tokensOf(t)
-  if (k.newFolder) k.newFolder = false
+  if (k.resume) k.resume = false
+  else if (k.newFolder) k.newFolder = false
   else if (k.harness) k.harness = ""
   else if (k.machine) k.machine = ""
   else return null
@@ -136,11 +142,12 @@ function dropToken(t) {
 }
 
 // One token off, wherever it sits: its x on the bar (the Mac's
-// CommandModel.remove). which: "machine", "harness" or "newFolder"; null
-// when that token is not set.
+// CommandModel.remove). which: "machine", "harness", "newFolder" or
+// "resume"; null when that token is not set.
 function removeToken(t, which) {
   var k = tokensOf(t)
   if (which === "newFolder" && k.newFolder) k.newFolder = false
+  else if (which === "resume" && k.resume) k.resume = false
   else if ((which === "harness" || which === "machine") && k[which]) k[which] = ""
   else return null
   return k
@@ -154,6 +161,9 @@ function modeOf(text, tokens, images) {
   if (commandQuery(text) !== null) return "commands"
   if (machineQuery(text) !== null) return "machines"
   var k = tokensOf(tokens)
+  // /resume: the words filter earlier sessions, and nothing else comes up
+  // (CommandModel.mode, CommandBar.swift:338).
+  if (k.resume) return "search"
   if (k.newFolder || k.harness || numberOf(images) > 0) return "ask"
   return looksLikeProse(text) ? "ask" : "search"
 }
@@ -363,6 +373,7 @@ function machineSteps(w) {
 // kind (Mac Profiles.split, the web app's splitHarnessSpec). A profile is
 // [a-z0-9._-] in reflex.sh and nothing here caps it shorter than 64.
 var SPEC = /^[a-z][a-z0-9-]{0,31}(\[[^\[\]]{1,64}\])?$/
+var PROFILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 function validSpec(s) {
   return SPEC.test(String(s === undefined || s === null ? "" : s))
@@ -432,16 +443,18 @@ function machineNamed(machines, word) {
   return ""
 }
 
-// The commands "/" lists: your default harness first, the others on PATH
-// in config order, then /new (not under a machine token: a new folder is
-// made here). A harness may be a spec ("/claude[tom]"), which starts its
-// session in that profile. /resume waits for a Linux session index (D61).
+// The commands "/" lists: /resume, then your default harness, the others
+// on PATH in config order, then /new (not under a machine token: a new
+// folder is made here). A harness may be a spec ("/claude[tom]"), which
+// starts its session in that profile. /resume searches the earlier
+// sessions reflexd serves (the Mac's SlashCommand.all, CommandBar.swift:76).
 // o: { harnesses, harness (the default), machine }.
 function commands(o) {
   var dflt = o.harness || "pi"
   var hs = Array.isArray(o.harnesses) ? o.harnesses : []
   var order = hs.indexOf(dflt) >= 0 ? [dflt].concat(hs.filter(function (h) { return h !== dflt })) : hs.slice()
-  var out = order.map(function (h) { return { token: "/" + h, apply: { harness: h } } })
+  var out = [{ token: "/resume", apply: { resume: true } }]
+  out = out.concat(order.map(function (h) { return { token: "/" + h, apply: { harness: h } } }))
   if (!o.machine) out.push({ token: "/new", apply: { newFolder: true } })
   return out
 }
@@ -451,6 +464,7 @@ function commandRow(c, o, w) {
   var dflt = o.harness || "pi"
   var detail = a.harness ? (a.harness === dflt ? Rail.fill(w["ask.cmdDefault"], { kind: a.harness }) : Rail.fill(w["ask.cmdHarness"], { kind: a.harness, dflt: dflt }))
     : a.newFolder ? (w["ask.cmdNew"] || "")
+    : a.resume ? (w["ask.cmdResume"] || "")
     : Rail.fill(w["ask.cmdMachine"], { machine: a.machine }) + (c.state && c.state !== "connected" ? " \u00b7 " + c.state : "")
   return {
     id: "c:" + c.token, kind: "command", icon: a.machine ? "machine" : "command", apply: a, title: c.token, detail: detail,
@@ -482,6 +496,7 @@ function tokenOf(text, o) {
     if (cs[i].token.toLowerCase() !== "/" + sl[1].toLowerCase()) continue
     if (cs[i].apply.harness) k.harness = cs[i].apply.harness
     if (cs[i].apply.newFolder) k.newFolder = true
+    if (cs[i].apply.resume) k.resume = true
     return { tokens: k, rest: "" }
   }
   return null
@@ -508,6 +523,7 @@ function placeholder(tokens, w, images) {
   if (numberOf(images) > 1) return w["ask.placeholderImages"] || ""
   if (numberOf(images) === 1) return w["ask.placeholderImage"] || ""
   if (k.newFolder) return w["ask.placeholderNew"] || ""
+  if (k.resume) return w["ask.placeholderResume"] || ""
   if (k.harness) return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
   if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine })
   return w["ask.placeholder"] || ""
@@ -915,6 +931,150 @@ function bpOf(answer, id) {
   return null
 }
 
+// Earlier sessions (/resume, the Mac's SessionArchive)
+// ------
+// reflexd serves sessions.tsv as /api/sessions: the sessions the indexer
+// found, the ones live in hc left out. Each is a PastSession. state: past
+// (saved, not running), background (a stopped `claude --bg`), running (a
+// running one: attach to it), elsewhere (open in another terminal: fork
+// it, never write twice).
+var PAST_STATES = { past: true, background: true, running: true, elsewhere: true }
+// The Mac publishes the 400 most recent (SessionArchive.swift:149).
+var MAX_PASTS = 400
+// How many earlier sessions a lookup shows: /resume lists up to 30, a
+// search 4 with nothing typed and 6 with words (CommandBar.swift:808).
+var MAX_RESUME_ROWS = 30
+var MAX_PASTS_SEEN = 4
+var MAX_PASTS_FOUND = 6
+// TypeSafe's earlier sessions for a request: after the folders, and few.
+var MAX_ASK_RESUME = 4
+
+// How long ago it was saved: "1 min ago", "3 h ago", "2 d ago" (the Mac's
+// PastSession.ago, from the age in whole hours sessions.tsv carries).
+function pastAgo(hours, w) {
+  var h = Math.max(0, Math.floor(Number(hours) || 0))
+  if (h < 1) return Rail.fill(w["ask.minAgo"] || "{n} min ago", { n: 1 })
+  if (h < 24) return Rail.fill(w["ask.hAgo"] || "{n} h ago", { n: h })
+  return Rail.fill(w["ask.dAgo"] || "{n} d ago", { n: Math.floor(h / 24) })
+}
+
+// How ⏎ brings it back: attach a running background session, fork one open
+// in another terminal (never two writers), else resume (PastSession.mode).
+function pastMode(state) {
+  return state === "running" ? "attach" : state === "elsewhere" ? "fork" : "resume"
+}
+
+// GET /api/sessions' answer as the bar keeps it: a session with an id, an
+// agent and a cwd reflexd can resume in; the rest dropped.
+function pastsOf(v) {
+  var list = v && v.ok !== false && Array.isArray(v.sessions) ? v.sessions : []
+  var out = []
+  for (var i = 0; i < list.length && out.length < MAX_PASTS; i++) {
+    var p = list[i]
+    if (!p || typeof p.id !== "string" || p.id === "" || !validPath(p.cwd)) continue
+    var agent = Rail.clip(typeof p.agent === "string" ? p.agent : "", 24)
+    if (agent === "") continue
+    var machine = machineOfPath(p.cwd)
+    if (machine === null) continue
+    var profile = typeof p.profile === "string" ? p.profile : ""
+    var state = typeof p.state === "string" && PAST_STATES[p.state] === true ? p.state : "past"
+    var age = Number(p.ageHours)
+    out.push({
+      id: Rail.clip(p.id, 1024),
+      agent: agent,
+      profile: Rail.clip(profile, 64),
+      spec: Rail.clip(spec(agent, profile), 40),
+      cwd: p.cwd,
+      machine: machine,
+      folder: Rail.clip(leaf(p.cwd), 48),
+      title: Rail.clip(String(p.title === undefined || p.title === null ? "" : p.title).replace(/\s+/g, " ").trim(), 160),
+      last: Rail.clip(String(p.last === undefined || p.last === null ? "" : p.last).replace(/\s+/g, " ").trim(), 300),
+      state: state,
+      age: isFinite(age) && age >= 0 ? Math.floor(age) : 0
+    })
+  }
+  return out
+}
+
+// The earlier session with that id, or null.
+function pastById(list, id) {
+  var s = String(id || "")
+  var all = Array.isArray(list) ? list : []
+  for (var i = 0; i < all.length; i++) if (all[i] && all[i].id === s) return all[i]
+  return null
+}
+
+// A session TypeSafe ranked that the list no longer holds (deleted since,
+// or saved on a machine not read yet): the little it said about it
+// (CommandBar.swift:782).
+function pastOfAction(a, label) {
+  var cwd = String(a && a.cwd || "")
+  var id = String(a && a.session || "").replace(/[\u0000-\u001f]/g, "")
+  if (id === "" || !validPath(cwd)) return null
+  var agent = Rail.clip(String(a.kind || "claude"), 24)
+  var rawProfile = typeof a.profile === "string" ? a.profile : ""
+  var profile = PROFILE.test(rawProfile) ? rawProfile : ""
+  return {
+    id: id, agent: agent, profile: profile, spec: Rail.clip(spec(agent, profile), 40), cwd: cwd, machine: machineOfPath(cwd),
+    folder: Rail.clip(leaf(cwd), 48), title: Rail.clip(plain(label !== undefined ? label : a.label), 160), last: "",
+    state: "past", age: 0
+  }
+}
+
+// Earlier sessions whose title, last prompt, folder, harness or machine has
+// every word, in the order given (SessionArchive.matching): one machine's
+// under a @ token, one harness's under a /harness token, and the last few.
+function pastMatches(list, text, machine, harness, limit) {
+  var q = String(text || "").toLowerCase().split(/\s+/).filter(function (w) { return w !== "" })
+  var want = splitSpec(harness)
+  var max = typeof limit === "number" && limit > 0 ? limit : MAX_PASTS_FOUND
+  var all = Array.isArray(list) ? list : []
+  var out = []
+  for (var i = 0; i < all.length && out.length < max; i++) {
+    var p = all[i]
+    if (!p) continue
+    if (machine && p.machine !== machine) continue
+    if (want.kind && (p.agent !== want.kind || (want.profile !== "" && p.profile !== want.profile))) continue
+    var hay = [p.title, p.last, p.folder, p.spec, p.machine].join(" ").toLowerCase()
+    var hit = true
+    for (var j = 0; j < q.length; j++) if (hay.indexOf(q[j]) < 0) { hit = false; break }
+    if (hit) out.push(p)
+  }
+  return out
+}
+
+// A row as the bar draws it (CommandBar.resumeRow): what it is, how long
+// ago, whether it runs in the background, is stopped, is open elsewhere, or
+// its machine is down and starts first.
+function resumeRow(p, w, bp, machines) {
+  var state = p.state === "running" ? (w["ask.pastRunning"] || "")
+    : p.state === "background" ? (w["ask.pastBackground"] || "")
+    : p.state === "elsewhere" ? (w["ask.pastElsewhere"] || "")
+    : ""
+  var machine = machineOfPath(p.cwd) || ""
+  var st = machine !== "" ? machineState(machines, machine) : ""
+  var away = st !== "" && st !== "connected" ? Rail.fill(w["ask.pastDown"], { machine: machine }) : ""
+  return {
+    id: "r:" + p.id,
+    kind: "resume",
+    icon: p.state === "running" ? "background" : "past",
+    session: p.id,
+    agent: p.agent,
+    cwd: p.cwd,
+    profile: p.profile,
+    past: p.state,
+    mode: pastMode(p.state),
+    title: p.title !== "" ? p.title : p.spec + " \u00b7 " + p.folder,
+    detail: p.spec + " \u00b7 " + p.folder + " \u00b7 " + pastAgo(p.age, w) + state + away,
+    chip: machine,
+    mark: "",
+    bp: typeof bp === "number" ? bp : null,
+    pick: false,
+    label: p.spec + " \u00b7 " + p.folder + (machine ? " on " + machine : ""),
+    header: ""
+  }
+}
+
 // The index's best folder, when the request names it ("in reflex", "acme"
 // for acme-web): what Enter goes to without TypeSafe.
 function localNamed(list, request) {
@@ -930,9 +1090,9 @@ function localNamed(list, request) {
 }
 
 // TypeSafe's pick (CommandModel.pick): what Enter sends to unless you
-// choose otherwise. "s:<pane>", "f:<path>", "new" (nothing fits: a new
-// folder), or "". o: { mode, request, answer, answerText, local, indexed,
-// machine }.
+// choose otherwise. "s:<pane>", "f:<path>", "r:<session>" (an earlier
+// session), "new" (nothing fits: a new folder), or "". o: { mode, request,
+// answer, answerText, local, indexed, machine }.
 function pickOf(o) {
   if (o.mode !== "ask") return ""
   // /new: a new folder, whatever TypeSafe would say (here only).
@@ -1001,15 +1161,17 @@ function sessionRow(s, words, bp) {
   }
 }
 
-// The rows (CommandModel.buildRows). o: { mode, request, sessions, folders
-// (the index's, for this scope), answer, answerText, kind (the harness the
-// bar will start: a token's spec, else the default), harness (the default),
-// manual (/harness token typed), pick, unsure, held (ids in the order you
-// last chose from, or null) }.
-// Search: the sessions matching every word, then the folders that do (to
-// start a fresh session in). Ask: every session, TypeSafe's weight first;
-// then folders, TypeSafe's then the index's, 8 at most; TypeSafe's pick on
-// top.
+// The rows (CommandModel.buildRows). o: { mode, request, sessions, pasts
+// (the earlier ones reflexd serves, Ask.pastsOf), folders (the index's, for
+// this scope), answer, answerText, kind (the harness the bar will start: a
+// token's spec, else the default), harness (the default), manual (/harness
+// token typed), machines (for a machine that is down), resumeOnly (/resume),
+// pick, unsure, held (ids in the order you last chose from, or null) }.
+// Search: the sessions matching every word, then the earlier sessions, then
+// the folders that do (to start a fresh session in); /resume leaves the live
+// ones out until you type, and its own folders then. Ask: every session,
+// TypeSafe's weight first; then folders, TypeSafe's then the index's, 8 at
+// most; then the earlier sessions TypeSafe weighed; TypeSafe's pick on top.
 function rows(o, words) {
   var w = words || {}
   var kind = o.kind || "pi"
@@ -1025,10 +1187,21 @@ function rows(o, words) {
     // reflexd's machines, then Test and Add for a host that is not one.
     out = machineRows(o, w)
   } else if (o.mode === "search") {
-    out = matches(o.sessions || [], o.request).map(function (s) { return sessionRow(s, w, null) })
-    // Under a machine token, its folders even before you type (board 6).
-    var fm = o.request ? folderMatches(local, o.request) : o.machine ? local : []
-    out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null) }))
+    // The earlier sessions the words find (CommandBar.searchRows): /resume
+    // lists them alone until you type, up to 30.
+    var found = pastMatches(o.pasts || [], o.request, o.machine, o.manual ? kind : "",
+      o.resumeOnly ? MAX_RESUME_ROWS : o.request ? MAX_PASTS_FOUND : MAX_PASTS_SEEN)
+    var ps = found.map(function (p) { return resumeRow(p, w, null, o.machines) })
+    if (o.resumeOnly && !o.request) {
+      out = ps
+    } else {
+      out = matches(o.sessions || [], o.request).map(function (s) { return sessionRow(s, w, null) })
+      out = out.concat(ps)
+      // Under a machine token, its folders even before you type (board 6);
+      // /resume is about earlier sessions only.
+      var fm = o.resumeOnly ? [] : (o.request ? folderMatches(local, o.request) : o.machine ? local : [])
+      out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null) }))
+    }
   } else if (o.newFolder) {
     // /new: the new folder alone (board 7).
     out = o.request && o.parent ? [newRow(o, w)] : []
@@ -1057,6 +1230,22 @@ function rows(o, words) {
       fs.push(folderRow(local[j], startSpecFor(local[j].path), null))
     }
     out = out.concat(fs.slice(0, MAX_ASK_FOLDERS))
+    // The earlier sessions TypeSafe weighed for this request, after the
+    // folders (CommandBar.swift:786), each once. A rank the index no longer
+    // holds is still shown with what TypeSafe said about it.
+    var taken = Object.create(null)
+    for (var t = 0; t < out.length; t++) taken[out[t].id] = true
+    var resumeRanked = r && r.ok && Array.isArray(r.ranked) ? r.ranked : []
+    var rs = []
+    for (var q = 0; q < resumeRanked.length && rs.length < MAX_ASK_RESUME; q++) {
+      var ra = resumeRanked[q] && resumeRanked[q].action ? resumeRanked[q].action : {}
+      if (ra.type !== "resume" || !ra.session) continue
+      var past = pastById(o.pasts || [], ra.session) || pastOfAction(ra, resumeRanked[q].label)
+      if (!past || taken["r:" + past.id]) continue
+      taken["r:" + past.id] = true
+      rs.push(resumeRow(past, w, resumeRanked[q].bp, o.machines))
+    }
+    out = out.concat(rs)
     // A new folder, here only: another machine's folders come from its index.
     if (o.request && o.parent && !o.machine) out.push(newRow(o, w))
     // Any folder, from the shell's folder dialog, after it (CommandBar.swift:793).
@@ -1091,6 +1280,8 @@ function headers(list, mode, pickOnTop, unsure, w) {
   function group(k) {
     if (k === "session") return mode === "search" ? (w["ask.openSession"] || "") : (w["ask.sessions"] || "")
     if (k === "folder") return w["ask.startFolder"] || ""
+    // The earlier sessions, after the live ones (CommandBar.swift:1629).
+    if (k === "resume") return w["ask.resumeGroup"] || ""
     if (k === "newFolder" || k === "chooseFolder") return w["ask.other"] || ""
     if (k === "command") return mode === "machines" ? (w["ask.machines"] || "") : (w["ask.commands"] || "")
     return ""
@@ -1141,10 +1332,11 @@ function remember(answers, key, r, now) {
 
 // What Enter does (CommandModel.submit). o: { phase, mode, request,
 // selected, userPicked, thinking, wants, answerText, kind, images (a count:
-// an image with no words is still something to send) }.
-// { act: "none" | "open" | "wait" | "send" | "start" | "apply" |
+// an image with no words is still something to send), fork (ctrl+enter on an
+// earlier session in a lookup: a fork, not the session itself) }.
+// { act: "none" | "open" | "wait" | "send" | "start" | "resume" | "apply" |
 //   "machine" | "name" | "badName" | "offline" | "choose", pane, path,
-//   text, open, label }. "wait": TypeSafe has not answered these words yet;
+//   text, open, label, session, cwd, profile, agent, past, mode }. "wait": TypeSafe has not answered these words yet;
 // ask at once, then send if it is sure, else show its pick to confirm.
 function enterPlan(o) {
   var r = o.selected
@@ -1166,11 +1358,16 @@ function enterPlan(o) {
   // With an image and no words, Enter sends the image: there is something to
   // do with it (board 9, state 1).
   if (o.mode === "search" || (!o.request && !o.images)) {
+    // An earlier session: bring it back (attach, fork or resume by how it
+    // was saved), and open its terminal once its pane is there.
+    if (r.kind === "resume") return { act: "resume", session: r.session, cwd: r.cwd, profile: r.profile || "", agent: r.agent, past: r.past || "", mode: o.fork ? "fork" : r.mode, text: "", open: true, label: r.label }
     if (r.kind === "session") return { act: "open", pane: r.pane }
     if (r.kind === "folder") return { act: "start", path: r.path, text: "", open: true, label: r.label }
     return { act: "none" }
   }
   if (!o.userPicked && (o.thinking || (o.wants && o.answerText !== o.request))) return { act: "wait" }
+  // From a request: bring it back and send the words there (CommandBar.swift:1056).
+  if (r.kind === "resume") return { act: "resume", session: r.session, cwd: r.cwd, profile: r.profile || "", agent: r.agent, past: r.past || "", mode: o.fork ? "fork" : r.mode, text: o.request, open: false, label: r.label }
   if (r.kind === "session") return { act: "send", pane: r.pane, text: o.request, label: r.label }
   if (r.kind === "folder") return { act: "start", path: r.path, text: o.request, open: false, label: r.label }
   // A new folder: Enter names it in place; Enter again creates it (reflexd
@@ -1236,6 +1433,12 @@ function enterLabel(mode, row, words, kind, naming) {
   if (row.kind === "chooseFolder") return words["ask.chooseFolderAction"] || ""
   if (row.kind === "session") return mode === "search" ? (words["ask.openTerminal"] || "") : Rail.fill(words["ask.sendTo"], { kind: row.agent || "agent" })
   if (row.kind === "folder") return Rail.fill(words["ask.startIn"], { kind: row.start || kind || "pi", folder: row.title })
+  // Resume, Fork or Attach, by how it was saved; "and send" with a request
+  // (CommandBar.swift:1727).
+  if (row.kind === "resume") {
+    var how = row.mode === "attach" ? (words["ask.attach"] || "") : row.mode === "fork" ? (words["ask.fork"] || "") : (words["ask.resume"] || "")
+    return mode === "search" ? how : Rail.fill(words["ask.resumeSend"], { how: how })
+  }
   return ""
 }
 
@@ -1331,11 +1534,13 @@ function footer(o, words) {
   } else if (!o.text && o.lastToken) {
     // A token and nothing typed (board 6): backspace takes it off.
     if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+    if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
     out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
     out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   } else if (o.mode === "search") {
     out.hints.push({ key: "enter", what: w["ask.open"] || "" })
     if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
+    if (o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
     out.hints.push({ key: "", what: w["ask.typeRequest"] || "" })
     out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
   } else {
@@ -1361,7 +1566,7 @@ function keepOnOpen(o) {
   var text = String(o.text === undefined || o.text === null ? "" : o.text).trim()
   // An image is something to come back to, however little was typed.
   if (imagePaths(o.images).length > 0) return true
-  if (text === "" && k.harness === "" && k.machine === defMachine && !k.newFolder) return false
+  if (text === "" && k.harness === "" && k.machine === defMachine && !k.newFolder && !k.resume) return false
   if (modeOf(text, k) === "ask") return true
   var left = Number(o.leftAt) || 0
   return left > 0 && (Number(o.now) || 0) - left < LEFT_MS
@@ -1413,12 +1618,12 @@ function pickAbove(o) {
   return { id: o.pick, title: r ? String(r.title || "") : "", guess: !!o.unsure }
 }
 
-// The pane a start's receipt names: "started rx1-42 in t7" (reflexd's
-// spawned), "" for anything else.
+// The pane a start's receipt names: "started rx1-42 in t7" or "resumed
+// rx1-42 in t7" (reflexd's spawned / resumed), "" for anything else.
 function paneOfStart(detail) {
   var d = String(detail || "")
   var i = d.lastIndexOf(" in ")
-  if (d.indexOf("started ") !== 0 || i < 0) return ""
+  if ((d.indexOf("started ") !== 0 && d.indexOf("resumed ") !== 0) || i < 0) return ""
   var p = d.slice(i + 4).trim()
   return Rail.validPane(p) ? p : ""
 }
@@ -1585,6 +1790,9 @@ if (typeof module !== "undefined") {
     closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
     folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
+    pastsOf: pastsOf, pastMatches: pastMatches, resumeRow: resumeRow, pastMode: pastMode, pastAgo: pastAgo,
+    pastById: pastById, pastOfAction: pastOfAction, MAX_PASTS: MAX_PASTS, MAX_RESUME_ROWS: MAX_RESUME_ROWS,
+    MAX_ASK_RESUME: MAX_ASK_RESUME,
     wantsAnswer: wantsAnswer, answerKey: answerKey, recall: recall, remember: remember, enterPlan: enterPlan,
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
     lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,

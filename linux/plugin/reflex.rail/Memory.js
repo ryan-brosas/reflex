@@ -255,12 +255,25 @@ function newFolderTarget() {
   return "a new project folder"
 }
 
+// An earlier conversation brought back, as Jev reads it (CommandBar.describe,
+// case .resume): its harness, its title and its folder, on another machine
+// when it was saved there.
+function pastTarget(spec, title, cwd, machine, home) {
+  var m = String(machine === undefined || machine === null ? "" : machine)
+  var p = String(cwd === undefined || cwd === null ? "" : cwd)
+  var here = m !== "" && p.indexOf(m + ":") === 0 ? p.slice(m.length + 1) : p
+  var name = String(title === undefined || title === null ? "" : title).replace(/\s+/g, " ").trim()
+  return "the earlier " + (String(spec || "") || "agent") + " conversation \"" +
+    (name.length > 80 ? name.slice(0, 80) + "\u2026" : name) + "\" in " + short(here, home) +
+    (m === "" ? "" : " on " + m)
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_SENDS: MAX_SENDS, MAX_CORRECTIONS: MAX_CORRECTIONS, WINDOW_MS: WINDOW_MS, CONTEXT_SENDS: CONTEXT_SENDS,
     SIMILAR: SIMILAR, MAX_TEXT: MAX_TEXT, STOP: STOP, empty: empty, copy: copy, tokens: tokens, similar: similar,
     context: context, sent: sent, corrected: corrected, forget: forget, parse: parse, clipText: clipText,
     ago: ago, quote: quote, short: short, sessionTarget: sessionTarget, folderTarget: folderTarget,
-    newFolderTarget: newFolderTarget
+    newFolderTarget: newFolderTarget, pastTarget: pastTarget
   }
 }
