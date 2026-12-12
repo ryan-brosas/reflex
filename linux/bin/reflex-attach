@@ -1,7 +1,9 @@
 #!/bin/sh
 # reflex-attach: open a bead's terminal. Focuses the window that already shows
 # the agent's hc terminal, then opens one in the default terminal
-# (xdg-terminal-exec) running a small supervisor around `hc attach <pane>`.
+# (xdg-terminal-exec) running a small supervisor around `hc attach <pane>`. A
+# pane on another machine opens the web terminal instead (see below), where
+# typing is predicted.
 #
 # The window outlives the attach, as the Mac's terminal window does: it retries
 # a stream the core lost, says which window holds the pane and offers to take
@@ -12,7 +14,7 @@
 #
 # The bar runs it with the pane as one argv word, never through a shell, and
 # the pane is checked again here (as Rail.js does): only t7-style addresses,
-# here or machine/t7, reach hc.
+# here or machine/t7, reach hc or reflex-web.
 #
 #   reflex-attach t7
 #   reflex-attach vps/t7
@@ -32,7 +34,10 @@
 #
 # Typed keys reach the core as written: predicting them (the Mac's optimistic
 # echo) is the web terminal's job, in reflex-web, which is also where a slow
-# machine's screen is read (AgentPopout.swift:814). Nothing here draws them.
+# machine's screen is read (AgentPopout.swift:814). Nothing here draws them, so
+# a pane on another machine — whose echo is the one you wait for — is opened in
+# reflex-web at that pane instead of in a terminal here, while a pane on this
+# machine keeps the local terminal, whose echo is already immediate.
 set -u
 pane=${1:-}
 wait_s=${REFLEX_ATTACH_WAIT:-5}
@@ -255,6 +260,36 @@ if [ -n "$w" ]; then
   exit 0
 fi
 
+# A pane on another machine opens in the web terminal at that pane: typing
+# there is predicted before the link's echo returns it (the Mac's
+# OptimisticEcho.swift, and web/optimistic-echo.js, which the "Optimistic
+# typing" toggle turns on), and foot, the terminal this script opens, has no
+# echo at all — a pane whose screen arrives over another machine's line would
+# type blind. A pane on this machine keeps the local terminal.
+#
+# Dispatch before taking the local-terminal flock so a browser spawned by
+# reflex-web (or its xdg-open fallback) can never inherit FD 9 and hold the
+# lock until exit. reflex-web mints its own single-use grant (no token in this
+# argv, in a URL or in a process list) and answers for reflexd being down or
+# refusing the token itself, so its failure is the click's failure and needs
+# no second notice.
+case $pane in
+  */*)
+    web=
+    if command -v reflex-web > /dev/null 2>&1; then
+      web=$(command -v reflex-web)
+    elif [ -x "$data/bin/reflex-web" ]; then
+      web=$data/bin/reflex-web
+    fi
+    if [ -z "$web" ]; then
+      say "reflex-web isn't installed, so $pane has no terminal here"
+      exit 1
+    fi
+    "$web" --pane "$pane" || exit 1
+    exit 0
+    ;;
+esac
+
 # A second click while the first window is still opening does nothing.
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v flock > /dev/null 2>&1; then
   exec 9> "$XDG_RUNTIME_DIR/reflex-attach.$(printf '%s' "$pane" | tr / @).lock"
@@ -297,24 +332,6 @@ while :; do
   fi
   break
 done
-
-# On another machine the tunnel may still be coming up (a socket file can be
-# left over from before): give its herdr about 20 s to answer before calling
-# the pane unreachable, as waitForTunnel does (AgentPopout.swift:545).
-case $pane in
-  */*)
-    tunnel=${REFLEX_ATTACH_TUNNEL:-20}
-    case $tunnel in '' | *[!0-9]*) tunnel=20 ;; esac
-    i=0
-    while [ "$state" != live ] && [ "$i" -lt $((tunnel * 2)) ] && again "$rc" "$info"; do
-      sleep 0.5
-      i=$((i + 1))
-      info=$(quick get "$pane" --json 2> /dev/null)
-      rc=$?
-      state=$(state_of "$info")
-    done
-    ;;
-esac
 
 [ -n "$info" ] || info='{}'
 title=$(title_of "$pane" "$info")
@@ -386,11 +403,10 @@ fi
 # so the window keeps what ended it: another window holding the pane says so
 # and offers the takeover where hc has one, a transient failure is retried
 # quietly with the screen cleared, and a stream the core lost is reattached by
-# itself — about every 1 s, 2.5 s after 30 tries, up to 30 tries, or about ten
-# minutes for another machine's pane — while the agent is still live
-# (AgentPopout.swift:261, :411-433; CoreLink.swift:187). A pane that finished
-# while we were away, or a real error, leaves the window on the last screen
-# with the reason (:645).
+# itself — about every 1 s, 2.5 s after 30 tries, up to 30 tries — while the
+# agent is still live (AgentPopout.swift:261, :411-433; CoreLink.swift:187). A
+# pane that finished while we were away, or a real error, leaves the window on
+# the last screen with the reason (:645).
 # shellcheck disable=SC2016 # $pane and the rest expand in the window, not here
 shim='
 pane=$1
@@ -399,10 +415,8 @@ dl=${REFLEX_ATTACH_DEADLINE:-10}
 case $dl in "" | *[!0-9]*) dl=10 ;; esac
 fast=${REFLEX_ATTACH_FAST:-10}
 case $fast in "" | *[!0-9]*) fast=10 ;; esac
-# ~30 tries about a second apart for this machine, about ten minutes for the
-# line of another one, which can be slow for a while (a busy sandbox).
+# ~30 tries about a second apart (AgentPopout.swift:411-433).
 def=30
-case $pane in */*) def=230 ;; esac
 tries=${REFLEX_ATTACH_TRIES:-$def}
 case $tries in "" | *[!0-9]*) tries=$def ;; esac
 

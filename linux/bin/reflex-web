@@ -10,7 +10,48 @@
 #
 #   reflex-web          focus the window, or open one
 #   reflex-web --open   open a new window
+#   reflex-web --pane MACHINE/PANE
+#                       open the terminal on that pane in its own window
+#
+# A pane on another machine opens here because that is where typing is
+# predicted: web/optimistic-echo.js draws the keystrokes at once and reconciles
+# them with the frame the link brings back (the Mac's OptimisticEcho.swift).
+# linux/bin/reflex-attach sends such a pane here instead of opening a local
+# terminal, which has no echo at all.
 set -u
+open=0
+pane=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --open) open=1 ;;
+    --pane)
+      shift
+      if [ $# -eq 0 ] || [ -z "$1" ]; then
+        echo "reflex-web: --pane needs a pane" >&2
+        exit 2
+      fi
+      pane=$1
+      ;;
+    *)
+      echo "reflex-web: unknown option $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+# The pane is checked as reflex-attach and Rail.js check it, so nothing but a
+# t7-style address, here or machine/t7, is ever appended to a grant's URL.
+if [ -n "$pane" ]; then
+  case $pane in
+    *[!A-Za-z0-9._:/-]* | *..*) pane= ;;
+  esac
+  printf '%s\n' "$pane" |
+    grep -Eqx '[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?' || pane=
+  if [ -z "$pane" ]; then
+    echo "reflex-web: not a terminal address" >&2
+    exit 2
+  fi
+fi
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 envfile=$data/reflexd.env
 
@@ -70,14 +111,16 @@ net_base() {
 }
 
 window_base=$(net_base)
-if [ "${1:-}" != --open ]; then
+if [ "$open" = 0 ]; then
   refresh_tailscale
   window_base=$(net_base)
 fi
 
 # Focus first, so an open window costs no grant. Chromium names a web app's
-# window after its URL without the query, the class the launcher entry has.
-if [ "${1:-}" != --open ] && command -v omarchy-launch-or-focus > /dev/null 2>&1; then
+# window after its URL without the query, the class the launcher entry has, so
+# every window this opens carries one class and a window cannot be told to show
+# another pane: with a pane the page is always opened at it.
+if [ "$open" = 0 ] && [ -z "$pane" ] && command -v omarchy-launch-or-focus > /dev/null 2>&1; then
   exec omarchy-launch-or-focus "$(omarchy-webapp-window-class "${window_base:-$base}/")" -- "$0" --open
 fi
 
@@ -102,6 +145,9 @@ fi
 served=$(clean_base "$(printf '%s' "$reply" | jq -r '.baseUrl // empty' 2> /dev/null)" || true)
 if [ "$served" = "$base" ]; then served=''; fi
 url="${served:-${window_base:-$base}}/?g=$grant"
+if [ -n "$pane" ]; then
+  url="$url&pane=$pane"
+fi
 if command -v omarchy-launch-webapp > /dev/null 2>&1; then
   exec omarchy-launch-webapp "$url"
 fi

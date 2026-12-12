@@ -225,9 +225,22 @@
     return false
   }
 
+  // A column is a cell on the screen, and a row's text is shorter than cells
+  // where a wide glyph takes two, so the prefix is counted in characters, as
+  // the Mac's slicePrefix does (OptimisticEcho.swift:212: Array(s), then
+  // chars[lo..<hi]). Slicing by UTF-16 code unit puts the prefix at another
+  // place on a row with a wide glyph or an emoji in it, and a secret marker
+  // at its end can then be missed (OptimisticEcho-1.8).
+  function slicePrefix(text, start, end) {
+    const chars = Array.from(text || '')
+    const lo = Math.max(0, Math.min(start, chars.length))
+    const hi = Math.max(lo, Math.min(end, chars.length))
+    return chars.slice(lo, hi).join('')
+  }
+
   function isSensitivePrompt(screen, row, col) {
     const line = screen.getRowText(row)
-    const before = line.slice(0, col)
+    const before = slicePrefix(line, 0, col)
     if (PASSWORD_RE.test(before)) return true
     if (MENU_ROW_RE.test(line)) return true
     if (before.trim().length === 0 && row > 0) {
@@ -345,7 +358,7 @@
 
     const rowText = screen.getRowText(row)
     const prefixStart = Math.max(0, col - 8)
-    const prefixBeforeCol = rowText.slice(prefixStart, col)
+    const prefixBeforeCol = slicePrefix(rowText, prefixStart, col)
     const hadRuleAbove = row > 0 && isRuleLine(screen.getRowText(row - 1))
 
     return {
@@ -838,12 +851,12 @@
       const a = this.anchor
       if (!a) return false
       if (a.prefixBeforeCol) {
-        const curPrefix = screen.getRowText(a.row).slice(a.prefixStart, a.col)
+        const curPrefix = slicePrefix(screen.getRowText(a.row), a.prefixStart, a.col)
         if (curPrefix === a.prefixBeforeCol) return true
         for (const dr of [-1, 1, -2, 2]) {
           const r = a.row + dr
           if (r < 0 || r >= screen.rows) continue
-          if (screen.getRowText(r).slice(a.prefixStart, a.col) === a.prefixBeforeCol) {
+          if (slicePrefix(screen.getRowText(r), a.prefixStart, a.col) === a.prefixBeforeCol) {
             a.row = r
             return true
           }
@@ -949,7 +962,7 @@
         a.origCells.splice(0, confirmed)
         const rowText = screen.getRowText(a.row)
         a.prefixStart = Math.max(0, a.col - 8)
-        a.prefixBeforeCol = rowText.slice(a.prefixStart, a.col)
+        a.prefixBeforeCol = slicePrefix(rowText, a.prefixStart, a.col)
         this.pending.splice(0, confirmed)
 
         if (this.pending.length === 0) {
@@ -1010,6 +1023,9 @@
     findTypingAnchor,
     findTuiEditorRange,
     isSingleCellPrintable,
+    // The secret-prompt check alone, so a test can say what it reads
+    // (OptimisticEcho-1.8; linux/tests/optimistic-echo.test.mjs).
+    isSensitivePrompt,
     constants: {
       RTT_THRESHOLD_MS,
       RTT_FAST_SKIP_MS,

@@ -6,16 +6,17 @@
 # the core's socket are exported (from reflexd.env, else REFLEX_HC_SESSION, else
 # the environment) and HC_TERMINAL_ID is cleared, so a click answers the agent
 # reflexd shows and never another core hc would find by itself. Every short hc
-# call is given a deadline, so a stuck core cannot hold the click. A pane on a
-# machine whose line is still coming up is waited for instead of called
-# unreachable. A stream the core lost is reattached by the window itself,
+# call is given a deadline, so a stuck core cannot hold the click. A stream the core lost is reattached by the window itself,
 # quietly, and a window that has run out of retries keeps its last screen and
 # says why. A pane that had already finished opens on the screen hc read gives
 # it, with the reason. An attach client whose terminal is gone is ended before
 # a new window opens, and a window you opened yourself with `hc attach` is
 # focused rather than a second one opening. reflex-core-socket resolves the
 # socket the way herdr-core does: HC_SOCKET, its config.toml, the runtime dir,
-# /run/user/<uid>, the state dir.
+# /run/user/<uid>, the state dir. A pane on another machine opens in
+# reflex-web at that pane instead (typing there is predicted before the link's
+# echo returns it, OptimisticEcho-1.0); a pane on this machine keeps the local
+# terminal.
 set -eu
 cd "$(dirname "$0")/../.."
 attach=$PWD/linux/bin/reflex-attach
@@ -152,12 +153,7 @@ case $2 in
   dead1 | back2) printf '{"address":"%s","state":"live"}\n' "$2" ;;
   fin1) printf '{"address":"fin1","state":"finished","reason":"exited"}\n' ;;
   slow1) sleep "${SLOW_SLEEP:-5}"; printf '{"state":"live"}\n' ;;
-  vps/r7)
-    if [ "$(tick get-vps-r7)" -le "${TUNNEL_QUIET:-2}" ]; then
-      printf 'hc: cannot connect: no such file or directory\n' >&2
-      exit 1
-    fi
-    printf '{"address":"r7","state":"live","labels":{"reflex.kind":"pi"}}\n' ;;
+  vps/r7) printf '{"address":"r7","state":"live","labels":{"reflex.kind":"pi"}}\n' ;;
   *) printf '{"error":{"kind":"not_found","message":"no terminal"}}\n'; exit 3 ;;
 esac
 EOF
@@ -173,6 +169,20 @@ printf '%s\n' "$out"
 EOF
 # shellcheck disable=SC2016 # $* and $LOG expand in the fake, not here
 printf '#!/bin/sh\necho "notify $*" >> "$LOG"\n' > "$d/bin/omarchy-notification-send"
+# The web terminal a pane on another machine opens in (reflex-web --pane).
+cat > "$d/bin/reflex-web" <<'EOF'
+#!/bin/sh
+case ${1:-} in
+  --pane)
+    [ $# -eq 2 ] || exit 2
+    case $2 in *[!A-Za-z0-9._:/-]* | *..*) exit 2 ;; esac
+    printf '%s\n' "$2" |
+      grep -Eqx '[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?' || exit 2
+    ;;
+  *) exit 2 ;;
+esac
+echo "web $*" >> "$LOG"
+EOF
 chmod +x "$d"/bin/*
 
 count() { grep -c "$1" "$LOG" || true; }
@@ -210,17 +220,30 @@ $(cat "$LOG")"
   [ "$(count '^term ')" = 0 ] || fail "a window for a pane hc never answered for"
 fi
 
-# A pane on another machine whose line is coming up is waited for, as the Mac
-# waits for its tunnel, not called unreachable on one look.
+# A pane on another machine opens in the web terminal at that pane, where
+# typing is predicted before the echo returns (OptimisticEcho-1.0), not in a
+# local terminal that has no echo: no hc call, no window here, and the pane
+# handed over as one argv word.
 reset
-TUNNEL_QUIET=2 REFLEX_ATTACH_RETRIES=1 REFLEX_ATTACH_TUNNEL=2 "$attach" vps/r7 ||
-  fail "tunnel exited $?"
-[ "$(count '^term ')" = 1 ] || fail "no window once the tunnel came up:
+"$attach" vps/r7 || fail "machine pane exited $?"
+grep -qx 'web --pane vps/r7' "$LOG" || fail "a machine's pane did not open reflex-web:
 $(cat "$LOG")"
-[ "$(count '^notify')" = 0 ] || fail "a coming-up machine was called unreachable:
+[ "$(count '^term ')" = 0 ] || fail "a local terminal for a machine's pane"
+[ "$(count '^hc ')" = 0 ] || fail "asked hc for a pane the web terminal serves"
+[ "$(count '^notify')" = 0 ] || fail "a machine pane was called unreachable:
 $(cat "$LOG")"
-[ "$(count 'hc get vps/r7 --json')" = 3 ] || fail "expected the wait to ask three times:
-$(grep 'hc get' "$LOG")"
+[ "$(count '^hyprctl dispatch')" = 0 ] || fail "tried to focus a window for a machine's pane"
+
+# No reflex-web (not installed, not on PATH): said, not a click that does
+# nothing.
+reset
+mv "$d/bin/reflex-web" "$d/bin/reflex-web.off"
+if "$attach" vps/r7 2> /dev/null; then fail "no reflex-web exited 0"; fi
+grep -qx "notify Reflex reflex-web isn't installed, so vps/r7 has no terminal here" "$LOG" ||
+  fail "missing reflex-web:
+$(cat "$LOG")"
+[ "$(count '^term ')" = 0 ] || fail "a local terminal with no reflex-web"
+mv "$d/bin/reflex-web.off" "$d/bin/reflex-web"
 
 # A stream the core lost comes back by itself: hc's "not yet" is retried with
 # the screen cleared, quietly, and nothing is said when it works.

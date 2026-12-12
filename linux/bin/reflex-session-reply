@@ -1,0 +1,173 @@
+#!/bin/sh
+# reflex-session-reply: the last thing an agent said, as prose, read from its
+# own session file instead of the tail of its screen — what the web feed's live
+# prompt card shows while you are looking at a finished agent (G-feed-reel,
+# InboxView-1.0). A port of the Mac's Replies.lastReply and Replies.plain
+# (app/Sources/Reflex/Replies.swift), which reads the same two layouts:
+#
+#   reflex-session-reply <id> [profile] [claude|pi]
+#
+# Claude keeps a session in ~/.claude/projects/*/<id>.jsonl, pi in
+# ~/.pi/agent/sessions/*/*_<id>.jsonl; a profile's agent keeps its own under
+# ~/.reflex/profiles/<kind>/<profile>/<kind>/{projects,sessions}. Prints the
+# reply as prose (no code fences, tables, rules or emphasis marks; a list item
+# on its own line; a paragraph joined; at most 1200 characters) and nothing at
+# all when the session has no file, or when the reply to the latest prompt is
+# not written yet: never the reply before it, so a card cannot show a finished
+# answer the agent has since been asked to replace. Reflexd is the caller (the
+# upstream half of Replies-1.0/1.1/1.2); the card falls back to the screen.
+#
+# Untrusted input: the session id is checked before it reaches find's -name,
+# and a path found is only ever an argv word.
+set -u
+
+usage() { echo "usage: reflex-session-reply <session-id> [profile] [claude|pi]" >&2; exit 2; }
+[ $# -ge 1 ] || usage
+id=$1
+profile=${2:-}
+kind=${3:-claude}
+# A session id is the agent's own: letters, digits, dot, dash, underscore. A
+# path, a space or a glob is not one, and must not reach find.
+case $id in
+  '' | */* | *[!A-Za-z0-9._-]*) exit 0 ;;
+esac
+case $profile in
+  '' | *[!A-Za-z0-9._-]*) profile= ;;
+esac
+case $kind in
+  claude | pi | pi-fabric) ;;
+  *) exit 0 ;;
+esac
+[ -n "${HOME:-}" ] || exit 0
+# jq is what the installer already needs (install.sh: package jq) and what every
+# JSON helper here uses.
+command -v jq > /dev/null 2>&1 || exit 0
+
+# The file's last TAIL bytes are what is read: a transcript only grows, its
+# reply is at the end, and the cut first line is not JSON (dropped below).
+TAIL=524288
+
+# The roots a transcript lives under: the profile the agent started in, your
+# own login, and every other profile (a session keeps the folder it started in,
+# so the profile is a hint, not the rule).
+set --
+if [ -n "$profile" ]; then
+  if [ "$kind" = claude ]; then
+    set -- "$HOME/.reflex/profiles/claude/$profile/claude/projects"
+  else
+    set -- "$HOME/.reflex/profiles/$kind/$profile/$kind/sessions"
+  fi
+fi
+if [ "$kind" = claude ]; then
+  set -- "$@" "$HOME/.claude/projects"
+  for p in "$HOME"/.reflex/profiles/claude/*/claude/projects; do
+    [ -d "$p" ] && set -- "$@" "$p"
+  done
+else
+  set -- "$@" "$HOME/.pi/agent/sessions"
+  for p in "$HOME"/.reflex/profiles/*/*/"$kind"/sessions; do
+    [ -d "$p" ] && set -- "$@" "$p"
+  done
+fi
+
+# locate ROOTS...: the session's transcript, the first root that has it.
+locate() {
+  for root in "$@"; do
+    [ -d "$root" ] || continue
+    if [ "$kind" = claude ]; then
+      found=$(find "$root" -mindepth 2 -maxdepth 2 -type f -name "$id.jsonl" -print 2> /dev/null | head -n 1)
+    else
+      found=$(find "$root" -mindepth 2 -maxdepth 2 -type f -name "*_$id.jsonl" -print 2> /dev/null | head -n 1)
+    fi
+    if [ -n "$found" ]; then
+      printf '%s\n' "$found"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The transcript's lines, what the last reply is read from: the agent's own
+# messages (Claude's "assistant"/"user", pi's "message"), its sidechains
+# skipped, and the walk from the end that stops at a real prompt.
+#
+# shellcheck disable=SC2016 # jq binds . and $l; the shell expands none of it
+FILTER='
+  def textof:
+    if type == "string" then .
+    elif type == "array" then ([.[] | select(.type == "text" or .type == "input_text") | .text] | join(" "))
+    else "" end;
+  def trimmed: gsub("^[ \t\r\n]+"; "") | gsub("[ \t\r\n]+$"; "");
+  def realprompt:
+    trimmed | gsub("^>+[ \t]*"; "") | trimmed
+    | if . == "" then null
+      elif startswith("<") then null
+      elif startswith("This session is being continued") then null
+      elif startswith("Caveat:") then null
+      else .[0:300] end;
+  split("\n")
+  | map(select(length > 0) | (fromjson? // empty) | select(type == "object"))
+  | map(select((.isSidechain // false) != true))
+  | map(select(.type == "assistant" or .type == "user" or .type == "message"))
+  | map(select((.message | type) == "object"))
+  | map(. as $l | $l.message as $m | ($m.role // "") as $role
+      | if $role == "user" then
+          (if ($l.isMeta // false) == true then null else (($m.content | textof) | realprompt) end)
+          | (if . == null then null else {u: true} end)
+        elif $role == "assistant" then
+          (($m.content | textof) | trimmed) as $t
+          | (if $t == "" then null else {a: $t} end)
+        else null end)
+  | map(select(. != null))
+  | reduce .[] as $r (null; if $r.u then null else $r.a end)
+  | select(. != null)
+'
+
+# Markdown as prose, the Mac's Replies.plain: fences toggle, a table row, a rule
+# and a blank line end a paragraph, a heading or quote loses its marks, and a
+# list item keeps its own line with a bullet.
+# shellcheck disable=SC2016 # the awk program's $0 is awk's, not the shell's
+PROSE='
+  function flush() {
+    if (para != "") { out = (out == "" ? para : out "\n" para); para = "" }
+  }
+  {
+    t = $0
+    sub(/^[ \t]+/, "", t)
+    sub(/[ \t]+$/, "", t)
+    if (substr(t, 1, 3) == "```") { code = !code; flush(); next }
+    if (code) next
+    if (t == "" || substr(t, 1, 1) == "|" || t ~ /^[-*_=]+$/) { flush(); next }
+    while (substr(t, 1, 1) == "#" || substr(t, 1, 1) == ">") { t = substr(t, 2); sub(/^[ \t]+/, "", t) }
+    gsub(/\*\*/, "", t)
+    gsub(/__/, "", t)
+    gsub(/`/, "", t)
+    bullet = (substr(t, 1, 2) == "- " || substr(t, 1, 2) == "* ")
+    if (bullet || (t ~ /^[0-9]/ && t ~ /\. / && index(substr(t, 1, 4), ".") > 0)) {
+      flush()
+      para = bullet ? "• " substr(t, 3) : t
+      next
+    }
+    para = (para == "" ? t : para " " t)
+  }
+  END { flush(); printf "%s", out }
+'
+
+file=$(locate "$@")
+[ -n "$file" ] || exit 0
+[ -r "$file" ] || exit 0
+
+bytes=$(wc -c < "$file" 2> /dev/null | tr -cd '0-9')
+text=$(
+  if [ -n "$bytes" ] && [ "$bytes" -gt "$TAIL" ]; then
+    # A cut first line is half a JSON object, and is not one.
+    tail -c "$TAIL" -- "$file" 2> /dev/null | tail -n +2
+  else
+    cat -- "$file" 2> /dev/null
+  fi | jq -R -s -r "$FILTER" 2> /dev/null
+) || exit 0
+[ -n "$text" ] || exit 0
+
+# The cap is jq's, so it is 1200 characters and never half an emoji.
+printf '%s\n' "$text" | awk "$PROSE" 2> /dev/null | jq -R -s -j '.[0:1200]' 2> /dev/null
+

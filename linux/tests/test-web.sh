@@ -10,6 +10,11 @@
 # decides which addresses the base may use: a loopback bind reaches no phone
 # over plain http, so the tailnet name and the LAN IP are not offered there and
 # --check says so instead of promising a dead link.
+#
+# --pane PANE opens the page's terminal on that pane, beside the single-use
+# grant, in a window of its own (a pane on another machine is sent here by
+# reflex-attach, OptimisticEcho-1.0), and refuses anything the rail would not
+# take as a pane. The page opens it only behind the rail's own pane check.
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-web
@@ -67,6 +72,32 @@ grep -q "^focus chrome:https://box.tailnet-abc.ts.net:8443/ -- $subject --open\$
 grep -q '^curl .*http://127.0.0.1:47999/api/auth/grant' "$LOG" || fail "grant url"
 grep -q 'X-Reflex-Token: tok123' "$LOG" || fail "token header on stdin"
 grep -qx "omarchy-launch-webapp https://box.tailnet-abc.ts.net:8443/?g=$grant" "$LOG" || fail "opened url"
+
+# A pane on another machine opens this page's terminal on that pane
+# (OptimisticEcho-1.0): no focus first, because a window of this app cannot be
+# told to show another pane, and the pane rides beside the grant in the URL.
+reset
+"$subject" --pane vps/r7 || fail "machine pane exited $?"
+[ "$(count '^focus')" = 0 ] || fail "focused a window instead of opening the pane"
+grep -qx "omarchy-launch-webapp https://box.tailnet-abc.ts.net:8443/?g=$grant&pane=vps/r7" "$LOG" ||
+  fail "machine pane url"
+reset
+"$subject" --pane t7 || fail "local pane exited $?"
+grep -qx "omarchy-launch-webapp https://box.tailnet-abc.ts.net:8443/?g=$grant&pane=t7" "$LOG" ||
+  fail "local pane url"
+
+# Anything but a pane the rail would take is refused before a grant is minted,
+# so nothing else can be appended to the URL the browser gets.
+reset
+if "$subject" --pane '../../etc/passwd' 2> /dev/null; then fail "a traversal pane exited 0"; fi
+if "$subject" --pane 'vps/r7;rm -rf x' 2> /dev/null; then fail "a shell word as a pane exited 0"; fi
+if "$subject" --pane 2> /dev/null; then fail "--pane with no pane exited 0"; fi
+rc=0
+"$subject" --pane '' 2> /dev/null || rc=$?
+[ "$rc" = 2 ] || fail "--pane '' exited $rc, expected 2"
+if "$subject" --wat 2> /dev/null; then fail "an unknown option exited 0"; fi
+[ "$(count '^curl')" = 0 ] || fail "minted a grant for a bad pane"
+[ "$(count '^omarchy-launch-webapp')" = 0 ] || fail "opened a bad pane"
 
 # reflexd names the base in the grant's baseUrl (main.ts:1843): a real host wins,
 # a loopback or unusable answer falls to the tailnet name reflex-tailscale knows,
@@ -179,6 +210,39 @@ grep -qF "api('/api/reindex'" web/app.js || fail "Projects Scan now does not cal
 ! grep -qF 'bin/reflex-scan' web/app.js || fail "Projects offers read-only reflex-scan as Scan now"
 # Keep awake is Linux-only and must stay hidden on a Mac.
 grep -qF "if (linuxHubHere() && wants('general'))" web/app.js || fail "Keep awake section is not gated on linuxHubHere()"
+
+# A pane on another machine is opened in this page by reflex-attach
+# (OptimisticEcho-1.0): reflex-web passes it as pane=<pane> beside the grant, and
+# the page opens it only when it is a pane the rail would take.
+grep -qF "const paneLink = GATE_PANE.test(paneQS) ? paneQS : ''" web/app.js ||
+  fail "a machine's pane is not checked against the rail's pane shape"
+grep -qF 'openSession(paneLink)' web/app.js || fail "a machine's pane is not opened in the terminal"
+
+# The For You feed's keys are the Mac InboxView's (G-feed-keys): run the
+# sandboxed web/app.js behavioral suite covering Enter, 1-9, e, Escape unwind
+# (reply focus -> comments -> HUD -> exit, plus fullscreen grace), modifier
+# guards, open overlays, and in-place data-pane reconciliation.
+node linux/tests/feed-keys.test.mjs || fail "feed keyboard shortcuts"
+node linux/tests/agents-tab.test.mjs || fail "agents tab grouping, starting, and fleet summary"
+# The secret-prompt check reads the row by character, as the Mac does
+# (OptimisticEcho-1.8): a wide glyph or an emoji before a marker must not
+# shorten the inspected prefix.
+node linux/tests/optimistic-echo.test.mjs || fail "optimistic echo secret-prompt check"
+# A link in an agent's output opens on a click, an OSC 8 hyperlink or a URL
+# printed plain (AgentPopout-2.3): web/links.js holds the Mac's rules for both
+# (its row/column reading, the punctuation after a link, and the schemes that
+# open), and term.js asks it for the cell a tap lands on.
+node linux/tests/term-links.test.mjs || fail "terminal link rules"
+# The web-links addon is vendored beside the other addons, so the page needs no
+# CDN under the served CSP; a page that names it and a folder without it would
+# leave a URL printed on a row with no underline and no hand.
+grep -qx '<script src="/xterm-addon-web-links-0.13.0.js"></script>' web/index.html ||
+  fail "the web page does not load the vendored web-links addon"
+[ -s web/xterm-addon-web-links-0.13.0.js ] || fail "the web-links addon is not vendored in web/"
+grep -qF "window.WebLinksAddon.WebLinksAddon" web/term.js ||
+  fail "the terminal never loads the web-links addon"
+grep -qF "registerLinkProvider" web/xterm-addon-web-links-0.13.0.js ||
+  fail "the vendored web-links addon is not the addon (no link provider in it)"
 
 echo "ok: reflex-web"
 

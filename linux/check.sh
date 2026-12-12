@@ -103,6 +103,8 @@ esac
 step "web JS syntax checks"
 for f in \
   web/app.js \
+  web/links.js \
+  web/question.js \
   web/keyboard.js \
   web/optimistic-echo.js \
   web/settings-panes.js \

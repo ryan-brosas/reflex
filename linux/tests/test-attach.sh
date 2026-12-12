@@ -22,8 +22,8 @@ mkdir -p "$d/bin" "$d/run"
 export LOG="$d/log" CLIENTS="$d/clients" RUNLOG="$d/runlog" XDG_RUNTIME_DIR="$d/run" REFLEX_ATTACH_WAIT=2
 # Counts attaches to REFUSE_ONCE's pane, to refuse the first one only.
 export REFUSE_ONCE="$d/refuse-once"
-# Two hc answers are enough to prove a retry here; the reconnect loop and the
-# tunnel wait have their own test (test-reflex-attach.sh).
+# Two hc answers are enough to prove a retry here; the reconnect loop has its
+# own test (test-reflex-attach.sh).
 export REFLEX_ATTACH_RETRIES=2
 export PATH="$d/bin:$PATH"
 
@@ -92,6 +92,25 @@ esac
 EOF
 # shellcheck disable=SC2016 # $* and $LOG expand in the fake, not here
 printf '#!/bin/sh\necho "notify $*" >> "$LOG"\n' > "$d/bin/omarchy-notification-send"
+# The web terminal a pane on another machine opens in (reflex-web --pane),
+# where typing is predicted before the link's echo returns (OptimisticEcho-1.0).
+cat > "$d/bin/reflex-web" <<'EOF'
+#!/bin/sh
+case ${1:-} in
+  --pane)
+    [ $# -eq 2 ] || exit 2
+    case $2 in *[!A-Za-z0-9._:/-]* | *..*) exit 2 ;; esac
+    printf '%s\n' "$2" |
+      grep -Eqx '[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?' || exit 2
+    ;;
+  *) exit 2 ;;
+esac
+echo "web $*" >> "$LOG"
+if [ -n "${STUB_WEB_BG:-}" ]; then
+  sleep 5 >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$STUB_WEB_BG"
+fi
+EOF
 # No `hc attach` process by default: nothing is taken for the pane's window,
 # and no leftover is reaped, unless a test says which pid (the walk up /proc is
 # tested in test-reflex-attach.sh).
@@ -134,11 +153,19 @@ opened t7 'pi · reflex' || fail "terminal argv: $(grep '^term' "$LOG")"
 grep -q '^hyprctl dispatch .*address:0xbeef' "$LOG" || fail "focus by address"
 [ "$(count '^hc')" = 0 ] || fail "asked hc for an open window"
 
-# Another machine's terminal: its own class, its title with its profile and
-# machine as the Mac's label has them ("pi[work] · reflex on vps").
+# A pane on another machine opens no terminal here: it opens in the web
+# terminal at that pane, where typing is predicted before the link's echo
+# returns it (OptimisticEcho-1.0), so herdr is not asked about it at all.
+# A background child spawned by reflex-web (e.g. a browser via xdg-open) must
+# not inherit a per-pane flock FD that would block subsequent clicks.
 reset
-"$subject" vps/t7 || fail "vps exited $?"
-opened vps/t7 'pi[work] · reflex on vps' || fail "vps argv: $(grep '^term' "$LOG")"
+STUB_WEB_BG="$d/web-bg.pid" "$subject" vps/t7 || fail "vps exited $?"
+grep -qx 'web --pane vps/t7' "$LOG" || fail "vps did not go to the web terminal: $(grep '^web' "$LOG")"
+[ "$(count '^term')" = 0 ] || fail "a local terminal for another machine's pane"
+[ "$(count '^hc')" = 0 ] || fail "asked hc for a pane the web terminal serves"
+"$subject" vps/t7 || fail "second vps click exited $?"
+[ "$(count '^web --pane vps/t7$')" = 2 ] || fail "second vps click was blocked by a held lock"
+if [ -s "$d/web-bg.pid" ]; then kill "$(cat "$d/web-bg.pid")" 2> /dev/null || true; fi
 
 # An agent is what its program reports itself as (status.app "claude-code" is
 # "claude"): Reflex's label is not the only word for what runs in a pane.
