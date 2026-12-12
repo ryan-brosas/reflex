@@ -125,7 +125,7 @@ Item {
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
     mode: mode, request: request, sessions: listed, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
-    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi",
+    harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
     machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent,
     verdict: service ? service.machineVerdict : null, busy: service ? service.machineBusy : ""
   }, words) : []

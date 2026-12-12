@@ -498,6 +498,20 @@ test("a profile's default: a spec kept whole, a token, a start in its profile", 
   const f = Ask.folders(folderList)[0]
   const row = plain(Ask.rows({ mode: "search", request: "reflex", sessions: [], folders: [f], kind: "claude[tom]" }, en))
   expect([row[0].detail, row[0].label]).toEqual(["new claude[tom] \u00b7 /mnt/hdd2/projects/reflex", "claude[tom] in reflex"])
+  // A folder on another machine starts as that machine's default profile, so
+  // its row and the footer say the bare kind (CommandBar.effectiveHarness); a
+  // /harness token you typed yourself keeps its profile there.
+  const vs = Ask.folders(folderList).find((x) => x.machine === "vps")
+  const rv = plain(Ask.rows({ mode: "search", request: "jev", sessions: [], folders: [vs], kind: "claude[tom]", harness: "claude[tom]" }, en))
+  expect([rv[0].start, rv[0].detail, rv[0].label]).toEqual(["claude", "new claude \u00b7 vps:/home/u/jev-fabric", "claude in jev-fabric on vps"])
+  expect(Ask.footer({ mode: "ask", text: "fix it", count: 1, selected: rv[0], kind: "claude[tom]" }, en).enter).toBe("Start claude in jev-fabric")
+  const rm = plain(Ask.rows({ mode: "search", request: "jev", sessions: [], folders: [vs], kind: "claude[tom]", harness: "claude[tom]", manual: true }, en))
+  expect([rm[0].start, rm[0].detail, rm[0].label]).toEqual(["claude[tom]", "new claude[tom] \u00b7 vps:/home/u/jev-fabric", "claude[tom] in jev-fabric on vps"])
+  // The one rule the row and the body share (spawnSpec).
+  expect(Ask.spawnSpec("claude[tom]", "claude[tom]", "/mnt/hdd2/projects/reflex", false)).toBe("claude[tom]")
+  expect(Ask.spawnSpec("claude[tom]", "claude[tom]", "vps:/home/u/jev-fabric", false)).toBe("claude")
+  expect(Ask.spawnSpec("claude[tom]", "claude[tom]", "vps:/home/u/jev-fabric", true)).toBe("claude[tom]")
+  expect(Ask.spawnSpec("claude[mono]", "claude[tom]", "vps:/home/u/jev-fabric", false)).toBe("claude[mono]")
   // That token's sessions: only tom's, not every claude one.
   const s = Ask.sessions(state, ord, [], "/home/me")
   expect(Ask.scoped(s, tok({ harness: "claude[tom]" })).map((x) => x.pane)).toEqual(["t9"])

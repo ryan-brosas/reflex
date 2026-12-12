@@ -360,18 +360,24 @@ function splitSpec(s) {
   return { kind: v.slice(0, open), profile: v.slice(open + 1, v.length - 1) }
 }
 
-// /api/spawn's body for a start (Service.startIn): its folder, the kind and
-// the profile it starts in when it has one, and the words. On another
+// The spec a start really uses (CommandBar.effectiveHarness). On another
 // machine a start with your default harness takes that machine's own
-// default profile, so the profile stays here and reflexd resolves it
-// there, as the web app's New Session does. A harness you chose yourself
-// with a /harness token is yours, so its profile goes along (manual, as
-// the web app's selectedHarnessManual).
+// default profile, so the profile is dropped here and reflexd resolves it
+// there (daemon/src/main.ts's /api/spawn does the same with a bare kind). A
+// harness you chose yourself with a /harness token is yours, so it keeps its
+// profile there (manual, as the web app's selectedHarnessManual).
+function spawnSpec(kind, dflt, cwd, manual) {
+  var k = String(kind === undefined || kind === null ? "" : kind)
+  if (machineOfPath(cwd) === "" || manual || k !== String(dflt || "")) return k
+  return splitSpec(k).kind
+}
+
+// /api/spawn's body for a start (Service.startIn): its folder, the kind and
+// the profile it starts in when it has one, and the words.
 function spawnBody(cwd, kind, dflt, text, manual) {
-  var sp = splitSpec(kind)
+  var sp = splitSpec(spawnSpec(kind, dflt, cwd, manual))
   var body = { cwd: String(cwd), kind: sp.kind, text: String(text) }
-  var profile = machineOfPath(cwd) !== "" && !manual && String(kind) === String(dflt || "") ? "" : sp.profile
-  if (profile !== "") body.profile = String(profile)
+  if (sp.profile !== "") body.profile = String(sp.profile)
   return body
 }
 
@@ -804,6 +810,8 @@ function folderRow(f, kind, bp) {
     kind: "folder",
     path: f.path,
     title: f.name,
+    // The spec a session there starts as, which the row says (spawnSpec).
+    start: kind,
     detail: "new " + kind + " \u00b7 " + f.short + (f.desc ? " \u00b7 " + f.desc : ""),
     chip: f.machine,
     mark: "",
@@ -920,9 +928,10 @@ function sessionRow(s, words, bp) {
 }
 
 // The rows (CommandModel.buildRows). o: { mode, request, sessions, folders
-// (the index's, for this scope), answer, answerText, kind (the default
-// harness), pick, unsure, held (ids in the order you last chose from, or
-// null) }.
+// (the index's, for this scope), answer, answerText, kind (the harness the
+// bar will start: a token's spec, else the default), harness (the default),
+// manual (/harness token typed), pick, unsure, held (ids in the order you
+// last chose from, or null) }.
 // Search: the sessions matching every word, then the folders that do (to
 // start a fresh session in). Ask: every session, TypeSafe's weight first;
 // then folders, TypeSafe's then the index's, 8 at most; TypeSafe's pick on
@@ -931,6 +940,9 @@ function rows(o, words) {
   var w = words || {}
   var kind = o.kind || "pi"
   var local = Array.isArray(o.folders) ? o.folders : []
+  // A folder's row says what a session there starts as, not this machine's
+  // default profile for another machine (CommandBar.effectiveHarness).
+  var startSpecFor = function (path) { return spawnSpec(kind, o.harness, path, !!o.manual) }
   var out
   if (o.mode === "commands") {
     var q = commandQuery(o.request) || ""
@@ -942,7 +954,7 @@ function rows(o, words) {
     out = matches(o.sessions || [], o.request).map(function (s) { return sessionRow(s, w, null) })
     // Under a machine token, its folders even before you type (board 6).
     var fm = o.request ? folderMatches(local, o.request) : o.machine ? local : []
-    out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, kind, null) }))
+    out = out.concat(fm.slice(0, MAX_SEARCH_FOLDERS).map(function (f) { return folderRow(f, startSpecFor(f.path), null) }))
   } else if (o.newFolder) {
     // /new: the new folder alone (board 7).
     out = o.request && o.parent ? [newRow(o, w)] : []
@@ -963,12 +975,12 @@ function rows(o, words) {
       seen[a.cwd] = true
       var m = machineOfPath(a.cwd)
       var short = m ? a.cwd : tilde(a.cwd, o.home)
-      fs.push(folderRow({ path: a.cwd, name: Rail.clip(leaf(a.cwd), 64), short: Rail.clip(short, 200), desc: "", machine: m }, kind, ranked[i].bp))
+      fs.push(folderRow({ path: a.cwd, name: Rail.clip(leaf(a.cwd), 64), short: Rail.clip(short, 200), desc: "", machine: m }, startSpecFor(a.cwd), ranked[i].bp))
     }
     for (var j = 0; j < local.length; j++) {
       if (seen[local[j].path]) continue
       seen[local[j].path] = true
-      fs.push(folderRow(local[j], kind, null))
+      fs.push(folderRow(local[j], startSpecFor(local[j].path), null))
     }
     out = out.concat(fs.slice(0, MAX_ASK_FOLDERS))
     // A new folder, here only: another machine's folders come from its index.
@@ -1142,7 +1154,7 @@ function enterLabel(mode, row, words, kind, naming) {
   if (row.kind === "command") return Rail.fill(words["ask.use"], { token: row.title })
   if (row.kind === "newFolder") return naming ? (words["ask.createStart"] || "") : (words["ask.nameFolder"] || "")
   if (row.kind === "session") return mode === "search" ? (words["ask.openTerminal"] || "") : Rail.fill(words["ask.sendTo"], { kind: row.agent || "agent" })
-  if (row.kind === "folder") return Rail.fill(words["ask.startIn"], { kind: kind || "pi", folder: row.title })
+  if (row.kind === "folder") return Rail.fill(words["ask.startIn"], { kind: row.start || kind || "pi", folder: row.title })
   return ""
 }
 
@@ -1491,7 +1503,7 @@ if (typeof module !== "undefined") {
     paneOfStart: paneOfStart, commandQuery: commandQuery, machineQuery: machineQuery, tokensOf: tokensOf,
     lastToken: lastToken, dropToken: dropToken, removeToken: removeToken, START_MS: START_MS, AFTER_MS: AFTER_MS,
     startedAgent: startedAgent, placesOf: placesOf, startFolder: startFolder, startStep: startStep, starting: starting, machinesOf: machinesOf, kindsOf: kindsOf, onPath: onPath,
-    splitSpec: splitSpec, validSpec: validSpec, spawnBody: spawnBody,
+    splitSpec: splitSpec, validSpec: validSpec, spawnSpec: spawnSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
     validHost: validHost, machineHost: machineHost, machineArgv: machineArgv, machineFix: machineFix,
     machineCause: machineCause, machineVerdict: machineVerdict, machineRows: machineRows, machineSteps: machineSteps,
