@@ -85,11 +85,11 @@ DECISION_CREDENTIAL_COMMAND='$cred'
 EOF
 )
 
-# 1. --json writes setup.json (0644), detects only PATH-installed harnesses, and leaks no secrets.
+# 1. --json writes setup.json (0600), detects only PATH-installed harnesses, and leaks no secrets.
 out=$("$subject" --json) || fail "--json failed"
 setup="$d/data/setup.json"
 [ -f "$setup" ] || fail "setup.json not written"
-[ "$(stat -c %a "$setup")" = 644 ] || fail "setup.json mode should be 644"
+[ "$(stat -c %a "$setup")" = 600 ] || fail "setup.json mode should be 600"
 [ "$(jq -r '.rootsMode' "$setup")" = "auto" ] || fail "expected rootsMode auto"
 [ "$(jq -r '.harness' "$setup")" = "pi" ] || fail "expected harness pi"
 [ "$(jq -r '.provider' "$setup")" = "gemini" ] || fail "expected provider gemini"
