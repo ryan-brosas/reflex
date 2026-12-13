@@ -182,7 +182,8 @@ async function bootWebApp(opts = {}) {
     if (u.startsWith('/api/action?')) {
       const acted = actionIds.get(u.slice('/api/action?id='.length))
       if (opts.answers && acted && Object.hasOwn(opts.answers, acted)) {
-        return jsonRes({ok: true, state: 'done', result: opts.answers[acted]})
+        const val = typeof opts.answers[acted] === 'function' ? opts.answers[acted](actionPosts.at(-1)) : opts.answers[acted]
+        return jsonRes({ok: true, state: 'done', result: val})
       }
       // 'fail' is reflex-actions saying the doctor could not run.
       if (currentDoctor === 'fail') return jsonRes({ok: true, state: 'done', result: {ok: false, text: 'reflex-doctor failed (exit 1).'}})
@@ -192,6 +193,9 @@ async function bootWebApp(opts = {}) {
         result: {ok: true, text: 'Checked this desktop.', data: currentDoctor ?? {exitCode: 1}},
       })
     }
+    if (u.endsWith('ask-key')) return opts.askKey ? {ok: true, status: 200, text: async () => opts.askKey} : jsonRes({}, false, 404)
+    if (u.endsWith('remote.json')) return opts.remote ? jsonRes(opts.remote) : jsonRes({}, false, 404)
+    if (u.endsWith('tailscale.json')) return opts.tailscale ? jsonRes(opts.tailscale) : jsonRes({}, false, 404)
     if (u.endsWith('linux-hub.json'))
       return opts.hub ? jsonRes(opts.hub) : opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
     // The data files sit behind the token (ADR 0004): no Authorization header, 401.
@@ -370,7 +374,7 @@ const SAMPLE_STATE = {
 }
 
 test('Linux hub renders Roots, harness grid, Your setup, and Agent status even from a macOS browser', async () => {
-  const {shell, fetches, clipboard, docEl, getEl, dispatchDoc, openPane} = await bootWebApp({
+  const {shell, fetches, settingsPosts, docEl, getEl, dispatchDoc, openPane} = await bootWebApp({
     hubOs: 'linux',
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
     setup: SAMPLE_SETUP,
@@ -389,40 +393,43 @@ test('Linux hub renders Roots, harness grid, Your setup, and Agent status even f
   expect(projHtml).toContain('data-roots')
   expect(projHtml).toContain('/home/ada/src')
   expect(projHtml).toContain('/mnt/hdd2/projects')
-  expect(projHtml).toContain('Copy Remove')
+  expect(projHtml).toContain('data-root-remove="/home/ada/src"')
+  expect(projHtml).toContain('data-roots-auto')
   expect(projHtml).toContain('data-setup-harness')
-  expect(projHtml).toContain('class="setup-tile on" data-copy-cmd="reflex-roots harness pi" data-copy-label="pi" aria-pressed="true"')
-  expect(projHtml).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness claude"')
-  expect(projHtml).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness codex"')
+  expect(projHtml).toContain('class="setup-tile on" data-setup-harness-set="pi" aria-pressed="true"')
+  expect(projHtml).toContain('class="setup-tile" data-setup-harness-set="claude"')
+  expect(projHtml).toContain('class="setup-tile" data-setup-harness-set="codex"')
   expect(projHtml).toContain('class="setup-tile off" disabled aria-disabled="true" title="grok is not installed">grok</button>')
-  expect(projHtml).toContain('<code>reflex-roots harness &lt;agent&gt;</code>')
   expect(projHtml).not.toContain('&amp;lt;')
   expect(projHtml).not.toMatch(/\bMac\b|needs you/i)
 
+  const beforePosts = settingsPosts.length
   await shell.dispatch('input', {target: {id: 'rootsAddPath', value: 'relative/dir'}})
   await dispatchDoc('click', {
     target: {closest: (s) => (s === '[data-roots-add]' ? makeEl('rootsAddBtn') : null)},
   })
-  expect(clipboard).toHaveLength(0)
+  expect(settingsPosts.length).toBe(beforePosts)
 
   await shell.dispatch('input', {target: {id: 'rootsAddPath', value: '/mnt/work\\bad'}})
   await dispatchDoc('click', {
     target: {closest: (s) => (s === '[data-roots-add]' ? makeEl('rootsAddBtn') : null)},
   })
-  expect(clipboard).toHaveLength(0)
+  expect(settingsPosts.length).toBe(beforePosts)
 
   await shell.dispatch('input', {target: {id: 'rootsAddPath', value: '/mnt/work'}})
   await dispatchDoc('click', {
     target: {closest: (s) => (s === '[data-roots-add]' ? makeEl('rootsAddBtn') : null)},
   })
-  expect(clipboard.at(-1)).toBe("reflex-roots add '/mnt/work'")
+  await new Promise((r) => setTimeout(r, 20))
+  expect(settingsPosts.at(-1)).toEqual({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/mnt/work']})
 
   const tileBtn = makeEl('tileBtn')
-  tileBtn.dataset = {copyCmd: 'reflex-roots harness claude', copyLabel: 'claude'}
+  tileBtn.dataset = {setupHarnessSet: 'claude'}
   await dispatchDoc('click', {
-    target: {closest: (s) => (s === '[data-copy-cmd]' ? tileBtn : null)},
+    target: {closest: (s) => (s === '[data-setup-harness-set]' ? tileBtn : null)},
   })
-  expect(clipboard.at(-1)).toBe('reflex-roots harness claude')
+  await new Promise((r) => setTimeout(r, 20))
+  expect(settingsPosts.at(-1)).toEqual({harness: 'claude'})
 
   await openPane('setup')
   expect(fetches.some((u) => u.includes('/api/decision/ping'))).toBe(true)
@@ -434,7 +441,7 @@ test('Linux hub renders Roots, harness grid, Your setup, and Agent status even f
   expect(setupHtml).toContain('Ada Lovelace')
   expect(setupHtml).toContain('<b>42</b><span>repos</span>')
   expect(setupHtml).toContain('<b>3</b><span>agents</span>')
-  expect(setupHtml).toContain('<b>pi</b><span>starts new</span>')
+  expect(setupHtml).toContain('<b>claude</b><span>starts new</span>')
   expect(setupHtml).toContain('<span>Gemini Decision</span>')
   expect(setupHtml).toContain('37 ms')
   expect(setupHtml).toContain('data-agent-status')
@@ -510,14 +517,14 @@ test('Updating setup.json + /api/config refreshes the active Projects harness ti
   })
 
   await openPane('projects')
-  expect(shell.innerHTML).toContain('class="setup-tile on" data-copy-cmd="reflex-roots harness pi" data-copy-label="pi" aria-pressed="true"')
-  expect(shell.innerHTML).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness claude"')
+  expect(shell.innerHTML).toContain('class="setup-tile on" data-setup-harness-set="pi" aria-pressed="true"')
+  expect(shell.innerHTML).toContain('class="setup-tile" data-setup-harness-set="claude"')
 
   setSetup({...SAMPLE_SETUP, harness: 'claude'})
   setConfig({harness: 'claude'})
   await tickAwake()
-  expect(shell.innerHTML).toContain('class="setup-tile on" data-copy-cmd="reflex-roots harness claude" data-copy-label="claude" aria-pressed="true"')
-  expect(shell.innerHTML).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness pi"')
+  expect(shell.innerHTML).toContain('class="setup-tile on" data-setup-harness-set="claude" aria-pressed="true"')
+  expect(shell.innerHTML).toContain('class="setup-tile" data-setup-harness-set="pi"')
 
   await openPane('setup')
   expect(shell.innerHTML).toContain('<b>claude</b><span>starts new</span>')
@@ -650,7 +657,7 @@ test('the checks refresh on the 10 s timer while Settings is open and stop when 
 
 test('Profile choices from /api/config drive New sessions start with tiles and skip unreachable setup.json polling', async () => {
   const profileChoices = ['claude[personal]', 'claude[work]', 'codex[team]', 'pi', 'pi-fabric', 'opencode']
-  const {shell, fetches, clipboard, dispatchDoc, openPane, setConfig, tickAwake} = await bootWebApp({
+  const {shell, fetches, settingsPosts, dispatchDoc, openPane, setConfig, tickAwake} = await bootWebApp({
     hubOs: 'linux',
     setup: {
       ...SAMPLE_SETUP,
@@ -667,27 +674,28 @@ test('Profile choices from /api/config drive New sessions start with tiles and s
   await openPane('projects')
   const html = shell.innerHTML
   expect(html).toContain(
-    'class="setup-tile on" data-copy-cmd="reflex-roots harness &#39;claude[work]&#39;" data-copy-label="claude[work]" aria-pressed="true"',
+    'class="setup-tile on" data-setup-harness-set="claude[work]" aria-pressed="true"',
   )
   expect(html).toContain(
-    'class="setup-tile" data-copy-cmd="reflex-roots harness &#39;claude[personal]&#39;" data-copy-label="claude[personal]"',
+    'class="setup-tile" data-setup-harness-set="claude[personal]"',
   )
-  expect(html).toContain('class="setup-tile" data-copy-cmd="reflex-roots harness pi" data-copy-label="pi"')
+  expect(html).toContain('class="setup-tile" data-setup-harness-set="pi"')
   expect(html).toContain(
     'class="setup-tile off" disabled aria-disabled="true" title="codex is not installed">codex[team]</button>',
   )
-  expect(html).not.toContain('data-copy-label="claude"')
+  expect(html).not.toContain('data-setup-harness-set="claude"')
   expect(html).not.toContain('>codex</button>')
   expect(html).not.toContain('>agy</button>')
   expect(html).not.toContain('>amp</button>')
   expect(html).not.toContain('>grok</button>')
 
   const workBtn = makeEl('workBtn')
-  workBtn.dataset = {copyCmd: "reflex-roots harness 'claude[work]'", copyLabel: 'claude[work]'}
+  workBtn.dataset = {setupHarnessSet: 'claude[work]'}
   await dispatchDoc('click', {
-    target: {closest: (s) => (s === '[data-copy-cmd]' ? workBtn : null)},
+    target: {closest: (s) => (s === '[data-setup-harness-set]' ? workBtn : null)},
   })
-  expect(clipboard.at(-1)).toBe("reflex-roots harness 'claude[work]'")
+  await new Promise((r) => setTimeout(r, 20))
+  expect(settingsPosts.at(-1)).toEqual({harness: 'claude[work]'})
 
   const beforeConfigPolls = fetches.filter((u) => u.includes('/api/config')).length
   await tickAwake()
@@ -1165,4 +1173,334 @@ test('Show in Files says so when the page is no longer signed in, as the other a
   await clickTarget(w, 'data-open-data')
   expect(w.actionPosts.at(-1)).toEqual({action: 'openData', args: []})
   expect(w.shell.innerHTML).toContain('Sign in again to open the data folder.')
+})
+
+test('General pane wires live settings controls and Ask hotkeyInstall', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    askKey: 'missing',
+    settings: {
+      startCore: true,
+      awakeMode: 'agents',
+      awakeBattery: 20,
+      awakeDisplay: false,
+      notifyWaiting: true,
+      notifyDone: true,
+      notifyPosts: true,
+      openIn: 'attach',
+      harness: 'claude',
+    },
+    answers: {
+      openInList: {ok: true, text: 'Loaded', data: {targets: [{id: 'attach', name: 'Terminal'}, {id: 'zed', name: 'Zed'}]}},
+      hotkeyInstall: {ok: true, text: 'Installed SUPER+R bind'},
+    },
+  })
+  await w.openPane('general')
+  const html = w.shell.innerHTML
+  expect(html).toContain('data-setting-toggle="startCore"')
+  expect(html).toContain('data-setting-set="awakeMode"')
+  expect(html).toContain('data-setting-num="awakeBattery"')
+  expect(html).toContain('data-setting-toggle="awakeDisplay"')
+  expect(html).toContain('data-setting-toggle="notifyWaiting"')
+  expect(html).toContain('data-setting-toggle="notifyDone"')
+  expect(html).toContain('data-setting-toggle="notifyPosts"')
+  expect(html).toContain('data-setting-select="openIn"')
+  expect(html).toContain('data-setting-select="harness"')
+  expect(html).toContain('data-hotkey-install')
+
+  // Toggle startCore -> false
+  const tog = makeEl('')
+  tog.dataset = {settingToggle: 'startCore'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-setting-toggle]' ? tog : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.at(-1)).toEqual({startCore: false})
+
+  // Change awakeMode -> always, awakeBattery -> 30, awakeDisplay -> true
+  const modeBtn = makeEl('')
+  modeBtn.dataset = {settingSet: 'awakeMode', settingVal: 'always'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-setting-set]' ? modeBtn : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.at(-1)).toEqual({awakeMode: 'always'})
+
+  await w.shell.dispatch('change', {target: {dataset: {settingNum: 'awakeBattery'}, value: '30', closest: () => null}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.at(-1)).toEqual({awakeBattery: 30})
+
+  // Refresh openInList and select openIn
+  await clickTarget(w, 'data-open-in-refresh')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'openInList', args: []})
+  expect(w.shell.innerHTML).toContain('Zed')
+  await w.shell.dispatch('change', {target: {dataset: {settingSelect: 'openIn'}, value: 'zed', closest: () => null}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.at(-1)).toEqual({openIn: 'zed'})
+
+  // Install hotkey action
+  await clickTarget(w, 'data-hotkey-install')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'hotkeyInstall', args: []})
+})
+
+test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove + unsupported fallback', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    settings: {jevProvider: 'typesafe', jevLongContext: false},
+    answers: {
+      routeKeyOpen: {ok: true, text: 'Opened terminal for gemini'},
+      routeKeyRemove: {ok: true, text: 'Removed key for gemini'},
+    },
+  })
+  await w.openPane('routing')
+  const html = w.shell.innerHTML
+  for (const id of ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel']) {
+    expect(html).toContain(`data-route-provider="${id}"`)
+  }
+  expect(html).toContain('Active')
+  expect(html).toContain('data-setting-toggle="jevLongContext"')
+
+  const sel = makeEl('')
+  sel.dataset = {routeSelect: 'gemini'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-route-select]' ? sel : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.at(-1)).toEqual({jevProvider: 'gemini'})
+
+  const keyOpen = makeEl('')
+  keyOpen.dataset = {routeKeyOpen: 'gemini'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-route-key-open]' ? keyOpen : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'routeKeyOpen', args: ['gemini']})
+  expect(w.shell.innerHTML).toContain('Key saved')
+
+  const keyRm = makeEl('')
+  keyRm.dataset = {routeKeyRemove: 'gemini'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-route-key-remove]' ? keyRm : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'routeKeyRemove', args: ['gemini']})
+
+  // Unsupported action falls back to clipboard Copy
+  const fb = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    answers: {routeKeyOpen: {ok: false, text: 'Unknown action: routeKeyOpen'}},
+  })
+  await fb.openPane('routing')
+  await fb.dispatchDoc('click', {target: {closest: (s) => (s === '[data-route-key-open]' ? keyOpen : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(fb.clipboard.at(-1)).toBe('~/.local/share/reflex/bin/reflex-route key gemini')
+})
+
+test('Projects pane wires pickFolder, folderRemove, Use Auto (roots: []), and newRoot', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    settings: {roots: ['/home/ada/src', '/mnt/hdd2/projects'], newRoot: ''},
+    answers: {
+      pickFolder: {ok: true, path: '/mnt/picked', text: '/mnt/picked'},
+      folderRemove: {ok: true, text: 'Removed'},
+    },
+  })
+  await w.openPane('projects')
+  await clickTarget(w, 'data-pick-root-folder')
+  expect(w.actionPosts.some((p) => p.action === 'pickFolder')).toBe(true)
+  expect(w.settingsPosts.at(-1)).toEqual({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/mnt/picked']})
+
+  const rmBtn = makeEl('')
+  rmBtn.dataset = {rootRemove: '/home/ada/src'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-root-remove]' ? rmBtn : null)}})
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'folderRemove', args: ['/home/ada/src']})
+  expect(w.settingsPosts.at(-1)).toEqual({roots: ['/mnt/hdd2/projects', '/mnt/picked']})
+
+  await clickTarget(w, 'data-roots-auto')
+  expect(w.settingsPosts.at(-1)).toEqual({roots: []})
+
+  await w.shell.dispatch('change', {target: {id: 'newRoot', value: '/mnt/new-projects', closest: () => null}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.at(-1)).toEqual({newRoot: '/mnt/new-projects'})
+})
+
+test('Machines pane wires retry, confirm+remove, test, add, move, and defaultMachine', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', machines: ['vps'], machineStates: {vps: 'connected'}},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected'}]},
+    answers: {
+      machineRetry: {ok: true, text: 'Reconnected'},
+      machineRemove: {ok: true, text: 'Removed'},
+      machineTest: {ok: true, text: 'SSH OK'},
+      machineAdd: {ok: true, text: 'Added'},
+      move: {ok: true, text: 'Moved'},
+    },
+  })
+  await w.openPane('machines')
+  const retryEl = makeEl('')
+  retryEl.dataset = {machineRetry: 'vps'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-retry]' ? retryEl : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineRetry', args: ['vps']})
+
+  // Remove requires confirm step
+  const rmEl = makeEl('')
+  rmEl.dataset = {machineRemove: 'vps'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-remove]' ? rmEl : null)}})
+  expect(w.actionPosts.some((p) => p.action === 'machineRemove')).toBe(false)
+  expect(w.shell.innerHTML).toContain('Confirm Remove')
+
+  const rmYes = makeEl('')
+  rmYes.dataset = {machineRemoveYes: 'vps'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-remove-yes]' ? rmYes : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineRemove', args: ['vps']})
+
+  await w.shell.dispatch('input', {target: {id: 'machineAddHost', value: 'root@box2'}})
+  await clickTarget(w, 'data-machine-test')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineTest', args: ['root@box2']})
+  await clickTarget(w, 'data-machine-add')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineAdd', args: ['root@box2']})
+
+  await clickTarget(w, 'data-move-run')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'move', args: ['.', 'vps']})
+
+  await w.shell.dispatch('change', {target: {dataset: {settingSelect: 'defaultMachine'}, value: 'vps', closest: () => null}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.at(-1)).toEqual({defaultMachine: 'vps'})
+})
+
+test('Profiles pane wires live actions and orders agy last', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'claude', choices: ['agy', 'claude[work]', 'claude[missing]', 'pi']},
+    profiles: {
+      logins: {
+        rows: [
+          {profile: 'claude[work]', login: 'usable'},
+          {profile: 'claude[missing]', login: 'none'},
+        ],
+      },
+    },
+    answers: {
+      profileLogin: {ok: true, text: 'Opened login'},
+      profileDefault: {ok: true, text: 'Set default'},
+      profileRemove: {ok: true, text: 'Removed'},
+      profilesRefresh: {ok: true, text: 'Refreshed'},
+    },
+  })
+  await w.openPane('profiles')
+  const html = w.shell.innerHTML
+  expect(html.indexOf('data-prof-harness="claude[work]"')).toBeLessThan(html.indexOf('data-prof-harness="agy"'))
+  expect(html).toContain('data-prof-refresh')
+  expect(html).toContain('data-prof-login="claude[missing]"')
+  expect(html).toContain('data-prof-default="claude[work]"')
+
+  await clickTarget(w, 'data-prof-refresh')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'profilesRefresh', args: []})
+
+  const loginEl = makeEl('')
+  loginEl.dataset = {profLogin: 'claude[missing]'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-login]' ? loginEl : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'profileLogin', args: ['claude[missing]']})
+
+  const defEl = makeEl('')
+  defEl.dataset = {profDefault: 'claude[work]'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-default]' ? defEl : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'profileDefault', args: ['claude[work]']})
+
+  const rmEl = makeEl('')
+  rmEl.dataset = {profRemove: 'claude[work]'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-remove]' ? rmEl : null)}})
+  expect(w.actionPosts.some((p) => p.action === 'profileRemove')).toBe(false)
+  const rmYes = makeEl('')
+  rmYes.dataset = {profRemoveYes: 'claude[work]'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-remove-yes]' ? rmYes : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'profileRemove', args: ['claude[work]']})
+})
+
+test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, and 403 remote guard', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    remote: {on: false, bind: '127.0.0.1', port: 47823, url: '', tailnet: false, pairing: false},
+    tailscale: {state: 'off', message: 'Not running'},
+    answers: {
+      tailscaleOn: {ok: true, text: 'Enabled Tailscale'},
+      pair: {ok: true, text: 'Paired', data: {url: 'https://box.ts.net/?p=1234', svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'}},
+      rotateToken: {ok: true, text: 'Rotated'},
+      railStatus: {ok: true, text: 'Running', data: {installed: true, enabled: true, shellActive: true}},
+      railEnable: {ok: true, text: 'Enabled'},
+      updatesCheck: {ok: true, text: 'Checked', data: [{tool: 'herdr-core', installed: '0.1.0', latest: '0.2.0', state: 'behind'}]},
+      update: {ok: true, text: 'Updated'},
+      hooksStatus: {ok: true, text: 'Loaded', data: {claude: true, codex: 'tui', pi: false}},
+      hooksInstall: {ok: true, text: 'Installed', data: {claude: true, codex: 'hook', pi: true}},
+    },
+  })
+
+  await w.openPane('phone')
+  await clickTarget(w, 'data-pair-now')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'pair', args: []})
+  expect(w.shell.innerHTML).toContain('https://box.ts.net/?p=1234')
+  expect(w.shell.innerHTML).toContain('<svg viewBox="0 0 10 10">')
+
+  const tsEl = makeEl('')
+  tsEl.dataset = {tailscaleAction: 'on'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-tailscale-action]' ? tsEl : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'tailscaleOn', args: []})
+
+  await clickTarget(w, 'data-rotate-token')
+  expect(w.actionPosts.some((p) => p.action === 'rotateToken')).toBe(false)
+  await clickTarget(w, 'data-rotate-yes')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'rotateToken', args: []})
+
+  // Remote browser gets desktop-only message and disabled remote toggles
+  const remoteW = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    settingsLocal: false,
+    remote: {on: true, bind: '0.0.0.0', port: 47823, url: 'http://10.0.0.2:47823', tailnet: false, pairing: false},
+  })
+  await remoteW.openPane('phone')
+  expect(remoteW.shell.innerHTML).toContain('Change this on the desktop itself.')
+  expect(remoteW.shell.innerHTML).toContain('data-setting-toggle="remote" disabled')
+
+  await w.openPane('rail')
+  expect(w.actionPosts.some((p) => p.action === 'railStatus')).toBe(true)
+  expect(w.shell.innerHTML).toContain('Enabled and running in Omarchy shell.')
+  await clickTarget(w, 'data-rail-enable')
+  expect(w.actionPosts.some((p) => p.action === 'railEnable')).toBe(true)
+
+  await w.openPane('setup')
+  expect(w.actionPosts.some((p) => p.action === 'hooksStatus')).toBe(true)
+  await clickTarget(w, 'data-updates-check')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'updatesCheck', args: []})
+  expect(w.shell.innerHTML).toContain('data-update-tool="herdr-core"')
+  expect(w.shell.innerHTML).toContain('data-update-tool="reflex"')
+  expect(w.shell.innerHTML).toContain('data-update-tool="all"')
+
+  const updReflex = makeEl('')
+  updReflex.dataset = {updateTool: 'reflex'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-update-tool]' ? updReflex : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.some((p) => p.action === 'update' && p.args[0] === 'reflex')).toBe(true)
+
+  const hookInst = makeEl('')
+  hookInst.dataset = {hooksInstall: 'pi'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-hooks-install]' ? hookInst : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.some((p) => p.action === 'hooksInstall' && p.args[0] === 'pi')).toBe(true)
+
+  await w.openPane('about')
+  expect(w.shell.innerHTML).toContain('herdr-core 0.1.0')
 })

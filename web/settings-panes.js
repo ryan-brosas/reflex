@@ -304,7 +304,102 @@
     }
   }
 
-  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing, aboutVersion, daemonLine, queueAction}
+  const HARNESS_ORDER = ['claude', 'codex', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok', 'agy']
+
+  function harnessKind(spec) {
+    const s = String(spec == null ? '' : spec).trim()
+    const i = s.indexOf('[')
+    return i >= 0 ? s.slice(0, i) : s
+  }
+
+  function sortHarnesses(list) {
+    if (!Array.isArray(list)) return []
+    const out = []
+    const seen = new Set()
+    for (const item of list) {
+      const s = String(item == null ? '' : item).trim()
+      if (!s || seen.has(s)) continue
+      seen.add(s)
+      out.push(s)
+    }
+    const rank = (spec) => {
+      const k = harnessKind(spec)
+      if (k === 'agy') return HARNESS_ORDER.length + 100
+      const idx = HARNESS_ORDER.indexOf(k)
+      return idx >= 0 ? idx : HARNESS_ORDER.length
+    }
+    return out.sort((a, b) => rank(a) - rank(b))
+  }
+
+  const JEV_PROVIDERS = [
+    {id: 'typesafe', name: 'TypeSafe Jev', subtitle: 'Direct Jev API'},
+    {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1 · 0.10+'},
+    {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna · 0.10+'},
+    {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap · jev-fabric 0.7+'},
+    {id: 'openrouter', name: 'OpenRouter', subtitle: 'OpenRouter gateway'},
+    {id: 'vercel', name: 'Vercel', subtitle: 'AI Gateway'},
+  ]
+
+  const HOOK_HARNESS_LIST = ['claude', 'codex', 'pi', 'opencode', 'agy']
+
+  function parseHooksStatus(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const out = {}
+    let any = false
+    for (const h of HOOK_HARNESS_LIST) {
+      if (!Object.prototype.hasOwnProperty.call(raw, h)) continue
+      const v = raw[h]
+      if (h === 'codex' && (v === 'hook' || v === 'tui')) {
+        out[h] = v
+        any = true
+      } else if (typeof v === 'boolean') {
+        out[h] = v
+        any = true
+      }
+    }
+    return any ? out : null
+  }
+
+  function parseToolUpdatesData(raw) {
+    if (!Array.isArray(raw)) return null
+    const rows = []
+    for (const r of raw) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue
+      const tool = typeof r.tool === 'string' ? r.tool.trim() : ''
+      if (!tool) continue
+      const state = typeof r.state === 'string' ? r.state.trim() : ''
+      rows.push({
+        tool,
+        installed: typeof r.installed === 'string' ? r.installed.trim() : '',
+        latest: typeof r.latest === 'string' ? r.latest.trim() : '',
+        state: ['behind', 'current', 'unknown'].includes(state) ? state : 'unknown',
+      })
+    }
+    return rows
+  }
+
+  const api = {
+    PANES,
+    matches,
+    filterPanes,
+    paneById,
+    openPane,
+    travel,
+    APPROVALS,
+    approvalValue,
+    approvalFooter,
+    parseSetupChecks,
+    setupMissing,
+    aboutVersion,
+    daemonLine,
+    queueAction,
+    HARNESS_ORDER,
+    sortHarnesses,
+    JEV_PROVIDERS,
+    HOOK_HARNESS_LIST,
+    parseHooksStatus,
+    parseToolUpdatesData,
+  }
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
 })()
