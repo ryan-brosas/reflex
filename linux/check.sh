@@ -127,6 +127,7 @@ for f in \
   web/optimistic-echo.js \
   web/settings-panes.js \
   web/plan-usage.js \
+  web/term-themes.js \
   web/term.js \
   web/voxl-audio.js \
   web/voxl-overlay.js; do
@@ -149,6 +150,9 @@ bun test linux/plugin/reflex.rail/tests
 
 step "web settings pane unit tests"
 bun test linux/tests/web-settings-panes.test.mjs
+
+step "web terminal theme unit tests"
+bun test linux/tests/web-term-themes.test.mjs
 
 step "web setup settings unit tests"
 bun test linux/tests/web-setup-settings.test.mjs

@@ -3105,6 +3105,41 @@ button:disabled {
   border: 1px solid var(--hair);
 }
 
+.theme .tlabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Dark and Light slots in one segmented control: "Dark · Tokyo Night" is
+   longer than the half share, so it ellipsizes instead of pushing the row. */
+.term-slots {
+  margin-bottom: 12px;
+}
+
+.term-slots button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Two round swatches, one per half of a starter pair. */
+.pair-pips {
+  display: flex;
+  flex: none;
+}
+
+.pair-pips i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid var(--hair);
+}
+
+.pair-pips i + i {
+  margin-left: -3px;
+}
+
 .field {
   width: 100%;
   border: 1px solid var(--line);

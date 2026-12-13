@@ -152,8 +152,6 @@
   }
 
   let appearance = store.get('reflex.appearance', 'system')
-  let themeName = store.get('reflex.term', 'Auto')
-  if (themeName !== 'Auto' && !THEMES[themeName]) themeName = 'Auto'
   let fontSize = Number(store.get('reflex.fs', '12')) || 12
   let kbdScale = store.get('reflex.kbdScale', 'normal')
   let kbdHaptics = store.get('reflex.haptics', '1') !== '0'
@@ -180,7 +178,44 @@
 
   const mq = matchMedia('(prefers-color-scheme: dark)')
   const isDark = () => appearance === 'dark' || (appearance === 'system' && mq.matches)
-  const termTheme = () => THEMES[themeName === 'Auto' ? (isDark() ? 'Tokyo Night' : 'Tokyo Night Day') : themeName]
+  // Two theme slots (Themes.swift:93-99). reflex.term is the single theme of
+  // earlier versions: term-themes.js migrate() fills the slot its background
+  // suits, and reflex.term is never written again.
+  const TT = globalThis.ReflexTermThemes
+  const initialSlots = TT
+    ? TT.migrate(
+        {
+          legacy: store.get('reflex.term', ''),
+          dark: store.get('reflex.termDark', ''),
+          light: store.get('reflex.termLight', ''),
+        },
+        THEMES,
+      )
+    : {dark: 'Tokyo Night', light: 'Tokyo Night Day'}
+  let termDark = initialSlots.dark
+  let termLight = initialSlots.light
+  let termLinked = store.get('reflex.termLinked', '1') !== '0'
+  let termEditSlot = isDark() ? 'dark' : 'light'
+  // Themes in $REFLEX_DATA/themes, listed in /themes.json by reflex-themes: an
+  // imported file wins over a built-in of the same name (Themes.swift:260-289).
+  let importedThemes = {}
+  const allThemes = () => ({...THEMES, ...importedThemes})
+  const activeSlot = () => (isDark() ? 'dark' : 'light')
+  const editingSlot = () => (termEditSlot === 'light' ? 'light' : 'dark')
+  const termTheme = () => {
+    const name = activeSlot() === 'dark' ? termDark : termLight
+    return allThemes()[name] || THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
+  }
+
+  function applyTermSlot(name, slot) {
+    if (!TT) return
+    const next = TT.select({dark: termDark, light: termLight}, name, slot, Object.keys(allThemes()), termLinked)
+    termDark = next.dark
+    termLight = next.light
+    store.set('reflex.termDark', termDark)
+    store.set('reflex.termLight', termLight)
+    applyTheme()
+  }
   const isLightHex = (hex) => {
     const n = parseInt(hex.slice(1), 16)
     return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.6
@@ -839,8 +874,10 @@
     termCtrl?.setTheme(t)
     const sel = $('sTheme')
     if (sel) {
-      sel.innerHTML = ['Auto', ...Object.keys(THEMES)]
-        .map((n) => `<option value="${esc(n)}"${n === themeName ? ' selected' : ''}>${esc(n)}</option>`)
+      const inUse = activeSlot() === 'dark' ? termDark : termLight
+      sel.innerHTML = Object.keys(allThemes())
+        .sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
+        .map((n) => `<option value="${esc(n)}"${n === inUse ? ' selected' : ''}>${esc(n)}</option>`)
         .join('')
     }
   }
@@ -850,6 +887,112 @@
     else document.documentElement.dataset.theme = appearance
     applyTheme()
     if (activeTab === 'settings') render()
+  }
+
+  // One queued action (ADR 0004), through the same /api/action queue the other
+  // Settings rows use: queue it, then read its done record.
+  async function themeAction(action, args = []) {
+    try {
+      const queued = await api('/api/action', {action, args})
+      if (!queued || queued.ok === false || !queued.id) return {ok: false, text: queued?.error || 'Action not queued.'}
+      const id = encodeURIComponent(queued.id)
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 250))
+        const r = await api('/api/action?id=' + id)
+        if (!r || r.ok === false) return {ok: false, text: r?.error || 'Action failed.'}
+        if (r.state === 'done') return r.result || {ok: false, text: 'Action gave no result.'}
+      }
+      return {ok: false, text: 'The action did not finish.'}
+    } catch (err) {
+      return {ok: false, text: err?.message === 'token' ? 'Not authorised.' : 'Action failed.'}
+    }
+  }
+
+  // /themes.json is static, so a phone reads it too, and it holds names and
+  // colours only (ADR 0004). A Mac's copy of web/ has no such file: that is no
+  // imported themes, not an error.
+  function themeMap(doc) {
+    const list = Array.isArray(doc?.themes) ? doc.themes : []
+    const out = {}
+    for (const t of list) {
+      if (!t || typeof t.name !== 'string' || !t.name || typeof t.background !== 'string') continue
+      out[t.name] = TT ? TT.toTuple(t) : [t.background, t.foreground || '', '']
+    }
+    return out
+  }
+
+  // A record that carries no list (the queue drops one once it passes its
+  // size cap) is not an empty list: null tells the caller to read the static
+  // /themes.json, which is always complete.
+  function adoptThemes(doc) {
+    if (!doc || !Array.isArray(doc.themes)) return null
+    const next = themeMap(doc)
+    const changed = JSON.stringify(next) !== JSON.stringify(importedThemes)
+    importedThemes = next
+    return changed
+  }
+
+  async function refreshThemes() {
+    try {
+      const r = await fetch('themes.json', {cache: 'no-store', credentials: 'same-origin'})
+      if (!r.ok) return
+      if (adoptThemes(await r.json())) applyTheme()
+    } catch {}
+  }
+
+  // The terminal pane rescans the folder each time it opens, so a theme
+  // dropped in by hand reaches the picker without a restart.
+  function rescanThemes() {
+    if (!TT || !linuxHubHere() || settingsNav.pane !== 'terminal') return
+    void themeAction('themesList').then((res) => {
+      if (!res || res.ok === false) return
+      const changed = adoptThemes(res.data)
+      if (changed === null) return void refreshThemes()
+      if (!changed) return
+      applyTheme()
+      if (activeTab === 'settings') render()
+    })
+  }
+
+  // Import Theme… (Themes.swift:17-41): the browser reads the file, the helper
+  // writes it. A file whose first background line is missing is not a theme.
+  async function importThemeFiles(files) {
+    if (!TT || !linuxHubHere()) return
+    const bad = "Couldn't import it. That file isn't a Ghostty theme."
+    let first = ''
+    let firstBg = ''
+    let stale = false
+    for (const file of files) {
+      let text = ''
+      try {
+        text = await file.text()
+      } catch {
+        toast(bad, {bad: true})
+        continue
+      }
+      const theme = TT.parseGhostty(file.name || '', text)
+      const args = theme && TT.importArgs(file.name || '', theme)
+      if (!args) {
+        toast(bad, {bad: true})
+        continue
+      }
+      const res = await themeAction('themeImport', args)
+      if (!res || res.ok === false) {
+        toast(res?.text || bad, {bad: true})
+        continue
+      }
+      if (adoptThemes(res.data) === null) stale = true
+      if (!first) {
+        first = args[0]
+        firstBg = theme.background
+      }
+      toast(res.text || `Imported ${args[0]}.`)
+    }
+    if (!first) return
+    termEditSlot = TT.isDarkBg(firstBg) ? 'dark' : 'light'
+    applyTermSlot(first, termEditSlot)
+    render()
+    if (stale) void refreshThemes()
   }
 
   mq.addEventListener('change', () => {
@@ -4805,9 +4948,13 @@
   // which is the fallback when a stale index.html has no settings-panes.js.
   function renderSettingsSections(only) {
     const wants = (id) => !only || only === id
-    const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
-    const themeTile = (name, t, label) =>
-      `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${themeName === name}"><span class="swatch" style="background:${t[0]};color:${t[2].split(' ')[4]}">Aa</span><span>${esc(label)}</span></button>`
+    const all = allThemes()
+    const editSlot = editingSlot()
+    const slotName = editSlot === 'dark' ? termDark : termLight
+    const inUseSlot = activeSlot()
+    const themeNameList = Object.keys(all).sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
+    const themeTile = (name) =>
+      `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="swatch" style="background:${esc(all[name][0])};color:${esc(all[name][2].split(' ')[4] || all[name][1])}">Aa</span><span class="tlabel">${esc(name)}</span></button>`
 
     let h = only ? '' : renderTopBar()
     if (wants('general')) h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
@@ -4836,11 +4983,39 @@
         }</span></div></div></div></div>`
     }
 
-    if (wants('terminal')) h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
-      <div class="themes">${themeTile('Auto', autoTheme, 'Auto')}${Object.keys(THEMES)
-        .map((n) => themeTile(n, THEMES[n], n))
+    if (wants('terminal')) {
+      const pairs = TT ? TT.pairsAvailable(themeNameList) : []
+      h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
+      <div class="seg term-slots">${[
+        ['dark', `Dark · ${termDark}`],
+        ['light', `Light · ${termLight}`],
+      ]
+        .map(
+          ([v, l]) =>
+            `<button type="button" data-term-slot="${v}" aria-pressed="${editSlot === v}">${esc(l)}${inUseSlot === v ? ' · In use' : ''}</button>`,
+        )
         .join('')}</div>
+      <div class="themes">${themeNameList.map(themeTile).join('')}</div>
+      <div class="pref-row" style="padding:0"><div><b>Keep pairs together</b><span>Picking Tokyo Night picks Tokyo Night Day, and back.</span></div>
+        <button type="button" class="btn sm" data-toggle-term-link>${termLinked ? 'On' : 'Off'}</button>
+      </div>
     </div></div>`
+      if (pairs.length) {
+        h += `<div class="section"><div class="label">Start from a pair</div><div class="group" style="padding:14px"><div class="themes">${pairs
+          .map(
+            (p) =>
+              `<button type="button" class="theme" data-term-pair="${esc(p.name)}" aria-pressed="${termDark === p.dark && termLight === p.light}"><span class="pair-pips"><i style="background:${esc(all[p.dark][0])}"></i><i style="background:${esc(all[p.light][0])}"></i></span><span class="tlabel">${esc(p.name)}</span></button>`,
+          )
+          .join('')}</div></div></div>`
+      }
+      if (linuxHubHere()) {
+        h += `<div class="section"><div class="label">Themes</div><div class="group"><div class="pref-row"><div><b>Import theme…</b><span>Ghostty format, with a <code>background</code> line.</span></div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <label class="btn sm">Import theme…<input type="file" multiple data-term-import hidden></label>
+            ${isLinuxHost ? '<button type="button" class="btn sm" data-term-folder>Show themes folder</button>' : ''}
+          </div></div></div></div>`
+      }
+    }
 
     if (wants('terminal')) h += `<div class="section"><div class="label">Mobile Terminal & Code Keyboard</div><div class="group">
       <div class="pref-row">
@@ -9699,11 +9874,7 @@
     $('sMenu').hidden = !willOpen
     if (!willOpen) disarmMenuClose()
   }
-  $('sTheme').onchange = (e) => {
-    themeName = e.target.value
-    store.set('reflex.term', themeName)
-    applyTheme()
-  }
+  $('sTheme').onchange = (e) => applyTermSlot(e.target.value, activeSlot())
   $('sSmaller').onclick = () => termCtrl?.setFontSize(fontSize - 1)
   $('sLarger').onclick = () => termCtrl?.setFontSize(fontSize + 1)
   $('sScaleToggle').onclick = () => {
@@ -9873,6 +10044,13 @@
   })
 
   document.addEventListener('change', (e) => {
+    const themeInp = e.target?.closest?.('[data-term-import]')
+    if (themeInp) {
+      const chosen = Array.from(themeInp.files || [])
+      themeInp.value = ''
+      if (chosen.length) void importThemeFiles(chosen)
+      return
+    }
     const fileInp = e.target?.closest?.('[data-feed-file]')
     if (!fileInp) return
     const postId = fileInp.dataset.feedFile
@@ -10880,6 +11058,7 @@
         settingsNav = rx.openPane(settingsNav, paneId)
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
@@ -10898,6 +11077,7 @@
         settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane)
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
@@ -10913,6 +11093,7 @@
         settingsNav = rx.travel(settingsNav, 'back')
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
@@ -10928,6 +11109,7 @@
         settingsNav = rx.travel(settingsNav, 'forward')
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
@@ -10968,10 +11150,42 @@
     }
     const setTermBtn = target.closest('[data-set-term]')
     if (setTermBtn) {
-      themeName = setTermBtn.dataset.setTerm
-      store.set('reflex.term', themeName)
-      applyTheme()
+      applyTermSlot(setTermBtn.dataset.setTerm, editingSlot())
       render()
+      return
+    }
+    const termSlotBtn = target.closest('[data-term-slot]')
+    if (termSlotBtn) {
+      termEditSlot = termSlotBtn.dataset.termSlot === 'light' ? 'light' : 'dark'
+      render()
+      return
+    }
+    const termPairBtn = target.closest('[data-term-pair]')
+    if (termPairBtn) {
+      const pair = TT
+        ? TT.pairsAvailable(Object.keys(allThemes())).find((p) => p.name === termPairBtn.dataset.termPair)
+        : null
+      if (pair) {
+        const next = TT.choose(pair)
+        termDark = next.dark
+        termLight = next.light
+        store.set('reflex.termDark', termDark)
+        store.set('reflex.termLight', termLight)
+        applyTheme()
+      }
+      render()
+      return
+    }
+    if (target.closest('[data-toggle-term-link]')) {
+      termLinked = !termLinked
+      store.set('reflex.termLinked', termLinked ? '1' : '0')
+      render()
+      return
+    }
+    if (target.closest('[data-term-folder]')) {
+      void themeAction('themesFolder').then((res) => {
+        if (res && res.text) toast(res.text, {bad: res.ok === false})
+      })
       return
     }
     const fsDelta = target.closest('[data-fs-delta]')
@@ -11307,6 +11521,7 @@
       await ensureSessionCookie()
     }
     await refreshHubMarker()
+    await refreshThemes()
     await refreshState()
     if (authed) {
       connectStateWs()

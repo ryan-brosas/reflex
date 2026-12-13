@@ -43,7 +43,7 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 30 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 33 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
@@ -76,6 +76,9 @@ test('all 30 actions accept valid args and write mode 0600 JSON with exact schem
       ['openInList', []],
       ['fontsList', []],
       ['openData', []],
+      ['themesList', []],
+      ['themeImport', ['Rose Pine', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']],
+      ['themesFolder', []],
     ]
     expect(validCases.map(([a]): string => a).sort()).toEqual(Object.keys(ACTIONS).sort())
 
@@ -156,6 +159,14 @@ test('unknown actions and bad args are refused without writing any queue files',
       {action: 'folderRemove', args: ['relative/path']},
       {action: 'folderRemove', args: ['/home/u/../etc']},
       {action: 'folderRemove', args: ['/home/u/\nrm']},
+      {action: 'themesList', args: ['x']},
+      {action: 'themesFolder', args: ['x']},
+      {action: 'themeImport', args: ['..', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']},
+      {action: 'themeImport', args: ['.hidden', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']},
+      {action: 'themeImport', args: ['a/b', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']},
+      {action: 'themeImport', args: ['Rose Pine', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff']},
+      {action: 'themeImport', args: ['Rose Pine\u0000x', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']},
+      {action: 'themeImport', args: ['Rose Pine']},
     ]
     for (const p of badArgPayloads) {
       const r = enqueueAction(dir, p, true)
@@ -167,7 +178,7 @@ test('unknown actions and bad args are refused without writing any queue files',
 
 test('desktopOnly actions are refused when !local and allowed when local', () =>
   withTempDir((dir) => {
-    for (const action of ['rotateToken', 'tailscaleOn', 'tailscaleOff', 'openData'] as const) {
+    for (const action of ['rotateToken', 'tailscaleOn', 'tailscaleOff', 'openData', 'themesFolder'] as const) {
       expect(enqueueAction(dir, {action}, false)).toEqual({
         ok: false,
         error: DESKTOP_ONLY_ERROR,

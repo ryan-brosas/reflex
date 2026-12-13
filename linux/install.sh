@@ -284,7 +284,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \
-  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$share/bin.new/"
+  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$repo/linux/bin/reflex-themes" "$share/bin.new/"
 # The skill a moved session follows (`reflex skill install` looks for it next
 # to scripts/reflex.sh): without it a session Reflex moves here arrives with no
 # `reflex home`, and the install only fails in a line nobody sees.
@@ -637,6 +637,12 @@ echo "Add another machine for agents: reflex machine add <host>"
 # here, so the section has its empty state from the first time it is opened.
 REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-profiles" > /dev/null 2>&1 ||
   echo "Profiles: not written yet; run: $share/bin/reflex-profiles" >&2
+
+# Settings › Terminal reads $share/web/themes.json for what is in
+# $share/themes. Written once here, so the picker lists those themes from the
+# first time the pane opens; the pane rescans each time it is opened.
+REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-themes" > /dev/null 2>&1 ||
+  echo "Themes: not written yet; run: $share/bin/reflex-themes" >&2
 
 # The tailnet, read and never configured here: a Serve port exposes reflexd on
 # your tailnet, so turning it on is your command (reflex-tailscale --on).

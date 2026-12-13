@@ -224,6 +224,23 @@ make_stub fc-list <<'STUB'
 printf 'JetBrainsMono Nerd Font, JetBrainsMono NF\nDejaVu Sans Mono\nDejaVu Sans Mono\n'
 STUB
 
+make_stub reflex-themes <<'STUB'
+case "${1:-}" in
+  "")
+    printf '{"themes":[{"name":"Rose Pine","background":"#191724","foreground":"#e0def4","cursor":"#e0def4","selection":"#403d52","palette":[]}]}\n'
+    ;;
+  --add)
+    [ $# -eq 3 ] || { echo "bad reflex-themes --add: $*" >&2; exit 2; }
+    printf '{"themes":[{"name":"%s","background":"#101010","foreground":"#eeeeee","cursor":"#eeeeee","selection":"#222222","palette":[]}]}\n' "$2"
+    ;;
+  --open)
+    [ $# -eq 1 ] || exit 2
+    echo "Opened /tmp/themes"
+    ;;
+  *) echo "bad reflex-themes: $*" >&2; exit 2 ;;
+esac
+STUB
+
 make_stub curl <<'STUB'
 case "$*" in
   *"tok-secret-123"*) echo "SECRET LEAKED IN CURL ARGV" >&2; exit 99 ;;
@@ -237,6 +254,9 @@ STUB
 export TEST_CALLS="$tmp/calls.log"
 export TEST_DETACHED="$tmp/detached.argv"
 : > "$TEST_CALLS"
+
+colors20='#101010 #111111 #222222 #333333 #444444 #555555 #666666 #777777 #888888 #999999 #aaaaaa #bbbbbb #cccccc #dddddd #eeeeee #111111 #222222 #333333 #444444 #555555'
+colors19='#101010 #111111 #222222 #333333 #444444 #555555 #666666 #777777 #888888 #999999 #aaaaaa #bbbbbb #cccccc #dddddd #eeeeee #111111 #222222 #333333 #444444'
 
 enqueue() {
   printf '%s\n' "$2" > "$REFLEX_DATA/actions/queue/$1.json"
@@ -323,6 +343,9 @@ enqueue 000000000000001b '{"id":"000000000000001b","action":"memoryRemove","args
 enqueue 000000000000001c '{"id":"000000000000001c","action":"openInList","args":[],"at":35,"local":true}'
 enqueue 000000000000001d '{"id":"000000000000001d","action":"fontsList","args":[],"at":36,"local":true}'
 enqueue 000000000000001e '{"id":"000000000000001e","action":"folderRemove","args":["/srv/app"],"at":37,"local":true}'
+enqueue 0000000000000024 '{"id":"0000000000000024","action":"themesList","args":[],"at":38,"local":true}'
+enqueue 0000000000000025 "{\"id\":\"0000000000000025\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors20\"],\"at\":39,\"local\":true}"
+enqueue 0000000000000026 '{"id":"0000000000000026","action":"themesFolder","args":[],"at":40,"local":true}'
 run_runner
 
 assert_ok 0000000000000003 '.data.shellActive == true and .data.installed == true and .data.enabled == true and ((.data | has("active")) | not) and .text == "Rail enabled and running."'
@@ -356,6 +379,11 @@ assert_ok 000000000000001b '(.data.sends | length) == 1 and .data.sends[0].text 
 assert_ok 000000000000001c '.data.preferred == "attach" and .data.targets[1].id == "files"'
 assert_ok 000000000000001d '.data == ["DejaVu Sans Mono","JetBrainsMono NF","JetBrainsMono Nerd Font"]'
 assert_ok 000000000000001e '.text | contains("Removed folder /srv/app")'
+assert_ok 0000000000000024 '.text == "Loaded 1 themes." and .data.themes[0].name == "Rose Pine"'
+assert_ok 0000000000000025 '.text == "Imported Rose Pine." and .data.themes[0].background == "#101010"'
+assert_ok 0000000000000026 '.text | contains("Opened /tmp/themes")'
+grep -q '^reflex-themes --add Rose Pine ' "$TEST_CALLS" || fail "themeImport never ran reflex-themes --add"
+grep -qxF 'reflex-themes --open' "$TEST_CALLS" || fail "themesFolder never ran reflex-themes --open"
 
 assert_mode_0600 "$REFLEX_DATA/memory.json"
 jq -e '(.sends | length) == 1 and ((.sends[0] | has("id")) | not)' "$REFLEX_DATA/memory.json" >/dev/null || fail "memoryRemove persisted wrong shape"
@@ -468,9 +496,13 @@ enqueue bad0000000000015 '{"id":"bad0000000000015","action":"pair","args":[],"at
 enqueue bad0000000000016 '{"id":"bad0000000000016","action":"memoryRemove","args":["send:0:abc"],"at":1,"local":true}'
 enqueue bad0000000000017 '{"id":"bad0000000000017","action":"memoryRemove","args":["send:0:"],"at":1,"local":true}'
 enqueue bad0000000000018 '{"id":"bad0000000000018","action":"memoryRemove","args":["send:0:12345678901234567"],"at":1,"local":true}'
+enqueue bad0000000000019 '{"id":"bad0000000000019","action":"themesFolder","args":[],"at":1,"local":false}'
+enqueue bad000000000001a '{"id":"bad000000000001a","action":"themeImport","args":["Rose Pine"],"at":1,"local":true}'
+enqueue bad000000000001b "{\"id\":\"bad000000000001b\",\"action\":\"themeImport\",\"args\":[\"../x\",\"$colors20\"],\"at\":1,\"local\":true}"
+enqueue bad000000000001c "{\"id\":\"bad000000000001c\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors19\"],\"at\":1,\"local\":true}"
 run_runner
 [ ! -s "$TEST_CALLS" ] || fail "refused requests still called stubs: $(cat "$TEST_CALLS")"
-for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15; do
+for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c; do
   case "$bid" in
     ?) assert_fail "bad000000000000$bid" ;;
     ??) assert_fail "bad00000000000$bid" ;;
@@ -481,6 +513,8 @@ jq -e '.text == "Change this on the desktop itself." and ((.text | contains("run
   "$REFLEX_DATA/actions/done/bad0000000000004.json" >/dev/null || fail "bad error message on rotateToken refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000004.json")"
 jq -e '.text == "Change this on the desktop itself."' \
   "$REFLEX_DATA/actions/done/bad0000000000015.json" >/dev/null || fail "bad error message on non-local pair refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000015.json")"
+jq -e '.text == "Change this on the desktop itself."' \
+  "$REFLEX_DATA/actions/done/bad0000000000019.json" >/dev/null || fail "bad error message on non-local themesFolder refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000019.json")"
 
 # 4. Pruning: keep at most 50 recent files, and delete > 1 hour old independently
 rm -f "$REFLEX_DATA/actions/done"/*.json
@@ -604,4 +638,4 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 30 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 33 actions, refusals, pruning, and unit wiring verified."

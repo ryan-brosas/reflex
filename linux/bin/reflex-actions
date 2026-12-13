@@ -246,12 +246,12 @@ validate_action() {
     and (.action | type == "string")
     and ((.args == null) or ((.args | type == "array") and (.args | length <= 3) and all(.args[]; (type == "string") and (ctrl | not))))
     and (. as $doc | (.args // []) as $a | .action as $act |
-      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData") and ($doc.local != true) then
+      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder") and ($doc.local != true) then
         error("Change this on the desktop itself.")
       elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
                       "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
-                      "openData")) then
+                      "openData", "themesList", "themesFolder")) then
         ($a | length == 0)
       elif $act == "update" then
         ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "all"))
@@ -279,6 +279,11 @@ validate_action() {
         ($a | length == 1) and ($a[0] | test("^(send|corr|correction|s|c):[0-9]{1,6}(:[0-9]{1,16})?$"))
       elif $act == "folderRemove" then
         ($a | length == 1) and ($a[0] | path_ok)
+      elif $act == "themeImport" then
+        ($a | length == 2)
+        and ($a[0] | test("^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}$"))
+        and (($a[0] | contains("..")) | not)
+        and ($a[1] | test("^#[0-9A-Fa-f]{6}( #[0-9A-Fa-f]{6}){19}$"))
       else
         error("Unknown or disallowed action.")
       end)
@@ -789,6 +794,31 @@ dispatch_action() {
         | LC_ALL=C sort -u > "$fonts_txt"
       jq -R -s 'split("\n") | map(select(length > 0))' "$fonts_txt" > "$data"
       write_done "$id" true "$fonts_txt" "$data"
+      ;;
+    themesList)
+      th=$(find_cmd reflex-themes) || { write_done_text "$id" false "reflex-themes not found."; return 0; }
+      if ! run_capture "$out" "$th"; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      if ! jq -e -s 'length == 1 and (.[0].themes | type) == "array"' "$out" >/dev/null 2>&1; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      n_themes=$(jq -r '.themes | length' "$out")
+      write_done_text "$id" true "Loaded $n_themes themes." "$out"
+      ;;
+    themeImport)
+      th=$(find_cmd reflex-themes) || { write_done_text "$id" false "reflex-themes not found."; return 0; }
+      run_json_action "$id" "Imported $arg0." "$th" --add "$arg0" "$arg1"
+      ;;
+    themesFolder)
+      th=$(find_cmd reflex-themes) || { write_done_text "$id" false "reflex-themes not found."; return 0; }
+      if run_capture "$out" "$th" --open; then
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
       ;;
     *)
       write_done_text "$id" false "Unknown or disallowed action: $action"

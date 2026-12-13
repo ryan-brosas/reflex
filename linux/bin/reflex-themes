@@ -1,0 +1,236 @@
+#!/bin/sh
+# reflex-themes: the Themes folder behind web Settings › Terminal.
+#
+# The Linux side of the Mac's Themes list (app/Sources/Reflex/Themes.swift):
+# every Ghostty-format theme file in $REFLEX_DATA/themes, read the same way
+# TermTheme.parse reads one, and written to $REFLEX_WEB/themes.json so the page
+# and a paired phone can offer them before any action runs. The file holds
+# names and colours only, so it is not a secret (ADR 0004).
+#
+#   reflex-themes                        rescan, write themes.json, print it
+#   reflex-themes --add NAME COLORS      write one theme, then the same
+#   reflex-themes --open                 make the folder and open it
+set -u
+
+share=${REFLEX_DATA:-$HOME/.local/share/reflex}
+web=${REFLEX_WEB:-$share/web}
+themes_dir=$share/themes
+max_bytes=65536
+max_files=1000
+
+say() { echo "reflex-themes: $1" >&2; }
+die() {
+  say "$1"
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+usage: reflex-themes                   write themes.json for web Settings
+       reflex-themes --add NAME COLORS write one Ghostty theme file, then list
+       reflex-themes --open            make the themes folder and open it
+EOF
+}
+
+tmpdir=$(mktemp -d) || die "couldn't make a temporary folder"
+trap 'rm -rf "$tmpdir"' EXIT INT TERM HUP
+records=$tmpdir/records
+files=$tmpdir/files
+sorted=$tmpdir/sorted
+parser=$tmpdir/parse.awk
+
+cat > "$parser" <<'AWK'
+function hex(v,   s, n) {
+  sub(/^[ \t]+/, "", v)
+  sub(/[ \t]+$/, "", v)
+  sub(/^#/, "", v)
+  n = length(v)
+  if (n == 6 && v ~ /^[0-9A-Fa-f]+$/) return "#" tolower(v)
+  if (n == 3 && v ~ /^[0-9A-Fa-f]+$/)
+    return "#" tolower(substr(v, 1, 1) substr(v, 1, 1) substr(v, 2, 1) substr(v, 2, 1) substr(v, 3, 1) substr(v, 3, 1))
+  return ""
+}
+BEGIN {
+  name = ENVIRON["REFLEX_THEME_NAME"]
+  file = ENVIRON["REFLEX_THEME_FILE"]
+  bg = "#1a1b26"
+  fg = "#c0caf5"
+  cur = ""
+  sel = "#33467c"
+  split("#15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5", pal, " ")
+  seen = 0
+  while ((getline line < file) > 0) {
+    sub(/\r$/, "", line)
+    sub(/^[ \t]+/, "", line)
+    sub(/[ \t]+$/, "", line)
+    if (line == "" || substr(line, 1, 1) == "#") continue
+    eq = index(line, "=")
+    if (eq == 0) continue
+    key = substr(line, 1, eq - 1)
+    sub(/[ \t]+$/, "", key)
+    val = substr(line, eq + 1)
+    if (key == "background") {
+      seen = 1
+      h = hex(val)
+      if (h != "") bg = h
+    } else if (key == "foreground") {
+      h = hex(val)
+      if (h != "") fg = h
+    } else if (key == "cursor-color") {
+      cur = hex(val)
+    } else if (key == "selection-background") {
+      h = hex(val)
+      if (h != "") sel = h
+    } else if (key == "palette") {
+      p = index(val, "=")
+      if (p > 0) {
+        idx = substr(val, 1, p - 1)
+        sub(/^[ \t]+/, "", idx)
+        sub(/[ \t]+$/, "", idx)
+        if (idx ~ /^[0-9]+$/ && idx + 0 <= 15) {
+          h = hex(substr(val, p + 1))
+          if (h != "") pal[idx + 1] = h
+        }
+      }
+    }
+  }
+  close(file)
+  if (!seen) exit 0
+  if (cur == "") cur = fg
+  printf "%s\t%s\t%s\t%s\t%s", name, bg, fg, cur, sel
+  for (i = 1; i <= 16; i++) printf "\t%s", pal[i]
+  printf "\n"
+}
+AWK
+
+scan_records() {
+  : > "$records"
+  [ -d "$themes_dir" ] || return 0
+  find -L "$themes_dir" -maxdepth 1 -type f -print 2>/dev/null | LC_ALL=C sort | head -n "$max_files" > "$files"
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    base=${f##*/}
+    case $base in .*) continue ;; esac
+    size=$(wc -c < "$f" 2>/dev/null | tr -d '[:space:]')
+    case $size in '' | *[!0-9]*) continue ;; esac
+    [ "$size" -le "$max_bytes" ] || continue
+    REFLEX_THEME_NAME=$base REFLEX_THEME_FILE=$f awk -f "$parser" >> "$records"
+  done < "$files"
+}
+
+list_json() {
+  scan_records
+  if [ -s "$records" ]; then
+    LC_ALL=C sort -f "$records" > "$sorted"
+  else
+    : > "$sorted"
+  fi
+  # Compact, one line per theme: the page reads this through the action
+  # queue's 256 KB result record, and the static file is smaller to serve too.
+  jq -R -s -c '
+    split("\n")
+    | map(select(length > 0) | split("\t"))
+    | map(select(length == 21))
+    | map({name: .[0], background: .[1], foreground: .[2], cursor: .[3], selection: .[4], palette: .[5:]})
+    | {themes: .}
+  ' "$sorted"
+}
+
+rescan() {
+  [ -d "$web" ] || die "no web folder at $web (REFLEX_WEB: the folder reflexd serves)"
+  json=$(list_json) || die "couldn't read $themes_dir"
+  out=$web/themes.json
+  if (umask 022 && printf '%s\n' "$json" > "$out.new"); then
+    mv "$out.new" "$out" || die "couldn't write $out"
+  else
+    rm -f "$out.new"
+    die "couldn't write $out"
+  fi
+  printf '%s\n' "$json"
+}
+
+low() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
+
+add() {
+  name=$1
+  colors=$2
+  printf '%s' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}$' || return 2
+  case $name in *..*) return 2 ;; esac
+  [ "$(printf '%s' "$name" | wc -l | tr -d '[:space:]')" = 0 ] || return 2
+  printf '%s' "$colors" | grep -Eq '^#[0-9A-Fa-f]{6}( #[0-9A-Fa-f]{6}){19}$' || return 2
+  [ "$(printf '%s' "$colors" | wc -l | tr -d '[:space:]')" = 0 ] || return 2
+
+  set -f
+  # shellcheck disable=SC2086 # the colours are twenty hex words, checked above
+  set -- $colors
+  set +f
+  [ $# -eq 20 ] || return 2
+
+  bg=$(low "$1")
+  fg=$(low "$2")
+  cur=$(low "$3")
+  sel=$(low "$4")
+  shift 4
+
+  mkdir -p "$themes_dir" || die "couldn't make $themes_dir"
+  target=$themes_dir/$name
+  tmp=$themes_dir/.$name.tmp.$$
+  {
+    printf 'background = %s\n' "$bg"
+    printf 'foreground = %s\n' "$fg"
+    printf 'cursor-color = %s\n' "$cur"
+    printf 'selection-background = %s\n' "$sel"
+    i=0
+    for c in "$@"; do
+      printf 'palette = %s=%s\n' "$i" "$(low "$c")"
+      i=$((i + 1))
+    done
+  } > "$tmp" || {
+    rm -f "$tmp"
+    die "couldn't write $tmp"
+  }
+  mv -f "$tmp" "$target" || {
+    rm -f "$tmp"
+    die "couldn't write $target"
+  }
+}
+
+open_folder() {
+  mkdir -p "$themes_dir" || die "couldn't make $themes_dir"
+  command -v xdg-open > /dev/null 2>&1 || die "xdg-open is not installed"
+  if command -v setsid > /dev/null 2>&1; then
+    setsid xdg-open "$themes_dir" > /dev/null 2>&1 &
+  else
+    xdg-open "$themes_dir" > /dev/null 2>&1 &
+  fi
+  printf 'Opened %s.\n' "$themes_dir"
+}
+
+case ${1:-} in
+  '')
+    rescan
+    ;;
+  --add)
+    shift
+    [ $# -eq 2 ] || {
+      usage
+      exit 2
+    }
+    add "$1" "$2" || {
+      say "add: a theme name is letters, digits, space . _ + ( ) -, up to 64, and 20 #rrggbb colours"
+      exit 2
+    }
+    rescan
+    ;;
+  --open)
+    open_folder
+    ;;
+  -h | --help | help)
+    usage
+    exit 0
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
