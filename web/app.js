@@ -4605,6 +4605,10 @@
   let setupChecksSig = ''
   let rootsAddPath = ''
   let renderedSetupKey = ''
+  // Settings › Projects › New projects: the phrase the Ask bar treats as a new
+  // folder (Settings.swift:21,108). null until GET /api/settings answers.
+  let newKeyword = null
+  let newKeywordDraft = ''
 
   function parseSetup(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -4651,6 +4655,7 @@
 
   async function refreshSetup() {
     if (!linuxHubHere()) return
+    await refreshNewKeyword()
     let next = null
     try {
       const r = await fetch('setup.json', {cache: 'no-store'})
@@ -4678,6 +4683,38 @@
     if (changed || setupHarnessMismatch) {
       await refreshConfig()
     }
+  }
+
+  // The New project phrase: the daemon's settings.json is the one copy the rail
+  // reads too (Service.qml watches the file), so it is fetched there.
+  async function refreshNewKeyword() {
+    if (!linuxHubHere()) return
+    try {
+      const r = await api('/api/settings')
+      const next = r && r.ok !== false && r.settings ? r.settings.newKeyword : null
+      if (typeof next !== 'string' || next === newKeyword) return
+      newKeyword = next
+      // A live field updates in place; anything else picks it up on its next draw.
+      // Re-rendering here would land mid-render, and would drop the caret.
+      const field = document.getElementById('newKeyword')
+      if (field && field !== document.activeElement) field.value = next
+    } catch {}
+  }
+
+  async function saveNewKeyword(value) {
+    newKeywordDraft = String(value === undefined || value === null ? newKeywordDraft : value)
+    let res = null
+    try {
+      res = await api('/api/settings', {newKeyword: newKeywordDraft})
+    } catch {}
+    if (!res || res.ok === false) {
+      toast((res && res.error) || 'Could not save the New project keyword.', {bad: true})
+      return
+    }
+    if (res.settings && typeof res.settings.newKeyword === 'string') newKeyword = res.settings.newKeyword
+    newKeywordDraft = ''
+    toast('Saved')
+    if (activeTab === 'settings') render()
   }
 
   function indexedFolderCount() {
@@ -5523,6 +5560,13 @@
     }
     h += `<div class="pref-row roots-add"><div><b>Add folder</b><span>Adds a folder to REFLEX_ROOTS in reflexd.env (mode 0600) and restarts reflexd.</span><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" /><code id="rootsAddCmd" class="route-cmd">${esc(rootsAddCommand(rootsAddPath))}</code></div><button type="button" class="btn sm primary" data-roots-add data-copy-label="Copy Add">Copy Add</button></div>`
     h += '</div></div>'
+
+    // New projects (SettingsView.swift:797-805, SettingsView-2.4): the words that
+    // ask the Ask bar for a new folder, saved through POST /api/settings. Empty
+    // turns it off.
+    h += `<div class="section" data-new-projects><div class="label">New projects</div><div class="group">
+      <div class="pref-row"><div><b>New project keyword</b><span>Say this in a request to start in a new folder. Otherwise Reflex picks an existing one — or suggests a new folder only when nothing fits, and asks you to name it.</span><input id="newKeyword" type="text" maxlength="64" placeholder="new project" autocomplete="off" spellcheck="false" value="${esc(newKeyword === null ? '' : newKeyword)}" /></div></div>
+    </div></div>`
 
     const activeSpec = effectiveSetupHarness()
     const harnessChoices = setupHarnessChoices()
@@ -8352,7 +8396,8 @@
       // switching windows.
       const activeEl = document.activeElement
       const editingRoots = activeEl?.id === 'rootsAddPath' && (typeof document.hasFocus !== 'function' || document.hasFocus())
-      if (!force && (editingRoots || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
+      const editingNewKeyword = activeEl?.id === 'newKeyword' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      if (!force && (editingRoots || editingNewKeyword || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
       shell.innerHTML = renderSettingsTab()
       renderedSetupKey = setupRenderKey()
     }
@@ -11373,10 +11418,18 @@
       rootsAddPath = el.value
       const preview = $('rootsAddCmd')
       if (preview) preview.textContent = rootsAddCommand(rootsAddPath)
+    } else if (el.id === 'newKeyword') {
+      newKeywordDraft = el.value
     } else if (el.id === 'setSearch') {
       settingsQuery = el.value
       filterSettingsRows()
     }
+  })
+  // Leaving the field or pressing Enter saves the New project phrase.
+  $('shell').addEventListener('change', (e) => {
+    const el = e.target
+    if (!el || el.id !== 'newKeyword') return
+    void saveNewKeyword(el.value)
   })
   $('shell').addEventListener('keydown', (e) => {
     const el = e.target
@@ -11389,6 +11442,11 @@
         el.value = ''
         filterSettingsRows()
       }
+      return
+    }
+    if (e.key === 'Enter' && el && el.id === 'newKeyword') {
+      e.preventDefault()
+      el.blur()
       return
     }
     if (e.key === 'Enter' && el && el.id === 'rootsAddPath') {

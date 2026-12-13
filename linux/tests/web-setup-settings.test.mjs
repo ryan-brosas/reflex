@@ -74,6 +74,7 @@ async function bootWebApp(opts = {}) {
   const fetches = []
   // What each request was: url, method and the JSON body a POST carried.
   const calls = []
+  const settingsPosts = []
   const clipboard = []
   const actionPosts = []
   const docEl = makeEl('html')
@@ -182,6 +183,7 @@ async function bootWebApp(opts = {}) {
           return jsonRes({ok: false, error: settingsPostError, key: Object.keys(patch)[0]}, true, 403)
         }
         currentSettings = {...currentSettings, ...patch}
+        settingsPosts.push(patch)
         return jsonRes({ok: true, settings: currentSettings, local: settingsLocal, restart: false})
       }
       return jsonRes({ok: true, settings: currentSettings, local: settingsLocal})
@@ -279,6 +281,7 @@ async function bootWebApp(opts = {}) {
     shell,
     fetches,
     calls,
+    settingsPosts,
     clipboard,
     actionPosts,
     docEl,
@@ -797,4 +800,50 @@ test('About names the installed build and opens the data folder; a hub without a
   expect(mac.shell.innerHTML).not.toContain('data-open-data')
   expect(mac.shell.innerHTML).not.toContain('Version 0.1.203')
   expect(mac.shell.innerHTML).toContain('On a Mac, Reflex → About')
+})
+
+test('Linux hub Settings › Projects shows the New project keyword and saves an edit to /api/settings', async () => {
+  const {shell, fetches, openPane, settingsPosts, tickAwake} = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    settings: {newKeyword: 'start fresh'},
+  })
+
+  expect(fetches.some((u) => u.endsWith('/api/settings'))).toBe(true)
+
+  await openPane('projects')
+  await tickAwake()
+  const html = shell.innerHTML
+  expect(html).toContain('data-new-projects')
+  expect(html).toContain('New project keyword')
+  expect(html).toContain('id="newKeyword" type="text" maxlength="64" placeholder="new project"')
+  expect(html).toContain('value="start fresh"')
+  expect(html).toContain('Say this in a request to start in a new folder.')
+  expect(settingsPosts).toEqual([])
+
+  await shell.dispatch('input', {target: {id: 'newKeyword', value: 'brand new'}})
+  expect(settingsPosts).toEqual([])
+  await shell.dispatch('change', {target: {id: 'newKeyword', value: 'brand new'}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(settingsPosts).toEqual([{newKeyword: 'brand new'}])
+  expect(shell.innerHTML).toContain('value="brand new"')
+})
+
+test('A Mac hub shows no New projects keyword and never reads /api/settings', async () => {
+  const {shell, fetches, settingsPosts, openPane, tickAwake} = await bootWebApp({
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'claude'},
+    settings: {newKeyword: 'start fresh'},
+  })
+
+  await openPane('projects')
+  await tickAwake()
+  expect(shell.innerHTML).not.toContain('data-new-projects')
+  expect(shell.innerHTML).not.toContain('id="newKeyword"')
+  expect(shell.innerHTML).toContain('42 repositories')
+  expect(fetches.some((u) => u.includes('/api/settings'))).toBe(false)
+  expect(settingsPosts).toEqual([])
 })

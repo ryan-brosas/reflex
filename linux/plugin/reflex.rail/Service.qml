@@ -789,6 +789,9 @@ Item {
   property bool machinesReading: false
   property int machinesReq: 0
   property string newParent: ""
+  // The New project phrase (Settings.swift:21, :108): an ask-mode request with
+  // it in starts in a new folder. Read from settings.json, like the daemon.
+  property string newKeyword: "new project"
   property string checkedKinds: ""
 
   // The machines as reflexd has them now, for a lone "@" typed in the bar
@@ -827,14 +830,21 @@ Item {
   }
 
   // settings.json holds the default harness and default target machine
-  // (written by `reflex settings`, read by reflexd on every /api/config).
+  // (written by `reflex settings`, read by reflexd on every /api/config), and
+  // your New project phrase (read from the file, so an edit lands at once).
   FileView {
     id: settingsFile
     path: root.dataDir + "/settings.json"
     printErrors: false
     watchChanges: true
-    onLoaded: if (root.connected) root.readConfig()
-    onLoadFailed: if (root.connected) root.readConfig()
+    onLoaded: {
+      root.newKeyword = Ask.keywordOf(text())
+      if (root.connected) root.readConfig()
+    }
+    onLoadFailed: {
+      root.newKeyword = Ask.keywordOf("")
+      if (root.connected) root.readConfig()
+    }
     onFileChanged: reload()
   }
 
