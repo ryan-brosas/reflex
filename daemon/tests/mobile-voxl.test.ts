@@ -4834,10 +4834,10 @@ describe('web client runtime boot smoke tests', () => {
 
     // Stream/Connect and Watch both launch in direct top-level tab mode
     expect(appJs).toContain('>Watch</button>')
-    expect(appJs).toContain("const tabWin = window.open('about:blank', '_blank')")
+    expect(appJs).toContain("window.open('about:blank', targetName)")
     expect(appJs).toContain("if (!readOnly && machine !== 'this-mac')")
-    expect(appJs).toContain('openDesktopTab(tabWin, launch.url)')
-    expect(appJs).toContain('openDesktopTab(tabWin, `/desktop/${encodeURIComponent(id)}/`)')
+    expect(appJs).toContain('openDesktopTab(tabWin, launch.url, targetName)')
+    expect(appJs).toContain('openDesktopTab(tabWin, `/desktop/${encodeURIComponent(id)}/`, targetName)')
   })
 
   test('VoxlStreamSettings defaults to sharp High Profile with audio-friendly 2 Mbps floor, validates/clamps overrides, builds CLI flags, and persists to disk', () => {
