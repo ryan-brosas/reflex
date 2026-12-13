@@ -79,6 +79,26 @@
     return r.json()
   }
 
+  // Queues one reflex-actions job through ADR 0004's /api/action and waits for
+  // its done receipt: reflexd only writes the queue file, a user service runs
+  // it and drops the result under actions/done (capped at 256 KB, and a result
+  // cut that short carries no `data`).
+  async function runAction(action, args = [], {timeoutMs = 15000, everyMs = 250} = {}) {
+    const q = await api('/api/action', {action, args})
+    if (!q || typeof q.id !== 'string' || !/^[0-9a-f]{16}$/.test(q.id)) {
+      return {ok: false, text: 'reflexd did not queue that action.'}
+    }
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const r = await api(`/api/action?id=${q.id}`)
+      if (r && r.state === 'done') {
+        return r.result && typeof r.result === 'object' ? r.result : {ok: false, text: 'reflex-actions answered nothing.'}
+      }
+      if (Date.now() >= deadline) return {ok: false, text: 'Timed out waiting for reflex-actions.'}
+      await new Promise((res) => setTimeout(res, everyMs))
+    }
+  }
+
   async function ensureSessionCookie() {
     if (!token) return
     try {
@@ -3984,6 +4004,189 @@
     </div></div>`
   }
 
+  // ---------- Settings › Routing: memory (Linux hub only) ----------
+  // memory.json holds the Ask bar's recent sends and every route you overrode.
+  // This page never reads that file: ADR 0004 keeps it behind the token, so
+  // memoryList, memoryRemove and memoryForget travel through /api/action and
+  // this block renders what reflex-actions answered.
+  let memoryData = null
+  let memoryBusy = false
+  let memoryNote = ''
+  let memoryExpanded = false
+  let memoryConfirm = false
+
+  // An ID the queue accepts: the entry's id plus its own `at`, so a list and a
+  // click cannot disagree about which row the × meant.
+  const MEMORY_ID = /^(send|corr|correction|s|c):[0-9]{1,6}(:[0-9]{1,16})?$/
+
+  function memoryLists(d) {
+    if (!d || typeof d !== 'object') return null
+    if (!Array.isArray(d.sends) || !Array.isArray(d.corrections)) return null
+    return {sends: d.sends, corrections: d.corrections}
+  }
+
+  // The Mac's memorySummary (RoutingPane.swift:871), whose last sentence names
+  // the hub because this page may be on a phone.
+  function memorySummary() {
+    const l = memoryLists(memoryData) || {sends: [], corrections: []}
+    const nc = l.corrections.length
+    const ns = l.sends.length
+    if (!nc && !ns) {
+      return 'Remembers your recent sends (6 hours) so follow-ups like \u201calso add tests there\u201d land in the same session, plus any route you override. Kept on the hub.'
+    }
+    const parts = []
+    if (nc > 0) parts.push(`${nc} learned ${nc === 1 ? 'correction' : 'corrections'}`)
+    if (ns > 0) parts.push(`${ns} recent ${ns === 1 ? 'send' : 'sends'}`)
+    return parts.join(' \u00b7 ') + '. Kept on the hub.'
+  }
+
+  // How many entries the confirm row promises to clear, with the Mac's plurals.
+  function memoryClearLine() {
+    const l = memoryLists(memoryData) || {sends: [], corrections: []}
+    const nc = l.corrections.length
+    const ns = l.sends.length
+    return `Clears ${nc} learned ${nc === 1 ? 'correction' : 'corrections'} and ${ns} recent ${ns === 1 ? 'send' : 'sends'}.`
+  }
+
+  function memoryArg(e, id) {
+    return Number.isInteger(e && e.at) ? `${id}:${e.at}` : id
+  }
+
+  // One list of memory rows: newest first, capped the way the Mac caps them
+  // (RoutingPane.swift:833-864). gateAgo is the Mac's Memory.relative.
+  function memoryRows(list, kind) {
+    const cap = kind === 'corrections' ? 20 : 10
+    return list
+      .slice()
+      .reverse()
+      .slice(0, cap)
+      .map((e) => {
+        const id = String((e && e.id) || '')
+        if (!id) return ''
+        const age = gateAgo(e && e.at)
+        const body =
+          kind === 'corrections'
+            ? `<b class="mem-text mem-two">\u201c${esc(String((e && e.text) || ''))}\u201d</b><span><span class="mem-chose">Chose ${esc(
+                String((e && e.chose) || ''),
+              )}</span> instead of ${esc(String((e && e.jev) || ''))}</span>`
+            : `<b class="mem-text mem-one">\u201c${esc(String((e && e.text) || ''))}\u201d</b><span>\u2192 ${esc(
+                String((e && e.target) || ''),
+              )}</span>`
+        const title = kind === 'corrections' ? 'Forget this correction' : 'Remove from recent sends'
+        return `<div class="pref-row gate-decision mem-row"><div class="mem-body">${body}</div>${
+          age ? `<span class="mem-when">${esc(age)}</span>` : ''
+        }<button type="button" class="mem-x" data-memory-remove="${esc(memoryArg(e, id))}" title="${title}" aria-label="${title}"${
+          memoryBusy ? ' disabled' : ''
+        }>\u00d7</button></div>`
+      })
+      .join('')
+  }
+
+  function renderMemorySection() {
+    const l = memoryLists(memoryData) || {sends: [], corrections: []}
+    const total = l.corrections.length + l.sends.length
+    const empty = total === 0
+    const off = memoryBusy ? ' disabled' : ''
+    const provider = (setupState && setupState.providerName) || 'The decision model'
+
+    const confirmRow = memoryConfirm
+      ? `<div class="pref-row mem-confirm"><div><b>Forget all routing memory?</b><span>${esc(memoryClearLine())} ${esc(
+          provider,
+        )} will start fresh on the hub.</span></div><div class="mem-confirm-actions"><button type="button" class="btn sm danger" data-memory-forget-yes${off}>Forget All</button><button type="button" class="btn sm" data-memory-forget-no${off}>Cancel</button></div></div>`
+      : ''
+
+    const lists = !memoryExpanded
+      ? ''
+      : `${l.corrections.length ? `<div class="mem-sub">Learned corrections (${l.corrections.length})</div>${memoryRows(l.corrections, 'corrections')}` : ''}${
+          l.sends.length ? `<div class="mem-sub">Recent sends (${l.sends.length})</div>${memoryRows(l.sends, 'sends')}` : ''
+        }`
+
+    return `<div class="section"><div class="label">Memory</div><div class="group" data-memory>
+      <div class="pref-row"><div><b>Routing memory</b><span>${esc(memorySummary())}</span></div><button type="button" class="btn sm danger" data-memory-forget${
+        empty || !memoryData || memoryBusy ? ' disabled' : ''
+      }>Forget All</button></div>
+      ${confirmRow}
+      ${
+        empty
+          ? ''
+          : `<div class="pref-row"><div><button type="button" class="gate-more" data-memory-expand aria-expanded="${memoryExpanded}"${off}>Inspect learned routes (${total})</button></div></div>${lists}`
+      }
+      ${memoryNote ? `<div class="pref-row"><div><span>${esc(memoryNote)}</span></div></div>` : ''}
+    </div></div>`
+  }
+
+  // memoryList on Routing open, never on a timer: each call is a systemd path
+  // activation of reflex-actions, and new sends arrive from the Ask bar.
+  async function loadMemory() {
+    if (!authed || memoryBusy) return
+    const before = JSON.stringify([memoryData, memoryNote])
+    try {
+      const r = await runAction('memoryList')
+      const l = r && r.ok ? memoryLists(r.data) : null
+      if (l) {
+        memoryData = l
+        memoryNote = ''
+      } else if (r && r.ok) {
+        memoryNote = 'Routing memory is too large to list here; Forget All still works.'
+      } else {
+        memoryNote = (r && r.text) || 'Could not read routing memory.'
+      }
+    } catch (e) {
+      memoryNote =
+        e && e.message === 'token' ? 'Sign in again to read routing memory.' : 'Could not reach routing memory.'
+    }
+    if (gatePaneVisible() && JSON.stringify([memoryData, memoryNote]) !== before) render()
+  }
+
+  function memoryErrorNote(e) {
+    return e && e.message === 'token' ? 'Sign in again to read routing memory.' : 'Could not reach routing memory.'
+  }
+
+  async function removeMemoryEntry(arg) {
+    const id = String(arg || '')
+    if (memoryBusy || !MEMORY_ID.test(id)) return
+    memoryBusy = true
+    memoryNote = ''
+    if (gatePaneVisible()) render()
+    let failed = false
+    try {
+      const r = await runAction('memoryRemove', [id])
+      const l = r && r.ok ? memoryLists(r.data) : null
+      if (l) memoryData = l
+      else {
+        memoryNote = (r && r.text) || 'Could not remove that entry.'
+        failed = true
+      }
+    } catch (e) {
+      memoryNote = memoryErrorNote(e)
+      failed = true
+    }
+    memoryBusy = false
+    if (gatePaneVisible()) render()
+    if (failed) void loadMemory()
+  }
+
+  async function forgetMemory() {
+    if (memoryBusy) return
+    memoryBusy = true
+    memoryNote = ''
+    memoryConfirm = false
+    if (gatePaneVisible()) render()
+    try {
+      const r = await runAction('memoryForget')
+      if (r && r.ok) {
+        memoryData = {sends: [], corrections: []}
+        memoryExpanded = false
+      } else {
+        memoryNote = (r && r.text) || 'Could not clear routing memory.'
+      }
+    } catch (e) {
+      memoryNote = memoryErrorNote(e)
+    }
+    memoryBusy = false
+    if (gatePaneVisible()) render()
+  }
+
   // remote.json, as linux/bin/reflex-remote writes it: the bind, the address a
   // phone would use, and whether a pairing code is live. Nothing from that file
   // reaches a screen unchecked, and a file that is not this shape is null, so
@@ -4677,6 +4880,14 @@
       ? '<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>'
       : routeCardHtml()
 
+    // The Mac prompts this field with Onboarding.trialSuggestion: a request
+    // about a folder you have, else the dark-mode example (Onboarding.swift:1016,
+    // RoutingPane.swift:469).
+    const probeFolder = (foldersCache || []).find((f) => f && f.name && !f.machine)
+    const probeHint = probeFolder
+      ? `fix the flaky test in ${probeFolder.name}`
+      : 'add a dark mode toggle to the settings page'
+
     if (wants('routing')) h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
       <div class="pref-row">
         <div><b>Test the model</b><span id="routeTest">${esc(routeTestLine())}</span></div>
@@ -4684,7 +4895,7 @@
       </div>
       <div class="pref-row route-probe">
         <div><b>Try routing</b><span>Dry run · nothing sent: the model ranks your live agents and folders, and nothing goes to one.</span>
-          <input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="fix the flaky test in reflex" value="${esc(routeProbeText)}" />
+          <input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(probeHint)}" value="${esc(routeProbeText)}" />
         </div>
         <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
       </div>
@@ -4696,6 +4907,7 @@
     // web/), and its Permission Guard lives in RoutingPane.
     if (wants('routing')) {
       if (isLinuxHost) h += renderGateSection()
+      if (linuxHubHere()) h += renderMemorySection()
     }
 
     // Tailscale, Linux only: how a phone or another browser reaches this
@@ -7927,6 +8139,7 @@
       // The Permission Guard's knobs and verdicts come from reflexd, not from
       // this page's own storage.
       if (isLinuxHost) void loadGate()
+      if (linuxHubHere() && gatePaneVisible()) void loadMemory()
       void refreshRemote()
       remoteTimer = setInterval(() => void refreshRemote(), 15000)
     }
@@ -10519,6 +10732,38 @@
       return
     }
 
+    // Settings › Routing memory (Linux hub): the disclosure, a × on one row,
+    // Forget All and its inline confirm (the web has no dialogs).
+    const memExpand = target.closest('[data-memory-expand]')
+    if (memExpand) {
+      memoryExpanded = !memoryExpanded
+      render(true)
+      return
+    }
+    const memRemove = target.closest('[data-memory-remove]')
+    if (memRemove) {
+      void removeMemoryEntry(memRemove.dataset.memoryRemove)
+      return
+    }
+    const memForget = target.closest('[data-memory-forget]')
+    if (memForget) {
+      memoryConfirm = true
+      memoryNote = ''
+      render(true)
+      return
+    }
+    const memForgetYes = target.closest('[data-memory-forget-yes]')
+    if (memForgetYes) {
+      void forgetMemory()
+      return
+    }
+    const memForgetNo = target.closest('[data-memory-forget-no]')
+    if (memForgetNo) {
+      memoryConfirm = false
+      render(true)
+      return
+    }
+
     const openPaneLink = target.closest('[data-open-settings-pane]')
     if (openPaneLink) {
       e.preventDefault()
@@ -10530,6 +10775,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
       }
       window.scrollTo?.(0, 0)
@@ -10546,6 +10792,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         window.scrollTo?.(0, 0)
       }
@@ -10559,6 +10806,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         window.scrollTo?.(0, 0)
       }
@@ -10572,6 +10820,7 @@
         render(true)
         gateLoop()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         window.scrollTo?.(0, 0)
       }
@@ -10914,6 +11163,7 @@
         if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
         if (linuxHubHere()) void refreshSetup()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
       }
     }
   })

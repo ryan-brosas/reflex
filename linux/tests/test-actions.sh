@@ -398,6 +398,32 @@ PATH="$tmp/bin:$tmp/sysbin" REFLEX_TOKEN="should-be-stripped" HC_TERMINAL_ID="99
 mv "$tmp/reflex-rail-sync.bak" "$tmp/bin/reflex-rail-sync"
 assert_ok 0000000000000023 '.data.synced == false and (.text | contains("Skipped reflex-rail-sync"))'
 
+# 2d. Memory removal by id and timestamp: a × on a Routing memory row sends
+# `send|corr:<i>:<at>`, which deletes the entry the page listed even after the
+# rail has appended and trimmed sends (the Mac's lastIndex(of:)).
+cat > "$REFLEX_DATA/memory.json" <<'MEM'
+{"sends":[{"at":5000,"text":"hi","target":"proj"},{"at":6000,"text":"run tests","target":"api"}],"corrections":[{"at":7000,"text":"fix","jev":"no","chose":"yes"},{"at":8000,"text":"ship","jev":"ask","chose":"approve"}]}
+MEM
+chmod 600 "$REFLEX_DATA/memory.json"
+enqueue 0000000000000030 '{"id":"0000000000000030","action":"memoryRemove","args":["corr:1:8000"],"at":50,"local":true}'
+run_runner
+assert_ok 0000000000000030 '(.data.corrections | length) == 1 and (.data.corrections[0].text == "fix") and (.text | contains("Removed memory entry corr:1:8000"))'
+
+enqueue 0000000000000031 '{"id":"0000000000000031","action":"memoryRemove","args":["send:0:6000"],"at":51,"local":true}'
+run_runner
+assert_ok 0000000000000031 '(.data.sends | length) == 1 and (.data.sends[0].text == "hi")'
+assert_mode_0600 "$REFLEX_DATA/memory.json"
+jq -e '[(.sends // []), (.corrections // [])] | map(map(has("id")) | any) | any | not' "$REFLEX_DATA/memory.json" >/dev/null \
+  || fail "memory.json kept an id field"
+
+cp "$REFLEX_DATA/memory.json" "$tmp/mem.keep.json"
+enqueue 0000000000000032 '{"id":"0000000000000032","action":"memoryRemove","args":["send:0:999"],"at":52,"local":true}'
+run_runner
+assert_fail 0000000000000032
+jq -e '.text | contains("Memory entry not found")' "$REFLEX_DATA/actions/done/0000000000000032.json" >/dev/null \
+  || fail "wrong text for a timestamp that matches no entry: $(cat "$REFLEX_DATA/actions/done/0000000000000032.json")"
+cmp -s "$tmp/mem.keep.json" "$REFLEX_DATA/memory.json" || fail "a failed memoryRemove rewrote memory.json"
+
 # 3. Refusal tests: zero stub calls allowed!
 : > "$TEST_CALLS"
 enqueue bad0000000000001 '{"id":"bad0000000000001","action":"exec","args":["id"],"at":1,"local":true}'
@@ -421,6 +447,9 @@ enqueue bad0000000000012 '{"id":"bad0000000000012","action":"profileDefault","ar
 enqueue bad0000000000013 '{"id":"bad0000000000013","action":"update","args":["--help"],"at":1,"local":true}'
 enqueue bad0000000000014 '{"id":"bad0000000000014","action":"update","args":["reflex"],"at":1,"local":true}'
 enqueue bad0000000000015 '{"id":"bad0000000000015","action":"pair","args":[],"at":1,"local":false}'
+enqueue bad0000000000016 '{"id":"bad0000000000016","action":"memoryRemove","args":["send:0:abc"],"at":1,"local":true}'
+enqueue bad0000000000017 '{"id":"bad0000000000017","action":"memoryRemove","args":["send:0:"],"at":1,"local":true}'
+enqueue bad0000000000018 '{"id":"bad0000000000018","action":"memoryRemove","args":["send:0:12345678901234567"],"at":1,"local":true}'
 run_runner
 [ ! -s "$TEST_CALLS" ] || fail "refused requests still called stubs: $(cat "$TEST_CALLS")"
 for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15; do
@@ -429,6 +458,7 @@ for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15; do
     ??) assert_fail "bad00000000000$bid" ;;
   esac
 done
+for bid in 16 17 18; do assert_fail "bad00000000000$bid"; done
 jq -e '.text == "Change this on the desktop itself." and ((.text | contains("running/")) | not)' \
   "$REFLEX_DATA/actions/done/bad0000000000004.json" >/dev/null || fail "bad error message on rotateToken refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000004.json")"
 jq -e '.text == "Change this on the desktop itself."' \

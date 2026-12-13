@@ -2986,6 +2986,91 @@ button:disabled {
   color: var(--ink2);
 }
 
+/* Settings › Routing memory (Linux hub): the Mac's MemoryCorrectionRow and
+   MemorySendRow. A quote clamped to two lines for a correction and one for a
+   send, the route you chose in the done tone, its age, and a small ×. */
+.mem-sub {
+  padding: 10px 14px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink3);
+}
+
+.pref-row.mem-row {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.mem-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.pref-row.mem-row b.mem-text {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.mem-text.mem-two {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mem-text.mem-one {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pref-row.mem-row span {
+  font-size: 10.5px;
+}
+
+.mem-row .mem-chose {
+  display: inline;
+  color: var(--green);
+}
+
+.mem-row .mem-when {
+  flex: none;
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+.mem-x {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 99px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--ink3);
+}
+
+.mem-x:hover {
+  background: var(--raise);
+  color: var(--ink);
+}
+
+.pref-row.mem-confirm {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.mem-confirm-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
 .themes {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

@@ -99,6 +99,9 @@ test('all 29 actions accept valid args and write mode 0600 JSON with exact schem
     expect(enqueueAction(dir, {action: 'profileDefault', args: ['claude[]']}, true, 1).ok).toBe(true)
     expect(enqueueAction(dir, {action: 'profileLogin', args: ['claude']}, true, 2).ok).toBe(true)
     expect(enqueueAction(dir, {action: 'move', args: ['vps', '.']}, true, 3).ok).toBe(true)
+    // The `:<at>` form a Memory row sends: reflex-actions checks the timestamp,
+    // so a row that moved under the page cannot remove a different entry.
+    expect(enqueueAction(dir, {action: 'memoryRemove', args: ['corr:3:1734000000000']}, true, 4).ok).toBe(true)
 
     const files = readdirSync(queueDir)
     expect(files.every((f) => /^[0-9a-f]{16}\.json$/.test(f))).toBe(true)
