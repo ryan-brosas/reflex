@@ -1978,8 +1978,10 @@ BarWidget {
       // comes from <data>/ask-key, which install.sh writes, so the glyph never
       // promises a key another app owns or one Hyprland never got
       // (SettingsView-1.4, Hotkey-1.1). Without one bound the tooltip is the
-      // plain sentence, with no gap where a chord would sit.
-      tooltipText: root.down ? strings.t("down") : Rail.askTip({
+      // plain sentence, with no gap where a chord would sit. With reflexd down
+      // it names what the right click does instead (ReflexApp-1.3, board 17.8):
+      // start it or read its log, no terminal and no systemctl by hand.
+      tooltipText: root.down ? strings.t("down") + "\n" + strings.t("downHint") : Rail.askTip({
         "askTip": strings.t("askTip"),
         "askTip.none": strings.t("askTip.none")
       }, root.rail ? root.rail.askChord : "", root.countTip)

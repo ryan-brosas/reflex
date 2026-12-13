@@ -237,7 +237,54 @@
     return `Version ${version || 'dev'} (${build || '–'} · ${commit || 'dev'})`
   }
 
-  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing, aboutVersion}
+  // SettingsView.swift:380-392 — the reflexd section's line: the count while it
+  // runs, 'reflexd stopped' when it does not, and the two restart phases. The
+  // Mac puts lastError under 'Stopped', so a failed restart keeps its first
+  // line here. Tone is the identity dot's colour: done, idle or waiting.
+  function daemonLine(s) {
+    const v = s || {}
+    const phase = String(v.phase == null ? '' : v.phase)
+    const err = String(v.error == null ? '' : v.error).trim()
+    if (phase === 'restarting') return {line: 'Restarting reflexd\u2026', tone: 'idle'}
+    if (phase === 'failed') {
+      return {line: err ? `reflexd didn't come back \u00b7 ${err}` : "reflexd didn't come back", tone: 'waiting'}
+    }
+    if (v.offline || !v.hasState) return {line: 'reflexd stopped', tone: 'idle'}
+    const n = Math.floor(Number(v.agents))
+    const count = Number.isFinite(n) && n > 0 ? n : 0
+    return {line: count === 1 ? '1 agent' : `${count} agents`, tone: 'done'}
+  }
+
+  // One queued action's answer (GET /api/action?id=, ADR 0004), polled while
+  // reflexd runs it. A restart stops the reflexd that answers, so a thrown
+  // fetch or a non-ok answer is "not yet", not a failure. Resolves {ok, text}
+  // on done, and {ok:false, text:'', timedOut:true} when it never got there.
+  async function pollAction(fetchStatus, id, opts) {
+    const o = opts || {}
+    const timeoutMs = Number.isFinite(o.timeoutMs) ? o.timeoutMs : 30000
+    const everyMs = Number.isFinite(o.everyMs) && o.everyMs > 0 ? o.everyMs : 1000
+    const now = typeof o.now === 'function' ? o.now : () => Date.now()
+    const sleep = typeof o.sleep === 'function' ? o.sleep : (ms) => new Promise((r) => setTimeout(r, ms))
+    const started = now()
+    const tries = Math.max(1, Math.ceil(timeoutMs / everyMs) + 2)
+    for (let i = 0; i < tries; i++) {
+      let answer = null
+      try {
+        answer = await fetchStatus(id)
+      } catch {
+        answer = null
+      }
+      if (answer && answer.ok === true && answer.state === 'done') {
+        const result = answer.result && typeof answer.result === 'object' ? answer.result : null
+        return {ok: !!(result && result.ok), text: result && typeof result.text === 'string' ? result.text : ''}
+      }
+      if (now() - started >= timeoutMs) break
+      await sleep(everyMs)
+    }
+    return {ok: false, text: '', timedOut: true}
+  }
+
+  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing, aboutVersion, daemonLine, pollAction}
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
 })()

@@ -2128,6 +2128,37 @@
     }
   }
 
+  // A text the page already holds, in the same sheet a file is read in: the
+  // daemon log comes back as text from GET /api/action, and nothing of it is
+  // written under web/, which is served without the token (ADR 0004).
+  function openTextReader(title, sub, text) {
+    const modal = $('docReader')
+    const titleEl = $('docReaderTitle')
+    const pathEl = $('docReaderPath')
+    const bodyEl = $('docReaderBody')
+    const copyBtn = $('docReaderCopy')
+    if (!modal || !bodyEl) return
+    if (docReaderCloseTimer) {
+      clearTimeout(docReaderCloseTimer)
+      docReaderCloseTimer = null
+    }
+    docReaderSeq++
+    docReaderRawText = String(text == null ? '' : text)
+    if (titleEl) titleEl.textContent = String(title || 'Document')
+    if (pathEl) pathEl.textContent = String(sub || '')
+    if (copyBtn) {
+      copyBtn.disabled = docReaderRawText === ''
+      copyBtn.textContent = 'Copy'
+    }
+    bodyEl.innerHTML = docReaderRawText.trim()
+      ? `<pre class="doc-reader-raw">${esc(docReaderRawText)}</pre>`
+      : `<div class="doc-reader-state">Nothing in it.</div>`
+    docReaderOpen = true
+    modal.hidden = false
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => modal.classList?.add('open'))
+    else modal.classList?.add('open')
+  }
+
   // ---------- Desktops (Voxl) API ----------
   async function refreshDesktops(quiet = false) {
     if (!authed) return
@@ -4868,12 +4899,82 @@
   }
 
   // The Mac's identity row: Reflex itself, and whether its daemon is up
-  // (SettingsView.swift:222).
+  // (SettingsView.swift:222). On a Linux hub it also carries Restart and Open
+  // log (SettingsView-1.2, SettingsView.swift:380-392), which are the two
+  // actions the queue already runs (ADR 0004).
+  let daemonCtl = {phase: '', error: ''}
+  const DAEMON_CMDS = {restart: 'systemctl --user restart reflexd', log: 'journalctl --user -u reflexd -n 200 -f'}
+  const DAEMON_DOWN =
+    "reflexd is down, so this page can't reach it. Copied the command, or use \u22ef in the rail's inbox."
+
   function settingsIdentityHtml() {
     const n = state && Array.isArray(state.agents) ? state.agents.length : 0
-    const line = !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
-    const tone = state && !offline ? 'done' : 'idle'
-    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span></div>`
+    const rx = settingsRegistry()
+    const linux = linuxHubHere()
+    const d = linux && rx && typeof rx.daemonLine === 'function'
+      ? rx.daemonLine({hasState: !!state, offline, agents: n, phase: daemonCtl.phase, error: daemonCtl.error})
+      : null
+    const line = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
+    const tone = d ? d.tone : state && !offline ? 'done' : 'idle'
+    const buttons = linux
+      ? `<span class="set-ident-btns"><button type="button" class="btn sm" data-daemon="restart">Restart</button><button type="button" class="btn sm" data-daemon="log">Open log</button></span>`
+      : ''
+    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span>${buttons}</div>`
+  }
+
+  // With reflexd down the page has nothing to call: it is served by the reflexd
+  // it would restart. Then the command is copied, as the Machines card does.
+  function copyDaemonCommand(what) {
+    const text = DAEMON_CMDS[what] || ''
+    if (!text) return
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {})
+    toast(DAEMON_DOWN, {bad: true})
+  }
+
+  // Restart and Open log (SettingsView-1.2). Online both go through
+  // POST /api/action and are polled until the runner is done; a restart kills
+  // the reflexd answering the poll, so a failed fetch there is "not yet".
+  async function daemonControl(what) {
+    if (what !== 'restart' && what !== 'log') return
+    if (offline || !state) {
+      copyDaemonCommand(what)
+      return
+    }
+    const rx = settingsRegistry()
+    const poll = rx && typeof rx.pollAction === 'function' ? rx.pollAction : null
+    if (!poll) return
+    daemonCtl = {phase: what === 'restart' ? 'restarting' : '', error: ''}
+    render()
+    let id = ''
+    try {
+      const r = await api('/api/action', {action: what, args: []})
+      id = r && typeof r.id === 'string' ? r.id : ''
+    } catch {}
+    if (!id) {
+      daemonCtl = {phase: 'failed', error: ''}
+      render()
+      toast("reflexd didn't come back", {bad: true})
+      return
+    }
+    const out = await poll((aid) => api('/api/action?id=' + encodeURIComponent(aid)), id, {
+      timeoutMs: 30000,
+      everyMs: 1000,
+    })
+    if (what === 'log') {
+      if (out && out.ok) openTextReader('reflexd log', 'last 200 lines', out.text || '')
+      else toast('Could not read the log yet. Try again in a moment.', {bad: true})
+      return
+    }
+    if (out && out.ok) {
+      daemonCtl = {phase: '', error: ''}
+      render()
+      toast('reflexd is back')
+      return
+    }
+    const first = String((out && out.text) || '').split('\n')[0]
+    daemonCtl = {phase: 'failed', error: out && out.timedOut ? '' : first}
+    render()
+    toast("reflexd didn't come back", {bad: true})
   }
 
   function renderSettingsSidebar(rx) {
@@ -11359,6 +11460,12 @@
       const r = await runAction('openData')
       aboutNote = r && r.ok ? '' : (r && r.text) || 'Could not open the data folder.'
       render()
+      return
+    }
+    // Settings → General → reflexd: Restart and Open log (SettingsView-1.2).
+    const daemonBtn = target.closest('[data-daemon]')
+    if (daemonBtn) {
+      daemonControl(daemonBtn.dataset.daemon)
       return
     }
     const copyCmd = target.closest('[data-copy-cmd]')

@@ -3349,8 +3349,17 @@ button:disabled {
 .set-ident {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 9px;
   padding: 2px 4px;
+}
+
+/* Linux hub only: Restart and Open log beside reflexd's state (SettingsView-1.2).
+   The sidebar is narrow, so they wrap under the line instead of squeezing it. */
+.set-ident-btns {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
 }
 
 .set-ident b {

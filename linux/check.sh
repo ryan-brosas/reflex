@@ -163,6 +163,9 @@ bun test linux/tests/web-plan-usage.test.mjs
 step "web settings memory unit tests"
 bun test linux/tests/web-settings-memory.test.mjs
 
+step "web daemon row unit tests"
+bun test linux/tests/web-daemon-row.test.mjs
+
 step "link socket unit tests"
 bun test linux/link
 

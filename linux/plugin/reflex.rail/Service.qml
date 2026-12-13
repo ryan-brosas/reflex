@@ -2792,7 +2792,7 @@ Item {
   // not answering" everywhere above.
   function request(method, path, body, done) {
     var x = new XMLHttpRequest()
-    var call = { x: x, done: done, guard: null, settled: false }
+    var call = { x: x, done: done, guard: null, settled: false, started: Date.now(), gaveUp: false }
     call.finish = function (status, text) {
       if (call.settled) return
       call.settled = true
@@ -2800,6 +2800,10 @@ Item {
         dropGuard(call.guard)
         call.guard = null
       }
+      // The Mac's Diag.slow (Daemon.swift:231): a send, spawn or resume that
+      // took 2 s, or any call given up on, is one line in the journal.
+      var line = Rail.slowLine(method, path, Date.now() - call.started, call.gaveUp)
+      if (line !== "") root.noteSlow(line)
       var v = null
       try { v = JSON.parse(text) } catch (e) {}
       done(status, v)
@@ -2817,6 +2821,7 @@ Item {
       giveUp: function () {
         // reflexd kept the socket and never answered: as if it were down.
         if (call.settled) return
+        call.gaveUp = true
         try { x.abort() } catch (e) {}
         call.finish(0, "")
       }
@@ -3017,6 +3022,162 @@ Item {
   readonly property int inboxQuestionAt: inboxQuestions.length ? Math.min(inboxQuestion, inboxQuestions.length - 1) : -1
   readonly property var inboxQuestionShown: inboxQuestionAt >= 0 ? inboxQuestions[inboxQuestionAt] : null
 
+  // Restart reflexd, open its log, quit Reflex: the rail's ⋯ menu (board 17.8,
+  // the Mac's ⋯ at the foot of its menu bar panel). linux/bin/reflex-daemon
+  // runs as an argv inside the shell, so it works while reflexd is down, which
+  // a queued action cannot (POST /api/action needs the reflexd it restarts).
+  // One run at a time: a second ask while one is out says "busy".
+  property bool daemonMenuOpen: false
+  property int daemonMenuSel: -1
+  property string daemonPhase: ""
+  property string daemonError: ""
+  property var daemonRuns: ({ restart: 0, log: 0, quit: 0 })
+  // Which verb daemonCtl is running, so its exit is read as that one's.
+  property string daemonVerb: ""
+  // The Mac's Diag.slow lines (Daemon.swift:231): the journal has them all,
+  // dump() the last ten.
+  property var slowCalls: []
+
+  readonly property string daemonBin: dataDir + "/bin/reflex-daemon"
+  readonly property int daemonAgents: agentState && Array.isArray(agentState.agents) ? agentState.agents.length : 0
+  readonly property var daemonMenuWords: ({
+    running: strings.t("daemon.running"),
+    runningOne: strings.t("daemon.runningOne"),
+    stopped: strings.t("daemon.stopped"),
+    restart: strings.t("daemon.restart"),
+    start: strings.t("daemon.start"),
+    restarting: strings.t("daemon.restarting"),
+    back: strings.t("daemon.back"),
+    failed: strings.t("daemon.failed"),
+    log: strings.t("daemon.log"),
+    quit: strings.t("daemon.quit")
+  })
+  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords)
+
+  function openDaemonMenu() {
+    daemonMenuOpen = true
+    daemonMenuSel = -1
+    return "open"
+  }
+
+  function closeDaemonMenu() {
+    daemonMenuOpen = false
+    daemonMenuSel = -1
+    return "closed"
+  }
+
+  function toggleDaemonMenu() {
+    if (daemonMenuOpen) return closeDaemonMenu()
+    return openDaemonMenu()
+  }
+
+  function daemonCounted(verb) {
+    var next = {}
+    for (var k in daemonRuns) next[k] = daemonRuns[k] || 0
+    next[verb] = (next[verb] || 0) + 1
+    daemonRuns = next
+  }
+
+  function runDaemon(verb) {
+    if (daemonCtl.running) return "busy"
+    daemonError = ""
+    daemonVerb = verb
+    daemonCtl.command = [daemonBin, verb]
+    daemonCounted(verb)
+    daemonCtl.running = true
+    return "ok"
+  }
+
+  // The Mac's restart(): stop, reset the counter, start. systemd owns the
+  // process here, so the helper clears a spent start limit before restarting.
+  function restartReflexd() {
+    if (daemonCtl.running) return "busy"
+    var out = runDaemon("restart")
+    if (out !== "ok") return out
+    daemonPhase = "restarting"
+    daemonGiveUp.restart()
+    return "ok"
+  }
+
+  function openReflexdLog() {
+    var out = runDaemon("log")
+    if (out === "ok") closeDaemonMenu()
+    return out
+  }
+
+  // Quit Reflex: the daemon and Machines' tunnels stop, the popup closes, and
+  // the rail draws its own down state from the socket going away.
+  function quitReflex() {
+    if (daemonCtl.running) return "busy"
+    daemonGiveUp.stop()
+    daemonPhase = "quit"
+    closeDaemonMenu()
+    closeInbox()
+    return runDaemon("quit")
+  }
+
+  function failDaemon(detail) {
+    daemonGiveUp.stop()
+    daemonPhase = "failed"
+    daemonError = Rail.clip(Rail.redact(String(detail || ""), token), 160)
+    // Open log is the one you want next, so it is picked for you.
+    daemonMenuSel = 1
+    notices = notices.concat([noticeArgv({
+      title: strings.t("daemon.failed"),
+      body: strings.t("daemon.failedBody"),
+      actions: [{ label: strings.t("daemon.log"), ipc: "openReflexdLog" }]
+    })])
+    sendNotice()
+    return "failed"
+  }
+
+  // The menu's keys, and the down card's two rows, which are these rows
+  // without Quit: up and down move the plate, enter runs it, and esc closes
+  // the menu rather than the popup. A bare enter in the down card starts
+  // reflexd (board 17.8).
+  function daemonMenuKey(key) {
+    var k = String(key || "")
+    var rows = daemonMenuRows.rows
+    var n = daemonMenuOpen ? rows.length : Math.min(2, rows.length)
+    if (n === 0) return "nothing"
+    if (k === "esc") {
+      if (!daemonMenuOpen) return "nothing"
+      closeDaemonMenu()
+      return "closed"
+    }
+    if (k === "up" || k === "down") {
+      var step = k === "up" ? -1 : 1
+      var sel = daemonMenuSel
+      if (sel < 0) sel = step > 0 ? 0 : n - 1
+      else sel = ((sel + step) % n + n) % n
+      daemonMenuSel = sel
+      return "ok"
+    }
+    if (k !== "enter") return "no such key"
+    var i = daemonMenuSel
+    if (i < 0) {
+      if (daemonMenuOpen) return "nothing"
+      i = 0
+    }
+    var row = i < n ? rows[i] : null
+    if (!row) return "nothing"
+    if (row.dim) return "busy"
+    if (row.id === "restart") return restartReflexd()
+    if (row.id === "log") return openReflexdLog()
+    if (row.id === "quit") return quitReflex()
+    return "nothing"
+  }
+
+  // A slow call's line: the shell's own output, so it lands in the user journal
+  // under omarchy-shell (journalctl --user -t omarchy-shell), and the last ten
+  // stay in dump().
+  function noteSlow(line) {
+    if (line === "") return ""
+    console.warn("reflex.rail: " + line)
+    slowCalls = slowCalls.concat([line]).slice(-10)
+    return line
+  }
+
   function openInbox(screen) {
     var name = String(screen || "")
     if (name === "") return false
@@ -3032,6 +3193,8 @@ Item {
     inboxFilter = ""
     inboxFailure = ""
     inboxOpened++
+    daemonMenuOpen = false
+    daemonMenuSel = -1
     readFeed()
     return true
   }
@@ -3039,6 +3202,7 @@ Item {
   function closeInbox() {
     if (inboxScreen === "") return
     inboxScreen = ""
+    closeDaemonMenu()
     inboxCursor = -1
     inboxFilter = ""
     inboxFailure = ""
@@ -3201,24 +3365,22 @@ Item {
     return "ok"
   }
 
-  // The down state's Enter: a terminal, so you can start reflexd with the
-  // command the card shows.
-  function inboxOpenTerminal() {
-    closeInbox()
-    Util.execArgv(["xdg-terminal-exec"])
-    return "ok"
-  }
-
   // What a key on the card does. The card and `omarchy-shell reflex.rail
   // inboxKey` both come here, as Peek's keys do.
   function inboxKey(key) {
     if (inboxScreen === "") return "closed"
     var k = String(key || "")
+    // The ⋯ menu has the keys while it is open (board 17.8): its up, down,
+    // enter and esc never reach the rows under it, and esc closes the menu,
+    // not the popup.
+    if (daemonMenuOpen) return daemonMenuKey(k)
     if (k === "esc") {
       closeInbox()
       return "ok"
     }
-    if (k === "enter" && !connected) return inboxOpenTerminal()
+    // With reflexd down the card's two rows take up, down and enter, and a
+    // bare enter starts reflexd (board 17.8) instead of opening a terminal.
+    if (!connected && (k === "enter" || k === "up" || k === "down")) return daemonMenuKey(k)
     if (k === "tab") return inboxForward()
     if (k === "backtab") return inboxBack()
     if (k === "up") return inboxMove(-1)
@@ -3510,6 +3672,67 @@ Item {
       if (code === 0) root.announced++
       else root.noticeError = Rail.clip(notifierErr.text.trim().split("\n")[0] || ("exited " + code), 160)
       Qt.callLater(root.sendNotice)
+    }
+  }
+
+  // linux/bin/reflex-daemon, one run at a time: an argv, never a shell, and
+  // the helper drops reflexd's token before it calls systemctl.
+  Process {
+    id: daemonCtl
+    stderr: StdioCollector { id: daemonErr }
+    onExited: function (code) {
+      var verb = root.daemonVerb
+      root.daemonVerb = ""
+      var detail = Rail.clip(String(daemonErr.text || "").trim().split("\n")[0] || "", 160)
+      if (verb === "restart") {
+        if (code !== 0) {
+          root.failDaemon(detail !== "" ? detail : ("reflex-daemon restart exited " + code))
+          return
+        }
+        // systemctl is back: the link is what says reflexd answers.
+        root.failures = 0
+        root.connect()
+        return
+      }
+      if (code !== 0 && detail !== "") root.daemonError = detail
+    }
+  }
+
+  // Back: the menu says so for 1.2 s, then closes and the beads return.
+  Timer {
+    id: daemonBack
+    interval: 1200
+    repeat: false
+    onTriggered: {
+      root.daemonPhase = ""
+      root.closeDaemonMenu()
+    }
+  }
+
+  // A restart reflexd did not come back from in 30 s is said in the menu and
+  // in one notification, with Open log picked.
+  Timer {
+    id: daemonGiveUp
+    interval: 30000
+    repeat: false
+    onTriggered: if (root.daemonPhase === "restarting") root.failDaemon("")
+  }
+
+  onConnectedChanged: {
+    if (!connected) return
+    if (daemonPhase === "restarting") {
+      daemonGiveUp.stop()
+      daemonPhase = "back"
+      daemonBack.restart()
+      return
+    }
+    // Back by another road (a login, a `systemctl start`): the menu stops
+    // saying it did not come back.
+    if (daemonPhase === "failed" || daemonPhase === "quit") {
+      daemonBack.stop()
+      daemonPhase = ""
+      daemonError = ""
+      if (daemonMenuSel === 1) daemonMenuSel = -1
     }
   }
 
@@ -4174,6 +4397,15 @@ Item {
         counts: inboxCounts,
         rows: inboxRows.map(function (r) { return r.type + " " + (r.head !== "" ? r.head : r.title) })
       },
+      // The ⋯ menu (board 17.8): what it shows now, and the last slow calls.
+      daemon: {
+        menu: daemonMenuOpen ? "open" : "closed",
+        sel: daemonMenuSel,
+        phase: daemonPhase,
+        error: daemonError,
+        runs: daemonRuns
+      },
+      slowCalls: slowCalls,
       inboxCount: view.inboxCount,
       inboxAsks: view.asks,
       feedOpen: view.posts,
@@ -4436,6 +4668,12 @@ Item {
     }
     function inboxKey(key: string): string { return root.inboxKey(key) }
     function inboxSelectAt(i: int): string { return root.inboxSelect(i) ? "ok" : "refused" }
+    // The ⋯ menu (board 17.8), and its three verbs for the failed-restart
+    // notification's Open log and for the e2e.
+    function daemonMenu(): string { return root.daemonMenuOpen ? "open" : "closed" }
+    function restartReflexd(): string { return root.restartReflexd() }
+    function openReflexdLog(): string { return root.openReflexdLog() }
+    function quitReflex(): string { return root.quitReflex() }
     // A machine request's Answer: Peek on it, on the focused monitor.
     function bus(id: string): string {
       return root.openBus(id, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "") ? "ok" : "gone"

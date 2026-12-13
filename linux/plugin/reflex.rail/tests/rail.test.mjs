@@ -2716,3 +2716,24 @@ test("find: QML wiring covers click-away/focus-loss release, menu/query handling
   expect(svcQml).toContain("if (!alreadyHere) agentQuery = \"\"")
   expect(svcQml).toContain("focused: beadKeysFocused")
 })
+
+test("slowLine: the three calls the Mac times, and the give-up", () => {
+  expect(Rail.slowLine("POST", "/api/send", 1999, false)).toBe("")
+  expect(Rail.slowLine("POST", "/api/send", 2000, false)).toBe("reflexd took 2.0 s to accept a send")
+  expect(Rail.slowLine("POST", "/api/send", 3449, false)).toBe("reflexd took 3.4 s to accept a send")
+  expect(Rail.slowLine("POST", "/api/spawn", 2500, false)).toBe("reflexd took 2.5 s to accept a spawn")
+  expect(Rail.slowLine("POST", "/api/resume", 9000, false)).toBe("reflexd took 9.0 s to accept a resume")
+  // A routing call is slow by design: not one of the three, so it says nothing.
+  expect(Rail.slowLine("GET", "/api/state", 5000, false)).toBe("")
+  expect(Rail.slowLine("POST", "/api/candidates", 5000, false)).toBe("")
+  // The 90 s give-up is news whatever the call was.
+  expect(Rail.slowLine("GET", "/api/state", 90000, true)).toBe("reflexd gave no answer to GET /api/state in 90 s")
+  expect(Rail.slowLine("POST", "/api/send", 90000, true)).toBe("reflexd gave no answer to POST /api/send in 90 s")
+  // A query string is dropped, so the route is what the line names.
+  expect(Rail.slowLine("POST", "/api/send?x=1", 2000, false)).toBe("reflexd took 2.0 s to accept a send")
+  expect(Rail.slowLine("GET", "/api/state?limit=80", 90000, true)).toBe("reflexd gave no answer to GET /api/state in 90 s")
+  expect(Rail.slowLine("POST", "/api/send?x=1", 2000, false)).not.toContain("x=1")
+  // Junk in never grows a line.
+  expect(Rail.slowLine(undefined, undefined, undefined, false)).toBe("")
+  expect(Rail.slowLine("POST", "/api/send", NaN, false)).toBe("")
+})

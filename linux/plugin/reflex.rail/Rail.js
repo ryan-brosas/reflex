@@ -3469,6 +3469,26 @@ function peekMove(state, pane, notes, queue) {
   }
 }
 
+// The Mac's Diag.slow (Daemon.swift:231-242): a send, spawn or resume that
+// reflexd took 2 s or more to accept is one line, and so is a call the rail
+// gave up on. Only those three are timed: a routing call is slow by design and
+// would flood the journal. The query string is dropped, so a path with one
+// still reads by its route.
+var SLOW_MS = 2000
+var CALL_MS = 90000
+var SLOW_WHAT = { "/api/send": "send", "/api/spawn": "spawn", "/api/resume": "resume" }
+
+function slowLine(method, path, ms, gaveUp) {
+  var m = String(method === undefined || method === null ? "" : method).toUpperCase()
+  var p = String(path === undefined || path === null ? "" : path).split("?")[0]
+  if (gaveUp) return "reflexd gave no answer to " + m + " " + p + " in " + String(CALL_MS / 1000) + " s"
+  if (m !== "POST") return ""
+  if (!Object.prototype.hasOwnProperty.call(SLOW_WHAT, p)) return ""
+  var took = Number(ms)
+  if (!(took >= SLOW_MS)) return ""
+  return "reflexd took " + (Math.round(took / 100) / 10).toFixed(1) + " s to accept a " + SLOW_WHAT[p]
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
@@ -3523,6 +3543,7 @@ if (typeof module !== "undefined") {
     adoptMoveQueue: adoptMoveQueue, mergeMoveNotes: mergeMoveNotes, moveStep: moveStep, moveStepForState: moveStepForState,
     moveCancellablePhase: moveCancellablePhase, moveAgentLabel: moveAgentLabel,
     moveStateEnqueue: moveStateEnqueue, moveStateDropPane: moveStateDropPane, moveStatePending: moveStatePending,
-    moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove
+    moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove,
+    slowLine: slowLine, SLOW_MS: SLOW_MS, CALL_MS: CALL_MS
   }
 }

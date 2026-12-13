@@ -65,6 +65,84 @@ KeyboardPanel {
     var n = Math.min(9, question.options.length)
     return n === 1 ? "1" : "1-" + n
   }
+
+  // The ⋯ menu's rows and status (board 17.8), built in Inbox.js from what
+  // reflexd is doing; the down card draws the same rows without Quit.
+  readonly property var daemonRows: rail && rail.daemonMenuRows ? rail.daemonMenuRows.rows : []
+  readonly property var daemonStatus: rail && rail.daemonMenuRows ? rail.daemonMenuRows.status : null
+  readonly property int daemonSel: rail ? rail.daemonMenuSel : -1
+
+  function toneColor(tone) {
+    if (tone === "done") return Rail.colour("done")
+    if (tone === "waiting") return panel.amber
+    return panel.foreground
+  }
+
+  function runDaemonRow(id) {
+    if (!rail) return
+    if (id === "restart") rail.restartReflexd()
+    else if (id === "log") rail.openReflexdLog()
+    else if (id === "quit") rail.quitReflex()
+  }
+
+  // One row of the ⋯ menu, and of the down card's two (board 17.8/17.9): the
+  // bead menu's metrics, a 28 px row with a 16 px glyph slot and an 8% plate.
+  component DaemonRow: Item {
+    id: daemonRow
+    property string glyph: ""
+    property string label: ""
+    property bool picked: false
+    property bool dim: false
+    property color tint: panel.foreground
+    signal activated()
+    width: parent ? parent.width : 0
+    height: 28
+
+    Rectangle {
+      anchors.fill: parent
+      radius: Style.cornerRadius > 0 ? 5 : 0
+      color: daemonRow.picked || daemonRowHit.containsMouse
+        ? panel.tint(panel.foreground, daemonRow.picked ? 0.08 : 0.05)
+        : "transparent"
+    }
+
+    Text {
+      id: glyphText
+      x: 10
+      width: 16
+      anchors.verticalCenter: parent.verticalCenter
+      horizontalAlignment: Text.AlignHCenter
+      textFormat: Text.PlainText
+      text: daemonRow.glyph
+      color: daemonRow.tint
+      opacity: daemonRow.dim ? 0.4 : 1
+      font.family: panel.fontFamily
+      font.pixelSize: Style.font.body
+    }
+
+    Text {
+      anchors.left: glyphText.right
+      anchors.leftMargin: 10
+      anchors.right: parent.right
+      anchors.rightMargin: 10
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      elide: Text.ElideRight
+      text: daemonRow.label
+      color: daemonRow.tint
+      opacity: daemonRow.dim ? 0.4 : 1
+      font.family: panel.fontFamily
+      font.pixelSize: Style.font.body
+    }
+
+    MouseArea {
+      id: daemonRowHit
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: daemonRow.activated()
+    }
+  }
   readonly property var tabList: {
     var ids = InboxModel.TABS
     var out = []
@@ -169,6 +247,27 @@ KeyboardPanel {
               onClicked: if (panel.rail) panel.rail.inboxWeb()
             }
           }
+
+          // The rail's ⋯ (board 17.8, the Mac's MoreMenuButton): restart
+          // reflexd, open its log, quit Reflex. It stays while reflexd is down,
+          // which is when it is needed most, and "web ↗" does not.
+          Text {
+            id: more
+            textFormat: Text.PlainText
+            text: "\uf141"
+            color: moreHit.containsMouse ? panel.foreground : panel.secondary
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+
+            MouseArea {
+              id: moreHit
+              anchors.fill: parent
+              anchors.margins: -4
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: if (panel.rail) panel.rail.toggleDaemonMenu()
+            }
+          }
         }
       }
 
@@ -263,6 +362,29 @@ KeyboardPanel {
           color: panel.secondary
           font.family: panel.fontFamily
           font.pixelSize: Style.font.bodySmall
+        }
+
+        // Board 17.8: the same two rows the ⋯ menu has, without Quit. Up and
+        // down move the plate, and a bare enter starts reflexd, so a stopped
+        // daemon is started or read here rather than in a terminal.
+        Column {
+          width: parent.width
+          spacing: 2
+
+          Repeater {
+            model: panel.daemonRows.slice(0, 2)
+
+            delegate: DaemonRow {
+              required property var modelData
+              required property int index
+              glyph: modelData.glyph
+              label: modelData.label
+              tint: panel.toneColor(modelData.tone)
+              dim: modelData.dim
+              picked: panel.daemonSel === index
+              onActivated: panel.runDaemonRow(modelData.id)
+            }
+          }
         }
       }
 
@@ -786,7 +908,7 @@ KeyboardPanel {
           Text {
             visible: panel.down
             textFormat: Text.PlainText
-            text: panel.t("inbox.openATerminal")
+            text: panel.t("inbox.startReflexd")
             color: panel.secondary
             font.family: panel.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -966,6 +1088,116 @@ KeyboardPanel {
             font.family: panel.fontFamily
             font.pixelSize: Style.font.bodySmall
           }
+        }
+      }
+    }
+
+    // "⋯" names itself on hover: the popup has no tooltip surface of its own,
+    // and board 17.9 draws the word under the glyph.
+    Rectangle {
+      id: moreTip
+      visible: moreHit.containsMouse && !(panel.rail && panel.rail.daemonMenuOpen)
+      x: Math.max(0, column.width - width)
+      y: 24
+      width: moreTipText.implicitWidth + 12
+      height: 20
+      radius: Style.cornerRadius > 0 ? 4 : 0
+      color: panel.tint(panel.ground, 0.96)
+      border.width: 1
+      border.color: panel.tint(panel.foreground, 0.16)
+      z: 29
+
+      Text {
+        id: moreTipText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: panel.t("daemon.tip")
+        color: panel.foreground
+        font.family: panel.fontFamily
+        font.pixelSize: 11
+      }
+    }
+
+    // The ⋯ menu itself (board 17.8/17.9): Omarchy's menu surface, 240 wide,
+    // its right edge on the ⋯ and 4 px under it, over the rows.
+    Rectangle {
+      id: daemonMenu
+      visible: !!panel.rail && panel.rail.daemonMenuOpen
+      x: Math.max(0, column.width - width)
+      y: 24
+      width: 240
+      height: menuColumn.implicitHeight + 12
+      radius: Style.cornerRadius > 0 ? 8 : 0
+      color: panel.ground
+      border.width: 1
+      border.color: panel.tint(panel.foreground, 0.16)
+      z: 30
+
+      Column {
+        id: menuColumn
+        x: 6
+        y: 6
+        width: parent.width - 12
+        spacing: 0
+
+        // What reflexd is doing now: a 7 px dot, then the line. Not a row.
+        Item {
+          width: parent.width
+          height: 22
+
+          Rectangle {
+            x: 10
+            width: 7
+            height: 7
+            radius: 3.5
+            anchors.verticalCenter: parent.verticalCenter
+            color: panel.daemonStatus && panel.daemonStatus.tone === "done" ? Rail.colour("done") : panel.amber
+          }
+
+          Text {
+            anchors.left: parent.left
+            anchors.leftMargin: 30
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            text: panel.daemonStatus ? panel.daemonStatus.text : ""
+            color: panel.secondary
+            font.family: panel.fontFamily
+            font.pixelSize: 11
+          }
+        }
+
+        DaemonRow {
+          glyph: panel.daemonRows.length > 0 ? panel.daemonRows[0].glyph : ""
+          label: panel.daemonRows.length > 0 ? panel.daemonRows[0].label : ""
+          tint: panel.toneColor(panel.daemonRows.length > 0 ? panel.daemonRows[0].tone : "")
+          dim: panel.daemonRows.length > 0 ? panel.daemonRows[0].dim : false
+          picked: panel.daemonSel === 0
+          onActivated: panel.runDaemonRow("restart")
+        }
+
+        DaemonRow {
+          glyph: panel.daemonRows.length > 1 ? panel.daemonRows[1].glyph : ""
+          label: panel.daemonRows.length > 1 ? panel.daemonRows[1].label : ""
+          dim: panel.daemonRows.length > 1 ? panel.daemonRows[1].dim : false
+          picked: panel.daemonSel === 1
+          onActivated: panel.runDaemonRow("log")
+        }
+
+        Rectangle {
+          width: parent.width
+          height: 1
+          color: panel.tint(panel.foreground, 0.12)
+        }
+
+        DaemonRow {
+          glyph: panel.daemonRows.length > 2 ? panel.daemonRows[2].glyph : ""
+          label: panel.daemonRows.length > 2 ? panel.daemonRows[2].label : ""
+          dim: panel.daemonRows.length > 2 ? panel.daemonRows[2].dim : false
+          picked: panel.daemonSel === 2
+          onActivated: panel.runDaemonRow("quit")
         }
       }
     }

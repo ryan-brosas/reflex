@@ -179,3 +179,74 @@ test('the trust footer is the Mac sentence, a warning only when commands run una
     warn: false,
   })
 })
+
+test('the reflexd line: stopped, the count, and the two restart phases', () => {
+  // No state at all, offline, or both: the daemon is not there.
+  expect(S.daemonLine({hasState: false, offline: false})).toEqual({line: 'reflexd stopped', tone: 'idle'})
+  expect(S.daemonLine({hasState: true, offline: true, agents: 3})).toEqual({line: 'reflexd stopped', tone: 'idle'})
+  expect(S.daemonLine({hasState: false, offline: true})).toEqual({line: 'reflexd stopped', tone: 'idle'})
+  expect(S.daemonLine({})).toEqual({line: 'reflexd stopped', tone: 'idle'})
+  // Running: the same words the Mac's row counts with.
+  expect(S.daemonLine({hasState: true, agents: 0})).toEqual({line: '0 agents', tone: 'done'})
+  expect(S.daemonLine({hasState: true, agents: 1})).toEqual({line: '1 agent', tone: 'done'})
+  expect(S.daemonLine({hasState: true, agents: 12})).toEqual({line: '12 agents', tone: 'done'})
+  expect(S.daemonLine({hasState: true, agents: '7'})).toEqual({line: '7 agents', tone: 'done'})
+  expect(S.daemonLine({hasState: true, agents: -2})).toEqual({line: '0 agents', tone: 'done'})
+  expect(S.daemonLine({hasState: true, agents: 'many'})).toEqual({line: '0 agents', tone: 'done'})
+  // The phases the buttons put it in.
+  expect(S.daemonLine({hasState: true, agents: 4, phase: 'restarting'})).toEqual({
+    line: 'Restarting reflexd\u2026',
+    tone: 'idle',
+  })
+  expect(S.daemonLine({hasState: false, phase: 'failed', error: 'Job for reflexd.service failed'})).toEqual({
+    line: "reflexd didn't come back \u00b7 Job for reflexd.service failed",
+    tone: 'waiting',
+  })
+  expect(S.daemonLine({phase: 'failed', error: '  '})).toEqual({line: "reflexd didn't come back", tone: 'waiting'})
+  // Anything else is not a phase: the count stands.
+  expect(S.daemonLine({hasState: true, agents: 2, phase: 'nonsense'})).toEqual({line: '2 agents', tone: 'done'})
+})
+
+test('pollAction waits for a done answer and gives up on a clock, not a sleep', async () => {
+  const queued = {ok: true, state: 'queued'}
+  const done = (ok, text) => ({ok: true, state: 'done', result: {ok, text}})
+  const answers = [queued, done(true, 'ok done')]
+  let calls = 0
+  const first = await S.pollAction(async () => answers[calls++], 'abc', {timeoutMs: 30000, everyMs: 1000, sleep: async () => {}})
+  expect(first).toEqual({ok: true, text: 'ok done'})
+  expect(calls).toBe(2)
+  // A done answer that failed keeps what it said.
+  const failed = await S.pollAction(async () => done(false, 'Job failed: no such unit'), 'abc', {sleep: async () => {}})
+  expect(failed).toEqual({ok: false, text: 'Job failed: no such unit'})
+  // A restart stops the reflexd that answers: two thrown fetches are not the end.
+  let n = 0
+  const flaky = await S.pollAction(async () => {
+    n++
+    if (n <= 2) throw new Error('connection refused')
+    return done(true, '')
+  }, 'abc', {sleep: async () => {}})
+  expect(flaky.ok).toBe(true)
+  // A non-ok answer is "not yet" too.
+  let m = 0
+  const refused = await S.pollAction(async () => (++m < 3 ? {ok: false, error: 'no such action'} : done(true, 'x')), 'abc', {
+    sleep: async () => {},
+  })
+  expect(refused).toEqual({ok: true, text: 'x'})
+  // 30 s on the fake clock, every tick an answer, and no real waiting.
+  let clock = 0
+  let ticks = 0
+  const out = await S.pollAction(async () => {
+    ticks++
+    return queued
+  }, 'abc', {
+    timeoutMs: 30000,
+    everyMs: 1000,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms
+    },
+  })
+  expect(out).toEqual({ok: false, text: '', timedOut: true})
+  expect(ticks).toBeGreaterThan(29)
+  expect(clock).toBeGreaterThanOrEqual(30000)
+})
