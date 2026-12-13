@@ -304,7 +304,8 @@ run_remote() { # run_remote TRANSPORT DEST SECS SH_CMD
   if [ "$_tr" = hc ]; then
     hc exec --on "$_dest" --timeout "$_secs" -i sh -c "$_cmd"
   else
-    tmo "$_secs" ssh -o BatchMode=yes -o ConnectTimeout=15 -o Compression=yes "$_dest" sh -c "$_cmd"
+    _qcmd=$(printf '%s' "$_cmd" | sed "s/'/'\\\\''/g")
+    tmo "$_secs" ssh -o BatchMode=yes -o ConnectTimeout=15 -o Compression=yes -- "$_dest" "sh -c '$_qcmd'"
   fi
 }
 

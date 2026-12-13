@@ -3,11 +3,12 @@
 # holds (keys/src/usage.ts), and linux/bin/reflex-profiles saves the answer
 # to $REFLEX_DATA/profile-usage.json, which the page reads through reflexd's
 # token-authenticated GET /api/data/profile-usage.json (ADR 0004). It keeps the last good numbers itself, so a failed read
-# leaves the file alone. A oneshot: reflex-profile-usage.timer runs it.
+# leaves the file alone. Run on demand (no timer; reflex-actions profilesRefresh
+# invokes reflex-profiles usage directly).
 [Unit]
 Description=Reflex: the plan usage web Settings reads
 # A box that only receives logins has no reflex-keys (install.sh leaves it out
-# when its build fails); the timer is still installed and skips cleanly here.
+# when its build fails); the unit skips cleanly here when missing.
 ConditionPathExists=%h/.local/bin/reflex-keys
 
 [Service]
@@ -15,5 +16,5 @@ Type=oneshot
 Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
 Environment=REFLEX_DATA=%h/.local/share/reflex
 ExecStart=%h/.local/share/reflex/bin/reflex-profiles usage
-# agy's own report can take ~60 s, and the timer should not start a second run.
+# agy's own report can take ~60 s.
 TimeoutStartSec=120

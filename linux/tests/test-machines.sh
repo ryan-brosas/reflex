@@ -166,8 +166,8 @@ printf 'claude\tzz3\t/home/u/gone\tGone\t\t9\tpast\t\n' > "$d/data/machines/gone
 STUB_WITH_HERDR=1 "$subject" || fail "herdr+hc run exited $?"
 # vps is in BOTH hc (connected) and herdr: must NOT be scanned over ssh!
 ! grep -q 'ssh .*me@vps' "$LOG" || fail "vps was scanned twice (ssh after hc): $(cat "$LOG")"
-grep -q 'ssh -o BatchMode=yes -o ConnectTimeout=15 -o Compression=yes dev@sshbox' "$LOG" ||
-  fail "herdr-only machine was not reached over ssh: $(cat "$LOG")"
+grep -q "ssh -o BatchMode=yes -o ConnectTimeout=15 -o Compression=yes -- dev@sshbox sh -c '.*" "$LOG" ||
+  fail "herdr-only machine did not pass -- and single-quoted sh -c over ssh: $(cat "$LOG")"
 ! grep -q 'disabled' "$LOG" || fail "disabled herdr machine was reached"
 grep -q '^opencode	oc1	sshbox:/srv/sshbox	SSH session' "$d/data/machines/sshbox.sessions" ||
   fail "sshbox.sessions missing ssh output"

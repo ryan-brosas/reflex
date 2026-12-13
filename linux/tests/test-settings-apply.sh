@@ -337,7 +337,7 @@ run_apply || fail "remoteLAN toggle while remote=false failed"
 # 8. Non-mirrored keys run nothing and do not rewrite reflexd.env
 env_ino=$(inode_of "$REFLEX_DATA/reflexd.env")
 : >"$TEST_CALLS"
-jq '. + {"harness": "codex", "defaultMachine": "vps", "notifyWaiting": false, "moveApproval": "made"}' "$REFLEX_DATA/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$REFLEX_DATA/settings.json"
+jq '. + {"harness": "codex", "defaultMachine": "vps", "newKeyword": "brand new", "moveApproval": "made"}' "$REFLEX_DATA/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$REFLEX_DATA/settings.json"
 run_apply || fail "non-mirrored keys failed"
 [ "$(inode_of "$REFLEX_DATA/reflexd.env")" = "$env_ino" ] || fail "non-mirrored keys rewrote reflexd.env"
 [ ! -s "$TEST_CALLS" ] || fail "non-mirrored keys ran helpers"

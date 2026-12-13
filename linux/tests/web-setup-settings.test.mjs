@@ -441,9 +441,44 @@ test('Linux hub renders Roots, extra folders, and Routing provider from /api/set
   const setupHtml = shell.innerHTML
   expect(setupHtml).not.toContain('data-your-setup')
   expect(setupHtml).not.toContain('data-agent-status')
-  expect(setupHtml).not.toContain('data-doctor-run')
-  expect(actionsOf(actionPosts, 'doctor')).toBe(0)
+  expect(setupHtml).toContain('data-doctor-run')
+  expect(actionsOf(actionPosts, 'doctor')).toBeGreaterThanOrEqual(1)
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(false)
   expect(setupHtml).not.toMatch(/\bMac\b|needs you/i)
+})
+
+test('Linux Setup pane renders live doctor checks, missing badge, and Re-check without setup.json or hero cards', async () => {
+  const {shell, fetches, actionPosts, dispatchDoc, openPane} = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    answers: {
+      doctor: {
+        ok: true,
+        text: '2 issues',
+        data: [
+          {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH', fix: ''},
+          {id: 'key', title: 'Decision key', state: 'warn', ok: false, detail: 'missing', fix: 'reflex-decision-key set'},
+          {id: 'rail', title: 'Rail plugin', state: 'fail', ok: false, detail: 'not loaded', fix: 'omarchy plugin enable reflex.rail'},
+        ],
+      },
+    },
+  })
+  await openPane('setup')
+  const html = shell.innerHTML
+  expect(html).not.toContain('data-your-setup')
+  expect(html).not.toContain('data-agent-status')
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(false)
+  expect(html).toContain('<span class="set-badge">2</span>')
+  expect(html).toContain('Checks <span class="n">2</span>')
+  expect(html).toContain('Decision key')
+  expect(html).toContain('data-copy-cmd="reflex-decision-key set"')
+  expect(html).toContain('omarchy plugin enable reflex.rail')
+
+  const before = actionsOf(actionPosts, 'doctor')
+  const btn = makeEl('doctorRunBtn')
+  await dispatchDoc('click', {target: {closest: (s) => (s === '[data-doctor-run]' ? btn : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(actionsOf(actionPosts, 'doctor')).toBe(before + 1)
 })
 
 test('Non-Linux hub hides Linux Setup & Roots UI even from a Linux browser', async () => {
@@ -1315,7 +1350,7 @@ test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, 
 
   await w.openPane('setup')
   expect(w.shell.innerHTML).not.toContain('data-hooks-section')
-  expect(w.shell.innerHTML).not.toContain('data-doctor-run')
+  expect(w.shell.innerHTML).toContain('data-doctor-run')
   await clickTarget(w, 'data-updates-check')
   expect(w.actionPosts.at(-1)).toEqual({action: 'updatesCheck', args: []})
   expect(w.shell.innerHTML).toContain('data-update-tool="herdr-core"')

@@ -530,7 +530,7 @@ grep -q '^reflex gate log --mine$' "$LOG" ||
 # A lane: never --force from here, and the arguments it was asked for stay.
 wait_for "$HOME/.reflex/bus/in/c-l.json" "the lane --force refusal was never answered"
 grep -q '"ok":0' "$HOME/.reflex/bus/in/c-l.json" || fail "lane --force was not refused"
-grep -q 'rm --force only from a Mac' "$HOME/.reflex/bus/in/c-l.json" ||
+grep -q 'rm --force only from your desktop' "$HOME/.reflex/bus/in/c-l.json" ||
   fail "the lane --force refusal does not say why"
 grep -q '^reflex lane .*--force' "$LOG" && fail "lane --force ran a lane anyway"
 wait_for "$HOME/.reflex/bus/in/d-m.json" "a lane here was never answered"

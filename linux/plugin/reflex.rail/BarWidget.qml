@@ -518,7 +518,6 @@ BarWidget {
   Component.onDestruction: {
     if (rail && !preview && hoveredScreen !== "") rail.railPointer(hoveredScreen, false)
     if (rail && !preview && menuOpen) rail.reportMenu(false)
-    if (rail && rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     if (rail && screenName !== "") rail.report(screenName, -1)
   }
   onBeadsChanged: {

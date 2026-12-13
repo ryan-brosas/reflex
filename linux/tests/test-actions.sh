@@ -254,6 +254,11 @@ fi
   [ "${3:-}" = "files" ] && [ "${4:-}" = "--cwd" ] || exit 2
 STUB
 
+make_stub reflex-doctor <<'STUB'
+[ "${1:-}" = "--json" ] && [ $# -eq 1 ] || { echo "bad reflex-doctor: $*" >&2; exit 2; }
+printf '[{"id":"hc","title":"herdr-core","state":"ok","detail":"ready","fix":""}]\n'
+STUB
+
 make_stub fc-list <<'STUB'
 [ "${1:-}" = ":spacing=mono" ] && [ "${2:-}" = "family" ] || exit 2
 printf 'JetBrainsMono Nerd Font, JetBrainsMono NF\nDejaVu Sans Mono\nDejaVu Sans Mono\n'
@@ -381,6 +386,7 @@ enqueue 000000000000001e '{"id":"000000000000001e","action":"folderRemove","args
 enqueue 0000000000000024 '{"id":"0000000000000024","action":"themesList","args":[],"at":38,"local":true}'
 enqueue 0000000000000025 "{\"id\":\"0000000000000025\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors20\"],\"at\":39,\"local\":true}"
 enqueue 0000000000000026 '{"id":"0000000000000026","action":"themesFolder","args":[],"at":40,"local":true}'
+enqueue 0000000000000027 '{"id":"0000000000000027","action":"doctor","args":[],"at":41,"local":true}'
 run_runner
 
 assert_ok 0000000000000003 '.data == ["/srv/app","/srv/app2","/srv/a\\nb"]'
@@ -419,6 +425,7 @@ assert_ok 000000000000001e '.text | contains("Removed folder /srv/app")'
 assert_ok 0000000000000024 '.text == "Loaded 1 themes." and .data.themes[0].name == "Rose Pine"'
 assert_ok 0000000000000025 '.text == "Imported Rose Pine." and .data.themes[0].background == "#101010"'
 assert_ok 0000000000000026 '.text | contains("Opened /tmp/themes")'
+assert_ok 0000000000000027 '.text == "Checked this desktop." and .data[0].id == "hc" and .data[0].state == "ok"'
 grep -q '^reflex-themes --add Rose Pine ' "$TEST_CALLS" || fail "themeImport never ran reflex-themes --add"
 grep -qxF 'reflex-themes --open' "$TEST_CALLS" || fail "themesFolder never ran reflex-themes --open"
 
@@ -559,10 +566,9 @@ enqueue bad000000000001c "{\"id\":\"bad000000000001c\",\"action\":\"themeImport\
 enqueue bad000000000001d '{"id":"bad000000000001d","action":"profileUsage","args":[],"at":1,"local":true}'
 enqueue bad0000000000025 '{"id":"bad0000000000025","action":"railStatus","args":[],"at":1,"local":true}'
 enqueue bad0000000000026 '{"id":"bad0000000000026","action":"railEnable","args":[],"at":1,"local":true}'
-enqueue bad0000000000027 '{"id":"bad0000000000027","action":"doctor","args":[],"at":1,"local":true}'
 run_runner
 [ ! -s "$TEST_CALLS" ] || fail "refused requests still called stubs: $(cat "$TEST_CALLS")"
-for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 25 26 27; do
+for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 25 26; do
   case "$bid" in
     ?) assert_fail "bad000000000000$bid" ;;
     ??) assert_fail "bad00000000000$bid" ;;
@@ -706,7 +712,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 37 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 36 actions, refusals, pruning, and unit wiring verified."
 
 # 6. New desktop-only actions & reflex update
 : > "$TEST_CALLS"

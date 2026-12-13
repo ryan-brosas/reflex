@@ -1812,27 +1812,6 @@ button:disabled {
   font: 12.5px var(--mono);
 }
 
-.hooks-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.hook-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--hair);
-  font-size: 12px;
-}
-
-.hook-chip.ok {
-  border-color: color-mix(in srgb, var(--green, #40d187) 40%, var(--hair));
-}
-
 .desk-err-card {
   display: flex;
   align-items: center;

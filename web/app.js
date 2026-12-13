@@ -1582,12 +1582,6 @@
     return true
   }
 
-  function feedPostEnterWords(post, reel) {
-    if (!post) return reel?.dataset?.pane ? 'open its terminal' : ''
-    if (!isPostAuthorLive(post) && isPostAuthorResumable(post)) return 'resume its session'
-    return post.authorPane ? 'open its terminal' : ''
-  }
-
   async function openFeedPostAuthor(postId) {
     const post = findFeedPostById(postId)
     if (!post) return
@@ -3925,7 +3919,7 @@
     h += '<div class="section"><div class="label">Add a profile</div><div class="group">'
     h += here
       ? '<div class="prof-detail">Sign in to a profile in a terminal, then hand it to this desktop to keep fresh and share.</div>'
-      : '<div class="prof-detail">Sign in to a profile in a terminal. It is kept under ~/.reflex/profiles on this desktop; a Mac that keeps logins fresh hands it out (there: reflex keys seed).</div>'
+      : '<div class="prof-detail">Sign in to a profile in a terminal. It is kept under ~/.reflex/profiles on this desktop; a machine that keeps logins fresh hands it out (there: reflex keys seed).</div>'
     h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
     h += '</div></div>'
     return h
@@ -4805,6 +4799,13 @@
     openrouter: 'OpenRouter',
     vercel: 'Vercel',
   }
+  // Setup's live checks (SettingsView-1.1, SetupState.update): the doctor's
+  // rows through the allowlisted `doctor` action, re-run while Settings is
+  // open so the sidebar badge and the list stay live.
+  let setupChecks = null
+  let setupChecksBusy = false
+  let setupChecksTimer = null
+  let setupChecksSig = ''
   let rootsAddPath = ''
   // Settings › Projects › New projects: the phrase the Ask bar treats as a new
   // folder (Settings.swift:21,108). null until GET /api/settings answers.
@@ -4945,6 +4946,46 @@
     }
   }
 
+  async function refreshSetupChecks() {
+    if (!linuxHubHere() || setupChecksBusy || document.hidden) return
+    const rx = settingsRegistry()
+    if (!rx || typeof rx.parseSetupChecks !== 'function') return
+    setupChecksBusy = true
+    let changed = false
+    try {
+      const result = await runAction('doctor', [], {timeoutMs: 30000})
+      if (result && result.ok) {
+        const rows = rx.parseSetupChecks(result.data)
+        if (rows) {
+          const sig = JSON.stringify(rows.map((r) => [r.id, r.state, r.detail, r.fix]))
+          changed = sig !== setupChecksSig
+          setupChecks = rows
+          setupChecksSig = sig
+        }
+      }
+    } catch {}
+    setupChecksBusy = false
+    if (changed && activeTab === 'settings') render()
+  }
+
+  const SETUP_CHECKS_MS = 10000
+  function setupChecksLoop() {
+    const rx = settingsRegistry()
+    const want =
+      linuxHubHere() && authed && activeTab === 'settings' && Boolean(rx) && settingsNav.pane === 'setup'
+    if (want && !setupChecksTimer) setupChecksTimer = setInterval(() => void refreshSetupChecks(), SETUP_CHECKS_MS)
+    else if (!want && setupChecksTimer) {
+      clearInterval(setupChecksTimer)
+      setupChecksTimer = null
+    }
+  }
+
+  function setupMissingCount() {
+    const rx = settingsRegistry()
+    if (!rx || !linuxHubHere() || !setupChecks) return 0
+    return rx.setupMissing(setupChecks)
+  }
+
   async function refreshUpdatesViaAction(quiet = false) {
     if (!linuxHubHere() || updatesBusy) return
     updatesBusy = true
@@ -5055,43 +5096,6 @@
     return true
   }
 
-  function rootsAddCommand(raw) {
-    const t = String(raw || '').trim()
-    return t ? `${SETUP_BIN} add ${shQuote(t)}` : `${SETUP_BIN} add /path/to/folder`
-  }
-
-  function copyRootsAdd(btn) {
-    const t = String(rootsAddPath || '').trim()
-    if (!isValidRootInput(t)) {
-      toast('Enter an absolute path starting with / or ~ (no colons, quotes, or backslashes)', {bad: true})
-      return
-    }
-    const cmd = rootsAddCommand(t)
-    const say = (label) => {
-      if (!btn) return
-      const was = btn.dataset.copyLabel || btn.textContent
-      btn.textContent = label
-      setTimeout(() => {
-        if (btn.isConnected) btn.textContent = was
-      }, 1200)
-    }
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(cmd).then(
-        () => {
-          say('Copied')
-          toast(`Copied: ${cmd}`)
-        },
-        () => {
-          say('Copy failed')
-          toast(`Run in a terminal: ${cmd}`, {bad: true})
-        },
-      )
-    } else {
-      say('Clipboard unavailable')
-      toast(`Run in a terminal: ${cmd}`, {bad: true})
-    }
-  }
-
   // ---------- Settings: a pane window ----------
   // SettingsView.swift (6-145) lays Settings out like System Settings: a
   // searchable sidebar of ten panes and a detail pane, with back and forward.
@@ -5189,11 +5193,15 @@
 
   function renderSettingsSidebar(rx) {
     const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
-    const row = (p) =>
-      `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === settingsNav.pane}"${ids.has(p.id) ? '' : ' hidden'}>
+    const row = (p) => {
+      const missing = p.id === 'setup' ? setupMissingCount() : 0
+      return `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === settingsNav.pane}"${ids.has(p.id) ? '' : ' hidden'}>
         <span class="set-ico" style="background:${esc(p.tint)}" aria-hidden="true">${esc(p.glyph)}</span>
-        <span class="set-row-title">${esc(p.title)}</span>
+        <span class="set-row-title">${esc(p.title)}</span>${
+          missing > 0 ? `<span class="set-badge">${missing}</span>` : ''
+        }
       </button>`
+    }
     return `<aside class="set-side" aria-label="Settings">
       <label class="set-search">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m16.5 16.5 4.5 4.5"/></svg>
@@ -5645,9 +5653,7 @@
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
       ${renderRemoteRows()}
       <div class="pref-row signout-row">
-        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).${
-          remoteState ? ' On Linux, reflex-remote pair prints the URL to open instead.' : ''
-        }</span></div>
+        <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).</span></div>
         <button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign Out" title="Sign Out">
           <svg class="signout-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           <span class="signout-label">Sign Out</span>
@@ -6110,14 +6116,43 @@
 
   function renderSetupSection(hasToolUpdates) {
     const linux = linuxHubHere()
-    if (linux) {
-      if (hasToolUpdates) return ''
-      return `<div class="section"><div class="label">Tool versions</div><div class="group">
-        <div class="pref-row"><div><b>All set for now</b><span>Check updates above to inspect installed releases of herdr-core, herdr, jev-fabric, and Reflex.</span></div></div>
+    const doctor = '~/.local/share/reflex/bin/reflex-doctor'
+    const title = linux ? 'Check this machine' : 'Where the checks are'
+    const note = linux
+      ? 'One line per thing Reflex needs: hc, your decision key, reflexd and its token, the agents on PATH, the folders it found, the guard hooks and the rail. A missing piece prints the command that fixes it.'
+      : 'On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.'
+    const cmd = linux ? `<code class="route-cmd">${esc(doctor)}</code>` : ''
+    const copy = linux ? `<button type="button" class="btn sm" data-copy-cmd="${esc(doctor)}">Copy</button>` : ''
+    const versions =
+      linux && !hasToolUpdates
+        ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
+        : ''
+    const missing = setupMissingCount()
+    const recheckBtn = linux ? `<button type="button" class="prof-refresh" data-doctor-run${setupChecksBusy ? ' disabled' : ''}>${setupChecksBusy ? 'Checking…' : 'Re-check'}</button>` : ''
+    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}${recheckBtn}`
+    const checks = linux && setupChecks
+      ? setupChecks
+          .map((r) => {
+            const fix = !r.ok && r.fix ? r.fix : ''
+            return `<div class="pref-row">${glyph(r.ok ? 'done' : 'blocked')}<div><b>${esc(r.title)}</b><span>${esc(r.detail)}</span>${
+              fix ? `<code class="route-cmd">${esc(fix)}</code>` : ''
+            }</div>${
+              fix ? `<button type="button" class="btn sm" data-copy-cmd="${esc(fix)}">Copy</button>` : ''
+            }</div>`
+          })
+          .join('')
+      : ''
+    if (checks) {
+      return `<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
+        ${checks}
+        <div class="pref-row"><div><b>Same checks in a terminal</b><span>Prints these one line each, in this order, with the fix under each problem.</span>${cmd}</div>${copy}</div>
+        ${versions}
       </div></div>`
     }
-    return `<div class="section"><div class="label">Checks</div><div class="group">
-      <div class="pref-row"><div><b>Where the checks are</b><span>On a Mac, Setup in the Reflex app runs system checks live.</span></div></div>
+    const shown = linux && setupChecksBusy ? 'Checking…' : title
+    return `<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
+      <div class="pref-row"><div><b>${esc(shown)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
+      ${versions}
     </div></div>`
   }
 
@@ -8600,6 +8635,7 @@
     if (!authed) {
       agentsMounted = false
       gateLoop()
+      setupChecksLoop()
       syncPairPoll()
       syncProfilesLoop()
       teardownFeed()
@@ -8682,6 +8718,8 @@
     remoteTimer = null
     clearInterval(gateTimer)
     gateTimer = null
+    clearInterval(setupChecksTimer)
+    setupChecksTimer = null
     stopPairPoll()
     clearInterval(profilesPollTimer)
     profilesPollTimer = null
@@ -8711,6 +8749,8 @@
         if (linuxHubHere()) void refreshNewKeyword()
       }, 5000)
       void refreshToolUpdates()
+      if (linuxHubHere()) void refreshSetupChecks()
+      setupChecksLoop()
       // The Ask bar's chord: install.sh records it in ask-key, so the row is
       // there on the first settings open and again after a reinstall.
       void refreshAskKey(true)
@@ -9171,10 +9211,11 @@
         const dfltSpec = effectiveDefaultHarness()
         selectedHarness = isRemoteNew ? splitHarnessSpec(dfltSpec).kind : dfltSpec
       }
+      const localMachineLabel = linuxHubHere() ? 'This desktop' : 'This Mac'
       const machinePickerHtml = showMachines
         ? `<h3>Machine</h3>
         <div class="filters" id="nsMachines">
-          <button type="button" class="pill" data-pick-machine="." aria-pressed="${mScope === '.' || !mScope}">This Mac</button>
+          <button type="button" class="pill" data-pick-machine="." aria-pressed="${mScope === '.' || !mScope}">${localMachineLabel}</button>
           ${machines
             .map((m) => {
               const st = machineOnlineState(m)
@@ -9184,7 +9225,7 @@
             .join('')}
         </div>`
         : ''
-      const folderHeadingSuffix = mScope && mScope !== '.' ? ` · @${esc(mScope)}` : showMachines ? ' · This Mac' : ''
+      const folderHeadingSuffix = mScope && mScope !== '.' ? ` · @${esc(mScope)}` : showMachines ? ` · ${localMachineLabel}` : ''
       body.innerHTML = `${machinePickerHtml}
         <h3>Project folder${folderHeadingSuffix}</h3>
         <input class="field" id="nsFolderQuery" placeholder="Search folders or type a /path${mScope && mScope !== '.' ? ` on @${esc(mScope)}` : ''}…" value="${esc(prevFolderQuery)}" autocomplete="off">
@@ -9288,7 +9329,7 @@
       resumeMachines.length > 0
         ? `<div class="filters" id="nsResumeMachines" style="margin-bottom:6px">
             <button type="button" class="pill" data-resume-machine="all" aria-pressed="${selectedResumeMachine === 'all'}">All</button>
-            <button type="button" class="pill" data-resume-machine="local" aria-pressed="${selectedResumeMachine === 'local'}">This Mac</button>
+            <button type="button" class="pill" data-resume-machine="local" aria-pressed="${selectedResumeMachine === 'local'}">${linuxHubHere() ? 'This desktop' : 'This Mac'}</button>
             ${resumeMachines
               .map((m) => `<button type="button" class="pill" data-resume-machine="${esc(m)}" aria-pressed="${selectedResumeMachine === m}">@${esc(m)}</button>`)
               .join('')}
@@ -9512,14 +9553,15 @@
     const q = String(query || '').trim().toLowerCase()
     const dflt = effectiveDefaultMachineScope()
     const machines = knownMachines()
+    const localName = linuxHubHere() ? 'This desktop' : 'This Mac'
     const localItem = {
       type: 'machine',
       value: '',
-      label: 'This Mac',
+      label: localName,
       active: !askMachine,
       status: 'online',
       isLocal: true,
-      sub: 'All live sessions · this Mac’s folders',
+      sub: linuxHubHere() ? 'All live sessions · this desktop’s folders' : 'All live sessions · this Mac’s folders',
     }
     const remoteItems = machines.map((m) => {
       const st = machineOnlineState(m)
@@ -9548,7 +9590,9 @@
       if (ml.startsWith(q)) prefix.push(item)
       else if (ml.includes(q)) substr.push(item)
     }
-    const localAliases = ['this-mac', 'this', 'local', 'mac']
+    const localAliases = linuxHubHere()
+      ? ['this-desktop', 'this', 'local', 'desktop', 'this-mac']
+      : ['this-mac', 'this', 'local', 'mac']
     const localMatch = localAliases.some((a) => a.startsWith(q))
     if (localMatch) {
       if (pickerFirstLocal) prefix.unshift(localItem)
@@ -9625,7 +9669,7 @@
           const ico =
             item.type === 'machine'
               ? item.isLocal
-                ? `<span class="ask-ac-ico local">${macHardwareSvg({name: 'macbook'})}</span>`
+                ? `<span class="ask-ac-ico local">${macHardwareSvg(linuxHubHere() ? {os: 'linux'} : {name: 'macbook'})}</span>`
                 : `<span class="ask-ac-ico">@${item.status ? `<span class="mdot ${item.status}"></span>` : ''}</span>`
               : harnessLogoTile(item.value, true) || `<span class="ask-ac-ico">/</span>`
           return `<button type="button" class="ask-cand ask-ac" data-ask-ac="${idx}" aria-selected="${idx === askAcIdx}">
@@ -9700,7 +9744,7 @@
     if (atM) {
       const word = atM[1]
       const wl = word.toLowerCase()
-      if (wl === 'this-mac' || wl === 'local' || wl === '.') {
+      if (wl === 'this-desktop' || wl === 'this-mac' || wl === 'local' || wl === '.') {
         askMachine = ''
         askMachineManual = true
         askText.value = ''
@@ -9837,7 +9881,7 @@
     } catch {
       if (seq !== askCandSeq) return null
       askCandLoading = false
-      askCandData = {ok: false, error: "Couldn't reach your Mac", ranked: []}
+      askCandData = {ok: false, error: linuxHubHere() ? "Couldn't reach your desktop" : "Couldn't reach your Mac", ranked: []}
       renderAskCandidates()
       return null
     }
@@ -9912,7 +9956,7 @@
       void refreshState()
       return true
     } catch {
-      toast("Couldn't send to your Mac", {bad: true})
+      toast(linuxHubHere() ? "Couldn't send to your desktop" : "Couldn't send to your Mac", {bad: true})
       return false
     }
   }
@@ -11325,6 +11369,8 @@
       if (linuxHubHere() && gatePaneVisible()) void loadMemory()
       if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
       if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+      if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+      setupChecksLoop()
       if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
       if (settingsNav.pane === 'terminal') void refreshFonts()
       if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
@@ -11589,6 +11635,10 @@
         rotateBusy = false
         render(true)
       }
+      return
+    }
+    if (target.closest('[data-doctor-run]')) {
+      void refreshSetupChecks()
       return
     }
     if (target.closest('[data-updates-check]')) {
@@ -12070,6 +12120,7 @@
       token = ''
       authed = false
       gateLoop()
+      setupChecksLoop()
       stopPairPoll()
       clearInterval(profilesPollTimer)
       profilesPollTimer = null

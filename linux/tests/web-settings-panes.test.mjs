@@ -50,14 +50,40 @@ test('search reads the whole trimmed query, lowercased, in title or keywords or 
   expect(ids('no such setting')).toEqual([])
 })
 
-test('rail keeps no Peek-pinning copy or keywords', () => {
+test('rail keeps no Peek-pinning or Mac-only keywords', () => {
   expect(S.filterPanes('keep peek open').map((p) => p.id)).toEqual([])
+  expect(S.filterPanes('keep the rail open').map((p) => p.id)).toEqual([])
   expect(S.filterPanes('pinned').map((p) => p.id)).toEqual([])
   const app = fs.readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
   const rail = app.slice(app.indexOf('function renderRailSection'))
   const linuxBlock = rail.slice(rail.indexOf('if (linux) {'), rail.indexOf('function renderProfilesSection'))
   expect(linuxBlock).not.toContain('omarchy-shell reflex.rail peekPin')
   expect(linuxBlock).not.toContain('Keep Peek open')
+})
+
+test('Setup checks parser keeps the doctor order and trusts state over ok', () => {
+  expect(S.parseSetupChecks(null)).toBe(null)
+  expect(S.parseSetupChecks(undefined)).toBe(null)
+  expect(S.parseSetupChecks({exitCode: 1})).toBe(null)
+  expect(S.parseSetupChecks('[]')).toBe(null)
+  expect(S.parseSetupChecks([])).toEqual([])
+  const rows = S.parseSetupChecks([
+    {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH: /usr/bin/hc', fix: ''},
+    {id: 'rail', title: 'rail', state: 'warn', ok: true, detail: 'off', fix: 'omarchy plugin enable reflex.rail'},
+    {id: '', title: 'no id', state: 'ok', ok: true},
+    {id: 'no-title', title: '  ', state: 'ok', ok: true},
+    {id: 'agents', title: 'agents', state: 'sideways', ok: true, detail: 'x'},
+    {id: 'reflexd', title: 'reflexd', state: 'fail', ok: false, detail: 'down', fix: 'systemctl --user start reflexd'},
+    {id: 'machines', title: 'machines', state: 'info', ok: false},
+  ])
+  expect(rows.map((r) => r.id)).toEqual(['hc', 'rail', 'agents', 'reflexd', 'machines'])
+  expect(rows.map((r) => r.ok)).toEqual([true, false, false, false, true])
+  expect(rows[2].state).toBe('fail')
+  expect(rows[0].fix).toBe('')
+  expect(rows[3].detail).toBe('down')
+  expect(S.setupMissing(rows)).toBe(3)
+  expect(S.setupMissing([])).toBe(0)
+  expect(S.setupMissing(null)).toBe(0)
 })
 
 test('a pane id is never guessed', () => {

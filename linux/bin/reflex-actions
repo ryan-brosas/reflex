@@ -248,7 +248,7 @@ validate_action() {
     and (. as $doc | (.args // []) as $a | .action as $act |
       if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder" or $act == "routeKeyRemove" or $act == "routeKeyOpen" or $act == "pickFolder" or $act == "hotkeyInstall") and ($doc.local != true) then
         error("Change this on the desktop itself.")
-      elif ($act | IN("restart", "log", "updatesCheck",
+      elif ($act | IN("restart", "log", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
                       "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
                       "openData", "themesList", "themesFolder", "foldersList", "pickFolder", "hotkeyInstall")) then
@@ -428,6 +428,23 @@ dispatch_action() {
         write_done "$id" true "$out"
       else
         write_done "$id" false "$out"
+      fi
+      ;;
+    doctor)
+      doc=$(find_cmd reflex-doctor) || { write_done_text "$id" false "reflex-doctor not found."; return 0; }
+      rc=0
+      run_capture "$out" "$doc" --json || rc=$?
+      if [ "$rc" -le 1 ] && [ -s "$out" ]; then
+        if jq -e -s 'length == 1' "$out" >/dev/null 2>&1; then
+          write_done_text "$id" true "Checked this desktop." "$out"
+        else
+          jq -n --argjson rc "$rc" '{exitCode: $rc}' > "$data"
+          write_done "$id" true "$out" "$data"
+        fi
+      elif [ -s "$out" ]; then
+        write_done "$id" false "$out"
+      else
+        write_done_text "$id" false "reflex-doctor failed (exit $rc)."
       fi
       ;;
     updatesCheck)

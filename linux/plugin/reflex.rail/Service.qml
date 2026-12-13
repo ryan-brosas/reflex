@@ -282,18 +282,6 @@ Item {
     return true
   }
 
-  // The first agent waiting on you, its Peek on this monitor, as the Mac's
-  // "N questions" chip jumps to the question panel (EdgeStrip.swift:1361).
-  // False when nothing waits with a question in reach.
-  function openFirstWait(screen) {
-    if (!connected || view.stale) return false
-    for (var i = 0; i < view.beads.length; i++) {
-      var b = view.beads[i]
-      if (b.mark === "waiting" && b.askId !== null) return openPeek(b.pane, screen, "click")
-    }
-    return false
-  }
-
   // Seen: the inbox items a pane's terminal just showed you, dismissed
   // through reflexd, as Client.seen does (Client.swift:939). dismissing is
   // id -> true for the items whose call has gone out and whose state has not
@@ -740,7 +728,6 @@ Item {
       applyMachines(v)
       if (machinesOnly === true) return
       profilesFile.reload()
-      root.readGatePath()
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
       var probe = Ask.probeKinds(kinds)
@@ -1186,20 +1173,6 @@ Item {
       if (status === 200 && v && typeof v.id === "number") done(v.id, "")
       else done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
     })
-  }
-
-  // The Mac's window Move button on Linux (Boat-1.1, Boat.movePrompt): the
-  // agent is told, in the Mac's words, to work out what its work needs itself
-  // and run `reflex move self --to M`, because only it knows them. Its move is
-  // then the bus's: Reflex accepts it and it waits for your Move in Peek.
-  function moveTell(pane, machine, prompt) {
-    if (!Rail.validPane(pane) || !machine) return false
-    if (typeof prompt !== "string" || prompt === "") return false
-    var label = Rail.fill(strings.t("ask.moving"), { machine: machine === "." ? strings.t("bus.here") : machine })
-    sendPrompt(pane, prompt, label, function (id, error) {
-      if (id < 0) root.notify(strings.t("notice.moveFailed"), Rail.redact(error, token))
-    })
-    return true
   }
 
   // A new session in a folder, with the request or none. Starting takes a
@@ -2529,7 +2502,14 @@ Item {
     daemonPhase = "failed"
     daemonError = Rail.clip(Rail.redact(String(detail || ""), token), 160)
     // Open log is the one you want next, so it is picked for you.
-    daemonMenuSel = 1
+    var activeRows = daemonMenuOpen
+      ? daemonMenuRows.rows
+      : daemonMenuRows.rows.filter(function (r) { return r.id === "restart" || r.id === "log" })
+    var logIdx = 1
+    for (var i = 0; i < activeRows.length; i++) {
+      if (activeRows[i].id === "log") { logIdx = i; break }
+    }
+    daemonMenuSel = logIdx
     notices = notices.concat([noticeArgv({
       title: strings.t("daemon.failed"),
       body: strings.t("daemon.failedBody"),
@@ -2784,6 +2764,11 @@ Item {
     // not the popup.
     if (daemonMenuOpen) return daemonMenuKey(k)
     if (k === "esc") {
+      if (inboxTab === "agents" && inboxFilter !== "") {
+        inboxFilter = ""
+        inboxCursor = -1
+        return "ok"
+      }
       closeInbox()
       return "ok"
     }

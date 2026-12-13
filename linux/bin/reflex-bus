@@ -640,7 +640,7 @@ lane() { # lane JSON
   case $sub in
     new | ls | fetch | rm) ;;
     *)
-      reply "$id" 0 "reflex lane new|ls|fetch|rm (rm --force only from a Mac)"
+      reply "$id" 0 "reflex lane new|ls|fetch|rm (rm --force only from your desktop)"
       return 0
       ;;
   esac
@@ -654,7 +654,7 @@ lane() { # lane JSON
     case $a in
       "") ;;
       --force)
-        reply "$id" 0 "reflex lane new|ls|fetch|rm (rm --force only from a Mac)"
+        reply "$id" 0 "reflex lane new|ls|fetch|rm (rm --force only from your desktop)"
         return 0
         ;;
       --from) named_from=1 ;;
@@ -664,7 +664,7 @@ lane() { # lane JSON
     i=$((i + 1))
   done
   if ! command -v instabox > /dev/null 2>&1; then
-    reply "$id" 0 "No instabox login here, so lanes are made where instabox is (a Mac, or this machine once it has one)."
+    reply "$id" 0 "No instabox login here, so lanes are made where instabox is (a desktop with instabox, or this machine once it has one)."
     return 0
   fi
   # (The machine that asked, not this one: its own ~ paths are what `lane new`

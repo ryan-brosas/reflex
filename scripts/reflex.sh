@@ -1101,7 +1101,7 @@ lane_home() { # lane_home SUB ARGS...
   _n=$#
   while [ $_n -gt 0 ]; do
     a=$1; shift; _n=$((_n - 1))
-    case $a in --force) die "lane rm --force only from a Mac: it can lose work" ;; esac
+    case $a in --force) die "lane rm --force only from your desktop: it can lose work" ;; esac
     set -- "$@" "$a"
     if [ "$a" = --repo ] && [ $_n -gt 0 ]; then
       r=$1; shift; _n=$((_n - 1)); r=$(cd "$r" 2>/dev/null && pwd -P) || die "no folder $r"; set -- "$@" "$r"
@@ -1645,7 +1645,7 @@ ask_home() { # ask_home OP WAIT_SECONDS KEY=VALUE... [-- LIST...]
     _n=$((_n + 1))
     if [ $_n -gt "$_wait" ]; then
       rm -f "$HOME/.reflex/bus/out/$_id.json"
-      die "no Reflex answered in $_wait s (is the Mac that moved this session awake, with Reflex running?)"
+      die "no Reflex answered in $_wait s (is the desktop that moved this session awake, with Reflex running?)"
     fi
     sleep 1
   done
