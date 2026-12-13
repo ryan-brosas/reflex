@@ -303,4 +303,114 @@ if command -v sqlite3 > /dev/null 2>&1; then
   [ "$(field "$line" 6)" = 2 ] || fail "an agy row two hours old should be age 2: $line"
 fi
 
+# --- agy SQLite WAL, protobuf metadata recovery, corrupt DB & python3 fallback
+# Ported from scripts/test-agy-sessions.sh.
+if command -v python3 > /dev/null 2>&1; then
+  d2=$(mktemp -d)
+  mkdir -p "$d2/home/proj-direct" "$d2/home/proj-hist" "$d2/home/proj-meta" "$d2/home/proj-wal" \
+    "$d2/data" "$d2/home/.reflex/profiles/agy/work/home/.gemini/antigravity-cli/conversations"
+  printf 'REFLEX_TOKEN=tok123\nREFLEX_PORT=47999\n' > "$d2/data/reflexd.env"
+  agy_prof="$d2/home/.reflex/profiles/agy/work/home/.gemini/antigravity-cli"
+  printf '{"display":"hi","timestamp":1,"workspace":"%s","conversationId":"s-hist"}\n' "$d2/home/proj-hist" > "$agy_prof/history.jsonl"
+
+  python3 - "$agy_prof" "$d2/home" <<'PY'
+import json, os, sqlite3, sys
+
+agy_dir, home = sys.argv[1], sys.argv[2]
+db = os.path.join(agy_dir, "conversation_summaries.db")
+con = sqlite3.connect(db)
+con.execute("pragma journal_mode=wal")
+con.execute("""
+CREATE TABLE conversation_summaries (
+  conversation_id text primary key,
+  title text not null default "",
+  preview text not null default "",
+  step_count integer not null default 0,
+  last_modified_time datetime not null,
+  workspace_uris text not null,
+  parent_conversation_id text not null default "",
+  killed numeric not null default false
+)
+""")
+rows = [
+    ("s-direct", "Direct workspace", "Direct preview", 5, "2026-11-28 20:00:00.123456+00:00", json.dumps([f"file://{home}/proj-direct"]), "", 0),
+    ("s-hist", "Cleared recovered from history", "Hist preview", 20, "2026-11-28 19:00:00+00:00", "", "", 0),
+    ("s-meta", "Cleared recovered from meta", "Meta preview", 40, "2026-11-28 18:00:00.5+00:00", "", "", 0),
+    ("s-home", "Cleared fallback to home", "Home preview", 15, "2026-11-28 17:00:00.5+00:00", "", "", 0),
+    ("s-stub", "", "", 0, "0001-01-01 00:00:00+00:00", json.dumps([f"file://{home}"]), "", 0),
+    ("s-sub", "Subagent", "Sub", 5, "2026-11-28 16:00:00.5+00:00", json.dumps([f"file://{home}/proj-direct"]), "s-direct", 0),
+    ("s-killed", "Killed", "Killed", 5, "2026-11-28 15:00:00.5+00:00", json.dumps([f"file://{home}/proj-direct"]), "", 1),
+]
+con.executemany("insert into conversation_summaries values (?,?,?,?,?,?,?,?)", rows)
+con.commit()
+con.execute("pragma wal_checkpoint(truncate)")
+# Keep an uncheckpointed row in -wal to verify WAL visibility.
+con.execute(
+    "insert into conversation_summaries values (?,?,?,?,?,?,?,?)",
+    ("s-wal", "In WAL", "WAL preview", 3, "2026-11-28 21:00:00.1+00:00", json.dumps([f"file://{home}/proj-wal"]), "", 0),
+)
+con.commit()
+
+meta_db = os.path.join(agy_dir, "conversations", "s-meta.db")
+mcon = sqlite3.connect(meta_db)
+mcon.execute("create table executor_metadata (idx integer primary key, data blob)")
+uri = f"file://{home}/proj-meta".encode("utf-8")
+def varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+blob = b"\x0a\x04test\x12" + varint(len(uri)) + uri + b"j\x04next"
+mcon.execute("insert into executor_metadata values (0, ?)", (b"no uri here",))
+mcon.execute("insert into executor_metadata values (1, ?)", (blob,))
+mcon.commit()
+mcon.close()
+con.close()
+PY
+
+  check_agy_out() {
+    _tsv=$d2/data/sessions.tsv
+    [ -s "$_tsv" ] || fail "$1: no sessions.tsv written"
+    for want in s-direct s-hist s-meta s-home s-wal; do
+      awk -F '\t' -v id="$want" '$2 == id { f = 1 } END { exit !f }' "$_tsv" || fail "$1: missing $want"
+    done
+    for skip in s-stub s-sub s-killed; do
+      if awk -F '\t' -v id="$skip" '$2 == id { f = 1 } END { exit !f }' "$_tsv"; then
+        fail "$1: $skip should be filtered out"
+      fi
+    done
+    [ "$(awk -F '\t' '$2 == "s-direct" { print $3 }' "$_tsv")" = "$d2/home/proj-direct" ] || fail "$1: s-direct cwd mismatch"
+    [ "$(awk -F '\t' '$2 == "s-hist" { print $3 }' "$_tsv")" = "$d2/home/proj-hist" ] || fail "$1: s-hist cwd mismatch"
+    [ "$(awk -F '\t' '$2 == "s-meta" { print $3 }' "$_tsv")" = "$d2/home/proj-meta" ] || fail "$1: s-meta protobuf cwd mismatch"
+    [ "$(awk -F '\t' '$2 == "s-home" { print $3 }' "$_tsv")" = "$d2/home" ] || fail "$1: s-home fallback cwd mismatch"
+    [ "$(awk -F '\t' '$2 == "s-wal" { print $3 }' "$_tsv")" = "$d2/home/proj-wal" ] || fail "$1: s-wal uncheckpointed WAL row missing"
+    [ "$(awk -F '\t' '$2 == "s-hist" { print $8 }' "$_tsv")" = "work" ] || fail "$1: profile column mismatch"
+  }
+
+  HOME="$d2/home" REFLEX_DATA="$d2/data" REFLEX_NOW=1795899600 sh "$subject" || fail "agy sqlite3 run exited $?"
+  check_agy_out "sqlite3"
+
+  # Fallback when sqlite3 CLI is absent (python3 sqlite3 mode=ro / immutable=1).
+  nosq=$d2/nosq
+  mkdir -p "$nosq"
+  for tool in sh awk jq sed cat cmp cp mv rm mkdir mktemp find sort head tail tr wc date cut grep printf flock python3; do
+    p=$(command -v "$tool" 2> /dev/null || true)
+    [ -n "$p" ] && ln -sf "$p" "$nosq/$tool"
+  done
+  ln -sf "$d/bin/curl" "$nosq/curl"
+  HOME="$d2/home" REFLEX_DATA="$d2/data" REFLEX_NOW=1795899600 PATH="$nosq" sh "$subject" || fail "agy python3 fallback exited $?"
+  check_agy_out "python3-only"
+
+  # Corrupt DB file does not crash reflex-index.
+  printf 'not a sqlite database\n' > "$agy_prof/conversation_summaries.db"
+  rm -f "$agy_prof/conversation_summaries.db-wal" "$agy_prof/conversation_summaries.db-shm"
+  HOME="$d2/home" REFLEX_DATA="$d2/data" sh "$subject" || fail "corrupt agy DB crashed reflex-index"
+  rm -rf "$d2"
+fi
+
 echo "ok: index"

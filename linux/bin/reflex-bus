@@ -240,6 +240,14 @@ allowed() { # allowed MACHINE OP
           ;;
       esac
       ;;
+    move)
+      case $(approval moveApproval) in
+        always) return 0 ;;
+        made)
+          if made_by_us "$1"; then return 0; fi
+          ;;
+      esac
+      ;;
   esac
   return 1
 }
@@ -681,15 +689,36 @@ feed() { # feed JSON PANE
 }
 
 # A move is accepted at once, in the Mac's words (the agent ends its turn
-# now), and waits for your Move in Peek.
+# now), and waits for your Move in Peek unless moveApproval allows it.
 move_request() { # move_request JSON PANE
   id=$(field "$1" id)
   to=$(field "$1" to)
-  if ! resolve_machine "$to" > /dev/null; then
+  pane=${2:-}
+  if ! target=$(resolve_machine "$to"); then
     no_machine "$id" "$to"
     return 0
   fi
-  keep "$bus_machine" "$id" "$1" "${2:-}" || say "could not keep $id for you"
+  if allowed "$target" move; then
+    reply "$id" 1 "Reflex has it: the move is approved, and it happens once this turn ends. End your turn now."
+    json=$(printf '%s' "$1" | jq -c --arg m "$bus_machine" --arg p "$pane" '. + {machine: $m, pane: $p}' 2>/dev/null)
+    if [ -n "$json" ]; then
+      (
+        # Wait briefly for the agent to finish its turn before closing & resuming.
+        i=0
+        while [ "$i" -lt 60 ]; do
+          now=$(agent_of "$pane")
+          case $(field "$now" status) in
+            idle | finished | done) break ;;
+          esac
+          sleep 0.5
+          i=$((i + 1))
+        done
+        do_move "$json" > /dev/null 2>&1 || :
+      ) < /dev/null &
+    fi
+    return 0
+  fi
+  keep "$bus_machine" "$id" "$1" "$pane" || say "could not keep $id for you"
   reply "$id" 1 "Reflex has it: the user approves the move, and it happens once this turn ends. End your turn now."
 }
 

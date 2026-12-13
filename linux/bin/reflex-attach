@@ -39,6 +39,11 @@
 # reflex-web at that pane instead of in a terminal here, while a pane on this
 # machine keeps the local terminal, whose echo is already immediate.
 set -u
+self=$0
+case $self in
+  */*) here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd) ;;
+  *) here=$(pwd) ;;
+esac
 pane=${1:-}
 wait_s=${REFLEX_ATTACH_WAIT:-5}
 proc=${REFLEX_ATTACH_PROC:-/proc}
@@ -106,6 +111,25 @@ quick() { # quick ARGS
   else
     hc "$@"
   fi
+}
+
+core_up_bin() {
+  if command -v reflex-core-up > /dev/null 2>&1; then
+    command -v reflex-core-up
+  elif [ -x "$data/bin/reflex-core-up" ]; then
+    printf '%s\n' "$data/bin/reflex-core-up"
+  elif [ -x "$here/reflex-core-up" ]; then
+    printf '%s\n' "$here/reflex-core-up"
+  fi
+}
+
+socket_down_err() {
+  case ${1:-} in
+    *server_not_running* | *"connection refused"* | *"onnection reset"* | *"not running"* | \
+      *"No such file"* | *"no such file"* | *"cannot connect"* | *"timed out"*)
+      return 0 ;;
+  esac
+  return 1
 }
 
 # hc answered for the pane (a state at all), or the core/machine is what failed.
@@ -334,8 +358,26 @@ while :; do
 done
 
 [ -n "$info" ] || info='{}'
+if [ "$state" != live ] && [ "$state" != finished ]; then
+  err=$(quick get "$pane" --json 2>&1)
+  if [ -z "$(state_of "$info")" ] && socket_down_err "$err"; then
+    cup=$(core_up_bin)
+    if [ -n "$cup" ] && "$cup" --force > /dev/null 2>&1; then
+      info=$(quick get "$pane" --json 2> /dev/null)
+      state=$(state_of "$info")
+      [ -n "$info" ] || info='{}'
+    fi
+  fi
+fi
 title=$(title_of "$pane" "$info")
 [ -n "$title" ] || title=$pane
+remote_machine=$(printf '%s' "$info" | jq -r '.machine // empty' 2> /dev/null | head -n 1)
+if [ -n "$remote_machine" ]; then
+  REFLEX_ATTACH_REMOTE=1
+else
+  REFLEX_ATTACH_REMOTE=0
+fi
+export REFLEX_ATTACH_REMOTE
 
 # The window holds until its terminal shows, so the next click focuses it.
 await_window() {
@@ -415,8 +457,18 @@ dl=${REFLEX_ATTACH_DEADLINE:-10}
 case $dl in "" | *[!0-9]*) dl=10 ;; esac
 fast=${REFLEX_ATTACH_FAST:-10}
 case $fast in "" | *[!0-9]*) fast=10 ;; esac
-# ~30 tries about a second apart (AgentPopout.swift:411-433).
+# ~30 tries about a second apart for local panes, 230 for remote panes
+# (AgentPopout.swift:261, :411-433).
 def=30
+case ${REFLEX_ATTACH_REMOTE:-} in
+  1) def=230 ;;
+  0) def=30 ;;
+  *)
+    if [ -n "$(get | jq -r ".machine // empty" 2> /dev/null | head -n 1)" ]; then
+      def=230
+    fi
+    ;;
+esac
 tries=${REFLEX_ATTACH_TRIES:-$def}
 case $tries in "" | *[!0-9]*) tries=$def ;; esac
 
@@ -433,6 +485,16 @@ wipe() {
 get() {
   if command -v timeout > /dev/null 2>&1; then timeout "$dl" hc get "$pane" --json 2> /dev/null
   else hc get "$pane" --json 2> /dev/null; fi
+}
+read_screen() {
+  if command -v timeout > /dev/null 2>&1; then
+    s=$(timeout "$dl" hc read --lines 60 "$pane" 2> /dev/null)
+    [ -n "$s" ] || s=$(timeout "$dl" hc read "$pane" 2> /dev/null)
+  else
+    s=$(hc read --lines 60 "$pane" 2> /dev/null)
+    [ -n "$s" ] || s=$(hc read "$pane" 2> /dev/null)
+  fi
+  printf "%s" "$s"
 }
 # hc is saying "not yet" rather than "no".
 again() {
@@ -462,12 +524,33 @@ while :; do
   fi
   if [ "$held" = 1 ]; then
     msg="$pane is open in another window"
+    screen=$(read_screen)
+    [ -n "$screen" ] && printf "%s\n\n" "$screen"
     printf "Reflex: %s. herdr gives a terminal one attached client.\n" "$msg"
     command -v omarchy-notification-send > /dev/null 2>&1 && omarchy-notification-send Reflex "$msg" > /dev/null 2>&1
     rm -f "$err"
     if [ -t 0 ] && hc attach --help 2>&1 | grep -q takeover; then
-      printf "Press Enter to take it over in this window, or close this window to leave it.\n"
-      read -r _ || exit 0
+      printf "Read-only view (live updates). Press Enter to take it over in this window, or close this window to leave it.\n"
+      live_pid=
+      (
+        prev=$screen
+        while :; do
+          sleep 1
+          cur=$(read_screen)
+          if [ -n "$cur" ] && [ "$cur" != "$prev" ]; then
+            prev=$cur
+            printf "\033[H\033[J%s\n\nReflex: %s. herdr gives a terminal one attached client.\nRead-only view (live updates). Press Enter to take it over in this window, or close this window to leave it.\n" "$cur" "$msg"
+          fi
+        done
+      ) &
+      live_pid=$!
+      read -r _ || {
+        kill "$live_pid" 2> /dev/null
+        wait "$live_pid" 2> /dev/null
+        exit 0
+      }
+      kill "$live_pid" 2> /dev/null
+      wait "$live_pid" 2> /dev/null
       exec hc attach --takeover "$pane"
     fi
     printf "Close this window to leave it where it is.\n"

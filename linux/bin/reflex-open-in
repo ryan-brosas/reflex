@@ -183,6 +183,25 @@ editors() {
   done
 }
 
+# Installed Linux terminals, for Settings -> General -> Open in.
+terminals() {
+  for c in foot alacritty kitty ghostty wezterm xdg-terminal-exec; do
+    have "$c" && printf '%s\n' "$c"
+  done
+}
+
+term_name() {
+  case $1 in
+    foot) printf '%s\n' "Foot" ;;
+    alacritty) printf '%s\n' "Alacritty" ;;
+    kitty) printf '%s\n' "Kitty" ;;
+    ghostty) printf '%s\n' "Ghostty" ;;
+    wezterm) printf '%s\n' "WezTerm" ;;
+    xdg-terminal-exec) printf '%s\n' "System Terminal" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 # The name a place is listed under. App names stay as they are.
 place_name() {
   case $1 in
@@ -318,14 +337,19 @@ if [ "$list" = 1 ]; then
   if [ -n "$machine" ] && ! printf '%s\n' "$listed" | cut -f 1 | grep -qFx -- "$keep"; then
     keep=attach
   fi
+  terms_json=$(
+    for c in $(terminals); do
+      printf '%s\t%s\n' "$c" "$(term_name "$c")"
+    done | jq -Rn '[inputs | split("\t") | select(length >= 2) | { id: .[0], name: .[1], kind: "terminal" }]'
+  )
   printf '%s\n' "$listed" |
-    jq -Rn --arg preferred "$keep" --arg machine "$machine" --argjson ssh "$ssh" '
+    jq -Rn --arg preferred "$keep" --arg machine "$machine" --argjson ssh "$ssh" --argjson terminals "$terms_json" '
       [inputs | split("\t") | { id: .[0], name: .[1], kind: (
           if .[0] == "attach" then "herdr"
           elif .[0] == "files" then "files"
           elif .[0] == "shell" then "shell"
           else "editor" end) }]
-      | { preferred: $preferred, machine: $machine, ssh: $ssh, targets: . }'
+      | { preferred: $preferred, machine: $machine, ssh: $ssh, targets: ., terminals: $terminals }'
   exit 0
 fi
 
@@ -488,6 +512,22 @@ case $place in
   shell)
     if [ -n "$machine" ]; then open_remote_shell; else open_local_shell; fi
     remember_place shell
+    ;;
+  foot | alacritty | kitty | ghostty | wezterm | xdg-terminal-exec)
+    have "$place" || die "$place isn't installed" 1
+    if [ -n "$machine" ]; then
+      open_remote_shell
+    else
+      require_cwd
+      case $place in
+        foot | ghostty) setsid -f "$place" --working-directory="$cwd" < /dev/null > /dev/null 2>&1 ;;
+        alacritty) setsid -f alacritty --working-directory "$cwd" < /dev/null > /dev/null 2>&1 ;;
+        kitty) setsid -f kitty --directory "$cwd" < /dev/null > /dev/null 2>&1 ;;
+        wezterm) setsid -f wezterm start --cwd "$cwd" < /dev/null > /dev/null 2>&1 ;;
+        xdg-terminal-exec) open_local_shell ;;
+      esac
+    fi
+    remember_place "$place"
     ;;
   editor)
     ed=$(terminal_editor)

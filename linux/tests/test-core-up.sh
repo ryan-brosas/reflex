@@ -73,11 +73,11 @@ grep -qx 'hc saw HC_SESSION=alt' "$LOG" || fail "start did not get the session"
 [ "$(count 'hc saw REFLEX_TOKEN')" = 0 ] || fail "the start got reflexd's token"
 [ "$(cat "$state/strikes")" = 0 ] || fail "a core that came back left strikes"
 
-# A core that will not start: the first retry waits the Mac's 20 s and the
-# helper reports failure (a red unit is the truth).
+# A core that will not start: the first retry waits 2 s and the helper
+# reports failure (a red unit is the truth).
 reset
 if STUB_STATUS_DOWN=1 STUB_START_FAIL=1 sh "$subject" 2> "$d/err"; then fail "a core that would not start exited 0"; fi
-grep -qx 'herdr-core: not answering, and hc server start failed; trying again in 20 s' "$d/err" ||
+grep -qx 'herdr-core: not answering, and hc server start failed; trying again in 2 s' "$d/err" ||
   fail "wrong failure line: $(cat "$d/err")"
 [ "$(cat "$state/strikes")" = 1 ] || fail "no strike recorded"
 due1=$(cat "$state/due")
@@ -90,27 +90,29 @@ STUB_STATUS_DOWN=1 sh "$subject" || fail "backoff run exited $?"
 [ ! -s "$LOG" ] || fail "hc was called during the backoff:
 $(cat "$LOG")"
 
-# --force tries now anyway, and the next wait grows (40 s).
+# --force tries now anyway, and the backoff follows 2s, 5s, 15s, 30s, cap 60s.
 : > "$LOG"
-if STUB_STATUS_DOWN=1 STUB_START_FAIL=1 sh "$subject" --force 2> /dev/null; then fail "--force failure exited 0"; fi
+if STUB_STATUS_DOWN=1 STUB_START_FAIL=1 sh "$subject" --force 2> "$d/err2"; then fail "--force failure exited 0"; fi
 [ "$(count '^hc server status')" = 1 ] || fail "--force did not try"
 [ "$(cat "$state/strikes")" = 2 ] || fail "--force did not add a strike"
+grep -qx 'herdr-core: not answering, and hc server start failed; trying again in 5 s' "$d/err2" ||
+  fail "wrong 2nd backoff: $(cat "$d/err2")"
 due2=$(cat "$state/due")
 [ "$due2" -gt "$due1" ] || fail "the wait did not grow: $due1 then $due2"
 
-# But it stops growing at a minute: a core that comes back after a long outage
-# is picked up within a minute, never five (HerdrServer-1.1).
-now=$(date +%s)
-for i in 1 2; do
-  if STUB_STATUS_DOWN=1 STUB_START_FAIL=1 sh "$subject" --force 2> /dev/null; then
-    fail "--force failure $i exited 0"
+# Strikes 3, 4, 5, 6 -> 15s, 30s, 60s, 60s (capped at 60s).
+for want_s in 15 30 60 60; do
+  if STUB_STATUS_DOWN=1 STUB_START_FAIL=1 sh "$subject" --force 2> "$d/errN"; then
+    fail "--force failure ($want_s) exited 0"
   fi
+  grep -qx "herdr-core: not answering, and hc server start failed; trying again in $want_s s" "$d/errN" ||
+    fail "expected $want_s s backoff, got: $(cat "$d/errN")"
 done
-[ "$(cat "$state/strikes")" = 4 ] || fail "two more failures did not add strikes: $(cat "$state/strikes")"
-due4=$(cat "$state/due")
-[ "$((due4 - now))" -le 65 ] || fail "the wait grew past a minute: $((due4 - now)) s"
+[ "$(cat "$state/strikes")" = 6 ] || fail "strikes count mismatch: $(cat "$state/strikes")"
+due6=$(cat "$state/due")
+[ "$((due6 - $(date +%s)))" -le 65 ] || fail "the wait grew past a minute: $((due6 - $(date +%s))) s"
 
-# The core comes back: the clock resets, so the next failure waits 20 s again.
+# The core comes back: the clock resets, so the next failure waits 2 s again.
 # A plain tick cannot see that from inside the backoff (it does nothing, above),
 # so --force makes the try.
 : > "$LOG"
@@ -118,7 +120,7 @@ sh "$subject" --force || fail "recovered core exited $?"
 [ "$(cat "$state/strikes")" = 0 ] || fail "recovery did not clear strikes"
 [ "$(cat "$state/due")" = 0 ] || fail "recovery did not clear the wait"
 if STUB_STATUS_DOWN=1 STUB_START_FAIL=1 sh "$subject" 2> "$d/err"; then fail "second failure exited 0"; fi
-grep -q 'trying again in 20 s' "$d/err" || fail "recovery did not reset the backoff:
+grep -q 'trying again in 2 s' "$d/err" || fail "recovery did not reset the backoff:
 $(cat "$d/err")"
 
 # The startCore switch, off: nothing runs, in the env file or the environment.

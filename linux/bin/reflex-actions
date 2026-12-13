@@ -246,15 +246,17 @@ validate_action() {
     and (.action | type == "string")
     and ((.args == null) or ((.args | type == "array") and (.args | length <= 3) and all(.args[]; (type == "string") and (ctrl | not))))
     and (. as $doc | (.args // []) as $a | .action as $act |
-      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder") and ($doc.local != true) then
+      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder" or $act == "routeKeyRemove" or $act == "routeKeyOpen" or $act == "pickFolder" or $act == "hotkeyInstall") and ($doc.local != true) then
         error("Change this on the desktop itself.")
       elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
                       "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
-                      "openData", "themesList", "themesFolder")) then
+                      "openData", "themesList", "themesFolder", "pickFolder", "hotkeyInstall")) then
         ($a | length == 0)
       elif $act == "update" then
-        ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "all"))
+        ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "reflex", "all"))
+      elif ($act == "routeKeyRemove" or $act == "routeKeyOpen") then
+        ($a | length == 1) and ($a[0] | IN("typesafe", "gemini", "openai", "subq", "openrouter", "vercel"))
       elif ($act == "machineRetry" or $act == "machineRemove") then
         ($a | length == 1) and ($a[0] | test(machine_re))
       elif $act == "machineTest" then
@@ -822,6 +824,76 @@ dispatch_action() {
       else
         write_done "$id" false "$out"
       fi
+      ;;
+    routeKeyRemove)
+      rr=$(find_cmd reflex-route) || { write_done_text "$id" false "reflex-route not found."; return 0; }
+      active_prov=$(setting DECISION_PROVIDER || true)
+      [ -n "$active_prov" ] || active_prov=$(setting JEV_PROVIDER || true)
+      [ -n "$active_prov" ] || active_prov=typesafe
+      if run_capture "$out" "$rr" key --remove "$arg0"; then
+        restarted=false
+        if [ "$active_prov" = "$arg0" ] && sc=$(find_cmd systemctl 2>/dev/null || true) && [ -n "$sc" ]; then
+          if "$sc" --user is-active --quiet reflexd >/dev/null 2>&1 && "$sc" --user restart reflexd >/dev/null 2>&1; then
+            restarted=true
+          fi
+        fi
+        jq -n --arg provider "$arg0" --argjson restarted "$restarted" '{provider: $provider, removed: true, restarted: $restarted}' > "$data"
+        if [ -s "$out" ]; then
+          write_done "$id" true "$out" "$data"
+        else
+          write_done_text "$id" true "Removed key for $arg0." "$data"
+        fi
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    routeKeyOpen)
+      rr=$(find_cmd reflex-route) || { write_done_text "$id" false "reflex-route not found."; return 0; }
+      term=$(find_cmd xdg-terminal-exec) || { write_done_text "$id" false "xdg-terminal-exec not found."; return 0; }
+      if launch_detached "$term" --app-id=reflex.route.key --title="Reflex Routing Key" -- "$rr" key "$arg0"; then
+        jq -n --arg provider "$arg0" '{provider: $provider, opened: true}' > "$data"
+        write_done_text "$id" true "Opened key prompt for $arg0." "$data"
+      else
+        write_done_text "$id" false "Could not open key prompt for $arg0."
+      fi
+      ;;
+    pickFolder)
+      pf=$(find_cmd reflex-pick-folder) || { write_done_text "$id" false "reflex-pick-folder not found."; return 0; }
+      rc=0
+      run_capture "$out" "$pf" "Choose a folder" "Choose" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        picked=$(head -n 1 "$out" | tr -d '\r\n')
+        jq -n --arg path "$picked" '{path: $path, cancelled: false}' > "$data"
+        write_done_text "$id" true "$picked" "$data"
+      elif [ "$rc" -eq 1 ]; then
+        jq -n '{path: "", cancelled: true}' > "$data"
+        write_done_text "$id" true "" "$data"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    hotkeyInstall)
+      binds="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua"
+      mkdir -p -- "$(dirname -- "$binds")"
+      if [ ! -f "$binds" ] || ! grep -q 'reflex\.rail\.ask' "$binds" 2>/dev/null; then
+        printf '\n-- Reflex: SUPER+R opens the Ask bar.\no.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
+      fi
+      chord=$(grep 'reflex\.rail\.ask' "$binds" 2>/dev/null |
+        sed -n 's/.*o\.rebind("\([^"]*\)".*/\1/p; t; s/.*o\.bind("\([^"]*\)".*/\1/p' |
+        head -n 1 | tr -d ' ')
+      case "$chord" in
+        SUPER+*|ALT+*|CTRL+*|SHIFT+*) ;;
+        *) chord=SUPER+R ;;
+      esac
+      printf '%s\n' "$chord" > "$REFLEX_DATA/ask-key"
+      reloaded=false
+      if hc_ctl=$(find_cmd hyprctl 2>/dev/null || true) && [ -n "$hc_ctl" ]; then
+        if run_capture "$out" "$hc_ctl" reload; then
+          reloaded=true
+        fi
+      fi
+      jq -n --arg chord "$chord" --argjson reloaded "$reloaded" '{installed: true, chord: $chord, reloaded: $reloaded}' > "$data"
+      write_done_text "$id" true "Installed $chord Ask bar hotkey." "$data"
       ;;
     *)
       write_done_text "$id" false "Unknown or disallowed action: $action"

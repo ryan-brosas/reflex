@@ -72,6 +72,11 @@ cat > "$d/bin/omarchy-notification-send" <<'EOF'
 #!/bin/sh
 echo "notify $*" >> "$LOG"
 EOF
+cat > "$d/bin/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >> "$LOG"
+exit 0
+EOF
 chmod +x "$d"/bin/*
 
 printf '{"version":"0.1.24"}\n' > "$d/core.json"
@@ -195,7 +200,7 @@ grep -qx 'reflex-updates: herdr-core did not update: it stopped with status 124.
 
 if sh "$subject" --update nonsense 2> /dev/null; then fail "an unknown tool exited 0"; fi
 if sh "$subject" --update 2> "$d/err"; then fail "a missing tool exited 0"; fi
-grep -qx 'reflex-updates: update what? herdr-core, herdr, jev-fabric, jev or all' "$d/err" ||
+grep -qx 'reflex-updates: update what? herdr-core, herdr, jev-fabric, jev, reflex or all' "$d/err" ||
   fail "an unknown tool said: $(cat "$d/err")"
 
 # --reason and --failure on their own: what install.sh prints for a failure.
@@ -257,5 +262,52 @@ bad=$(sh "$subject" --stamp "$d/badver") || fail "--stamp on a bad VERSION exite
 [ "$(printf '%s\n' "$bad" | jq -r .version)" = "" ] || fail "a bad VERSION reached the hub file: $bad"
 trimmed=$(sh "$subject" --stamp "$d/trimver") || fail "--stamp on a padded VERSION exited $?"
 [ "$(printf '%s\n' "$trimmed" | jq -r .version)" = 9.8.7 ] || fail "a padded VERSION was not trimmed: $trimmed"
+
+# reflexd restart after updating herdr-core / jev-fabric / reflex, and NOT after herdr.
+: > "$LOG"
+sh "$subject" --update herdr-core > /dev/null || fail "herdr-core update failed"
+grep -qx 'systemctl --user restart reflexd' "$LOG" || fail "herdr-core update did not restart reflexd"
+: > "$LOG"
+sh "$subject" --update jev-fabric > /dev/null || fail "jev-fabric update failed"
+grep -qx 'systemctl --user restart reflexd' "$LOG" || fail "jev-fabric update did not restart reflexd"
+: > "$LOG"
+sh "$subject" --update herdr > /dev/null || fail "herdr update failed"
+! grep -q 'systemctl --user restart reflexd' "$LOG" || fail "herdr update unexpectedly restarted reflexd"
+
+# reflex self-update + behind detection when REFLEX_REPO is configured.
+mkdir -p "$d/selfrepo/linux"
+printf '0.9.0\n' > "$d/selfrepo/VERSION"
+cat > "$d/selfrepo/linux/install.sh" <<EOF
+#!/bin/sh
+echo "ran reflex install.sh" >> "$LOG"
+printf '0.9.1\n' > "$d/selfrepo/VERSION"
+EOF
+chmod +x "$d/selfrepo/linux/install.sh"
+printf '0.9.1\n' > "$d/reflex.ver"
+cat > "$d/bin/curl" <<'EOF'
+#!/bin/sh
+echo "curl $*" >> "$LOG"
+if [ -n "${STUB_OFFLINE:-}" ]; then exit 6; fi
+for a in "$@"; do
+  case $a in
+    *releases.herdr.dev/core/latest.json) cat "${CORE_JSON:-$D/core.json}"; exit 0 ;;
+    *herdr.dev/latest.json) cat "$D/herdr.json"; exit 0 ;;
+    *jev-fabric/releases/latest) printf '%s\n' "${JEV_TAG:-https://github.com/fabric-runtime/jev-fabric/releases/tag/v0.11.0}"; exit 0 ;;
+    *reflex*VERSION) cat "$D/reflex.ver"; exit 0 ;;
+  esac
+done
+exit 22
+EOF
+chmod +x "$d/bin/curl"
+: > "$LOG"
+REFLEX_REPO="$d/selfrepo" REFLEX_RELEASE_URL="https://example.invalid/reflex/VERSION" sh "$subject" ||
+  fail "reflex behind check failed"
+grep -qx 'reflex	0.9.0	0.9.1	behind' "$d/data/updates.tsv" ||
+  fail "reflex behind row missing: $(cat "$d/data/updates.tsv")"
+: > "$LOG"
+REFLEX_REPO="$d/selfrepo" sh "$subject" --update reflex > "$d/out" || fail "--update reflex failed"
+grep -qx 'ran reflex install.sh' "$LOG" || fail "--update reflex did not run install.sh"
+grep -qx 'systemctl --user restart reflexd' "$LOG" || fail "--update reflex did not restart reflexd"
+grep -qx 'reflex is 0.9.1' "$d/out" || fail "--update reflex output: $(cat "$d/out")"
 
 echo "ok: reflex-updates"

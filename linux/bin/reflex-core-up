@@ -121,8 +121,13 @@ if bound 30 hc server start > /dev/null 2>&1; then
 fi
 
 strikes=$((strikes + 1))
-delay=$((strikes * 20))
-[ "$delay" -le 60 ] || delay=60
+case $strikes in
+  1) delay=2 ;;
+  2) delay=5 ;;
+  3) delay=15 ;;
+  4) delay=30 ;;
+  *) delay=60 ;;
+esac
 printf '%s\n' "$strikes" > "$state/strikes"
 printf '%s\n' "$((now + delay))" > "$state/due"
 echo "herdr-core: not answering, and hc server start failed; trying again in $delay s" >&2

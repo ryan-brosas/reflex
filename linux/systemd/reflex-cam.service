@@ -1,0 +1,18 @@
+# Opt-in virtual camera sink: pipes /ws/cam?role=sink from reflexd through
+# ffmpeg into a v4l2loopback device. Requires v4l2loopback and ffmpeg.
+[Unit]
+Description=Reflex: virtual camera sink (v4l2loopback)
+After=reflexd.service
+Wants=reflexd.service
+ConditionPathExists=%h/.local/share/reflex/bin/reflex-cam
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REFLEX_DATA=%h/.local/share/reflex
+ExecStart=%h/.local/share/reflex/bin/reflex-cam
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

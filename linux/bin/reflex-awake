@@ -77,6 +77,8 @@ holding=0
 child=
 napping=
 held_what=
+ss_cookie=
+omarchy_owned=0
 last=0
 lockopen=0
 now=$(date +%s)
@@ -177,9 +179,66 @@ decide() {
   return 0
 }
 
+start_display_hold() {
+  if [ -z "$ss_cookie" ]; then
+    if command -v gdbus > /dev/null 2>&1; then
+      _out=$(gdbus call --session --dest org.freedesktop.ScreenSaver \
+        --object-path /org/freedesktop/ScreenSaver \
+        --method org.freedesktop.ScreenSaver.Inhibit Reflex "$why_hold" 2> /dev/null) || _out=
+      ss_cookie=$(printf '%s' "$_out" | sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p; t; s/[^0-9]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    elif command -v busctl > /dev/null 2>&1; then
+      _out=$(busctl --user call org.freedesktop.ScreenSaver \
+        /org/freedesktop/ScreenSaver org.freedesktop.ScreenSaver Inhibit \
+        ss Reflex "$why_hold" 2> /dev/null) || _out=
+      ss_cookie=$(printf '%s' "$_out" | sed -n 's/^u \([0-9][0-9]*\).*/\1/p; t; s/[^0-9]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    fi
+  fi
+  if [ "$omarchy_owned" -eq 0 ] && command -v omarchy-toggle-idle > /dev/null 2>&1; then
+    case $(omarchy-toggle-idle status 2> /dev/null || :) in
+      *'"enabled":true'*) ;;
+      *)
+        if omarchy-toggle-idle stay-awake > /dev/null 2>&1; then
+          omarchy_owned=1
+        fi
+        ;;
+    esac
+  fi
+  return 0
+}
+
+stop_display_hold() {
+  if [ -n "$ss_cookie" ]; then
+    if command -v gdbus > /dev/null 2>&1; then
+      gdbus call --session --dest org.freedesktop.ScreenSaver \
+        --object-path /org/freedesktop/ScreenSaver \
+        --method org.freedesktop.ScreenSaver.UnInhibit "$ss_cookie" > /dev/null 2>&1 || true
+    elif command -v busctl > /dev/null 2>&1; then
+      busctl --user call org.freedesktop.ScreenSaver \
+        /org/freedesktop/ScreenSaver org.freedesktop.ScreenSaver UnInhibit \
+        u "$ss_cookie" > /dev/null 2>&1 || true
+    fi
+    ss_cookie=
+  fi
+  if [ "$omarchy_owned" -eq 1 ]; then
+    if command -v omarchy-toggle-idle > /dev/null 2>&1; then
+      omarchy-toggle-idle allow-idle > /dev/null 2>&1 || true
+    fi
+    omarchy_owned=0
+  fi
+  return 0
+}
+
 start_hold() {
+  if [ "$display" -eq 1 ]; then
+    start_display_hold
+  else
+    stop_display_hold
+  fi
   if [ -n "$child" ] && [ "$what" = "$held_what" ] && kill -0 "$child" 2> /dev/null; then return 0; fi
   stop_hold
+  if [ "$display" -eq 1 ]; then
+    start_display_hold
+  fi
   # --what=sleep only by default: the screen may dim and lock while the
   # agents keep running, as the Mac's separate display assertion allows.
   # 9>&- whenever the singleton lock is open (no runtime dir or no flock: it
@@ -196,6 +255,7 @@ start_hold() {
 }
 
 stop_hold() {
+  stop_display_hold
   if [ -z "$child" ]; then return 0; fi
   kill "$child" 2> /dev/null
   wait "$child" 2> /dev/null
