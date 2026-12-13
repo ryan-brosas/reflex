@@ -161,4 +161,40 @@ fi
 grep -q ".pragma library" "$d/out" || fail "expected .pragma library error, got: $(cat "$d/out")"
 echo "ok   JS without .pragma library rejected"
 
+# 7. QML property named 'data' shadows Item.data default property and fails.
+make_valid_plugin "$d/bad_prop_data"
+cat > "$d/bad_prop_data/BadProp.qml" << 'EOF'
+import QtQuick
+Item {
+  readonly property var data: modelData
+  property var okParent: ({})
+}
+EOF
+if "$linter" "$d/bad_prop_data" > "$d/out" 2>&1; then
+  fail "readonly property var data unexpectedly passed"
+fi
+grep -q "Item.data" "$d/out" || fail "expected Item.data error, got: $(cat "$d/out")"
+
+make_valid_plugin "$d/bad_prop_data_rw"
+cat > "$d/bad_prop_data_rw/BadPropRw.qml" << 'EOF'
+import QtQuick
+Item {
+  property var data: ({})
+}
+EOF
+if "$linter" "$d/bad_prop_data_rw" > "$d/out" 2>&1; then
+  fail "property var data unexpectedly passed"
+fi
+grep -q "Item.data" "$d/out" || fail "expected Item.data error, got: $(cat "$d/out")"
+
+make_valid_plugin "$d/good_row_data"
+cat > "$d/good_row_data/GoodRow.qml" << 'EOF'
+import QtQuick
+Item {
+  readonly property var rowData: modelData
+}
+EOF
+"$linter" "$d/good_row_data" > "$d/out" 2>&1 || fail "rowData fixture failed: $(cat "$d/out")"
+echo "ok   QML property named data rejected and rowData accepted"
+
 echo "ok: test-qml-lint"

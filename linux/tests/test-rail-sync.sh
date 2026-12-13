@@ -18,8 +18,9 @@ mkdir -p "$repo/linux/bin" "$repo/linux/plugin/reflex.rail/tests" "$d/bin" "$d/h
 cp "$subject" "$repo/linux/bin/reflex-rail-sync"
 printf '{"id":"reflex.rail"}\n' > "$repo/linux/plugin/reflex.rail/manifest.json"
 printf 'unit\n' > "$repo/linux/plugin/reflex.rail/tests/x.test.mjs"
-export HOME="$d/home" XDG_CONFIG_HOME="$d/cfg" XDG_STATE_HOME="$d/state" LOG="$d/log" LIVE="$d/live" JOURNAL="$d/journal" REFLEX_SYNC_WAIT=3
+export HOME="$d/home" XDG_CONFIG_HOME="$d/cfg" XDG_STATE_HOME="$d/state" LOG="$d/log" LIVE="$d/live" LIVE_NO_SCREENS="$d/live_no_screens" JOURNAL="$d/journal" REFLEX_SYNC_WAIT=3
 : > "$JOURNAL"
+: > "$LIVE_NO_SCREENS"
 export PATH="$d/bin:$PATH"
 plugin=$XDG_CONFIG_HOME/omarchy/plugins/reflex.rail
 
@@ -27,7 +28,14 @@ cat > "$d/bin/omarchy-shell" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
   "shell ping") exit 0 ;;
-  "reflex.rail dump") [ -s "$LIVE" ] || exit 1; printf '{"build":"%s"}\n' "$(cat "$LIVE")" ;;
+  "reflex.rail dump")
+    [ -s "$LIVE" ] || exit 1
+    if [ -s "$LIVE_NO_SCREENS" ]; then
+      printf '{"build":"%s","screens":{}}\n' "$(cat "$LIVE")"
+    else
+      printf '{"build":"%s","screens":{"DP-1":1}}\n' "$(cat "$LIVE")"
+    fi
+    ;;
   *) exit 2 ;;
 esac
 EOF
@@ -39,9 +47,24 @@ ls "$XDG_CONFIG_HOME/omarchy/plugins" | grep -vx reflex.rail | sed 's/^/loaded e
 p=$XDG_CONFIG_HOME/omarchy/plugins/reflex.rail
 if grep -q BROKEN "$p/Service.qml" 2> /dev/null; then
   : > "$LIVE"
+  : > "$LIVE_NO_SCREENS"
   [ -n "${QUIET:-}" ] || printf '\033[33m WARN\033[0m qml: service plugin load failed for reflex.rail: %s/Service.qml:24:12: Illegal method name\n' "$p" >> "$JOURNAL"
+elif grep -q WIDGET_BROKEN "$p/Service.qml" "$p/BarWidget.qml" 2> /dev/null; then
+  : > "$LIVE"
+  printf '1\n' > "$LIVE_NO_SCREENS"
+  b=$(cat "$p/.build")
+  printf '\033[33m WARN\033[0m qml: Plugin widget reflex.rail failed: qs://%s/BarWidget.qml:606:3: Type Inbox unavailable\nqs://%s/Inbox.qml:748:17: Invalid property assignment: "data" is a read-only property\n' "$p" "$p" >> "$JOURNAL"
+  (sleep 0.1 && printf '%s\n' "$b" > "$LIVE") > /dev/null 2>&1 &
+elif [ -n "${STALE_OLD_ERR:-}" ]; then
+  : > "$LIVE"
+  : > "$LIVE_NO_SCREENS"
+  b=$(cat "$p/.build")
+  printf '\033[33m WARN\033[0m qml: Plugin widget reflex.rail failed: qs://%s/BarWidget.qml:606:3: Type Inbox unavailable\nqs://%s/Inbox.qml:748:17: Invalid property assignment: "data" is a read-only property\n' "$p" "$p" >> "$JOURNAL"
+  printf '  INFO: Launching config: "/usr/share/omarchy/shell/shell.qml"\n' >> "$JOURNAL"
+  (sleep 0.6 && printf '%s\n' "$b" > "$LIVE") > /dev/null 2>&1 &
 else
   : > "$LIVE"
+  : > "$LIVE_NO_SCREENS"
   b=$(cat "$p/.build")
   (sleep 0.3 && printf '%s\n' "$b" > "$LIVE") > /dev/null 2>&1 &
 fi
@@ -116,6 +139,24 @@ put 'BROKEN quiet'
 if QUIET=1 REFLEX_SYNC_WAIT=1 sync; then fail "quiet broken build exited 0"; fi
 grep -q 'did not load in 1 s' "$d/out" && grep -q "put back $h2, which is running" "$d/out" || fail "quiet broken build: message"
 [ "$(cat "$LIVE")" = "$h2" ] || fail "quiet broken build not replaced"
+
+# A BarWidget crash where Service.qml still answers dump with screens: {}: exit 1 quickly and roll back.
+put 'good 2'
+printf 'WIDGET_BROKEN\n' > "$repo/linux/plugin/reflex.rail/BarWidget.qml"
+t0=$(date +%s)
+if REFLEX_SYNC_WAIT=10 sync; then fail "widget broken build exited 0"; fi
+[ $(($(date +%s) - t0)) -le 3 ] || fail "waited $(($(date +%s) - t0)) s with widget error in the journal"
+grep -q '^  WARN qml: Plugin widget reflex\.rail failed:' "$d/out" || fail "widget failure not shown"
+grep -q 'Inbox\.qml:748:17: Invalid property assignment' "$d/out" || fail "Inbox.qml error line not shown"
+[ "$(cat "$plugin/.build")" = "$h2" ] && [ "$(cat "$LIVE")" = "$h2" ] || fail "widget broken build not replaced by $h2"
+rm -f "$repo/linux/plugin/reflex.rail/BarWidget.qml"
+
+# Stale hot-reload failure logged by the dying old shell before "INFO: Launching config:" must not roll back a good build.
+put 'good stale-old-err'
+STALE_OLD_ERR=1 sync || fail "stale old error caused rollback"
+h_stale=$(cat "$plugin/.build")
+[ "$(cat "$LIVE")" = "$h_stale" ] || fail "stale old error prevented new build from going live"
+grep -qx "reflex-rail-sync: running $h_stale" "$d/out" || fail "stale old error did not report running $h_stale"
 
 # The next good change installs over it as usual.
 put 'good 3'

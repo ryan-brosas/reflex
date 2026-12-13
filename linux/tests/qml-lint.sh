@@ -7,6 +7,7 @@
 #      blocks without `Style.duration` or `Style.reduceMotion`
 #   c) every `strings.t("key")` / `strings.tn("key", ...)` exists in `i18n/en.json`
 #   d) every `*.js` in the plugin starts with `.pragma library`
+#   e) no QML property named `data` (shadows Item.data default property)
 #
 # Usage:
 #   linux/tests/qml-lint.sh [PLUGIN_DIR]
@@ -137,6 +138,7 @@ anim_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*Animat(?:ion|or)(?:\s+on\s+[A-Za-
 dur_re = re.compile(r"\bduration\s*:\s*([^;\n}]+)")
 bare_num_re = re.compile(r"^\d+(?:\.\d+)?$")
 key_re = re.compile(r"""\bstrings\.tn?\(\s*(["'])([^"']+)\1""")
+prop_data_re = re.compile(r"\bproperty\s+(?:list<[^>]+>|[A-Za-z_][A-Za-z0-9_.]*)\s+data\b")
 
 for path in qml_files:
     with open(path, "r", encoding="utf-8") as f:
@@ -182,6 +184,11 @@ for path in qml_files:
             if key not in en_keys:
                 line = no_comments[: km.start()].count("\n") + 1
                 fail(path, line, f"i18n key '{key}' missing from i18n/en.json")
+
+    # (e) no QML property named 'data' (shadows Item.data default property)
+    for pm in prop_data_re.finditer(code_only):
+        line = code_only[: pm.start()].count("\n") + 1
+        fail(path, line, "QML property named 'data' shadows Item.data default property")
 
 if failures:
     for msg in failures:

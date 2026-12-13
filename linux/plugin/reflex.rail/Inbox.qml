@@ -730,20 +730,20 @@ KeyboardPanel {
 
               Item {
                 id: rowItem
-                readonly property var data: rowWrap.modelData
+                readonly property var rowData: rowWrap.modelData
                 readonly property int rowIndex: rowWrap.index
                 readonly property bool selected: rowIndex === panel.cursor
                 // A background session's note carries the session it is about:
                 // it gets its Remove, and its text leaves that word room.
-                readonly property string bgId: Rail.bgSession(data.pane)
-                readonly property bool hasActions: bgId !== "" || data.type === "stopped"
+                readonly property string bgId: Rail.bgSession(rowData.pane)
+                readonly property bool hasActions: bgId !== "" || rowData.type === "stopped"
                 readonly property real removeSpace: hasActions ? 132 : 0
-                readonly property int indent: data.type === "agent" && typeof data.depth === "number" && data.depth > 0
-                  ? Math.min(Rail.MAX_DEPTH, data.depth) * 16 : 0
+                readonly property int indent: rowData.type === "agent" && typeof rowData.depth === "number" && rowData.depth > 0
+                  ? Math.min(Rail.MAX_DEPTH, rowData.depth) * 16 : 0
                 width: parent.width
                 height: Math.max(24, rowTexts.implicitHeight + 10)
                 // Gone rows dim during the 6 s SteadyRows grace; old replies fade.
-                opacity: data.gone ? 0.4 : (data.type === "reply" && rowIndex > 0 ? 0.6 : 1)
+                opacity: rowData.gone ? 0.4 : (rowData.type === "reply" && rowIndex > 0 ? 0.6 : 1)
 
                 Rectangle {
                   anchors.fill: parent
@@ -768,8 +768,8 @@ KeyboardPanel {
                   y: 6
                   width: 12
                   height: 12
-                  mark: rowItem.data.mark
-                  remote: rowItem.data.machine !== ""
+                  mark: rowItem.rowData.mark
+                  remote: rowItem.rowData.machine !== ""
                   foreground: panel.foreground
                   ground: panel.ground
                 }
@@ -783,14 +783,14 @@ KeyboardPanel {
 
                   // An agent's own title comes first, its state under it.
                   Text {
-                    visible: (rowItem.data.type === "agent" || rowItem.data.type === "bg" || rowItem.data.type === "stopped") && rowItem.data.title !== ""
+                    visible: (rowItem.rowData.type === "agent" || rowItem.rowData.type === "bg" || rowItem.rowData.type === "stopped") && rowItem.rowData.title !== ""
                     width: parent.width
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
-                    text: rowItem.data.title
-                    color: rowItem.data.type === "stopped" ? panel.muted : panel.foreground
+                    text: rowItem.rowData.title
+                    color: rowItem.rowData.type === "stopped" ? panel.muted : panel.foreground
                     font.family: panel.fontFamily
                     font.pixelSize: Style.font.body
                     font.bold: true
@@ -800,16 +800,16 @@ KeyboardPanel {
                   // own line is its title, so it is drawn as one (board 11).
                   Item {
                     width: parent.width
-                    height: rowItem.data.type === "note" ? 17 : 15
-                    visible: rowItem.data.head !== ""
+                    height: rowItem.rowData.type === "note" ? 17 : 15
+                    visible: rowItem.rowData.head !== ""
 
                     Text {
                       id: rowAge
                       anchors.right: parent.right
                       anchors.verticalCenter: parent.verticalCenter
-                      visible: typeof rowItem.data.ageMs === "number"
+                      visible: typeof rowItem.rowData.ageMs === "number"
                       textFormat: Text.PlainText
-                      text: typeof rowItem.data.ageMs === "number" ? Rail.age(rowItem.data.ageMs) : ""
+                      text: typeof rowItem.rowData.ageMs === "number" ? Rail.age(rowItem.rowData.ageMs) : ""
                       color: panel.muted
                       font.family: panel.fontFamily
                       font.pixelSize: 11
@@ -817,7 +817,7 @@ KeyboardPanel {
 
                     Rectangle {
                       id: rowChip
-                      visible: rowItem.data.machine !== ""
+                      visible: rowItem.rowData.machine !== ""
                       anchors.right: rowAge.visible ? rowAge.left : parent.right
                       anchors.rightMargin: 6
                       anchors.verticalCenter: parent.verticalCenter
@@ -832,7 +832,7 @@ KeyboardPanel {
                         id: rowChipText
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
-                        text: rowItem.data.machine
+                        text: rowItem.rowData.machine
                         color: panel.teal
                         font.family: panel.fontFamily
                         font.pixelSize: 10
@@ -846,23 +846,23 @@ KeyboardPanel {
                       anchors.verticalCenter: parent.verticalCenter
                       textFormat: Text.PlainText
                       elide: Text.ElideRight
-                      text: rowItem.data.head
-                      color: rowItem.data.type === "note" ? panel.foreground : panel.secondary
+                      text: rowItem.rowData.head
+                      color: rowItem.rowData.type === "note" ? panel.foreground : panel.secondary
                       font.family: panel.fontFamily
-                      font.pixelSize: rowItem.data.type === "note" ? Style.font.body : 11
-                      font.bold: rowItem.data.type === "note"
+                      font.pixelSize: rowItem.rowData.type === "note" ? Style.font.body : 11
+                      font.bold: rowItem.rowData.type === "note"
                     }
                   }
 
                   // A post's or note's title, under its head.
                   Text {
-                    visible: rowItem.data.type !== "agent" && rowItem.data.type !== "bg" && rowItem.data.type !== "stopped" && rowItem.data.title !== ""
+                    visible: rowItem.rowData.type !== "agent" && rowItem.rowData.type !== "bg" && rowItem.rowData.type !== "stopped" && rowItem.rowData.title !== ""
                     width: parent.width
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
-                    text: rowItem.data.title
+                    text: rowItem.rowData.title
                     color: panel.foreground
                     font.family: panel.fontFamily
                     font.pixelSize: Style.font.body
@@ -870,14 +870,14 @@ KeyboardPanel {
                   }
 
                   Text {
-                    visible: rowItem.data.body !== ""
+                    visible: rowItem.rowData.body !== ""
                     width: parent.width
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     maximumLineCount: 2
                     elide: Text.ElideRight
-                    text: rowItem.data.body
-                    color: rowItem.selected || (rowItem.data.type === "reply" && rowItem.rowIndex === 0) ? panel.foreground : panel.secondary
+                    text: rowItem.rowData.body
+                    color: rowItem.selected || (rowItem.rowData.type === "reply" && rowItem.rowIndex === 0) ? panel.foreground : panel.secondary
                     font.family: panel.fontFamily
                     font.pixelSize: Style.font.body
                   }
@@ -886,11 +886,11 @@ KeyboardPanel {
                 MouseArea {
                   id: rowHit
                   anchors.fill: parent
-                  enabled: !rowItem.data.gone
+                  enabled: !rowItem.rowData.gone
                   hoverEnabled: true
-                  cursorShape: rowItem.data.gone ? Qt.ArrowCursor : Qt.PointingHandCursor
+                  cursorShape: rowItem.rowData.gone ? Qt.ArrowCursor : Qt.PointingHandCursor
                   onClicked: {
-                    if (!panel.rail || rowItem.data.gone) return
+                    if (!panel.rail || rowItem.rowData.gone) return
                     panel.rail.inboxSelect(rowItem.rowIndex)
                     panel.rail.inboxKey("enter")
                   }
@@ -905,7 +905,7 @@ KeyboardPanel {
                   spacing: 6
 
                   Item {
-                    visible: rowItem.bgId !== "" || (rowItem.data.type === "stopped" && !rowItem.data.busy)
+                    visible: rowItem.bgId !== "" || (rowItem.rowData.type === "stopped" && !rowItem.rowData.busy)
                     anchors.verticalCenter: parent.verticalCenter
                     width: rowSecondaryText.implicitWidth
                     height: rowSecondaryText.implicitHeight
@@ -913,7 +913,7 @@ KeyboardPanel {
                     Text {
                       id: rowSecondaryText
                       textFormat: Text.PlainText
-                      text: rowItem.bgId !== "" ? panel.removeLabel(rowItem.bgId) : panel.dismissLabel(rowItem.data.pane)
+                      text: rowItem.bgId !== "" ? panel.removeLabel(rowItem.bgId) : panel.dismissLabel(rowItem.rowData.pane)
                       color: panel.amber
                       font.family: panel.fontFamily
                       font.pixelSize: 11
@@ -929,13 +929,13 @@ KeyboardPanel {
                         if (!panel.rail) return
                         panel.rail.inboxSelect(rowItem.rowIndex)
                         if (rowItem.bgId !== "") panel.rail.inboxKey("remove")
-                        else panel.rail.armStoppedDismiss(rowItem.data.pane)
+                        else panel.rail.armStoppedDismiss(rowItem.rowData.pane)
                       }
                     }
                   }
 
                   Rectangle {
-                    visible: rowItem.data.actionLabel !== ""
+                    visible: rowItem.rowData.actionLabel !== ""
                     anchors.verticalCenter: parent.verticalCenter
                     width: actionCapsuleText.implicitWidth + 12
                     height: 18
@@ -946,7 +946,7 @@ KeyboardPanel {
                       id: actionCapsuleText
                       anchors.centerIn: parent
                       textFormat: Text.PlainText
-                      text: rowItem.data.actionLabel
+                      text: rowItem.rowData.actionLabel
                       color: panel.foreground
                       font.family: panel.fontFamily
                       font.pixelSize: 10
