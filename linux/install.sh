@@ -310,7 +310,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \
-  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$repo/linux/bin/reflex-themes" \
+  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$repo/linux/bin/reflex-themes" "$repo/linux/bin/reflex-theme-hook" \
   "$repo/linux/bin/reflex-daemon" "$repo/linux/bin/reflex-cam" "$share/bin.new/"
 printf '%s\n' "$repo" > "$share/repo-path"
 # The skill a moved session follows (`reflex skill install` looks for it next
@@ -355,13 +355,14 @@ ln -sfn ../remote.json "$share/web/remote.json"
 # Same for the tailnet: reflex-tailscale writes $share/tailscale.json, which
 # web Settings reads as a plain file.
 ln -sfn ../tailscale.json "$share/web/tailscale.json"
-# The Machines card's rows (machines.json) and the Accounts cards' plan usage
-# (profile-usage.json) are private to this desktop. reflex-machines-ui and
-# reflex-profiles write them into $share and the page reads them through
-# reflexd's token-authenticated GET /api/data/<name> (ADR 0004). They are not
-# linked into web/, which reflexd serves to anyone; web/ is rebuilt from the
-# checkout above on every install, so the links an earlier install made are gone
-# with the old one.
+# The Machines card's rows (machines.json), the Setup summary (setup.json: account
+# name, roots, installed harnesses, default harness, decision provider) and the
+# Accounts cards' plan usage (profile-usage.json) are private to this desktop.
+# reflex-machines-ui, reflex-roots and reflex-profiles write them into $share and
+# the page reads them through reflexd's token-authenticated GET /api/data/<name>
+# (ADR 0004). They are not linked into web/, which reflexd serves to anyone; web/
+# is rebuilt from the checkout above on every install, so the links an earlier
+# install made are gone with the old one.
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -642,6 +643,10 @@ echo "reflexd is running on 127.0.0.1:$port"
 # what /api/config knows until the timer first fires.
 "$share/bin/reflex-machines-ui" > /dev/null 2>&1 || true
 
+# Setup summary for web Settings (account name, roots, harnesses on PATH,
+# default harness, decision provider; no secrets).
+REFLEX_DATA="$share" "$share/bin/reflex-roots" --refresh > /dev/null 2>&1 || true
+
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.
 echo "herdr-core: kept running (REFLEX_START_CORE=0 in reflexd.env turns that off)"
@@ -667,6 +672,9 @@ REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-profiles" > /dev/nul
 # first time the pane opens; the pane rescans each time it is opened.
 REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-themes" > /dev/null 2>&1 ||
   echo "Themes: not written yet; run: $share/bin/reflex-themes" >&2
+if command -v omarchy > /dev/null 2>&1; then
+  omarchy hook install theme-set "$share/bin/reflex-theme-hook" > /dev/null 2>&1 || true
+fi
 
 # The tailnet, read and never configured here: a Serve port exposes reflexd on
 # your tailnet, so turning it on is your command (reflex-tailscale --on).

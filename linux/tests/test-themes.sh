@@ -171,4 +171,39 @@ jq -e '.themes[] | select(.name == "Sys Only") | .background == "#404040"' "$d/m
 [ "$(jq '[.themes[] | select(.name == "User Only")] | length' "$d/multi.json")" = 1 ] ||
   fail "duplicate theme User Only was not deduplicated"
 
+# Omarchy active theme sync: reads colors.toml mode (dark/light) and ghostty.conf as "Omarchy".
+om_dir=$d/omarchy-theme
+mkdir -p "$om_dir"
+cat > "$om_dir/colors.toml" <<'TOML'
+mode = "dark"
+background = "#000000"
+TOML
+cat > "$om_dir/ghostty.conf" <<'CONF'
+background = #000000
+foreground = #efefef
+cursor-color = #f3f3f3
+selection-background = #1a1a1a
+palette = 0=#000000
+palette = 7=#efefef
+CONF
+REFLEX_OMARCHY_THEME_DIR=$om_dir "$subject" > "$d/om-dark.json" || fail "omarchy dark theme failed"
+jq -e '.desktopMode == "dark"' "$d/om-dark.json" > /dev/null || fail "desktopMode was not dark: $(jq -c .desktopMode "$d/om-dark.json")"
+jq -e '.themes[] | select(.name == "Omarchy") | .background == "#000000" and .foreground == "#efefef" and .cursor == "#f3f3f3"' "$d/om-dark.json" > /dev/null ||
+  fail "Omarchy ghostty.conf was not parsed"
+
+cat > "$om_dir/colors.toml" <<'TOML'
+mode = "light"
+TOML
+REFLEX_OMARCHY_THEME_DIR=$om_dir "$subject" > "$d/om-light.json" || fail "omarchy light theme failed"
+jq -e '.desktopMode == "light"' "$d/om-light.json" > /dev/null || fail "desktopMode was not light"
+
+rm -f "$om_dir/colors.toml"
+: > "$om_dir/light.mode"
+REFLEX_OMARCHY_THEME_DIR=$om_dir "$subject" > "$d/om-light-marker.json" || fail "omarchy light.mode failed"
+jq -e '.desktopMode == "light"' "$d/om-light-marker.json" > /dev/null || fail "light.mode fallback was not light"
+
+# reflex-theme-hook updates themes.json when invoked as an Omarchy hook.
+REFLEX_OMARCHY_THEME_DIR=$om_dir REFLEX_THEMES_BIN="$subject" sh "$PWD/linux/bin/reflex-theme-hook" || fail "reflex-theme-hook failed"
+jq -e '.desktopMode == "light"' "$REFLEX_WEB/themes.json" > /dev/null || fail "reflex-theme-hook did not update themes.json"
+
 echo "PASS: reflex-themes lists, adds, refuses and opens."

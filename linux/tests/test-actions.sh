@@ -387,6 +387,8 @@ enqueue 0000000000000024 '{"id":"0000000000000024","action":"themesList","args":
 enqueue 0000000000000025 "{\"id\":\"0000000000000025\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors20\"],\"at\":39,\"local\":true}"
 enqueue 0000000000000026 '{"id":"0000000000000026","action":"themesFolder","args":[],"at":40,"local":true}'
 enqueue 0000000000000027 '{"id":"0000000000000027","action":"doctor","args":[],"at":41,"local":true}'
+enqueue 0000000000000028 '{"id":"0000000000000028","action":"railStatus","args":[],"at":42,"local":true}'
+enqueue 0000000000000029 '{"id":"0000000000000029","action":"railEnable","args":[],"at":43,"local":true}'
 run_runner
 
 assert_ok 0000000000000003 '.data == ["/srv/app","/srv/app2","/srv/a\\nb"]'
@@ -426,6 +428,8 @@ assert_ok 0000000000000024 '.text == "Loaded 1 themes." and .data.themes[0].name
 assert_ok 0000000000000025 '.text == "Imported Rose Pine." and .data.themes[0].background == "#101010"'
 assert_ok 0000000000000026 '.text | contains("Opened /tmp/themes")'
 assert_ok 0000000000000027 '.text == "Checked this desktop." and .data[0].id == "hc" and .data[0].state == "ok"'
+assert_ok 0000000000000028 '.data.shellActive == true and .data.installed == true and .data.enabled == true and ((.data | has("active")) | not) and .text == "Rail enabled and running."'
+assert_ok 0000000000000029 '(.text | contains("enabled reflex.rail")) and (.text | contains("synced rail")) and .data.synced == true'
 grep -q '^reflex-themes --add Rose Pine ' "$TEST_CALLS" || fail "themeImport never ran reflex-themes --add"
 grep -qxF 'reflex-themes --open' "$TEST_CALLS" || fail "themesFolder never ran reflex-themes --open"
 
@@ -480,6 +484,15 @@ grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove removed /
 assert_ok 0000000000000022 '.data.profiles[0] == "claude[work]"'
 ! grep -qxF 'reflex-profiles usage' "$TEST_CALLS" || fail "profilesRefresh re-ran profile usage within 180s"
 grep -q '127\.0\.0\.1:47823/api/reindex' "$TEST_CALLS" || fail "expected default port 47823 in reindex curl call"
+
+mkdir -p "$tmp/nosync/bin"
+cp "$runner" "$tmp/nosync/bin/reflex-actions"
+chmod +x "$tmp/nosync/bin/reflex-actions"
+mv "$tmp/bin/reflex-rail-sync" "$tmp/reflex-rail-sync.bak"
+enqueue 000000000000002a '{"id":"000000000000002a","action":"railEnable","args":[],"at":42,"local":true}'
+PATH="$tmp/bin:$tmp/sysbin" REFLEX_TOKEN="should-be-stripped" HC_TERMINAL_ID="999" OMARCHY_PATH="/usr/share/omarchy" "$tmp/nosync/bin/reflex-actions"
+mv "$tmp/reflex-rail-sync.bak" "$tmp/bin/reflex-rail-sync"
+assert_ok 000000000000002a '.data.synced == false and (.text | contains("Skipped reflex-rail-sync"))'
 
 # 2d. Memory removal by id and timestamp: a × on a Routing memory row sends
 # `send|corr:<i>:<at>`, which deletes the entry the page listed even after the
@@ -564,11 +577,9 @@ enqueue bad000000000001a '{"id":"bad000000000001a","action":"themeImport","args"
 enqueue bad000000000001b "{\"id\":\"bad000000000001b\",\"action\":\"themeImport\",\"args\":[\"../x\",\"$colors20\"],\"at\":1,\"local\":true}"
 enqueue bad000000000001c "{\"id\":\"bad000000000001c\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors19\"],\"at\":1,\"local\":true}"
 enqueue bad000000000001d '{"id":"bad000000000001d","action":"profileUsage","args":[],"at":1,"local":true}'
-enqueue bad0000000000025 '{"id":"bad0000000000025","action":"railStatus","args":[],"at":1,"local":true}'
-enqueue bad0000000000026 '{"id":"bad0000000000026","action":"railEnable","args":[],"at":1,"local":true}'
 run_runner
 [ ! -s "$TEST_CALLS" ] || fail "refused requests still called stubs: $(cat "$TEST_CALLS")"
-for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 25 26; do
+for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d; do
   case "$bid" in
     ?) assert_fail "bad000000000000$bid" ;;
     ??) assert_fail "bad00000000000$bid" ;;
@@ -712,7 +723,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 36 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 38 actions, refusals, pruning, and unit wiring verified."
 
 # 6. New desktop-only actions & reflex update
 : > "$TEST_CALLS"

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Test linux/bin/reflex-roots: REFLEX_ROOTS and REFLEX_HARNESS updates in
 # reflexd.env (atomic rewrite, mode 0600), settings.json harness alignment,
-# reflexd restart and health check, PATH filtering for harnesses, and status
-# reporting sentence (no setup.json written).
+# reflexd restart and health check, setup.json generation (no secrets), PATH
+# filtering for harnesses, and status reporting sentence.
 set -eu
 cd "$(dirname "$0")/../.."
 subject=$PWD/linux/bin/reflex-roots
@@ -85,18 +85,28 @@ DECISION_CREDENTIAL_COMMAND='$cred'
 EOF
 )
 
-# 1. Default harness is claude when unset; --json/--refresh are no longer supported.
+# 1. Default harness is claude when unset; --json/--refresh write setup.json (0600) with no secrets.
 sed '/^REFLEX_HARNESS=/d' "$envfile" >"$d/env.noharness"
 mv "$d/env.noharness" "$envfile"
 chmod 600 "$envfile"
 "$subject" >"$d/default_show" 2>&1 || fail "show without REFLEX_HARNESS failed"
 grep -qF "Default harness: claude" "$d/default_show" || fail "default harness should be claude: $(cat "$d/default_show")"
-if "$subject" --json 2>/dev/null; then fail "--json should be rejected"; fi
-if "$subject" --refresh 2>/dev/null; then fail "--refresh should be rejected"; fi
-[ ! -e "$d/data/setup.json" ] || fail "setup.json must not be generated"
+
+printf 'REFLEX_HARNESS=pi\n' >>"$envfile"
+out=$("$subject" --json) || fail "--json failed"
+setup="$d/data/setup.json"
+[ -f "$setup" ] || fail "setup.json not written"
+[ "$(stat -c %a "$setup")" = 600 ] || fail "setup.json mode should be 600"
+[ "$(jq -r '.rootsMode' "$setup")" = "auto" ] || fail "expected rootsMode auto"
+[ "$(jq -r '.harness' "$setup")" = "pi" ] || fail "expected harness pi"
+[ "$(jq -r '.provider' "$setup")" = "gemini" ] || fail "expected provider gemini"
+[ "$(jq -r '.providerName' "$setup")" = "Gemini Decision" ] || fail "expected providerName Gemini Decision"
+[ "$(jq -c '.installed' "$setup")" = '["claude","codex","pi"]' ] || fail "unexpected installed list: $(cat "$setup")"
+printf '%s' "$out" | grep -qF "$token" && fail "secret token leaked to --json stdout"
+grep -qF "$token" "$setup" && fail "secret token leaked to setup.json"
+grep -qF "secret-tool" "$setup" && fail "credential command leaked to setup.json"
 
 # 2. show output lists summary and PATH-filtered status sentence without secrets.
-printf 'REFLEX_HARNESS=pi\n' >>"$envfile"
 "$subject" >"$d/show" 2>&1 || fail "show failed"
 grep -qF "Default harness: pi" "$d/show" || fail "show missing default harness" "$d/show"
 grep -qF "codex doesn't yet" "$d/show" || fail "show missing PATH-filtered status sentence" "$d/show"
@@ -122,6 +132,8 @@ grep -qF "http://127.0.0.1:47999/api/health" "$LOG" || fail "add did not poll /a
 grep -qFx "REFLEX_ROOTS=$d/dir1:$d/dir2" "$envfile" || fail "add dir2 failed: $(cat "$envfile")"
 "$subject" add "$d/dir1" >"$d/out" || fail "duplicate add failed"
 grep -qFx "REFLEX_ROOTS=$d/dir1:$d/dir2" "$envfile" || fail "duplicate add duplicated root"
+[ "$(jq -c '.roots' "$setup")" = "[\"$d/dir1\",\"$d/dir2\"]" ] || fail "setup.json roots mismatch"
+[ "$(jq -r '.rootsMode' "$setup")" = "explicit" ] || fail "setup.json rootsMode should be explicit"
 
 # Invalid adds must fail without touching env or restarting.
 nl='
@@ -175,12 +187,14 @@ if "$subject" set --no-restart "$d/dir1\\sub" 2>/dev/null; then fail "set accept
 ! grep -qF "REFLEX_BIND" "$envfile" || fail "rejected set injected REFLEX_BIND"
 [ ! -s "$LOG" ] || fail "rejected set restarted reflexd"
 
-# 5b. Unnormalized REFLEX_ROOTS in reflexd.env (trailing slash, ~/, duplicates) normalizes in add and remove.
+# 5b. Unnormalized REFLEX_ROOTS in reflexd.env (trailing slash, ~/, duplicates) normalizes in setup.json, add, and remove.
 mkdir -p "$d/home/sub"
 "$subject" auto --no-restart >/dev/null
 _tmp_env=$(cat "$envfile")
 printf '%s\n' "$_tmp_env" | sed "s|^REFLEX_ROOTS=.*|REFLEX_ROOTS=$d/dir1/:~/sub/:$d/dir1|" >"$envfile"
 chmod 600 "$envfile"
+"$subject" --json >"$d/norm.json" || fail "--json failed with unnormalized REFLEX_ROOTS"
+[ "$(jq -c '.roots' "$d/norm.json")" = "[\"$d/dir1\",\"$d/home/sub\"]" ] || fail "setup.json did not normalize REFLEX_ROOTS: $(cat "$d/norm.json")"
 "$subject" add --no-restart "$d/dir1" >"$d/out" || fail "add existing unnormalized root failed"
 grep -qFx "REFLEX_ROOTS=$d/dir1:$d/home/sub" "$envfile" || fail "add did not normalize/dedup REFLEX_ROOTS: $(cat "$envfile")"
 printf '%s\n' "$_tmp_env" | sed "s|^REFLEX_ROOTS=.*|REFLEX_ROOTS=$d/dir1/:~/sub/|" >"$envfile"
@@ -231,6 +245,7 @@ grep -qFx "REFLEX_HARNESS=claude" "$envfile" || fail "harness did not update REF
 [ "$(stat -c %a "$settings")" = 600 ] || fail "settings.json lost mode 600"
 [ "$(jq -r '.harness // ""' "$settings")" = "" ] || fail "settings.json still has stale harness"
 [ "$(jq -r '.defaultMachine' "$settings")" = "vps" ] || fail "settings.json lost defaultMachine"
+[ "$(jq -r '.harness' "$setup")" = "claude" ] || fail "setup.json harness not updated"
 grep -qFx "systemctl --user restart reflexd" "$LOG" || fail "harness did not restart reflexd"
 
 before=$(cat "$envfile")

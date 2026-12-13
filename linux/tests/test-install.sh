@@ -51,16 +51,18 @@ for f in awake remote; do
   grep -q "ln -sfn \.\./$f\.json \"\$share/web/$f\.json\"" linux/install.sh ||
     fail "web/$f.json is not linked into the served web folder: an update that recopies web/ hides its rows"
 done
-# machines.json and profile-usage.json are the private ones: no link.
-for f in machines profile-usage; do
+# setup.json, machines.json and profile-usage.json are the private ones: no link.
+for f in setup machines profile-usage; do
   grep -q "ln -sfn .*$f\.json" linux/install.sh &&
     fail "install.sh links $f.json into web/, which reflexd serves without a token"
 done
 
-# One run at install writes the Remote Access state, so the rows are
+# One run at install writes the Remote Access and setup states, so the rows are
 # there on the first page load instead of only after you happen to run the helper.
 grep -q "\"\$bin/reflex-remote\" status" linux/install.sh ||
   fail "install.sh never runs reflex-remote, so its rows wait for you to run it"
+grep -q "\"\$share/bin/reflex-roots\" --refresh" linux/install.sh ||
+  fail "install.sh never refreshes setup.json, so the Setup/Roots state waits for a manual run"
 
 # About shows the build this install came from (the Mac's Version line), so the
 # marker beside the page carries version, build and commit from reflex-updates
@@ -160,6 +162,7 @@ run_install() {
 }
 
 envfile="$d/home/.local/share/reflex/reflexd.env"
+setupjson="$d/home/.local/share/reflex/setup.json"
 webdir="$d/home/.local/share/reflex/web"
 
 # Run 1: initial install defaults to REFLEX_ROOTS=auto.
@@ -170,12 +173,13 @@ run_install SYSCTL_LOG="$d/sysctl.log"
 grep -qFx 'REFLEX_ROOTS=auto' "$envfile" || fail "initial install did not write REFLEX_ROOTS=auto"
 token1=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)
 [ -n "$token1" ] || fail "initial install wrote empty REFLEX_TOKEN"
-# machines.json and profile-usage.json are private: reflexd serves
+# machines.json, setup.json and profile-usage.json are private: reflexd serves
 # web/ without the token, so none of them is linked there (GET /api/data/<name>).
-for f in machines.json profile-usage.json; do
+for f in machines.json setup.json profile-usage.json; do
   [ ! -e "$webdir/$f" ] && [ ! -L "$webdir/$f" ] ||
     fail "install.sh links $f into web/, which reflexd serves without a token"
 done
+[ "$(jq -r '.rootsMode' "$setupjson")" = "auto" ] || fail "setup.json rootsMode not auto on Run 1"
 [ -x "$d/home/.local/share/reflex/scripts/reflex-remote.sh" ] ||
   fail "install.sh did not install scripts/reflex-remote.sh"
 
@@ -214,13 +218,13 @@ grep -q 'systemctl --user disable --now reflex-profile-usage\.timer' "$d/sysctl.
   fail "install.sh did not disable legacy reflex-profile-usage.timer"
 # Links an earlier install made are gone after the next one: web/ is rebuilt
 # from the checkout on every run (no line of install.sh removes them by name).
-for f in machines.json profile-usage.json; do
+for f in machines.json setup.json profile-usage.json; do
   ln -s "../$f" "$webdir/$f"
 done
 
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"
-for f in machines.json profile-usage.json; do
+for f in machines.json setup.json profile-usage.json; do
   [ ! -e "$webdir/$f" ] && [ ! -L "$webdir/$f" ] ||
     fail "a rerun left the stale web/$f link"
 done

@@ -36,8 +36,8 @@ function makeDaemon(dir: string, web: string, token = 'secret-tok'): Daemon {
   return new Daemon(cfg)
 }
 
-test('the allowlist is exactly the two private data files', () => {
-  expect([...DATA_FILES].sort()).toEqual(['machines.json', 'profile-usage.json'])
+test('the allowlist is exactly the three private data files', () => {
+  expect([...DATA_FILES].sort()).toEqual(['machines.json', 'profile-usage.json', 'setup.json'])
 })
 
 test('readDataFile serves an allowlisted regular file and nothing else', () =>
@@ -45,21 +45,19 @@ test('readDataFile serves an allowlisted regular file and nothing else', () =>
     writeFileSync(join(dir, 'machines.json'), '{"rows":[]}\n')
     writeFileSync(join(dir, 'settings.json'), '{"secret":1}')
     writeFileSync(join(dir, 'reflexd.env'), 'REFLEX_TOKEN=x')
-    writeFileSync(join(dir, 'setup.json'), '{"harness":"pi"}')
     expect(readDataFile(dir, 'machines.json')).toEqual({ok: true, body: '{"rows":[]}\n'})
-    for (const name of ['settings.json', 'reflexd.env', 'setup.json', '../settings.json', '..%2fsettings.json', 'machines.json/', '/machines.json', 'machines.json\0', '', 'Machines.json']) {
+    for (const name of ['settings.json', 'reflexd.env', '../settings.json', '..%2fsettings.json', 'machines.json/', '/machines.json', 'machines.json\0', '', 'Machines.json']) {
       expect(readDataFile(dir, name)).toMatchObject({ok: false, status: 404})
     }
     // Missing file, directory, symlink, oversize.
-    expect(readDataFile(dir, 'profile-usage.json')).toMatchObject({ok: false, status: 404})
+    expect(readDataFile(dir, 'setup.json')).toMatchObject({ok: false, status: 404})
     mkdirSync(join(dir, 'profile-usage.json'))
     expect(readDataFile(dir, 'profile-usage.json')).toMatchObject({ok: false, status: 404})
     rmSync(join(dir, 'profile-usage.json'), {recursive: true})
     symlinkSync(join(dir, 'settings.json'), join(dir, 'profile-usage.json'))
     expect(readDataFile(dir, 'profile-usage.json')).toMatchObject({ok: false, status: 404})
-    unlinkSync(join(dir, 'profile-usage.json'))
-    writeFileSync(join(dir, 'profile-usage.json'), 'x'.repeat(MAX_DATA_BYTES + 1))
-    expect(readDataFile(dir, 'profile-usage.json')).toMatchObject({ok: false, status: 413})
+    writeFileSync(join(dir, 'setup.json'), 'x'.repeat(MAX_DATA_BYTES + 1))
+    expect(readDataFile(dir, 'setup.json')).toMatchObject({ok: false, status: 413})
   }))
 
 test('readDataFile answers 404 for a FIFO at once instead of blocking in open', () =>
@@ -92,9 +90,9 @@ test('HTTP GET /api/data/<name> needs the token, serves only the allowlist, and 
       expect(ok.headers.get('cache-control')).toBe('no-store')
       expect(ok.headers.get('content-type')).toContain('application/json')
       expect(await ok.json()).toEqual({at: 1, rows: [{key: 'vps'}]})
-      const cookie = await fetch(`${base}/api/data/machines.json`, {headers: {cookie: 'reflex_session=secret-tok'}})
+      const cookie = await fetch(`${base}/api/data/setup.json`, {headers: {cookie: 'reflex_session=secret-tok'}})
       expect(cookie.status).toBe(200)
-      expect(await cookie.json()).toEqual({at: 1, rows: [{key: 'vps'}]})
+      expect(await cookie.json()).toEqual({harness: 'pi'})
 
       // Missing allowlisted file: 404.
       const missing = await fetch(`${base}/api/data/profile-usage.json`, {headers: auth})
@@ -102,8 +100,8 @@ test('HTTP GET /api/data/<name> needs the token, serves only the allowlist, and 
       expect(missing.headers.get('cache-control')).toBe('no-store')
       expect(await missing.json()).toEqual({ok: false, error: 'not found'})
 
-      // Allowlist and traversal (including retired setup.json).
-      for (const p of ['settings.json', 'reflexd.env', 'setup.json', '..%2fsettings.json', '%2e%2e%2fsettings.json', 'machines.json%00', 'machines.json/', 'MACHINES.JSON', '']) {
+      // Allowlist and traversal.
+      for (const p of ['settings.json', 'reflexd.env', '..%2fsettings.json', '%2e%2e%2fsettings.json', 'machines.json%00', 'machines.json/', 'MACHINES.JSON', '']) {
         const r = await fetch(`${base}/api/data/${p}`, {headers: auth})
         expect(r.status).toBe(404)
         expect(JSON.stringify(await r.json())).not.toContain('secret')
