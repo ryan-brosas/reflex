@@ -1,27 +1,24 @@
 #!/bin/sh
-# guard.sh: the only file of the live e2e that calls omarchy-shell, qs,
-# quickshell, hc, herdr, curl, hyprctl, wtype, ydotool, wlrctl, systemctl,
-# kill or pkill. rail.sh, ask.sh and fake-agent.sh source it and call these
-# helpers; linux/tests/test-e2e-guard.sh fails them if they name any of those
-# binaries, or press a positional key verb. Denied by default: a helper does
-# what its own fixed table lists, and nothing it was not given a word for.
+# guard.sh: the only file of the live e2e that calls omarchy-shell, qs, quickshell, hc, herdr, curl,
+# hyprctl, wtype, ydotool, wlrctl, systemctl, kill or pkill. rail.sh, ask.sh and fake-agent.sh source
+# it and call these helpers; linux/tests/test-e2e-guard.sh fails them if they name any of those
+# binaries, or press a positional key verb. Denied by default: a helper does what its own fixed
+# table lists, and nothing it was not given a word for.
 #   g_read g_get g_hcr g_hypr   reads, change nothing
-#   g_act VERB TARGET [ARG...]   fixed verb table; TARGET must be a pane (or
-#       session id) the run created (g_own, at creation). Keys on "row N" or "the
-#       selected row" are the plugin's *KeyOn verbs, which refuse in the same call
-#       when that row is another's; the refusal is logged and fails the run.
+#   g_act VERB TARGET [ARG...]   fixed verb table; TARGET must be a pane (or session id) the run
+#       created (g_own, at creation). Keys on "row N" or "the selected row" are the plugin's *KeyOn
+#       verbs, which refuse in the same call when that row is another's; the refusal is logged and
+#       fails the run.
 #   g_nav LIST KEY, g_ui VERB [ARG]   keys and verbs that act on no agent
-# Nothing moves your pointer (no_warps on, read back first), and no focus move
-# lands on another agent's terminal (the plugin dismisses what that window holds).
+# Nothing moves your pointer (no_warps on, read back first), no focus move lands on another agent's
+# terminal (the plugin dismisses what that window holds), and nothing opens off monitor 1 (g_here).
 # shellcheck disable=SC2016 # single-quoted jq filters bind $vars in jq, not sh
 
 g_init() {
   G_DIR=$1
   G_REPO=$PWD
   G_OWN=$G_DIR/own
-  : > "$G_OWN"
-  : > "$G_DIR/refused"
-  : > "$G_DIR/skipped"
+  for gi_f in own refused skipped; do : > "$G_DIR/$gi_f"; done
   G_PASS=0 G_FAIL=0 G_STOPPED=0 G_WATCH="" G_SHELL=omarchy-shell G_START_HINT="systemctl --user start reflexd"
   export G_START_HINT
   G_DATA=${REFLEX_DATA:-$HOME/.local/share/reflex}
@@ -37,20 +34,22 @@ g_init() {
   G_START_WIN=$(g_hypr activewindow | jq -r '.address // empty')
   # Monitor 1 (Hyprland's id 0), unless E2E_MONITOR names another.
   G_MON=${E2E_MONITOR:-$(g_hypr monitors | jq -r '.[] | select(.id == 0) | .name')}
-  if ! g_hypr monitors | jq -e --arg m "$G_MON" 'any(.[]; .name == $m)' > /dev/null; then
+  g_hypr monitors | jq -e --arg m "$G_MON" 'any(.[]; .name == $m)' > /dev/null || {
     echo "E2E_MONITOR=$G_MON: no such monitor; there are $(g_hypr monitors | jq -r '[.[].name] | join(", ")')" >&2
     return 2
-  fi
+  }
   G_MONID=$(g_hypr monitors | jq -r --arg m "$G_MON" '.[] | select(.name == $m) | .id')
   G_WARPS=$(hyprctl getoption cursor:no_warps -j 2> /dev/null | jq -r '.bool')
   case $G_WARPS in true | false) ;; *) G_WARPS=false ;; esac
   hyprctl eval 'hl.config({ cursor = { no_warps = true } })' > /dev/null 2>&1
   if [ "$(hyprctl getoption cursor:no_warps -j 2> /dev/null | jq -r '.bool')" != true ]; then
     echo "cursor no_warps did not turn on; a focus move could warp your pointer, so none is made" >&2
+    g_warps
     return 2
   fi
-  g_focus_monitor "$G_MON" || return 2
+  g_focus_monitor "$G_MON" || { g_warps; return 2; }
 }
+g_warps() { hyprctl eval "hl.config({ cursor = { no_warps = $G_WARPS } })" > /dev/null 2>&1; }
 
 g_env() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "${G_DATA:-$HOME/.local/share/reflex}/reflexd.env" 2> /dev/null | tail -n 1; }
 g_owns() {
@@ -130,6 +129,7 @@ g_act() {
     askKeyOn | askEnterOn | askEnterOpenOn) g_row_ok "$ga_t" || { g_refuse "$ga_v on '$ga_t'"; return 1; } ;;
     *) g_owns "$ga_t" || { g_refuse "$ga_v on '$ga_t': the run did not create it"; return 1; } ;;
   esac
+  case $ga_v in open | peek | peekHere | askFor) g_here "$ga_v" || return 1 ;; esac
   ga_o="" ga_e=0
   case $ga_v in
     peek | peekKeyOn | stoppedKeyOn | inboxKeyOn | askKeyOn) ga_o=$(omarchy-shell reflex.rail "$ga_v" "$ga_t" "${1:-}" 2> /dev/null) || ga_e=1 ;;
@@ -170,6 +170,7 @@ g_nav() {
 # Verbs that act on no agent: the bars, their field, the pin, Find, a listing.
 g_ui() {
   gu_v=$1; shift
+  case $gu_v in ask | find) g_here "ui $gu_v" || return 1 ;; esac
   case $gu_v in
     ask | askClose | askPill | askNoAnswer | askRemoveToken | askType | beadsRelease | beadsType | find | peekAway | peekPin | peekTakeKeys | stoppedHere | openRefresh | reconnect) omarchy-shell reflex.rail "$gu_v" "$@" 2> /dev/null ;;
     *) g_refuse "ui $gu_v" ;;
@@ -207,10 +208,12 @@ g_focus_monitor() {
   g_foreign "$gf_c" && return 1
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$1\" })" > /dev/null 2>&1 || hyprctl dispatch focusmonitor "$1" > /dev/null 2>&1
 }
+g_here() { [ "$(g_hypr monitors | jq -r '.[] | select(.focused) | .name')" = "$G_MON" ] || { [ -z "${1:-}" ] || g_refuse "$1: $G_MON does not have the focus"; return 1; }; }
 g_stay() {
-  [ "$(g_hypr monitors | jq -r '.[] | select(.focused) | .name')" = "$G_MON" ] && return 0
+  g_here && return 0
   g_focus_monitor "$G_MON"
   sleep 0.3
+  g_here
 }
 # A window on the run's monitor, or the one you started in; not another agent's terminal.
 g_focus_window() {
@@ -226,9 +229,7 @@ g_focus_window() {
 # g_close_windows PANE: its terminal windows (class reflex.PANE), the run's own only.
 g_close_windows() {
   g_owns "$1" || { g_refuse "close windows of '$1': the run did not create it"; return 1; }
-  for gc_a in $(g_hypr clients | jq -r --arg c "reflex.$1" '.[] | select(.class == $c) | .address'); do
-    hyprctl dispatch "hl.dsp.window.close({ window = \"address:$gc_a\" })" > /dev/null 2>&1
-  done
+  for gc_a in $(g_hypr clients | jq -r --arg c "reflex.$1" '.[] | select(.class == $c) | .address'); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$gc_a\" })" > /dev/null 2>&1; done
 }
 
 # Leaves nothing: own panes and windows end, the daemon runs, focus and no_warps as found.
@@ -245,5 +246,5 @@ g_cleanup() {
   [ "$G_STOPPED" = 1 ] && systemctl --user start reflexd
   [ -n "$G_START_MON" ] && g_focus_monitor "$G_START_MON"
   [ -n "$G_START_WIN" ] && g_focus_window "$G_START_WIN"
-  hyprctl eval "hl.config({ cursor = { no_warps = $G_WARPS } })" > /dev/null 2>&1
+  g_warps
 }

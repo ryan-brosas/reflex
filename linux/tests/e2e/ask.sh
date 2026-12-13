@@ -178,7 +178,7 @@ while read -r m; do
     "") skip "$name: layer keyboard interactivity" "the compositor reports none, so the on-demand switch is not checked" ;;
     2 | ON_DEMAND | on_demand | on-demand | onDemand) ok "$name: the layer is on-demand, not keyboard-exclusive" ;;
     1 | EXCLUSIVE | exclusive) bad "$name: the layer is still keyboard-exclusive; the click cannot reach the window beneath" ;;
-    *) skip "$name: layer keyboard interactivity" "reported '$ki', expected 2 (on-demand)" ;;
+    *) bad "$name: the layer reports keyboard interactivity '$ki' (0 is none), expected 2 (on-demand)" ;;
   esac
   printf '%s' "$m" | jq -r --slurpfile d "$w/dump" '"\((.x + $d[0].ask.x - 20) | floor),\((.y + $d[0].ask.y - 20) | floor) 720x\($d[0].ask.height + 40)"' > "$w/geo"
   # Revealed is the frame Qt drew; give the compositor a moment to show it.

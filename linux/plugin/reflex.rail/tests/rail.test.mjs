@@ -3258,8 +3258,13 @@ test("the *KeyOn verbs and the handlers share one mapping", () => {
   const bar = codeOf(askBarSrc)
   const keyOn = rawFn(askBarSrc, "keyOn")
   expect(keyOn).toContain('Rail.keyTarget("ask"')
-  expect(keyOn).toContain("return act(k)")
+  expect(keyOn).toContain("return act(k, String(id))")
   expect(keyOn).not.toMatch(/Timer|callLater|setTimeout|await/)
+  // The list is brought up to the words for every key, before the row is compared.
+  expect(keyOn.indexOf("catchUp()")).toBeGreaterThan(-1)
+  expect(keyOn.indexOf("catchUp()")).toBeLessThan(keyOn.indexOf("Rail.keyTarget"))
+  expect(keyOn).not.toMatch(/if \(k === "enter"[^\n]*catchUp/)
+  expect(fnBodyOf(bar, "enterOn").indexOf("catchUp()")).toBeLessThan(fnBodyOf(bar, "enterOn").indexOf("ids.indexOf"))
   // Enter's plan is the one submit carries out, on the same selected row.
   expect(fnBodyOf(bar, "planNow")).toContain("selected: selected")
   expect(fnBodyOf(bar, "submit")).toContain("var plan = planNow(fork)")
@@ -3305,4 +3310,53 @@ test("a *KeyOn whose row moved is refused in the same call, and nothing is press
   expect(call(ask({}), 'keyOn("", "ctrl+3")')).toBe("ok")
   expect(call(ask({}), 'keyOn("s:t9", "esc")')).toBe("ok")
   expect(pressed).toEqual(["ask ctrl+2", "ask ctrl+3", "ask esc"])
+})
+
+test("the Ask bar's keyOn and enterOn refuse a row that a pause still running would rebuild, through the real pickRow and submit", () => {
+  const rowsWith = [{ id: "s:t1", kind: "session", pane: "t1" }, { id: "f:/x", kind: "folder", path: "/x" }]
+  const rowsAfter = [{ id: "s:t1", kind: "session", pane: "t1" }]
+  const sent = []
+  // listPause is running: catchUp rebuilds the rows for the words, as schedule() does (the answer, and the row only it
+  // listed, are gone; nothing is chosen by you any more; the answer is awaited).
+  const live = (over = {}) => {
+    const c = handlers(askBarSrc, ["keyOn", "act", "pickRow", "chosenRefusal", "enterOn", "submit", "planNow"], {
+      opened: true, mode: "ask", phase: "typing", request: "fix the bug", answerText: "fix the bug", thinking: false, naming: false, offline: false, machineAway: false,
+      tokens: {}, images: [], kind: "pi", newName: "", newParent: "", imageProblem: "", userPicked: false, pause: true, askPause: { running: false },
+      rows: rowsWith, ids: rowsWith.map((r) => r.id), selected: rowsWith[0],
+      catchUp() { if (c.pause) { c.pause = false; c.rows = rowsAfter; c.ids = ["s:t1"]; c.selected = rowsAfter[0]; c.userPicked = false; c.answerText = ""; c.thinking = true } },
+      choose(id) { c.userPicked = true; c.selected = c.rows.find((r) => r.id === id) || c.rows[0] },
+      withImages(plan) { sent.push(plan.act + " " + (plan.pane || plan.path)); return "sending" },
+      close() {}, nudge() {}, ...over,
+    })
+    return c
+  }
+  const call = (c, js) => vm.runInContext(js, c)
+  // The row f:/x is only there while the pause runs. ctrl+2 named it: refused, and nothing is sent or waited on.
+  let c = live()
+  expect(call(c, 'keyOn("f:/x", "ctrl+2")')).toBe("refused: ")
+  expect(sent).toEqual([])
+  expect(c.sendWhenReady).toBeUndefined()
+  c = live()
+  expect(call(c, 'keyOn("f:/x", "enter")')).toBe("refused: !wait")
+  c = live()
+  expect(call(c, 'enterOn("f:/x")')).toBe("no such row")
+  expect(sent).toEqual([])
+  // The row that survives the rebuild goes, as the row it is.
+  c = live()
+  expect(call(c, 'keyOn("s:t1", "ctrl+1")')).toBe("sending")
+  c = live({ pause: false })
+  expect(call(c, 'enterOn("s:t1")')).toBe("sending")
+  expect(sent).toEqual(["send t1", "send t1"])
+  // Choosing itself rebuilds the rows (a name being typed lets go of its frozen list): the row chosen is no longer the selection.
+  sent.length = 0
+  const lets = { pause: false, choose(id) { c.userPicked = true; c.rows = rowsAfter; c.ids = ["s:t1"]; c.selected = rowsAfter[0] } }
+  c = live(lets)
+  expect(call(c, 'keyOn("f:/x", "ctrl+2")')).toBe("refused: s:t1")
+  c = live(lets)
+  expect(call(c, 'enterOn("f:/x", true)')).toBe("refused: s:t1")
+  // An Enter left waiting for TypeSafe's pick is refused too, whatever was chosen.
+  c = live({ pause: false, choose(id) { c.userPicked = false; c.thinking = true; c.selected = c.rows.find((r) => r.id === id) } })
+  expect(call(c, 'enterOn("s:t1")')).toBe("refused: !wait")
+  expect(call(c, 'keyOn("s:t1", "ctrl+1")')).toBe("refused: !wait")
+  expect(sent).toEqual([])
 })
