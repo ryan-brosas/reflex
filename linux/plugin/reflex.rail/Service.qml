@@ -98,8 +98,8 @@ Item {
   // A connected machine that listed agents and now lists none keeps them as
   // last seen for 90 s (Rail.js's MissingHold section, {lastOn, since,
   // forgot}). Only machines /api/config calls connected are held, and a pane
-  // dropped on purpose leaves at once. reflexd's own 20 s hold on a missing
-  // machine is left alone (ADR 0002): this one is the rail's.
+  // dropped on purpose leaves at once. reflexd's own 90 s hold on a machine
+  // that stopped answering is left alone (ADR 0002): this one is the rail's.
   property var missingHold: Rail.emptyHold()
   // The agents the last state listed, before the hold merged any in: the
   // hold's own clock applies the map to these, so a held agent never counts
@@ -1840,7 +1840,7 @@ Item {
   // and the Ask bar's list, and out of its place, so its bead leaves at once
   // rather than at the next state (the Mac's removePaneLocally, Client.swift
   // :812). Rail.js keeps it out of the next merges for a while, and reflexd
-  // stops listing it with its own 20 s hold.
+  // has its own 90 s hold for a machine whose terminals vanished.
   function dropPane(pane) {
     if (!Rail.validPane(pane)) return false
     missingHold = Rail.holdForget(missingHold, pane, Date.now())

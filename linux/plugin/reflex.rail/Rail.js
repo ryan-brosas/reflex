@@ -536,9 +536,11 @@ function findCard(beads, sel, query, words, opts) {
 // empty) and forgot (pane -> when it was dropped). Nothing here mutates:
 // each call returns a fresh map, so a QML binding sees a new value.
 var HOLD_MS = 90 * 1000
-// reflexd's own hold on a missing machine is 20 s (daemon/src/hc.ts,
-// TRANSIENT_MISSING_MS), so a dropped pane stays out longer than that and no
-// listing can put it back.
+// reflexd's own hold on a machine whose terminals vanished is the same 90 s
+// (daemon/src/main.ts, TRANSIENT_MISSING_MS), and its closedPanes window is the
+// same 30 s. Past both, a pane closed here while another agent on that machine
+// vanished uncounted can come back on the bar until reflexd gives the machine
+// up; closing it again drops it for good.
 var FORGET_MS = 30 * 1000
 
 function emptyHold() {

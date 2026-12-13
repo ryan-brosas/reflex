@@ -1,6 +1,7 @@
 #!/bin/sh
-# reflex-machines-ui: what web Settings' Machines card shows, and the two
-# things a row's buttons stand for.
+# reflex-machines-ui: what web Settings' Machines card shows, the two things a
+# row's buttons stand for, and the one note a machine that stopped answering
+# gets.
 #
 # The Linux side of app/Sources/Reflex/Machines.swift — publish(), reconnect()
 # and remove() — and of the machine rows in SettingsView's Machines pane.
@@ -11,7 +12,9 @@
 # on this machine, so a row's buttons carry the command this helper runs and
 # say so; nothing here pretends the page ran it.
 #
-#   reflex-machines-ui                 write machines.json (reflex-machines-ui.timer, every 30 s)
+#   reflex-machines-ui                 write machines.json and, once a machine has
+#                                      stopped answering for 10 minutes, its inbox note
+#                                      (reflex-machines-ui.timer, every 30 s)
 #   reflex-machines-ui --json          the same rows on stdout
 #   reflex-machines-ui --retry NAME    try that machine now: drop its herdr tunnel and
 #                                      reopen it (Machines.reconnect), or dial it in hc
@@ -33,13 +36,21 @@ envfile=$data/reflexd.env
 tab=$(printf '\t')
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/reflex-machines-ui.XXXXXX") || exit 1
-trap 'rm -rf "$tmp"' EXIT
+note_lock=
+# One tick at a time: the timer and install.sh's own run can cross, and two
+# ticks past the grace would post two notes.
+cleanup() {
+  [ -z "$note_lock" ] || rmdir "$note_lock" 2> /dev/null
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 
 say() { printf 'reflex-machines-ui: %s\n' "$1" >&2; }
 
 usage() {
   cat <<'EOF'
-reflex-machines-ui                 write machines.json (the Machines card reads it)
+reflex-machines-ui                 write machines.json (the Machines card reads it); say once
+                                  when a machine already seen connected stops answering
 reflex-machines-ui --json          the same rows on stdout
 reflex-machines-ui --retry NAME    reconnect NAME now (herdr tunnel and/or hc)
 reflex-machines-ui --remove NAME   forget NAME in herdr/hc and drop only its tunnel
@@ -231,9 +242,9 @@ hc_row_of() {
 # reason, state, why, version. herdr's saved machines first (Machines.publish),
 # then the ones only hc lists (a core the app never saved in herdr).
 assemble() {
-  rm -f "$tmp/any_ok"
+  rm -f "$tmp/any_ok" "$tmp/hc_ok"
   if herdr_rows > "$tmp/rows"; then : > "$tmp/any_ok"; else : > "$tmp/rows"; fi
-  if hc_rows > "$tmp/hc"; then : > "$tmp/any_ok"; else : > "$tmp/hc"; fi
+  if hc_rows > "$tmp/hc"; then : > "$tmp/any_ok"; : > "$tmp/hc_ok"; else : > "$tmp/hc"; fi
   taken=
   covered=$tab
   while IFS= read -r rowline; do
@@ -375,6 +386,180 @@ reindex_machines() {
   printf 'X-Reflex-Token: %s\n' "$tok" |
     curl -fsS -m 5 -o /dev/null -H @- -H 'Content-Type: application/json' \
       -d '{"machines":true}' "http://127.0.0.1:$port/api/reindex" 2> /dev/null || :
+  return 0
+}
+
+# reflexd's HTTP bits, the way reindex_machines reaches them: the token is a
+# header on curl's stdin, never an argv or a URL, and a missing reflexd is just
+# "no" so the next tick tries again.
+reflexd_url() {
+  port=$(setting REFLEX_PORT)
+  case ${port:-} in '' | *[!0-9]*) port=47823 ;; esac
+  printf 'http://127.0.0.1:%s%s' "$port" "$1"
+}
+reflexd_get() { # reflexd_get PATH
+  command -v curl > /dev/null 2>&1 || return 1
+  tok=$(setting REFLEX_TOKEN)
+  [ -n "$tok" ] || return 1
+  printf 'X-Reflex-Token: %s\n' "$tok" |
+    curl -fsS -m 5 -H @- "$(reflexd_url "$1")" 2> /dev/null
+}
+reflexd_post() { # reflexd_post PATH JSON
+  command -v curl > /dev/null 2>&1 || return 1
+  tok=$(setting REFLEX_TOKEN)
+  [ -n "$tok" ] || return 1
+  printf 'X-Reflex-Token: %s\n' "$tok" |
+    curl -fsS -m 5 -H @- -H 'Content-Type: application/json' \
+      --data-binary "$2" "$(reflexd_url "$1")" 2> /dev/null
+}
+
+note_title() { printf '%s stopped answering' "$1"; }
+
+# The guard before a dismiss: an inbox id reused after a reflexd restart is not
+# the note we posted, so only a note with our title is cleared.
+note_ours() { # note_ours ITEM NAME: 0 ours, 1 not ours, 2 reflexd did not say
+  case ${1:-} in '' | *[!0-9]*) return 1 ;; esac
+  st=$(reflexd_get /api/state) || return 2
+  # shellcheck disable=SC2016 # $id and $t bind in jq, not sh
+  printf '%s' "$st" | jq -e --argjson id "$1" --arg t "$(note_title "$2")" '
+    [(.inbox // [])[] | select(.id == $id and .kind == "note" and .title == $t)]
+    | length == 1' > /dev/null 2>&1
+}
+
+# A post whose reply was lost still landed (curl -m 5 after the request). The
+# next tick adopts the note already in the inbox instead of posting it again.
+note_find() { # note_find NAME -> that note's inbox id, or 1 when there is none
+  st=$(reflexd_get /api/state) || return 1
+  # shellcheck disable=SC2016 # $t binds in jq, not sh
+  printf '%s' "$st" | jq -er --arg t "$(note_title "$1")" '
+    [(.inbox // [])[] | select(.kind == "note" and .title == $t) | .id][0]
+    | select(type == "number") | tostring' 2> /dev/null
+}
+
+note_post() { # note_post NAME -> the item number, or - when the reply had none
+  who=$1
+  # The Machines card's button copies a command; it cannot run one (a web page
+  # and reflexd's action queue both stop short of that), so the body names what
+  # the button really does and leaves the command in its tooltip and the copy.
+  body="Reflex hasn't reached $who for 10 minutes. Its agents keep running there, and their waiting questions stay in your inbox until it answers again. Settings → Machines → Copy Try Again gives the command that reconnects it now."
+  # shellcheck disable=SC2016 # $t and $b bind in jq, not sh
+  payload=$(jq -cn --arg t "$(note_title "$who")" --arg b "$body" \
+    '{pane: "", agent: "reflex", title: $t, body: $b}') || return 1
+  resp=$(reflexd_post /api/note "$payload") || return 1
+  it=$(printf '%s' "$resp" |
+    jq -r 'if type == "object" and .ok == true then (.item // "-") | tostring else empty end' \
+      2> /dev/null) || it=
+  [ -n "$it" ] || return 1
+  printf '%s' "$it"
+}
+
+note_clear() { # note_clear ITEM NAME: 1 when reflexd could not be asked
+  case ${1:-} in '' | -) return 0 ;; esac
+  note_ours "$1" "$2"
+  ours=$?
+  case $ours in
+    0) ;;
+    1) return 0 ;; # someone else's item: there is nothing left to dismiss
+    *) return 1 ;;
+  esac
+  # shellcheck disable=SC2016 # $i binds in jq, not sh
+  reflexd_post /api/dismiss "$(jq -cn --argjson i "$1" '{item: $i}')" > /dev/null 2>&1
+}
+
+# The machine's row in $machines/.answering: up|down, SINCE, ITEM.
+answering_row() { # answering_row NAME
+  [ -f "$note_file" ] || return 1
+  awk -F "$tab" -v n="$1" '
+    $1 == n { print $2 "\t" $3 "\t" $4; found = 1; exit }
+    END { exit !found }' "$note_file"
+}
+
+# Boat.checkDown, on this helper's own clock: a machine already seen connected
+# that stops answering for errorGrace (600 s) gets one inbox note, and the note
+# is dismissed when it answers again. hc's ssh keepalive can take 75 s to notice
+# a dead line ((4 + 1) x 15 s), so reflexd holds its agents longer than that
+# (TRANSIENT_MISSING_MS in daemon/src/main.ts).
+#
+# The clock is the hub's awake time, not the wall's: .answering.tick holds when
+# this last ran, and a tick much later than the timer's 30 s restarts SINCE, so
+# a suspended laptop does not post a note for an outage nobody saw.
+notice_down() {
+  [ -f "$tmp/hc_ok" ] || return 0
+  mkdir -p "$machines" 2> /dev/null || return 1
+  now=$(date +%s) || return 1
+  case ${now:-} in '' | *[!0-9]*) return 1 ;; esac
+  lockdir=$machines/.answering.lock
+  if ! mkdir "$lockdir" 2> /dev/null; then
+    # The other tick has it. One a killed run left is taken after 5 minutes;
+    # until then this tick does nothing and the next one carries on.
+    stale=$(find "$lockdir" -maxdepth 0 -mmin +5 2> /dev/null) || stale=
+    [ -n "$stale" ] || return 0
+    rmdir "$lockdir" 2> /dev/null
+    mkdir "$lockdir" 2> /dev/null || return 0
+  fi
+  note_lock=$lockdir
+  note_file=$machines/.answering
+  tick_file=$machines/.answering.tick
+  next=$machines/.answering.$$
+  gap=0
+  if [ -f "$tick_file" ]; then
+    tick=$(cat "$tick_file" 2> /dev/null) || tick=
+    case ${tick:-} in
+      '' | *[!0-9]*) : ;;
+      *) [ "$((now - tick))" -le 120 ] || gap=1 ;;
+    esac
+  fi
+  (umask 077 && : > "$next") || return 1
+  while IFS= read -r hcline; do
+    [ -n "$hcline" ] || continue
+    hcname=$(printf '%s' "$hcline" | cut -f1)
+    hcstate=$(printf '%s' "$hcline" | cut -f3)
+    hcwhy=$(printf '%s' "$hcline" | cut -f4)
+    [ -n "$hcname" ] || continue
+    prev=$(answering_row "$hcname") || prev=
+    p_state='' p_since=0 p_item=''
+    if [ -n "$prev" ]; then
+      p_state=$(printf '%s' "$prev" | cut -f1)
+      p_since=$(printf '%s' "$prev" | cut -f2)
+      p_item=$(printf '%s' "$prev" | cut -f3)
+      case $p_since in '' | *[!0-9]*) p_since=0 ;; esac
+    fi
+    # A gap far past the 30 s timer is a suspend or a killed tick, not ten
+    # minutes of silence the user watched: the outage starts now.
+    if [ "$gap" = 1 ] && [ "$p_state" = down ] && [ -z "$p_item" ]; then
+      p_since=$now
+    fi
+    answering=0
+    case $hcstate in connected | needs_login | needs_update) answering=1 ;; esac
+    case $hcwhy in needs_login | needs_update) answering=1 ;; esac
+    if [ "$answering" = 1 ]; then
+      # A dismiss reflexd never heard is tried again next tick: the note is
+      # still in the inbox, so its item is still this machine's to clear.
+      if [ -z "$p_item" ] || note_clear "$p_item" "$hcname"; then
+        printf '%s\tup\t0\t\n' "$hcname" >> "$next"
+      else
+        printf '%s\t%s\t%s\t%s\n' "$hcname" "${p_state:-down}" "$p_since" "$p_item" >> "$next"
+      fi
+      continue
+    fi
+    case $p_state in
+      up)
+        printf '%s\tdown\t%s\t\n' "$hcname" "$now" >> "$next"
+        ;;
+      down)
+        item=$p_item
+        if [ -z "$item" ] && [ "$p_since" -gt 0 ] && [ "$((now - p_since))" -ge 600 ]; then
+          # A note already in the inbox is ours from a reply that was lost.
+          item=$(note_find "$hcname") || item=$(note_post "$hcname") || item=
+        fi
+        printf '%s\tdown\t%s\t%s\n' "$hcname" "$p_since" "$item" >> "$next"
+        ;;
+      *) : ;; # never seen connected: not armed
+    esac
+  done < "$tmp/hc"
+  chmod 600 "$next" 2> /dev/null
+  mv "$next" "$note_file" || { rm -f "$next"; return 1; }
+  (umask 077 && printf '%s\n' "$now" > "$tick_file") || :
   return 0
 }
 
@@ -583,7 +768,7 @@ case ${1:-} in
 esac
 case $mode in
   json) assemble > "$tmp/tsv" && to_json "$tmp/tsv" ;;
-  publish) publish || : ;;
+  publish) publish || :; notice_down || : ;;
   retry) retry "$name" ;;
   remove) remove "$name" ;;
 esac

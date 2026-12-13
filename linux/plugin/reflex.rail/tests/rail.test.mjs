@@ -1774,7 +1774,7 @@ test("bus: one notification and note per request, an agent waiting on you", () =
 })
 
 // A connected machine that lists no agents keeps them as last seen for 90 s
-// (MissingHold.swift:10), which is the rail's own hold, not reflexd's 20 s.
+// (MissingHold.swift:10), which is the rail's own hold, not reflexd's 90 s.
 test("missing hold: a connected machine's agents stay 90 s, nobody else's", () => {
   const mine = agent("t1", "working")
   const theirs = agent("vps/t2", "working")
