@@ -26,6 +26,8 @@ import {
   normalizeMachineId,
   normalizeVoxlSettings,
   parseTailscaleServeUrl,
+  REMOTE_DIRECT_LAUNCH_SCRIPT,
+  REMOTE_REFLEXD_RELAY_PROBE,
   REMOTE_VOXL_LAUNCHER,
   supportsDesktopGrant,
   VOXL_PRESETS,
@@ -758,6 +760,34 @@ sleep 30
       new Promise<number>((r) => setTimeout(() => r(-1), 3000)),
     ])
     expect(exitCode).not.toBe(-1)
+  })
+
+  test('REMOTE_DIRECT_LAUNCH_SCRIPT and REMOTE_REFLEXD_RELAY_PROBE use POSIX \\047 so GNU tr preserves 2, 7, and x in REFLEX_PORT/REFLEX_TOKEN', async () => {
+    expect(REMOTE_DIRECT_LAUNCH_SCRIPT).not.toContain('\\x27')
+    expect(REMOTE_REFLEXD_RELAY_PROBE).not.toContain('\\x27')
+
+    const tmp = makeTempDir('rx-probe-tr-')
+    const dataDir = join(tmp, 'data')
+    const fakeBin = join(tmp, 'bin')
+    mkdirSync(dataDir, {recursive: true})
+    mkdirSync(fakeBin, {recursive: true})
+    writeFileSync(join(dataDir, 'reflexd.env'), "export REFLEX_PORT='47823'\nexport REFLEX_TOKEN='rx127abc'\n")
+    writeFileSync(join(fakeBin, 'uname'), '#!/bin/sh\necho Linux\n')
+    writeFileSync(join(fakeBin, 'curl'), '#!/bin/sh\necho \'{"ok":true,"name":"reflexd"}\'\n')
+    chmodSync(join(fakeBin, 'uname'), 0o755)
+    chmodSync(join(fakeBin, 'curl'), 0o755)
+
+    const proc = Bun.spawn(['sh', '-s'], {
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {...process.env, PATH: `${fakeBin}:/usr/bin:/bin`, REFLEX_DATA: dataDir},
+    })
+    proc.stdin.write(REMOTE_REFLEXD_RELAY_PROBE)
+    proc.stdin.end()
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+    expect(code).toBe(0)
+    expect(out).toBe('PORT=47823\nTOKEN=rx127abc\n')
   })
 })
 

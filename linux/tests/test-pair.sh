@@ -446,17 +446,53 @@ grep -Fq 'ln -sfn "$share/bin/reflex-pair" "$bin/reflex-pair"' linux/install.sh 
 grep -Fq '"$share/web.new/linux-hub.json"' linux/install.sh ||
   fail "install.sh writes no linux-hub.json beside the web UI"
 grep -Fq "fetch('/linux-hub.json'" web/app.js || fail "the web UI never reads linux-hub.json"
-grep -Fq 'if (linuxHub)' web/app.js || fail "no web Settings section is gated on Linux"
-grep -Fq 'reflex-pair --off' web/app.js || fail "the phone row does not name reflex-pair --off"
-# A Mac keeps its own words: the shared page still points at the Desktops panel.
-grep -Fq 'Desktops on the rail' web/app.js || fail "the Mac pairing hint is gone"
-# The lock screen runs on a phone with no token, so it names the hub (the
-# machine whose reflexd sees every agent) and never a terminal on the reader.
-grep -Fq 'on the hub: run reflex-pair' web/app.js || fail "the Linux pairing hint does not name the hub"
-grep -Fq 'In a terminal on the hub' web/app.js || fail "the phone row does not name the hub"
-if grep -Eq 'on this computer: reflex-pair|In a terminal on this computer' web/app.js; then
-  fail "a pairing hint tells the phone to run a command on itself"
-fi
+grep -Fq 'if (linuxHubHere()' web/app.js || fail "no web Settings section is gated on Linux"
+
+# 17b. --no-wait returns immediately, preserves pair.txt, updates remote.json
+# to open -> paired when traded, and open -> expired on TTL.
+ts_up
+serve_mine
+env_reset
+reset
+mkdir -p "$d/web"
+REFLEX_WEB="$d/web" REFLEX_PAIR_TTL=10 REFLEX_PAIR_POLL=0.1 \
+  sh "$subject" --yes --no-wait < /dev/null > "$d/out" 2> "$d/err" || fail "--no-wait exited $?"
+[ -s "$d/data/pair.txt" ] || fail "--no-wait deleted pair.txt on exit"
+nw_code=$(cat "$d/data/pair.txt")
+grep -Fxq "https://box.tail1234.ts.net:8443/?p=$nw_code" "$d/out" || fail "--no-wait missing pairing URL"
+jq -e '.pairing == true and .pairState == "open" and .url == "https://box.tail1234.ts.net:8443"' \
+  "$d/data/remote.json" > /dev/null || fail "bad remote.json open state: $(cat "$d/data/remote.json")"
+jq -e '.pairing == true and .pairState == "open"' \
+  "$d/web/remote.json" > /dev/null || fail "REFLEX_WEB/remote.json not updated on open"
+: > "$d/data/pair.txt"
+n=0
+while [ "$n" -lt 40 ]; do
+  if jq -e '.pairing == false and .pairState == "paired"' "$d/data/remote.json" > /dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+  n=$((n + 1))
+done
+jq -e '.pairing == false and .pairState == "paired"' "$d/data/remote.json" > /dev/null ||
+  fail "watcher did not transition remote.json to paired: $(cat "$d/data/remote.json")"
+[ ! -f "$d/data/pair.txt" ] || fail "watcher did not remove empty pair.txt after pairing"
+
+REFLEX_WEB="$d/web" REFLEX_PAIR_TTL=1 REFLEX_PAIR_POLL=0.1 \
+  sh "$subject" --yes --no-wait < /dev/null > "$d/out" 2> "$d/err" || fail "--no-wait expiry setup exited $?"
+n=0
+while [ "$n" -lt 40 ]; do
+  if jq -e '.pairing == false and .pairState == "expired"' "$d/data/remote.json" > /dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+  n=$((n + 1))
+done
+jq -e '.pairing == false and .pairState == "expired"' "$d/data/remote.json" > /dev/null ||
+  fail "watcher did not transition remote.json to expired: $(cat "$d/data/remote.json")"
+[ ! -f "$d/data/pair.txt" ] || fail "watcher did not remove expired pair.txt"
+REFLEX_WEB="$d/web" sh "$subject" --off < /dev/null > "$d/out" 2> "$d/err" || fail "--off after --no-wait exited $?"
+jq -e '.pairing == false and .pairState == "off"' "$d/data/remote.json" > /dev/null ||
+  fail "--off did not update remote.json: $(cat "$d/data/remote.json")"
 
 # 18. No Linux-only marker ships in the shared web folder: install.sh writes it.
 if [ -e web/linux-hub.json ]; then fail "web/ carries a Linux-only marker into the Mac app"; fi

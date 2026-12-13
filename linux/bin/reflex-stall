@@ -24,29 +24,12 @@
 set -u
 state=${XDG_STATE_HOME:-$HOME/.local/state}/reflex
 wait_s=${REFLEX_STALL_TIMEOUT:-5}
-log_max=${REFLEX_LOG_MAX_BYTES:-10000000}
 sample_max=${REFLEX_STALL_SAMPLE_MAX_BYTES:-262144}
-case $log_max in '' | *[!0-9]*) log_max=10000000 ;; esac
 case $sample_max in '' | *[!0-9]*) sample_max=262144 ;; esac
 # The Mac's two thresholds: logged past 250 ms, sampled at 300 ms.
 slow=250
 stuck=300
 gap=60
-
-# Bounded log rotation matching Stalls.swift EventLog (10 MB -> reflex.1.log)
-# without any idle polling loop.
-rotate_log() {
-  rlog=$state/reflex.log
-  [ -f "$rlog" ] || return 0
-  sz=$(wc -c < "$rlog" 2>/dev/null | tr -d '[:space:]')
-  case $sz in '' | *[!0-9]*) return 0 ;; esac
-  if [ "$sz" -gt "$log_max" ]; then
-    rm -f "$state/reflex.1.log"
-    mv -f "$rlog" "$state/reflex.1.log" 2>/dev/null || :
-  fi
-}
-
-rotate_log
 
 command -v omarchy-shell > /dev/null 2>&1 || exit 0
 # The dump is bounded by timeout(1): without it a wedged shell would hang this

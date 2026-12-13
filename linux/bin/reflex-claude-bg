@@ -56,16 +56,18 @@ fi
 
 # The list says whether it still runs, as the Mac reads its session index.
 # Unreadable: try the stop anyway, it only tells us the session is stopped.
-list=$(cd "$HOME" && claude agents --json < /dev/null 2> /dev/null) || list=
+list=$(cd "$HOME" && claude agents --json --all < /dev/null 2> /dev/null) || list=
 running=0
 if [ -n "$list" ]; then
   st=$(printf '%s\n' "$list" | jq -r --arg id "$id" '
     if type != "array" then empty else .[] end
     | select((.sessionId // "") == $id)
-    | ((.state // "") | tostring | ascii_downcase) + " " + ((.status // "") | tostring | ascii_downcase)
-  ' 2> /dev/null)
+    | select((.kind // "background") == "background")
+    | ((.state // .status // "") | tostring | ascii_downcase)
+  ' 2> /dev/null | head -n 1)
   case $st in
-    *working* | *busy*) running=1 ;;
+    '' | stopped | completed | done | failed | exited | dead) ;;
+    *) running=1 ;;
   esac
 fi
 
@@ -78,5 +80,34 @@ fi
 if ! err=$(cd "$HOME" && claude rm "$id" < /dev/null 2>&1 > /dev/null); then
   printf 'reflex-claude-bg: %s\n' "${err:-claude rm $id failed}" >&2
   exit 1
+fi
+
+home=$HOME
+case $home in */.reflex/profiles/*/*/home) home=${home%/.reflex/profiles/*/*/home} ;; esac
+data=${REFLEX_DATA:-$home/.local/share/reflex}
+envfile=$data/reflexd.env
+setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
+envdata=$(setting REFLEX_DATA)
+if [ -n "$envdata" ]; then
+  data=$envdata
+  envfile=$data/reflexd.env
+fi
+
+if [ -f "$data/sessions.tsv" ]; then
+  tmp_tsv="$data/sessions.tsv.new.$$"
+  if (umask 077; awk -F '\t' -v id="$id" '$2 != id { print }' "$data/sessions.tsv" > "$tmp_tsv"); then
+    mv "$tmp_tsv" "$data/sessions.tsv" 2>/dev/null || rm -f "$tmp_tsv"
+  else
+    rm -f "$tmp_tsv"
+  fi
+fi
+
+token=$(setting REFLEX_TOKEN)
+port=$(setting REFLEX_PORT)
+port=${port:-47823}
+if [ -n "$token" ] && command -v curl > /dev/null 2>&1; then
+  printf 'X-Reflex-Token: %s\n' "$token" |
+    curl -fsS -m 5 -o /dev/null -H @- -H 'Content-Type: application/json' \
+      -d '{}' "http://127.0.0.1:$port/api/reindex" 2>/dev/null || true
 fi
 exit 0

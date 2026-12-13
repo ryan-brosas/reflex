@@ -1,13 +1,13 @@
-# Index other machines' folders soon after login, then every 15 minutes
-# (RemoteIndex.swift's scan, so a folder made there shows up without waiting an
-# hour). The rail's refresh and a start on another machine ask for a scan now
-# (Service.qml reindexMachines), so this is the fallback, not the only path.
+# Index other machines' folders and sessions every 60 seconds
+# (RemoteIndex.swift:69-70; folder scans inside reflex-machines.sh are
+# throttled to >= 900 s per machine). The rail's refresh and a start on
+# another machine also trigger a scan (Service.qml reindexMachines).
 [Unit]
-Description=Reflex: index folders on other machines every 15 minutes
+Description=Reflex: index folders and sessions on other machines every 60s
 
 [Timer]
 OnStartupSec=2min
-OnUnitActiveSec=15min
+OnUnitActiveSec=60s
 
 [Install]
 WantedBy=timers.target

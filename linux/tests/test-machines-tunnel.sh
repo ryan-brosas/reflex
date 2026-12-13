@@ -186,10 +186,10 @@ $(cat "$d/err2")"
 if grep -qF -- ' -L ' "$LOG"; then fail "a tunnel was opened for a path that cannot hold one"; fi
 [ -s "$d/$longpart/machines/list" ] && fail "a machine that cannot have a socket was listed"
 
-# The units: 15 minutes after login, and 15 minutes apart, and a service that
-# runs the helper that was installed.
+# The units: 2 minutes after login, then every 60 seconds, and a service
+# that runs the helper that was installed.
 grep -qx 'OnStartupSec=2min' linux/systemd/reflex-machines.timer || fail "timer lost its startup run"
-grep -qx 'OnUnitActiveSec=15min' linux/systemd/reflex-machines.timer || fail "timer is not 15 minutes"
+grep -qx 'OnUnitActiveSec=60s' linux/systemd/reflex-machines.timer || fail "timer is not 60s"
 grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-machines-tunnel' \
   linux/systemd/reflex-machines-tunnel.service || fail "the tunnel unit starts something else"
 grep -q 'reflex-machines-tunnel' linux/install.sh || fail "install.sh does not ship the tunnel helper"

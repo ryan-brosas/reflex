@@ -70,8 +70,34 @@ configure_alacritty_hints() {
   fi
 }
 
+configure_foot_hints() {
+  foot_ini=${XDG_CONFIG_HOME:-$HOME/.config}/foot/foot.ini
+  marker='# Reflex: underline OSC-8 hyperlinks and open links with xdg-open'
+  if [ -f "$foot_ini" ]; then
+    if grep -qF "$marker" "$foot_ini"; then
+      echo "Links: foot opens hyperlinks with xdg-open"
+    elif grep -Eq '^[[:space:]]*\[[[:space:]]*url[[:space:]]*\]' "$foot_ini"; then
+      echo "Links: your foot.ini sets [url] itself; set launch = xdg-open \${url} and osc8-underline = always if links do not open"
+    else
+      {
+        printf '\n'
+        printf '%s\n' "$marker" \
+          '[url]' \
+          "launch = xdg-open \${url}" \
+          'osc8-underline = always'
+      } >> "$foot_ini"
+      echo "Links: foot opens hyperlinks with xdg-open (added a [url] block to $foot_ini)"
+    fi
+  fi
+}
+
 if [ "${1:-}" = "--configure-alacritty-hints" ]; then
   configure_alacritty_hints
+  exit 0
+fi
+
+if [ "${1:-}" = "--configure-foot-hints" ]; then
+  configure_foot_hints
   exit 0
 fi
 
@@ -258,7 +284,7 @@ mkdir -p "$share/integrations.new"
 cp -R "$repo/integrations/skills" "$share/integrations.new/skills"
 install -m 644 "$repo/integrations/pi/reflex-shells.ts" "$share/integrations.new/"
 install -m 755 "$repo/scripts/reflex-scan.sh" "$repo/scripts/reflex.sh" \
-  "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$share/scripts.new/"
+  "$repo/scripts/reflex-feed.sh" "$repo/scripts/reflex-gate.sh" "$repo/scripts/reflex-remote.sh" "$share/scripts.new/"
 install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-machine-add" \
   "$repo/linux/bin/reflex-machines-tunnel" "$repo/linux/bin/reflex-machines-ui" "$repo/linux/bin/reflex-web" \
   "$repo/linux/bin/reflex-decision-key" "$repo/linux/bin/reflex" \
@@ -270,7 +296,7 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflexd-watch" "$repo/linux/bin/reflex-stall" \
   "$repo/linux/bin/reflexd-crash-notify" "$repo/linux/bin/reflex-updates" \
   "$repo/linux/bin/reflex-doctor" \
-  "$repo/linux/bin/reflex-index" "$repo/linux/bin/reflex-session-remove" \
+  "$repo/linux/bin/reflex-index" \
   "$repo/linux/bin/reflex-pair" \
   "$repo/linux/bin/reflex-route" \
   "$repo/linux/bin/reflex-profiles" "$repo/linux/bin/reflex-settings" \
@@ -329,14 +355,13 @@ ln -sfn ../remote.json "$share/web/remote.json"
 # Same for the tailnet: reflex-tailscale writes $share/tailscale.json, which
 # web Settings reads as a plain file.
 ln -sfn ../tailscale.json "$share/web/tailscale.json"
-# The Machines card's rows (machines.json), the Setup summary (setup.json: account
-# name, roots, installed harnesses, default harness, decision provider) and the
-# Accounts cards' plan usage (profile-usage.json) are private to this desktop.
-# reflex-machines-ui, reflex-roots and reflex-profiles write them into $share and
-# the page reads them through reflexd's token-authenticated GET /api/data/<name>
-# (ADR 0004). They are not linked into web/, which reflexd serves to anyone; web/
-# is rebuilt from the checkout above on every install, so the links an earlier
-# install made are gone with the old one.
+# The Machines card's rows (machines.json) and the Accounts cards' plan usage
+# (profile-usage.json) are private to this desktop. reflex-machines-ui and
+# reflex-profiles write them into $share and the page reads them through
+# reflexd's token-authenticated GET /api/data/<name> (ADR 0004). They are not
+# linked into web/, which reflexd serves to anyone; web/ is rebuilt from the
+# checkout above on every install, so the links an earlier install made are gone
+# with the old one.
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"
@@ -408,8 +433,8 @@ if [ ! -f "$envfile" ]; then
       echo "# phone and other browsers reach Reflex on your network or tailnet."
       echo "# reflex-remote on|off writes it and restarts reflexd for you."
       echo "# REFLEX_BIND=127.0.0.1"
-      echo "# The agent new tasks start with: pi, claude, codex, opencode, ..."
-      echo "# REFLEX_HARNESS=pi"
+      echo "# The agent new tasks start with: claude, pi, codex, opencode, ..."
+      echo "# REFLEX_HARNESS=claude"
       echo "# Start herdr-core when it is not running: 1 (default), or 0 to run it"
       echo "# yourself. 0 stops reflex-core.timer and reflexd's start alike."
       echo "# REFLEX_START_CORE=1"
@@ -519,7 +544,7 @@ mv "$tmp" "$envfile"
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \
   reflex-machines-ui.service reflex-machines-ui.timer \
-  reflex-profile-usage.service reflex-profile-usage.timer \
+  reflex-profile-usage.service \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
   reflexd-crash-notify.service reflex-stall.service reflex-stall.timer \
   reflex-updates.service reflex-updates.timer \
@@ -531,15 +556,16 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-cam.service; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
+systemctl --user disable --now reflex-profile-usage.timer > /dev/null 2>&1 || true
+rm -f "$units/reflex-profile-usage.timer"
 systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-machines-ui.timer \
-  reflex-profile-usage.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
-  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-profile-usage.timer reflex-core.timer reflexd-watch.timer \
+  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 # reflex-keys' service starts the binary this install just linked, so a build
@@ -615,10 +641,6 @@ echo "reflexd is running on 127.0.0.1:$port"
 # beside the web UI, so a fresh install lists the machines hc has, not just
 # what /api/config knows until the timer first fires.
 "$share/bin/reflex-machines-ui" > /dev/null 2>&1 || true
-
-# Setup summary for web Settings (account name, roots, harnesses on PATH,
-# default harness, decision provider; no secrets).
-REFLEX_DATA="$share" "$share/bin/reflex-roots" --refresh > /dev/null 2>&1 || true
 
 # herdr-core, where your agents' terminals live: started at login, and checked
 # every 20 s after that, so a core that dies comes back on its own.
@@ -760,66 +782,6 @@ bindAskBar() {
     fi
   fi
 }
-findBind() {
-  printf 'o.bind("%s", "Reflex Find", { ipc = "reflex.rail.find" })' "$1"
-}
-findFree() {
-  command -v hyprctl > /dev/null 2>&1 || { printf '%s\n' unknown; return 0; }
-  command -v jq > /dev/null 2>&1 || { printf '%s\n' unknown; return 0; }
-  bindsJson=$(hyprctl binds -j 2> /dev/null) || { printf '%s\n' unknown; return 0; }
-  [ -n "$bindsJson" ] || { printf '%s\n' unknown; return 0; }
-  findRes=$(printf '%s\n' "$bindsJson" | jq -r \
-    'if type != "array" then "unknown"
-     elif any(.[]; .modmask == 65 and ((.key // "") | ascii_upcase) == "R" and (.submap // "") == "" and (.description // "") != "Reflex Find") then "taken"
-     else "free" end' 2> /dev/null) || findRes=unknown
-  printf '%s\n' "${findRes:-unknown}"
-}
-findChordInFile() {
-  sed 's/--.*//' "$1" | tr '[:lower:]' '[:upper:]' |
-    grep -Eq 'BIND[A-Z_]*[[:space:]]*\([[:space:]]*"[[:space:]]*(SUPER[[:space:]]*\+[[:space:]]*SHIFT|SHIFT[[:space:]]*\+[[:space:]]*SUPER)[[:space:]]*\+[[:space:]]*R[[:space:]]*"'
-}
-bindFind() {
-  binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
-  findkey=$share/find-key
-
-  if [ ! -f "$binds" ]; then
-    printf '%s\n' missing > "$findkey"
-    echo "Find: no $binds yet, so no chord was bound. Create it and add: $(findBind 'SUPER + SHIFT + R'), or run: omarchy-shell reflex.rail find"
-  elif grep -q 'reflex\.rail\.find' "$binds"; then
-    findChordNow=$(grep 'reflex\.rail\.find' "$binds" | askOf)
-    case "$findChordNow" in
-      SUPER+*|ALT+*|CTRL+*|SHIFT+*) ;;
-      *) findChordNow=unread ;;
-    esac
-    printf '%s\n' "$findChordNow" > "$findkey"
-    if [ "$findChordNow" = unread ]; then
-      echo "Find: your bindings.lua has the Reflex Find line, but its chord could not be read; it is whatever that line says"
-    else
-      echo "Find: $findChordNow"
-    fi
-  else
-    findState=$(findFree)
-    if [ "$findState" = free ] && findChordInFile "$binds"; then
-      findState=taken
-    fi
-    case "$findState" in
-      free)
-        printf '\n-- Reflex: SUPER+SHIFT+R starts Find on the rail.\n%s\n' "$(findBind 'SUPER + SHIFT + R')" >> "$binds"
-        hyprctl reload > /dev/null 2>&1 || true
-        printf '%s\n' "SUPER+SHIFT+R" > "$findkey"
-        echo "Find: SUPER+SHIFT+R"
-        ;;
-      taken)
-        printf '%s\n' taken > "$findkey"
-        echo "Find: SUPER+SHIFT+R is already bound, so no chord was bound. Add a free chord to $binds, or run: omarchy-shell reflex.rail find"
-        ;;
-      *)
-        printf '%s\n' unasked > "$findkey"
-        echo "Find: Hyprland did not answer about SUPER+SHIFT+R, so nothing was bound. Run install.sh again inside Hyprland, add $(findBind 'SUPER + SHIFT + R') to $binds, or run: omarchy-shell reflex.rail find"
-        ;;
-    esac
-  fi
-}
 printKeysCrib() {
   # The shortcut crib the Mac's tour ends on (Onboarding-3.9). The chord really
   # bound, as the Ask-bar block above recorded it, so the crib never names a key
@@ -844,24 +806,10 @@ printKeysCrib() {
       pasteCribLine=$(printf '\n  %-14s %s' "$pasteChordNow" "paste a clipboard image into an agent terminal")
       ;;
   esac
-  if [ ! -f "$share/find-key" ]; then
-    findCribLine=$(printf '  %-14s %s' "SUPER+SHIFT+R" "Find on the rail: type to narrow beads, arrows move")
-  else
-    findCrib=$(sed -n '1p' "$share/find-key" 2> /dev/null || :)
-    case "$findCrib" in
-      SUPER+*|ALT+*|CTRL+*|SHIFT+*)
-        findCribLine=$(printf '  %-14s %s' "$findCrib" "Find on the rail: type to narrow beads, arrows move")
-        ;;
-      *)
-        findCribLine="  omarchy-shell reflex.rail find  Find on the rail: type to narrow beads, arrows move"
-        ;;
-    esac
-  fi
   cat <<EOF
 
 Keys:
 $askCribLine
-$findCribLine
   up/down        pick the agent or folder when TypeSafe is unsure
   /pi            start a new agent: /pi, /claude, /codex
   SUPER+SPACE    the web app: inbox, feed, settings$pasteCribLine
@@ -956,11 +904,11 @@ if command -v omarchy-shell > /dev/null 2>&1; then
 
   bindAskBar
   bindPasteImage
-  bindFind
 fi
 
-# Links in the bar's terminal (Alacritty [[hints.enabled]], AgentPopout-2.3).
+# Links in the bar's terminal (Alacritty [[hints.enabled]] / Foot [url]).
 configure_alacritty_hints
+configure_foot_hints
 
 # The chord install.sh bound (or took, unasked, missing) is served beside the
 # web UI the way awake.json and remote.json are, so Settings can name it

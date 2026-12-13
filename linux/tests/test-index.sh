@@ -413,4 +413,32 @@ PY
   rm -rf "$d2"
 fi
 
+# --- percent-decoded file:// URIs in amp & agy + mtime+size cache (.sessions-cache.tsv)
+d3=$(mktemp -d)
+mkdir -p "$d3/data" "$d3/home/.local/share/amp/threads" "$d3/home/.claude/projects/p" "$d3/home/.gemini/antigravity-cli"
+printf '{"id":"amp-enc","title":"Amp Space","env":{"initial":{"trees":[{"uri":"file:///w/my%%20amp"}]}},"messages":[{"role":"user","content":"hello amp"}]}\n' \
+  > "$d3/home/.local/share/amp/threads/amp-enc.json"
+printf '{"type":"user","cwd":"/w/cached","message":{"role":"user","content":"Cached session"}}\n' \
+  > "$d3/home/.claude/projects/p/cache1.jsonl"
+touch -d '2026-01-02 00:00:00 UTC' "$d3/home/.claude/projects/p/cache1.jsonl"
+if command -v sqlite3 > /dev/null 2>&1; then
+  sqlite3 "$d3/home/.gemini/antigravity-cli/conversation_summaries.db" \
+    "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, workspace_uris TEXT, last_modified_time TEXT, parent_conversation_id TEXT, killed INTEGER);
+     INSERT INTO conversation_summaries VALUES ('agy-enc','Agy Space','hello','[\"file:///w/my%20agy\"]','2026-01-02 03:04:05','',0);"
+fi
+c_epoch=$(date -u -d '2026-01-02 00:00:00 UTC' +%s)
+HOME="$d3/home" REFLEX_DATA="$d3/data" REFLEX_NOW=$((c_epoch + 3600)) PATH="$d/bin:$PATH" sh "$subject" || fail "cache run 1 failed"
+[ -f "$d3/data/.sessions-cache.tsv" ] || fail ".sessions-cache.tsv was not written"
+[ "$(stat -c %a "$d3/data/.sessions-cache.tsv")" = 600 ] || fail ".sessions-cache.tsv is not 0600"
+grep -q '^amp	amp-enc	/w/my amp	' "$d3/data/sessions.tsv" || fail "amp file:// URI was not percent-decoded: $(cat "$d3/data/sessions.tsv")"
+if command -v sqlite3 > /dev/null 2>&1; then
+  grep -q '^agy	agy-enc	/w/my agy	' "$d3/data/sessions.tsv" || fail "agy file:// URI was not percent-decoded: $(cat "$d3/data/sessions.tsv")"
+fi
+[ "$(awk -F '\t' '$2 == "cache1" { print $6 }' "$d3/data/sessions.tsv")" = 1 ] || fail "initial age mismatch"
+
+# Cache hit recomputes age_hours from REFLEX_NOW without re-reading the file body
+HOME="$d3/home" REFLEX_DATA="$d3/data" REFLEX_NOW=$((c_epoch + 10800)) PATH="$d/bin:$PATH" sh "$subject" || fail "cache run 2 failed"
+[ "$(awk -F '\t' '$2 == "cache1" { print $6 }' "$d3/data/sessions.tsv")" = 3 ] || fail "cached row did not recompute age_hours"
+rm -rf "$d3"
+
 echo "ok: index"

@@ -12,6 +12,7 @@
 #   reflex-tools command TOOL          print the install command, to copy and run
 #   reflex-tools path TOOL             the copy that is in use
 #   reflex-tools version TOOL          the x.y.z it reports
+#   reflex-tools latest TOOL           the newest published x.y.z, or nothing
 #   reflex-tools say-failure N [ERR [OUT]]   one line from a failed command
 #
 # Tools: core (hc), herdr, jev (jev-fabric), instabox, boat.
@@ -52,6 +53,7 @@ reflex-tools install TOOL...       run that tool's installer
 reflex-tools command TOOL          print the install command, to copy and run
 reflex-tools path TOOL             the copy that is in use
 reflex-tools version TOOL          the x.y.z it reports
+reflex-tools latest TOOL           the newest published x.y.z, or nothing
 reflex-tools say-failure N [ERR [OUT]]   one line from a failed command
 
 Tools: core (hc), herdr, jev (jev-fabric), instabox, boat.
@@ -580,6 +582,12 @@ case $cmd in
       exit 2
     }
     version_of "$1" ;;
+  latest)
+    [ $# = 1 ] || {
+      usage >&2
+      exit 2
+    }
+    latest_of "$1" ;;
   say-failure)
     [ $# -ge 1 ] || {
       usage >&2

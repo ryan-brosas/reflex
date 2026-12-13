@@ -151,11 +151,6 @@ Item {
   // dismisses them (Rail.js's Stopped section). Read every 3 s while the link
   // is up, as the Mac's Client.stopped is, plus once on each reconnect.
   property var stopped: []
-  // The stopped card: which monitor it is on, the selected row, the pane
-  // armed for Dismiss (3 s), and which rows are on their way back or stuck.
-  property bool stoppedOpen: false
-  property string stoppedScreen: ""
-  property int stoppedSel: 0
   property string stoppedArm: ""
   property var stoppedBusy: ({})
   property var stoppedFailed: ({})
@@ -165,41 +160,15 @@ Item {
   // the pane, or after 10 s.
   property var leaving: ({})
 
-  // Typing at the bar filters the rail (EdgeStrip-2.0/1.8, Panels-1.6): the
-  // Mac keeps one filter string while the pointer is on the rail, and the same
-  // for arrow keys between rows (ReflexApp-2.5). Here it is one string per
-  // shell, so every bar copy and every monitor narrows the same beads;
-  // Rail.matches decides what it keeps and Rail.filterAdd/Trim what it takes.
-  property string agentQuery: ""
-  // The keyboard list's selection: the index into view.beads that the arrows
-  // move, drawn on the bar once an arrow has moved it, and the bead Enter
-  // opens. It starts on the first bead and is clamped to what is drawn.
-  property int beadSel: 0
-  property bool beadSelShown: false
-  // The monitor whose bar holds the keys ("" when none does) and whether they
-  // are held: one bar copy at a time, so two monitors never both take them.
-  property string beadKeysScreen: ""
-  property bool beadKeysHeld: false
-  property bool beadKeysFocused: false
   signal closeMenus()
-  // Nothing else may be waiting for the keys: Peek, the stopped card, the
-  // inbox and the Ask bar each own them while they are up (one card at a
-  // time, as everywhere else on the rail).
-  readonly property bool beadKeysFree: peekPhase === "" && !stoppedOpen && inboxScreen === "" && !askOpen
-  // Where the selection is now: snapped to a matching bead on the rail, or -1
-  // when none match.
-  readonly property int beadSelAt: {
-    var list = view && Array.isArray(view.beads) ? view.beads : []
-    return Rail.snapMatch(beadSel, Rail.matchingIndices(list))
-  }
 
   // Freeze rail order (EdgeStrip-1.2): snapshot the bead keys whenever a
-  // pointer sits on any monitor's rail or while Peek, Stopped, Inbox, Find, or
+  // pointer sits on any monitor's rail or while Peek, Inbox, or
   // a bead menu is open, and release back to live ranking once all close.
   property var pointerScreens: ({})
   readonly property bool railPointerOn: Object.keys(pointerScreens).length > 0
   property bool beadMenuOpen: false
-  readonly property bool freezeActive: railPointerOn || (peekPhase !== "" && !peekYielding) || stoppedOpen || inboxScreen !== "" || beadKeysHeld || beadMenuOpen
+  readonly property bool freezeActive: railPointerOn || peekPhase !== "" || inboxScreen !== "" || beadMenuOpen
   property var frozenKeys: null
 
   onFreezeActiveChanged: {
@@ -232,7 +201,7 @@ Item {
     beadMenuOpen = open === true
   }
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, agentQuery, frozenKeys, pasts)
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, frozenKeys, pasts)
 
   // Newest waiting pane across the live beads or directly from agentState when
   // waiting agents are folded into the waiting chip.
@@ -241,124 +210,6 @@ Item {
     var p = InboxModel.newestWait(list)
     if (p !== "") return p
     return Rail.newestWaiting(agentState, order, recents)
-  }
-
-  // The pointer came onto the rail (on true) or left it. The keys are held
-  // while it is there, as the Mac holds them while the pointer is on the rail;
-  // leaving lets go and clears what was typed, so the rail is never left
-  // filtered with no keyboard to clear it.
-  function holdBeadKeys(screen, on) {
-    var s = String(screen === undefined || screen === null ? "" : screen)
-    if (on === true) {
-      if (s === "" || !beadKeysFree) return false
-      if (beadKeysScreen !== s) {
-        if (beadKeysHeld) closeBeadKeys()
-        beadKeysScreen = s
-        beadSel = 0
-        beadSelShown = false
-      }
-      beadKeysHeld = true
-      return true
-    }
-    if (!beadKeysHeld || beadKeysScreen !== s) return false
-    closeBeadKeys()
-    return true
-  }
-
-  // Start Find on `screen` with the plate on `index` (from a click on the rail
-  // strip or SUPER+SHIFT+R), closing any other rail card or bead menu first.
-  // Calling again on the same screen keeps the typed query and moves the plate.
-  function startFind(screen, index) {
-    var s = String(screen === undefined || screen === null ? "" : screen)
-    if (s === "") return false
-    var alreadyHere = beadKeysHeld && beadKeysScreen === s
-    if (peekPhase !== "") closePeek()
-    if (stoppedOpen) closeStopped()
-    if (inboxScreen !== "") closeInbox()
-    if (askBar.opened) askBar.close(true)
-    if (beadMenuOpen) closeMenus()
-    if (!alreadyHere) agentQuery = ""
-    var list = view && Array.isArray(view.beads) ? view.beads : []
-    var target = list.length > 0 ? Rail.clampIndex(index, list.length) : -1
-    beadSel = alreadyHere ? Rail.snapMatch(target, Rail.matchingIndices(list)) : target
-    beadSelShown = true
-    beadKeysScreen = s
-    beadKeysHeld = true
-    return true
-  }
-
-  // The keys go, and the filter with them: what is typed at the bar is a way
-  // of looking now, not a setting (Esc clears it on the Mac).
-  function closeBeadKeys() {
-    beadKeysHeld = false
-    beadKeysFocused = false
-    beadKeysScreen = ""
-    beadSel = 0
-    beadSelShown = false
-    agentQuery = ""
-  }
-
-  // A key while the rail holds Find: "esc", "back", "up"/"left",
-  // "down"/"right", "enter", or the character typed. Esc clears a query
-  // first and a second Esc closes Find; Enter opens the plated match; arrows
-  // wrap across matching beads only.
-  function beadKey(key) {
-    if (!beadKeysHeld || !beadKeysFree) return "closed"
-    var list = view && Array.isArray(view.beads) ? view.beads : []
-    var prevQuery = agentQuery
-    var matching = Rail.matchingIndices(list)
-    var step = Rail.beadKeyStep({ query: prevQuery, sel: beadSelAt, shown: beadSelShown }, key, matching)
-    if (step.close) {
-      closeBeadKeys()
-      return step.result
-    }
-    if (step.open) return openBeadSel()
-    agentQuery = step.query
-    var nextList = view && Array.isArray(view.beads) ? view.beads : []
-    var nextMatching = Rail.matchingIndices(nextList)
-    if (step.query !== prevQuery && step.result === "ok" && String(key) !== "back") {
-      beadSel = nextMatching.length > 0 ? nextMatching[0] : -1
-    } else {
-      beadSel = Rail.snapMatch(step.sel, nextMatching)
-    }
-    beadSelShown = step.shown
-    return step.result
-  }
-
-  // Enter on the selection: the things a click on that bead does
-  // (BarWidget.clicked): a waiting chip opens Peek on the newest question, any
-  // other state chip opens All agents filtered to that state, the ring opens
-  // the lost list, a waiting bead opens Peek, and any other opens the place
-  // picked last.
-  function openBeadSel() {
-    if (agentQuery === "" && !beadSelShown) return "idle"
-    var list = view && Array.isArray(view.beads) ? view.beads : []
-    var at = beadSelAt
-    var b = at >= 0 && at < list.length ? list[at] : null
-    if (!b || b.dim === true) return "empty"
-    var screen = beadKeysScreen
-    if (b.state === true) {
-      if (b.mark === "waiting") {
-        var wp = newestWaitPane()
-        if (wp === "" || view.stale === true || !openPeek(wp, screen, "keys")) return "refused"
-      } else {
-        if (!openInbox(screen)) return "refused"
-        inboxSetTab("agents")
-        inboxSetFilter(b.mark)
-      }
-    } else if (b.stopped === true) {
-      if (!openStopped(screen)) return "none"
-    } else if (b.starting === true) {
-      return "starting"
-    } else if (b.mark === "waiting" && b.askId !== null && view.stale !== true && openPeek(b.pane, screen, "keys")) {
-      // Peek owns the keys now.
-    } else if (view.stale !== true && hasMoveNote(b.pane) && openPeek(b.pane, screen, "keys")) {
-      // Peek owns the keys now.
-    } else if (!openPreferred(b.pane)) {
-      return "refused"
-    }
-    closeBeadKeys()
-    return "ok"
   }
 
   // A bead's terminal and every other place: reflex-attach focuses the window
@@ -429,18 +280,6 @@ Item {
     // unread, as the Mac's showPane does (ReflexApp.swift:1450).
     seen(pane)
     return true
-  }
-
-  // The first agent waiting on you, its Peek on this monitor, as the Mac's
-  // "N questions" chip jumps to the question panel (EdgeStrip.swift:1361).
-  // False when nothing waits with a question in reach.
-  function openFirstWait(screen) {
-    if (!connected || view.stale) return false
-    for (var i = 0; i < view.beads.length; i++) {
-      var b = view.beads[i]
-      if (b.mark === "waiting" && b.askId !== null) return openPeek(b.pane, screen, "click")
-    }
-    return false
   }
 
   // Seen: the inbox items a pane's terminal just showed you, dismissed
@@ -697,20 +536,6 @@ Item {
     onFileChanged: reload()
   }
 
-  // Peek's pin, the rail's own small file: the Mac keeps railAlways in
-  // UserDefaults, not in reflexd's settings.json, and a new allowlisted key
-  // there would need a daemon edit (ADR 0004) for a pure UI preference.
-  FileView {
-    id: peekFile
-    path: root.dataDir + "/peek.json"
-    atomicWrites: true
-    printErrors: false
-    watchChanges: true
-    onLoaded: root.applyPeekPinned(Rail.peekPrefs(text()).pinned)
-    onLoadFailed: root.applyPeekPinned(false)
-    onFileChanged: reload()
-  }
-
   // The target a row id ("s:<pane>", "f:<path>", "new") went to, in the
   // words Jev reads (CommandBar.describe); "" when that session has gone.
   function targetOf(id, kind) {
@@ -805,6 +630,7 @@ Item {
   property bool machinesReading: false
   property int machinesReq: 0
   property string newParent: ""
+  property var rootDirs: []
   // The New project phrase (Settings.swift:21, :108): an ask-mode request with
   // it in starts in a new folder. Read from settings.json, like the daemon.
   property string newKeyword: "new project"
@@ -902,7 +728,6 @@ Item {
       applyMachines(v)
       if (machinesOnly === true) return
       profilesFile.reload()
-      root.readGatePath()
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
       var probe = Ask.probeKinds(kinds)
@@ -997,93 +822,23 @@ Item {
     command: [root.awakeBin]
   }
 
-  // Adding a machine (the Mac's Settings -> Machines): the helper install.sh
-  // copies beside the others, run with the host as one argument word
-  // (Ask.machineArgv has checked it). One at a time: a test and an add of the
-  // same host would race, and a Test is what unlocks Add.
-  property var machineVerdict: null
-  property string machineBusy: ""
-
-  function machineRun(action, host) {
-    if (machineBusy !== "" || machine.running) return false
-    var argv = Ask.machineArgv(Quickshell.env("HOME") || "", action, host)
-    if (argv.length === 0) return false
-    machineBusy = action
-    machine.pending = { action: action, host: host }
-    machine.command = argv
-    machine.running = true
-    machineWait.restart()
-    return true
-  }
-
-  // The Permission Guard (board 13, daemon/src/gate-runtime.ts): the knobs in
-  // reflexd.env, pushed to reflexd as soon as that file changes, with how long
-  // the screen has been idle every 15 s (Client-2.6); a knob another surface set
-  // is written back into the file, not overwritten (adoptGate); the guard's own
-  // status and its last decisions
-  // (Models-1.1, RoutingPane-3.2); and the harness hooks, read back through
-  // `reflex gate status --json` (Onboarding-1.4, RoutingPane-2.3, 3.3).
-  // Nothing here answers a permissions question: the guard does, and Peek
-  // only says what it did.
-  readonly property string gateBin: dataDir + "/bin/reflex"
+  // Overnight Mode / Permission Guard away plumbing (MenuBar.swift:146-150).
   readonly property string gateIdleBin: dataDir + "/bin/reflex-gate-idle"
   readonly property string gateSetBin: dataDir + "/bin/reflex-gate-set"
   property var gate: Rail.parseGate("")
   property int idleSec: 0
   property var gateStatus: null
-  property var gateLog: null
-  property var hookStatus: null
-  // harness -> "install" or "uninstall" while its hook is being written.
-  property var hookBusy: ({})
-  property var hookQueue: []
   property string gateError: ""
-  property string hookError: ""
   property int gatePushes: 0
   property int gateReads: 0
-  property int hookChanges: 0
   property string gateSetError: ""
   property int gateSets: 0
-  // What the bar wrote into reflexd.env back: knobs another surface (the web
-  // Settings page) set through /api/gate/config, and the difference it wrote
-  // last, so a refused write is not retried for ever. gateAdoptQueue holds the
-  // knobs still to write, one helper call each.
-  property int gateAdopts: 0
-  property string gateAdopted: ""
-  property var gateAdoptQueue: []
-  // Veto (board 13): the pane it is about while the POST is in flight, how many
-  // it has sent, and why one was refused.
-  property bool vetoBusy: false
-  property string vetoPane: ""
-  property int vetoes: 0
-  property string vetoError: ""
-  // Deferred only (board 13): the decisions list narrows to the deferred and
-  // blocked rows of the log the card already holds, the way the Mac's row
-  // counts them off gateStatus.recent. The line above the question keeps the
-  // newest decision either way.
-  property bool gateDeferredOnly: false
-  // Whether reflex-gate-idle found something to ask. A helper that could not
-  // read an idle time prints 0 and exits 3: that is not "you are here", and
-  // the card says the away rule cannot trip instead of showing Present for
-  // ever.
   property bool idleKnown: true
-  // Which of the Mac's five gate harnesses are programs on PATH here, so a
-  // chip fades only when its program is really missing. /api/config's choices
-  // cannot answer this: they are specs, and computeProfileChoices
-  // (daemon/src/main.ts:110) drops a kind's bare name as soon as any profile
-  // exists, which would fade claude, agy and codex on a box that has them.
-  // gateOnPathKnown stays false until the check has answered: an unanswered
-  // check must not fade every chip, or no hook could be installed at all.
-  property var gateOnPath: []
-  property bool gateOnPathKnown: false
 
-  // Peek's line: the newest decision the guard logged for the pane the card
-  // is about, never another agent's, or null.
-  readonly property var gateLast: peekPane !== "" ? Rail.gateLatest(gateLog, peekPane) : null
   // The mode reflexd reports, else the one reflexd.env asked for.
   readonly property string gateMode: gateStatus && typeof gateStatus.mode === "string" ? gateStatus.mode : gate.mode
+  readonly property string gateAway: gateStatus && typeof gateStatus.away === "string" ? gateStatus.away : gate.away
 
-  // The push itself. /api/gate/config answers the guard's whole status, so
-  // this keeps that too. The token goes in a header, never the URL.
   function pushGateConfig() {
     if (!connected) return
     post("/api/gate/config", Rail.gateConfigBody(gate, idleSec), function (status, v) {
@@ -1097,9 +852,6 @@ Item {
     })
   }
 
-  // How long the screen has been idle, on its own: the away rule's input, sent
-  // every time it changes. Only idleSec, so a mode the web Settings page just
-  // POSTed is not sent back to what reflexd.env says.
   function pushGateIdle() {
     if (!connected) return
     post("/api/gate/config", { idleSec: idleSec }, function (status, v) {
@@ -1113,67 +865,15 @@ Item {
     })
   }
 
-  // What the guard has done: its status (mode, away, counts, recent) and its
-  // log (newest first), both already served by reflexd. The log is the card's
-  // own pane: its rows and its line sit above a question from that agent, so
-  // another pane's decision never describes this one. The pane is checked
-  // here and encoded, never spliced into a URL as it came.
   function readGate() {
     if (!connected) return
     gateReads++
     getJson("/api/gate/status", function (status, v) {
       if (status !== 200 || !v || typeof v !== "object" || Array.isArray(v)) return
       gateStatus = v
-      root.noteGateStatus(v)
-    })
-    var q = "/api/gate/log?limit=20&active=1"
-    if (peekPane !== "" && Rail.validPane(peekPane)) q += "&pane=" + encodeURIComponent(peekPane)
-    getJson(q, function (status, v) {
-      if (status === 200 && v && Array.isArray(v.events)) gateLog = v
     })
   }
 
-  // Veto (board 13, Models-1.1): "2 Veto: never run it". reflexd's
-  // /api/gate/veto silences the guard on that pane until the next turn, so a
-  // deferred command (`gh pr merge 212 --squash`) never runs when the turn
-  // settles. The pane is checked against Rail's own pattern and sent in the
-  // body, never spliced into a URL. One at a time: a second click while the
-  // first is in flight does nothing.
-  function vetoGate(pane) {
-    if (!connected || vetoBusy) return false
-    var p = String(pane === undefined || pane === null ? "" : pane)
-    if (!Rail.validPane(p)) return false
-    vetoPane = p
-    vetoBusy = true
-    vetoError = ""
-    post("/api/gate/veto", { pane: p }, function (status) {
-      root.vetoBusy = false
-      root.vetoPane = ""
-      if (status !== 200) {
-        root.vetoError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : "HTTP " + status, token), 160)
-        return
-      }
-      root.vetoes++
-      // The log's own row for that pane is what changed: read it back rather
-      // than guessing what the guard recorded.
-      root.readGate()
-    })
-    return true
-  }
-
-  // The board's Deferred only toggle: the card narrows the rows it holds.
-  function setGateDeferredOnly(on) {
-    var next = on === true
-    if (next === gateDeferredOnly) return false
-    gateDeferredOnly = next
-    return true
-  }
-
-  // A mode tile, a When away row, the undo delay or the shadow switch: write
-  // that one knob into reflexd.env through linux/bin/reflex-gate-set, and the
-  // envFile watch below pushes it (Client-2.6). Not restarted: the card is
-  // open above a waiting question, and a restart would drop the link under it.
-  // The key is checked against the five the guard has, and the argv is fixed.
   function setGate(key, value) {
     if (gateSet.running) return false
     var k = String(key === undefined || key === null ? "" : key)
@@ -1183,121 +883,15 @@ Item {
     return true
   }
 
-  // A knob reflexd reports that reflexd.env does not say was set by another
-  // surface: the web Settings page POSTs /api/gate/config, and it cannot write
-  // the file reflexd starts from. A first read that shows a difference asks for
-  // one more a second later, so a status one round trip behind the bar's own
-  // push is never mistaken for a change; a difference still there is written to
-  // the file knob by knob through linux/bin/reflex-gate-set, and the file watch
-  // pushes it back. Both surfaces then leave the same file behind.
-  function noteGateStatus(status) {
-    if (!status || typeof status !== "object") return false
-    if (adopt.running || gateAdoptQueue.length > 0) return false
-    if (Rail.gateAdopt(gate, status).length === 0) {
-      gateAdopted = ""
-      return false
+  function toggleOvernight() {
+    var next = gateAway === "on" ? "auto" : "on"
+    setGate("away", next)
+    if (connected) {
+      post("/api/gate/config", { away: next }, function (status, v) {
+        if (status === 200 && v && typeof v === "object" && !Array.isArray(v)) gateStatus = v
+      })
     }
-    if (!confirm.running) confirm.restart()
-    return true
-  }
-
-  function adoptGate() {
-    if (!connected) return false
-    getJson("/api/gate/status", function (status, v) {
-      if (status !== 200 || !v || typeof v !== "object" || Array.isArray(v)) return
-      var diff = Rail.gateAdopt(gate, v)
-      if (diff.length === 0) {
-        gateAdopted = ""
-        return
-      }
-      var sig = JSON.stringify(diff)
-      // A write the helper refused is not retried every 15 s, and a knob whose
-      // value cannot be written is left in reflexd's hands, not ours.
-      if (sig === gateAdopted) return
-      gateAdopted = sig
-      gateAdoptQueue = diff
-      runAdopt()
-    })
-    return true
-  }
-
-  function runAdopt() {
-    if (adopt.running || gateAdoptQueue.length === 0) return false
-    var one = gateAdoptQueue[0]
-    gateAdoptQueue = gateAdoptQueue.slice(1)
-    adopt.command = [gateSetBin, "--no-restart", String(one.key), String(one.value)]
-    adopt.running = true
-    return true
-  }
-
-  Process {
-    id: machine
-    property var pending: null
-    stdout: StdioCollector { id: machineOut }
-    stderr: StdioCollector { id: machineErr }
-    onExited: function (code) {
-      machineWait.stop()
-      var p = machine.pending || {}
-      root.machineBusy = ""
-      root.machineVerdict = Ask.machineVerdict({ status: code, out: machineOut.text, err: machineErr.text, host: p.host, action: p.action })
-      // Its folders come from reflexd, two scans from now (the script starts
-      // one): ask again, as the Mac refreshes its list after an add.
-      if (p.action === "add" && code === 0) root.readConfig()
-    }
-  }
-
-  // ssh gives up after 10 s; hc machine add can wait on its own questions, so
-  // a minute of silence is a cause worth saying rather than a bar stuck on
-  // "Testing...".
-  Timer {
-    id: machineWait
-    interval: 60000
-    onTriggered: {
-      if (!machine.running) return
-      var p = machine.pending || {}
-      machine.running = false
-      root.machineBusy = ""
-      root.machineVerdict = { host: p.host, state: "blocked", cause: "No answer in a minute", fix: "" }
-    }
-  }
-
-  // A fix command on the clipboard (MachineSetup-1.2's Copy): wl-copy takes
-  // it as one argument, so none of it is ever shell source.
-  property string copied: ""
-
-  function copy(text) {
-    var t = String(text || "")
-    if (t === "") return false
-    copied = t
-    copyOut.running = false
-    copyOut.command = ["sh", "-c", "command -v wl-copy >/dev/null 2>&1 && exec wl-copy \"$1\"", "sh", t]
-    copyOut.running = true
-    copiedClear.restart()
-    return true
-  }
-
-  Process { id: copyOut }
-
-  Timer {
-    id: copiedClear
-    interval: 2000
-    onTriggered: root.copied = ""
-  }
-
-  Process {
-    id: adopt
-    stderr: StdioCollector { id: adoptErr }
-    onExited: function (code) {
-      if (code === 0) gateAdopts++
-      else gateSetError = Rail.clip(Rail.redact(String(adoptErr.text || "").trim().split("\n")[0] || ("reflex-gate-set exited " + code), token), 160)
-      root.runAdopt()
-    }
-  }
-
-  Timer {
-    id: confirm
-    interval: 1000
-    onTriggered: root.adoptGate()
+    return next
   }
 
   Process {
@@ -1315,11 +909,6 @@ Item {
     }
   }
 
-  // How long the screen has been idle, in whole seconds, from
-  // linux/bin/reflex-gate-idle. The away rule's own threshold goes with it, so
-  // a source that can only say "away" (logind's IdleHint) answers with it. An
-  // idle time nothing could read is 0 with idleKnown false: an unknown idle
-  // never reads as away, and the card can say the rule is not working here.
   function readIdle() {
     if (idleProbe.running) return
     var away = Number(gate.awayIdleSec)
@@ -1334,7 +923,6 @@ Item {
       var n = code === 0 ? parseInt(String(idleOut.text).trim(), 10) : 0
       if (!(n > 0)) n = 0
       if (n > 86400) n = 86400
-      // 0 is the helper's own "nothing answered": the away rule cannot trip.
       var known = code === 0
       if (known !== root.idleKnown) root.idleKnown = known
       if (n === root.idleSec) return
@@ -1343,11 +931,6 @@ Item {
     }
   }
 
-  // Every 15 s while the link is up (the Mac's Client.swift:967): how long the
-  // screen has been idle, and the guard's status and log for Peek. The settings
-  // themselves are pushed when reflexd.env changes, so this tick never overwrites
-  // a mode another surface just set — the rail writes that one into reflexd.env
-  // instead (adoptGate above).
   Timer {
     id: gatePush
     interval: 15000
@@ -1356,103 +939,6 @@ Item {
     onTriggered: {
       root.readGate()
       root.readIdle()
-    }
-  }
-
-  // Which of the five harnesses Peek's chips list are on PATH: one check of
-  // their own names, once per config read, never a profile's spec. The chips
-  // are the only thing that asks.
-  function readGatePath() {
-    if (gatePathProbe.running) return
-    gatePathProbe.command = Ask.pathCheck(Rail.gateKinds())
-    gatePathProbe.running = true
-  }
-
-  Process {
-    id: gatePathProbe
-    stdout: StdioCollector {
-      onStreamFinished: {
-        root.gateOnPath = Ask.onPath(Rail.gateKinds(), this.text)
-        root.gateOnPathKnown = true
-      }
-    }
-  }
-
-  // The harness hooks: `reflex gate status|install|uninstall <harness>
-  // --json` (scripts/reflex-gate.sh), one harness at a time, an argv and
-  // never a shell, with the harness checked against the list the Mac has.
-  function refreshHooks() {
-    if (hookRunner.running || !connected) return
-    hookRunner.kind = ""
-    hookRunner.action = "status"
-    hookRunner.command = [gateBin, "gate", "status", "--json"]
-    hookRunner.running = true
-  }
-
-  // One chip. A second click on the same harness while its hook is being
-  // written, or on another while the runner is busy, does nothing.
-  function setHook(kind, action) {
-    if (!Rail.gateHarness(kind)) return false
-    if (action !== "install" && action !== "uninstall") return false
-    if (hookRunner.running || hookBusy[kind]) return false
-    var next = {}
-    for (var k in hookBusy) next[k] = hookBusy[k]
-    next[kind] = action
-    hookBusy = next
-    hookRunner.kind = kind
-    hookRunner.action = action
-    hookRunner.command = [gateBin, "gate", action, kind, "--json"]
-    hookRunner.running = true
-    return true
-  }
-
-  // Install All / Reinstall All / Remove All: every harness the Mac lists,
-  // one after another, so each writes its own hook file in turn.
-  function queueHooks(action) {
-    if (action !== "install" && action !== "uninstall") return
-    var rows = Rail.gateHooks(hookStatus)
-    var list = []
-    for (var i = 0; i < rows.length; i++) list.push({ kind: rows[i].kind, action: action })
-    hookQueue = list
-    runHookQueue()
-  }
-
-  function runHookQueue() {
-    if (hookRunner.running || hookQueue.length === 0) return
-    var step = hookQueue[0]
-    hookQueue = hookQueue.slice(1)
-    if (!setHook(step.kind, step.action)) hookQueue = []
-  }
-
-  function hookDone(code, action, kind, out, err) {
-    var status = Rail.parseGateStatus(out)
-    if (code === 0 && status) {
-      hookStatus = status
-      hookError = ""
-      if (kind !== "") hookChanges++
-    } else {
-      hookError = Rail.clip(Rail.redact(String(err || "").trim().split("\n")[0] || ("reflex gate " + action + " exited " + code), token), 160)
-    }
-    if (kind !== "") {
-      var next = {}
-      for (var k in hookBusy) if (k !== kind) next[k] = hookBusy[k]
-      hookBusy = next
-    }
-    Qt.callLater(root.runHookQueue)
-  }
-
-  Process {
-    id: hookRunner
-    property string kind: ""
-    property string action: "status"
-    stdout: StdioCollector { id: hookOut }
-    stderr: StdioCollector { id: hookErr }
-    onExited: function (code) {
-      var kind = hookRunner.kind
-      var action = hookRunner.action
-      hookRunner.kind = ""
-      hookRunner.action = "status"
-      root.hookDone(code, action, kind, hookOut.text, hookErr.text)
     }
   }
 
@@ -1689,20 +1175,6 @@ Item {
     })
   }
 
-  // The Mac's window Move button on Linux (Boat-1.1, Boat.movePrompt): the
-  // agent is told, in the Mac's words, to work out what its work needs itself
-  // and run `reflex move self --to M`, because only it knows them. Its move is
-  // then the bus's: Reflex accepts it and it waits for your Move in Peek.
-  function moveTell(pane, machine, prompt) {
-    if (!Rail.validPane(pane) || !machine) return false
-    if (typeof prompt !== "string" || prompt === "") return false
-    var label = Rail.fill(strings.t("ask.moving"), { machine: machine === "." ? strings.t("bus.here") : machine })
-    sendPrompt(pane, prompt, label, function (id, error) {
-      if (id < 0) root.notify(strings.t("notice.moveFailed"), Rail.redact(error, token))
-    })
-    return true
-  }
-
   // A new session in a folder, with the request or none. Starting takes a
   // few seconds; a failure lands in the inbox. Until its agent shows, the
   // rail draws it as a starting bead. Its terminal opens when you asked
@@ -1832,14 +1304,14 @@ Item {
     bumps = next
   }
 
-  // Attach an active `claude --bg` session from a rail bead or All agents row.
+  // Attach or resume a `claude --bg` session from All agents.
   function resumeBg(entry) {
     if (!entry || !entry.sessionId || !Ask.validPath(entry.cwd)) return false
     return resume({
       cwd: entry.cwd,
       kind: "claude",
       session: entry.sessionId,
-      mode: "attach",
+      mode: entry.bgState === "running" ? "attach" : "resume",
       text: "",
       label: entry.title || entry.folder || entry.sessionId,
       profile: entry.profile || "",
@@ -2050,35 +1522,11 @@ Item {
       crashed: strings.t("stopped.crashed"),
       holderLost: strings.t("stopped.lostHolder"),
       shutdown: strings.t("stopped.lostShutdown"),
-      stoppedCount: strings.t("stopped.count"),
-      stoppedHint: strings.t("stopped.hint"),
-      resuming: strings.t("stopped.resuming"),
-      couldNotResume: strings.t("stopped.couldNotResume"),
       minAgo: strings.t("stopped.minAgo"),
       hAgo: strings.t("stopped.hAgo"),
       dAgo: strings.t("stopped.dAgo")
     }
   }
-
-  // The card's rows, ages and all. Only rebuilt when something in them
-  // changed, so the rows under the pointer are not thrown away every 3 s;
-  // their ages still move, since each read recomputes them.
-  property var stoppedCard: ({ count: 0, rows: [], more: 0 })
-  // Rows on their way back, and the rest of them (the card's header: "1 left
-  // · 1 resuming").
-  readonly property int stoppedOnWay: Object.keys(stoppedBusy).length
-  readonly property int stoppedLeft: Math.max(0, stopped.length - stoppedOnWay)
-  readonly property int stoppedFailedCount: Object.keys(stoppedFailed).length
-
-  function refreshStoppedCard() {
-    var next = Rail.stoppedCard(stopped, Date.now(), stoppedWords(), stoppedBusy, stoppedFailed)
-    if (JSON.stringify(next) === JSON.stringify(stoppedCard)) return
-    stoppedCard = next
-  }
-
-  onStoppedChanged: refreshStoppedCard()
-  onStoppedBusyChanged: refreshStoppedCard()
-  onStoppedFailedChanged: refreshStoppedCard()
 
   function refreshStopped() {
     if (!connected || stoppedCalling) return
@@ -2089,17 +1537,12 @@ Item {
       stoppedReads++
       // hc unreachable: reflexd answers {"ok":false,"stopped":[]}
       // (daemon/src/hc.ts stoppedOf). Keep the last list, or an hc blip would
-      // close the card and, when hc came back, announce every lost agent again.
+      // announce every lost agent again when hc came back.
       if (status !== 200 || !v || v.ok === false) return
       applyStopped(v.stopped)
     })
   }
 
-  // A read landed: the rows now, and the ones that were lost since the last
-  // read (announced once). A resuming or failed row keeps its mark while it
-  // is still listed, and drops it with the row. A row dropped here (a
-  // dismiss, or a resume whose close landed) stays off while `leaving` holds
-  // it, so a read that races the close cannot flash it back.
   function applyStopped(rows) {
     var read = Rail.stoppedRows(rows)
     var next = []
@@ -2125,33 +1568,19 @@ Item {
     stoppedKnown = known
     stoppedBusy = busy
     stoppedFailed = failed
-    // The first good read settles whatever it lists: those were already lost
-    // when the shell started or reconnected, so they stay quiet. Settling on
-    // an empty list too is the point: after a start with nothing lost, the
-    // next terminal that ends is announced (a state's first waits are quiet
-    // the same way).
     stoppedSettled = true
-    if (stoppedSel >= next.length) stoppedSel = Math.max(0, next.length - 1)
-    // Only a real change reaches the rail: a new array every 3 s would rebuild
-    // every bead and restart its arc.
     if (JSON.stringify(next) !== JSON.stringify(stopped)) stopped = next
-    if (stoppedOpen && next.length === 0) closeStopped()
-    refreshStoppedCard()
     for (var j = 0; j < fresh.length; j++) announceStopped(fresh[j])
   }
 
-  // A terminal that ended while you worked: one notification, "pi · reflex ·
-  // its terminal is gone" over how it was lost and that its conversation
-  // stays, offering Resume and Dismiss. Agent text is the headline and body
-  // only; the checked pane goes after --with, where the script keeps it.
   function announceStopped(row) {
     var title = Rail.argText(Rail.clip(row.kind + " \u00b7 " + (row.folder || row.kind) + " \u00b7 " + strings.t("stopped.gone"), 120))
     var body = Rail.argText(Rail.clip(Rail.whyWord(row.why, stoppedWords()) + " \u00b7 " + strings.t("stopped.stays"), 300))
     notices = notices.concat([[
       "omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient",
       title, body,
-      "--action", strings.t("stopped.resume"), "omarchy-shell", "reflex.rail", "stoppedResume",
-      "--action", strings.t("stopped.dismiss"), "omarchy-shell", "reflex.rail", "stoppedDismiss",
+      "--action", strings.t("inbox.resume"), "omarchy-shell", "reflex.rail", "stoppedResume",
+      "--action", strings.t("inbox.dismiss"), "omarchy-shell", "reflex.rail", "stoppedDismiss",
       "--with", row.pane
     ]])
     stoppedAnnounced++
@@ -2163,65 +1592,12 @@ Item {
     return -1
   }
 
-  // The list, on the monitor that clicked the ring ("" for the focused one).
-  function openStopped(screen) {
-    if (!stopped.length) return false
-    closeBeadKeys()
-    closePeek()
-    stoppedArm = ""
-    stoppedSel = 0
-    stoppedFailed = ({})
-    stoppedError = ""
-    stoppedOpen = true
-    stoppedScreen = String(screen || "")
-    refreshStoppedCard()
-    refreshStopped()
-    return true
-  }
-
-  function closeStopped() {
-    disarmStopped.stop()
-    stoppedArm = ""
-    stoppedOpen = false
-    stoppedScreen = ""
-  }
-
-  // The card's keys (board 7): 1-9 resume that row, arrows (or h j k l) move
-  // the selection without resuming, del (or x) arms Dismiss for 3 s on the
-  // selected row and the second press forgets that lost pane, enter resumes
-  // the selected one, esc closes. Peek.qml's PanelKeyCatcher comes here while
-  // the list is open, and so does `omarchy-shell reflex.rail stoppedKey`.
-  function stoppedKey(key) {
-    if (!stoppedOpen) return "closed"
-    if (key === "esc") {
-      closeStopped()
-      return "ok"
-    }
-    if (key === "del" || key === "x") return armDismiss(stoppedSel)
-    if (key === "enter") {
-      var sel = stopped[stoppedSel]
-      return sel && resumeStopped(sel.pane) ? "ok" : "refused"
-    }
-    // Down/Right and Up/Left move the selection and nothing else, so every
-    // row can be reached and its × pressed; the digits below resume at once.
-    if (key === "down" || key === "right" || key === "up" || key === "left") {
-      var step = Rail.stepIndex(stoppedSel, key === "up" || key === "left" ? -1 : 1, stopped.length)
-      if (step === stoppedSel) return "no such row"
-      stoppedSel = step
-      return "moved"
-    }
-    if (!/^[1-9]$/.test(key)) return "no such key"
-    var i = Number(key) - 1
-    var row = stopped[i]
-    if (!row) return "no such row"
-    stoppedSel = i
-    return resumeStopped(row.pane) ? "ok" : "refused"
+  function armStoppedDismiss(pane) {
+    var i = indexOfStopped(pane)
+    return i < 0 ? "no such row" : armDismiss(i)
   }
 
   function armDismiss(index) {
-    // Peek sets stoppedSel to the row it drew the red Dismiss on before it
-    // calls this, so the second press forgets that pane, not whatever is
-    // selected next.
     var row = stopped[index]
     if (!row) return "no such row"
     if (stoppedArm === row.pane) {
@@ -2230,7 +1606,6 @@ Item {
     }
     stoppedError = ""
     stoppedArm = row.pane
-    stoppedSel = index
     disarmStopped.restart()
     return "armed"
   }
@@ -2250,7 +1625,7 @@ Item {
     leaving = next
   }
 
-  // Forget a lost agent: off the card at once, then reflexd closes the kept
+  // Forget a lost agent: off the list at once, then reflexd closes the kept
   // terminal (the Mac's Sessions.dismiss). Its conversation stays.
   function dismissStopped(pane) {
     var i = indexOfStopped(pane)
@@ -2261,7 +1636,6 @@ Item {
     leave(pane, Date.now())
     var next = stopped.slice(0, i).concat(stopped.slice(i + 1))
     stopped = next
-    if (!next.length) closeStopped()
     post("/api/close", { pane: pane }, function (status, v) {
       if (status === 200 && v && v.ok === true) return
       // It stayed: say why, let it back, and let the next read put it in.
@@ -2292,7 +1666,7 @@ Item {
       for (var r in stoppedFailed) refused[r] = stoppedFailed[r]
       refused[pane] = true
       stoppedFailed = refused
-      stoppedError = strings ? strings.t("stopped.couldNotResume") : "couldn't resume it"
+      stoppedError = strings ? strings.t("inbox.couldNotResume") : "couldn't resume it"
       return false
     }
     var busy = {}
@@ -2478,12 +1852,6 @@ Item {
   property var peekSent: null
   property var peekShown: null
   property bool peekFocused: false
-  // The pin in the card's header (board 17.6), a lasting choice kept in
-  // $REFLEX_DATA/peek.json by the plugin itself. While it is on a click away
-  // no longer closes the card: it yields the keys and stays, the way the Mac's
-  // railAlways keeps its side card up.
-  property bool peekPinned: false
-  property bool peekYielding: false
   // The items this card has answered or dismissed. reflexd drops each on its
   // next poll, so until then the same question is still in the inbox and the
   // card would step back onto it. A set (Rail.doneAdd), not one id: each step
@@ -2523,7 +1891,7 @@ Item {
   // "Question 2 of 3", once the read has landed (Question.screenOf keeps the
   // pane's last read while a multi-select question's item is replaced, as
   // the Mac's Asks.ask does, so ticking a box does not blank the card).
-  readonly property var peekLive: peekBase ? Question.view(peekBase, Question.screenOf(peekBase, peekText), peekPending) : null
+  readonly property var peekLive: peekBase ? Question.view(peekBase, Question.screenOf(peekBase, peekText), peekPending, Quickshell.env("HOME") || "") : null
 
   // The waiting pane's last 30 lines, read once per question, as the Mac's
   // Asks.load reads them: reflexd's item body keeps only non-empty lines,
@@ -2627,11 +1995,6 @@ Item {
   onPeekLiveChanged: {
     if (peekPhase !== "ask") return
     if (peekLive) peekShown = peekLive
-    // Pinned and connected, a question that has left the inbox (answered in
-    // its terminal, or dropped by reflexd) is one the card follows past. A
-    // lost link is a failed send, and so is a pane that still asks: its item
-    // was replaced, so the answer this card held never landed.
-    else if (peekPinned && connected && Rail.questionIndex(agentState ? agentState.inbox : null, peekPane) < 0) settlePeek(peekPane)
     else failPeek(connected ? "moved" : "send", connected ? "" : "down")
   }
 
@@ -2639,9 +2002,7 @@ Item {
     var v = Rail.peek(agentState, pane)
     var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
     if ((!v && !mv) || !connected) return false
-    closeBeadKeys()
     if (inboxScreen !== "") closeInbox()
-    if (stoppedOpen) closeStopped()
     if (peeked.hasOwnProperty(from)) {
       var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc, keys: peeked.keys }
       n[from]++
@@ -2650,9 +2011,6 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
-    // A card opened by a click, a notice, a key or the IPC takes the keys;
-    // the pin's own steps pass "" and keep the card yielding.
-    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = pane
     peekRouteItem = -1
     peekScreen = String(screen || "")
@@ -2662,13 +2020,8 @@ Item {
     peekDispatch = -1
     busShown = ""
     if (v) {
-      peekShown = peekLive || Question.view(v, "")
+      peekShown = peekLive || Question.view(v, "", null, Quickshell.env("HOME") || "")
       peekPhase = "ask"
-      // The card's guard line and its hook chips, read as it opens: a mode
-      // changed in reflexd.env or a hook installed in a terminal since the link
-      // came up is what you see.
-      root.readGate()
-      root.refreshHooks()
     } else {
       peekShown = mv
       peekPhase = "move"
@@ -2687,7 +2040,6 @@ Item {
     var v = Rail.peekRoute(agentState, id)
     if (!v || !connected) return false
     if (inboxScreen !== "") closeInbox()
-    if (stoppedOpen) closeStopped()
     if (peeked.hasOwnProperty(from)) {
       var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
       n[from]++
@@ -2696,7 +2048,6 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
-    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = ""
     peekRouteItem = id
     peekScreen = String(screen || "")
@@ -2705,10 +2056,8 @@ Item {
     peekSent = null
     peekDispatch = -1
     busShown = ""
-    peekShown = Question.view(v, "")
+    peekShown = Question.view(v, "", null, Quickshell.env("HOME") || "")
     peekPhase = "ask"
-    root.readGate()
-    root.refreshHooks()
     return true
   }
 
@@ -2725,7 +2074,6 @@ Item {
   function closePeek() {
     afterSent.stop()
     receiptWait.stop()
-    peekYielding = false
     peekPhase = ""
     peekPane = ""
     peekRouteItem = -1
@@ -2735,85 +2083,8 @@ Item {
     busShown = ""
   }
 
-  // The pin's own switch, from the card's header or the IPC. It is a lasting
-  // choice, so it is written at once; turning it off while the card is
-  // yielding or empty closes it, as the Mac lets the rail hide on its next
-  // tick. Pinning never opens a card (D15).
-  function setPeekPinned(on) {
-    applyPeekPinned(on === true)
-    peekFile.setText(Rail.peekPrefsText(peekPinned))
-    return peekPinned ? "pinned" : "unpinned"
-  }
-
-  // The pin as it now is, from the switch or from peek.json changing under the
-  // plugin: off with the card yielding or empty closes it either way, so a
-  // hand edit never leaves an unpinned card that only a click away would close.
-  function applyPeekPinned(on) {
-    peekPinned = on
-    if (!peekPinned && (peekYielding || peekPhase === "empty")) closePeek()
-  }
-
-  // A click away from the card. Pinned, it gives the keys back and stays
-  // (Omarchy's own KeyboardPanel.yielding); a stopping list or another bar
-  // popout takes the screen, so those still close it, as the Mac's forced
-  // hides do.
-  function awayPeek(switching) {
-    var s = Rail.peekAway({ pinned: peekPinned, phase: peekPhase, stopping: stoppedOpen, switching: switching === true })
-    if (s !== "yield") {
-      closePeek()
-      return "closed"
-    }
-    peekYielding = true
-    return "yielded"
-  }
-
-  // A click on the yielding card takes the keys back; the click still reaches
-  // the row or key under it (Peek's own MouseArea).
-  function takePeekKeys() {
-    if (peekPhase === "") return "closed"
-    peekYielding = false
-    return "ok"
-  }
-
-  // The pinned card with nothing left to answer (board 17.6, state 5): it
-  // holds the screen the last question was on, and the next question fills it.
-  // The phase goes first, so clearing the pane is not read as "moved on".
-  function emptyPeek() {
-    afterSent.stop()
-    receiptWait.stop()
-    peekPhase = "empty"
-    peekPane = ""
-    peekRouteItem = -1
-    peekShown = null
-    peekSent = null
-    peekDispatch = -1
-    busShown = ""
-  }
-
-  // Once the question leaves the card (answered, dismissed, or answered in
-  // its terminal): pinned, the card steps to the next question or stops empty;
-  // unpinned, it closes as it always did.
-  function settlePeek(pane) {
-    if (!peekPinned) {
-      closePeek()
-      return
-    }
-    // The inbox without the item just answered: reflexd may still list it
-    // until its next poll, and stepping back onto it would show the answered
-    // question again.
-    var inbox = Rail.withoutItem(agentState ? agentState.inbox : null, peekDone)
-    var s = Rail.pinStep(true, inbox, pane)
-    if (s.act === "open" && openPeek(s.pane, peekScreen, "")) return
-    // The same agent asking again is not "nothing waits": pinStep skips the
-    // pane it stepped from, so the card takes its next question too.
-    if (pane !== "" && Rail.questionIndex(inbox, pane) >= 0 && openPeek(pane, peekScreen, "")) return
-    emptyPeek()
-  }
-
   function failPeek(failure, detail) {
     receiptWait.stop()
-    // Not answered after all: its question still waits, so it is not hidden
-    // from the pin's next step.
     if (peekShown) peekDone = Rail.doneDrop(peekDone, peekShown.itemId)
     peekFailure = failure
     peekDetail = Rail.clip(Rail.redact(detail, token), 160)
@@ -2827,38 +2098,11 @@ Item {
     afterSent.restart()
   }
 
-  // One `hc keys` at a time, whoever asks for it (Peek's card, the inbox's
-  // question card): another press still going on a slow machine would be
-  // taken for this one's, and this one never sent. Both callers test
-  // press.running before starting; `then` is the caller's own receipt, since
-  // the inbox has no peekPhase to read (Peek passes null and its phase
-  // handles the exit).
-  function pressKeys(pane, keys, then) {
-    if (press.running) return false
-    press.then = then || null
-    // The core reflexd watches, and no HC_TERMINAL_ID: a press is Reflex
-    // talking to that core, never a terminal inside it. HerdrCore.environment
-    // sets the session and unsets the terminal id; `env -u` is how a plain
-    // argv does the same, with no shell in between. Its socket goes with the
-    // session when reflexd.env names one, so hc cannot resolve another core.
-    var sock = coreSocket()
-    press.command = ["env", "-u", "HC_TERMINAL_ID", "HC_SESSION=" + coreSession()]
-      .concat(sock ? ["HC_SOCKET=" + sock] : [])
-      .concat(["hc", "keys", pane]).concat(keys)
-    press.running = true
-    pressWait.restart()
-    return true
-  }
-
-  // 1-9 or ⇥ on the card. reflexd's choices go to POST /api/answer and count
-  // as sent once its receipt says the key was pressed; pi's arrow lists go
-  // straight to hc as up/down/enter (Rail.choice allows nothing else).
+  // 1-9 or ⇥ on the card: choices go to POST /api/answer.
   function answer(key) {
     if (peekPhase !== "ask" || !peekShown) return "closed"
     var o = Rail.choice(peekShown, key)
     if (!o) return "no such choice"
-    // A request from another machine: the helper does it and answers the
-    // agent (approve), or says you didn't (decline).
     if (peekShown.via === "bus") {
       peekSent = { key: o.key, label: o.label }
       peekDone = Rail.doneAdd(peekDone, peekShown.itemId)
@@ -2867,19 +2111,9 @@ Item {
       busAnswer.running = true
       return "ok"
     }
-    // One hc keys at a time: another answer's keys still going (a slow
-    // machine) would be taken for this one's, and this one never sent.
-    if (peekShown.via === "keys" && press.running) return "busy"
     peekSent = { key: o.key, label: o.label }
     peekDone = Rail.doneAdd(peekDone, peekShown.itemId)
     peekPhase = "sending"
-    if (peekShown.via === "keys") {
-      if (!pressKeys(peekShown.pane, o.keys, null)) {
-        peekPhase = "ask"
-        return "busy"
-      }
-      return "ok"
-    }
     post("/api/answer", { item: peekShown.itemId, key: o.key, pane: peekShown.pane }, function (status, v) {
       if (peekPhase !== "sending") return
       if (status === 200 && v && typeof v.id === "number") {
@@ -2907,26 +2141,14 @@ Item {
   }
 
   onAgentStateChanged: {
-    // A dismissal reflexd took is gone from its inbox; one a failed call left
-    // is forgotten, so the next look posts it again.
     if (agentState) dismissing = Rail.pendingOf(agentState.inbox, dismissing || {})
-    // An answered item reflexd has dropped is forgotten.
     if (agentState && peekDone.length > 0) peekDone = Rail.doneKeep(peekDone, agentState.inbox)
+    if (inboxScreen !== "" && inboxTab === "agents") updateInboxSteady()
     checkReceipt()
     checkStarts()
     moveFile.reload()
     checkMoves()
     syncMovePeek()
-    // The pinned card with nothing waiting fills from the first question that
-    // arrives, without taking your keys back by itself (D15: it is already up).
-    if (peekPhase === "empty") {
-      var fillPane = Rail.pinFill(peekPhase, Rail.withoutItem(agentState ? agentState.inbox : null, peekDone))
-      if (fillPane !== "") openPeek(fillPane, peekScreen, "")
-    }
-    // Whatever arrives for the session whose terminal has the keys, you have
-    // seen (Client.swift:511): a reply, a note or a new ask that lands while
-    // you sit there is dismissed on this refresh, not when you look away.
-    // The prune above keeps an id already in flight from being posted twice.
     if (frontPane !== "") seen(frontPane)
   }
 
@@ -3013,44 +2235,6 @@ Item {
     request("POST", path, body, done)
   }
 
-  Process {
-    id: press
-    // The caller's receipt for a press that is not Peek's (see pressKeys).
-    property var then: null
-    stderr: StdioCollector { id: pressErr }
-    onExited: function (code) {
-      pressWait.stop()
-      var detail = pressErr.text.trim().split("\n")[0] || ("hc keys exited " + code)
-      var then = press.then
-      press.then = null
-      if (then) {
-        then(code === 0, detail)
-        return
-      }
-      if (root.peekPhase !== "sending") return
-      if (code === 0) root.sentPeek()
-      else root.failPeek("send", detail)
-    }
-  }
-
-  // hc keys that never comes back (a machine that went away): stop it and
-  // say so, so the card is not stuck sending with its keys blocked.
-  Timer {
-    id: pressWait
-    interval: 15000
-    onTriggered: {
-      if (!press.running) return
-      press.running = false
-      var then = press.then
-      press.then = null
-      if (then) {
-        then(false, "hc keys did not answer in 15 s")
-        return
-      }
-      if (root.peekPhase === "sending") root.failPeek("send", "hc keys did not answer in 15 s")
-    }
-  }
-
   // reflexd queues an answer for its undo time (0 here) before pressing it;
   // with no receipt after 5 s it is queued, which counts as sent.
   Timer {
@@ -3059,19 +2243,17 @@ Item {
     onTriggered: if (root.peekPhase === "sending") root.sentPeek()
   }
 
-  // "Sent" shows briefly, then the card closes and the bead turns blue. Pinned,
-  // it stays: it steps to whatever still waits, or stops on the empty card.
+  // "Sent" shows briefly, then the card closes and the bead turns blue.
   Timer {
     id: afterSent
     interval: 900
-    onTriggered: root.settlePeek(root.peekPane)
+    onTriggered: root.closePeek()
   }
 
   // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
   // del clears the question (the card's ×, POST /api/dismiss), esc closes, and
   // ⇥ on a card with no ⇥ of its own walks to the next waiting question
   // (backtab, shift+tab, to the one before).
-  // The card and `omarchy-shell reflex.rail peekKey` both come here.
   function peekKey(key) {
     if (peekPhase === "") return "closed"
     if (key === "esc") {
@@ -3080,50 +2262,29 @@ Item {
     }
     if (key === "del") return dismissPeek()
     if (key === "enter") {
-      // A machine request has no terminal here to open, and a route item is
-      // not a session at all (no pane): neither goes anywhere.
       if (peekShown && peekShown.via === "bus") return "refused"
       if (peekPane === "") return "refused"
       var pane = peekPane
       closePeek()
       return open(pane) ? "ok" : "refused"
     }
-    // Yielding (pinned, a click away): your window has the keys, so an answer
-    // key cannot reach the card until a click on it takes them back.
-    if (peekYielding) return "no keys"
     if (key === "tab") {
-      // reflexd's ⇥ ("Next", after a checkbox list's choices) is the agent's
-      // own answer, so it keeps the key while the card offers one; a card
-      // with none steps to the next waiting question instead (the Mac's Tab
-      // when several ask, EdgeStrip.swift:534).
       if (Rail.choice(peekShown, "\u21e5")) return answer("\u21e5")
       return nextPeek(1)
     }
     if (key === "backtab") return nextPeek(-1)
-    // r presses a queued Codex question's Review (InboxView's "r").
     if (key === "r" && Rail.isQueuedCodexQuestion(peekShown)) return answer("r")
     return /^[1-9]$/.test(key) ? answer(key) : "no such key"
   }
 
-  // ⇥ on a card that offers no ⇥ of its own: the same card, now on the next
-  // agent asking, without closing the one you are on (EdgeStrip.swift:535,
-  // shift+tab goes back). The dots beside the title say where you are, and
-  // answers pressed on the card land in the agent now shown.
   function nextPeek(dir) {
     if (peekPhase !== "ask") return "closed"
     if (peekShown && peekShown.via === "bus") return "refused"
     var p = Rail.stepQuestion(agentState ? agentState.inbox : null, peekPane, dir)
     if (p === "") return "no other question"
-    // Opened like any other card, on the monitor this one is already on, so
-    // the reader (peekText, peekCalls) goes to the question now shown.
     return openPeek(p, peekScreen, "") ? "ok" : "no other question"
   }
 
-  // The card's × : clear the question from the inbox without answering it
-  // (POST /api/dismiss {item}, as the Mac's QuestionCard × does and the web
-  // Inbox's does). It never presses a key on the agent: the question stops
-  // being asked here, nothing is approved. A machine request is not
-  // reflexd's to clear, so it is refused.
   function dismissPeek() {
     if (peekPhase === "move" && peekShown && peekShown.pane) {
       dismissMove(peekShown.pane)
@@ -3138,9 +2299,7 @@ Item {
     peekPhase = "sending"
     post("/api/dismiss", { item: id }, function (status, v) {
       if (peekPhase !== "sending") return
-      // Cleared once reflexd took it (an item already gone is cleared too), so
-      // the card has nothing left to show; anything else keeps it, saying why.
-      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) settlePeek(peekPane)
+      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) closePeek()
       else failPeek("dismiss", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))
     })
     return "ok"
@@ -3159,6 +2318,9 @@ Item {
   property int inboxQuestion: 0
   property int inboxCursor: -1
   property string inboxFilter: ""
+  property string inboxStateFilter: ""
+  property var inboxSteady: null
+  property real inboxNow: 0
   property bool inboxFocused: false
   property int inboxOpened: 0
   property int inboxAnswered: 0
@@ -3186,12 +2348,54 @@ Item {
     done: strings.t("done"),
     idle: strings.t("idle"),
     startedBy: strings.t("startedBy"),
-    bgRunning: strings.t("bg.running")
+    bgRunning: strings.t("bg.running"),
+    bgStopped: strings.t("bg.stopped"),
+    other: strings.t("inbox.other"),
+    all: strings.t("inbox.all"),
+    stopped: strings.t("inbox.stopped"),
+    background: strings.t("inbox.background"),
+    attach: strings.t("inbox.attach"),
+    resume: strings.t("inbox.resume"),
+    dismiss: strings.t("inbox.dismiss"),
+    dismissConfirm: strings.t("inbox.dismissConfirm"),
+    couldNotResume: strings.t("inbox.couldNotResume")
   })
 
+  function updateInboxSteady() {
+    var now = Date.now()
+    inboxNow = now
+    inboxSteady = InboxModel.steadyUpdate(inboxSteady, agentState, order, now, Quickshell.env("HOME") || "", rootDirs)
+  }
+
+  Timer {
+    id: inboxSteadyTick
+    interval: 1000
+    repeat: true
+    running: root.inboxScreen !== "" && root.inboxTab === "agents"
+    onTriggered: root.updateInboxSteady()
+  }
+
+  readonly property var inboxAgentChips: InboxModel.agentChips(agentState, inboxStateFilter, inboxWords)
   readonly property var inboxQuestions: InboxModel.questions(agentState)
-  readonly property var inboxCounts: InboxModel.counts(agentState, feedPosts, pasts)
-  readonly property var inboxRows: InboxModel.rows({ tab: inboxTab, state: agentState, posts: feedPosts, filter: inboxFilter, ord: order, words: inboxWords, pasts: pasts })
+  readonly property var inboxCounts: InboxModel.counts(agentState, feedPosts, pasts, Rail.stoppedRows(stopped))
+  readonly property var inboxRows: InboxModel.rows({
+    tab: inboxTab,
+    state: agentState,
+    posts: feedPosts,
+    filter: inboxFilter,
+    stateFilter: inboxStateFilter,
+    ord: order,
+    words: inboxWords,
+    pasts: pasts,
+    steady: inboxSteady,
+    stopped: stopped,
+    stoppedBusy: stoppedBusy,
+    stoppedFailed: stoppedFailed,
+    stoppedArm: stoppedArm,
+    now: inboxNow,
+    home: Quickshell.env("HOME") || "",
+    roots: rootDirs
+  })
   // The question the card shows: the index is clamped, so a question answered
   // or gone never leaves the card pointing past the list.
   readonly property int inboxQuestionAt: inboxQuestions.length ? Math.min(inboxQuestion, inboxQuestions.length - 1) : -1
@@ -3225,9 +2429,11 @@ Item {
     back: strings.t("daemon.back"),
     failed: strings.t("daemon.failed"),
     log: strings.t("daemon.log"),
-    quit: strings.t("daemon.quit")
+    quit: strings.t("daemon.quit"),
+    overnightOn: strings.t("inbox.overnightOn"),
+    overnightAuto: strings.t("inbox.overnightAuto")
   })
-  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords)
+  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords, { show: gateMode !== "off", on: gateAway === "on" })
 
   function openDaemonMenu() {
     daemonMenuOpen = true
@@ -3296,7 +2502,14 @@ Item {
     daemonPhase = "failed"
     daemonError = Rail.clip(Rail.redact(String(detail || ""), token), 160)
     // Open log is the one you want next, so it is picked for you.
-    daemonMenuSel = 1
+    var activeRows = daemonMenuOpen
+      ? daemonMenuRows.rows
+      : daemonMenuRows.rows.filter(function (r) { return r.id === "restart" || r.id === "log" })
+    var logIdx = 1
+    for (var i = 0; i < activeRows.length; i++) {
+      if (activeRows[i].id === "log") { logIdx = i; break }
+    }
+    daemonMenuSel = logIdx
     notices = notices.concat([noticeArgv({
       title: strings.t("daemon.failed"),
       body: strings.t("daemon.failedBody"),
@@ -3312,8 +2525,11 @@ Item {
   // reflexd (board 17.8).
   function daemonMenuKey(key) {
     var k = String(key || "")
-    var rows = daemonMenuRows.rows
-    var n = daemonMenuOpen ? rows.length : Math.min(2, rows.length)
+    var allRows = daemonMenuRows.rows
+    var rows = daemonMenuOpen
+      ? allRows
+      : allRows.filter(function (r) { return r.id === "restart" || r.id === "log" })
+    var n = rows.length
     if (n === 0) return "nothing"
     if (k === "esc") {
       if (!daemonMenuOpen) return "nothing"
@@ -3337,6 +2553,11 @@ Item {
     var row = i < n ? rows[i] : null
     if (!row) return "nothing"
     if (!Rail.daemonRowRuns(row, daemonPhase)) return "busy"
+    if (row.id === "overnight") {
+      toggleOvernight()
+      closeDaemonMenu()
+      return "ok"
+    }
     if (row.id === "restart") return restartReflexd()
     if (row.id === "log") return openReflexdLog()
     if (row.id === "quit") return quitReflex()
@@ -3358,7 +2579,6 @@ Item {
     if (name === "") return false
     // One card at a time: Peek and the inbox never stack, and the Ask bar
     // steps aside (keeping what was typed) rather than fight for the keys.
-    closeBeadKeys()
     if (peekPhase !== "") closePeek()
     if (askBar.opened) askBar.close(true)
     inboxScreen = name
@@ -3366,6 +2586,8 @@ Item {
     inboxQuestion = 0
     inboxCursor = -1
     inboxFilter = ""
+    inboxStateFilter = ""
+    inboxSteady = null
     inboxFailure = ""
     inboxOpened++
     daemonMenuOpen = false
@@ -3380,6 +2602,8 @@ Item {
     closeDaemonMenu()
     inboxCursor = -1
     inboxFilter = ""
+    inboxStateFilter = ""
+    inboxSteady = null
     inboxFailure = ""
   }
 
@@ -3398,6 +2622,9 @@ Item {
     var t = String(tab || "")
     if (InboxModel.TABS.indexOf(t) < 0) return false
     inboxTab = t
+    inboxStateFilter = ""
+    if (t === "agents") updateInboxSteady()
+    else inboxSteady = null
     // All agents opens with its first row picked, so Enter works at once.
     inboxCursor = t === "agents" ? 0 : -1
     inboxQuestion = 0
@@ -3407,6 +2634,13 @@ Item {
 
   function inboxSetFilter(text) {
     inboxFilter = String(text === undefined || text === null ? "" : text).slice(0, InboxModel.MAX_FILTER)
+    inboxCursor = inboxTab === "agents" && inboxRows.length > 0 ? 0 : -1
+    return true
+  }
+
+  function inboxSetStateFilter(s) {
+    var next = String(s === undefined || s === null ? "" : s)
+    inboxStateFilter = inboxStateFilter === next ? "" : next
     inboxCursor = inboxTab === "agents" && inboxRows.length > 0 ? 0 : -1
     return true
   }
@@ -3436,29 +2670,22 @@ Item {
       inboxQuestion++
       return "ok"
     }
-    inboxTab = InboxModel.nextTab(inboxTab, 1)
-    inboxCursor = inboxTab === "agents" ? 0 : -1
-    inboxQuestion = 0
-    inboxFailure = ""
+    inboxSetTab(InboxModel.nextTab(inboxTab, 1))
     return "ok"
   }
 
   function inboxBack() {
-    inboxTab = InboxModel.nextTab(inboxTab, -1)
-    inboxCursor = inboxTab === "agents" ? 0 : -1
-    inboxQuestion = 0
-    inboxFailure = ""
+    inboxSetTab(InboxModel.nextTab(inboxTab, -1))
     return "ok"
   }
 
-  // Enter on a row: a post opens the web feed, a background session's note the
-  // web app that attaches it (BackgroundWatch-1.5), an agent's or reply's
-  // terminal opens (and opening it is reading it: its items are dismissed), a
-  // note opens the web app's inbox, where it lives.
+  // Enter on a row: a post opens the web feed, a background session opens or
+  // resumes, a stopped agent resumes, an agent's or reply's terminal opens,
+  // a note opens the web app's inbox, where it lives.
   function inboxOpenRow() {
     var rows = inboxRows
     var r = inboxCursor >= 0 && inboxCursor < rows.length ? rows[inboxCursor] : null
-    if (!r) return "nothing"
+    if (!r || r.gone === true) return "nothing"
     if (r.type === "post") {
       inboxWeb()
       return "web"
@@ -3466,6 +2693,9 @@ Item {
     if (r.type === "bg") {
       closeInbox()
       return resumeBg(r) ? "ok" : "refused"
+    }
+    if (r.type === "stopped") {
+      return resumeStopped(r.pane) ? "ok" : "refused"
     }
     // A Claude background session note has no terminal of its own here (its
     // pane is "bg:<id>", which hc knows nothing about): the web app resumes
@@ -3487,15 +2717,12 @@ Item {
     return "nothing"
   }
 
-  // Remove on a background session's note (Sessions.swift: removeBackground),
-  // which the Notes tab draws on the row: the first ask arms the session and
-  // the row says so, the same row again while it is armed stops and deletes it.
-  // Any other row is left alone — Del is what clears a note, and this never
-  // falls through to the agent behind one.
   function inboxRemoveRow() {
     var rows = inboxRows
     var r = inboxCursor >= 0 && inboxCursor < rows.length ? rows[inboxCursor] : (rows.length ? rows[0] : null)
-    if (!r || Rail.bgSession(r.pane) === "") return "nothing"
+    if (!r) return "nothing"
+    if (r.type === "stopped") return armStoppedDismiss(r.pane)
+    if (Rail.bgSession(r.pane) === "") return "nothing"
     return removeBackground(r.pane)
   }
 
@@ -3508,30 +2735,13 @@ Item {
     return true
   }
 
-  // 1-9 on the card: answer the question it shows, on the channel that
-  // question arrives on, which is the same call Peek's numbered choices make.
-  // reflexd's own choices go to POST /api/answer; a pi → list has no options
-  // in reflexd (daemon/src/core.ts isArrowMarker excludes →), so its keys are
-  // pressed over hc. Either way a failure is shown on the card.
+  // 1-9 on the card: answer the question it shows through POST /api/answer.
   function inboxAnswer(key) {
     var q = inboxQuestionShown
     if (!q || !Rail.validPane(q.pane)) return "nothing"
     var pick = Rail.choice(q, key)
     if (!pick) return "no such choice"
     inboxFailure = ""
-    if (q.via === "keys") {
-      // The same guard Peek has: one hc keys at a time.
-      if (press.running) return "busy"
-      pressKeys(q.pane, pick.keys, function (ok, detail) {
-        if (ok) {
-          root.answered++
-          root.inboxAnswered++
-          return
-        }
-        root.inboxFailure = Rail.clip(Rail.redact(detail, token), 160)
-      })
-      return "ok"
-    }
     post("/api/answer", { item: q.itemId, key: String(key), pane: q.pane }, function (status, v) {
       if (status === 200 && v && typeof v.id === "number") {
         answered++
@@ -3554,6 +2764,11 @@ Item {
     // not the popup.
     if (daemonMenuOpen) return daemonMenuKey(k)
     if (k === "esc") {
+      if (inboxTab === "agents" && inboxFilter !== "") {
+        inboxFilter = ""
+        inboxCursor = -1
+        return "ok"
+      }
       closeInbox()
       return "ok"
     }
@@ -3617,19 +2832,13 @@ Item {
   // nothing mapped or running while closed. SUPER+R and the e2e reach it
   // over IPC (ask, askType, askKey).
   AskBar { id: askBar; strings: strings; service: root }
-  // Whether the Ask bar has the keys (it does while it is open): the rail's
-  // filter keys step aside for it, as they do for Peek and the inbox.
+  // Whether the Ask bar has the keys (it does while it is open).
   readonly property bool askOpen: askBar.opened
-  // Opening it takes the keys away from the rail for good, so closing the Ask
-  // bar does not hand them back under a pointer that rested on a bead.
   Connections {
     target: askBar
     function onOpenedChanged() {
       if (root.askOpen) {
-        if (root.beadKeysHeld) root.closeBeadKeys()
         memoryFile.reload()
-        // An open Ask bar closes the card, pinned or not: it takes the
-        // screen, and a card under it would sit there with no keys.
         if (root.peekPhase !== "") root.closePeek()
       }
     }
@@ -3996,13 +3205,9 @@ Item {
       if (r.id !== id) continue
       var v = Rail.busView(r, busWords())
       if (!v) return false
-      closeBeadKeys()
       afterSent.stop()
       receiptWait.stop()
       peekPhase = ""
-      // A machine request's card is opened by its mark or its notification: it
-      // takes the keys, pinned or not.
-      peekYielding = false
       peekPane = v.pane
       peekRouteItem = -1
       peekScreen = String(screen || "")
@@ -4018,27 +3223,9 @@ Item {
     return false
   }
 
-  // The bus answered while the shell is up. It runs until it fails; a
-  // helper that exits (an update, an error) starts again in a few seconds.
+  // reflex-bus.service owns the listener; the rail polls pending requests.
   function startBus() {
-    if (!busListen.running) busListen.running = true
     if (!busPoll.running) busPoll.start()
-  }
-
-  Process {
-    id: busListen
-    command: [root.busBin]
-    stderr: StdioCollector { id: busListenErr }
-    onExited: function (code) {
-      root.busError = Rail.clip(busListenErr.text.trim().split("\n")[0] || ("exited " + code), 160)
-      busListenRetry.restart()
-    }
-  }
-
-  Timer {
-    id: busListenRetry
-    interval: 5000
-    onTriggered: if (!busListen.running) busListen.running = true
   }
 
   Timer {
@@ -4455,11 +3642,7 @@ Item {
 
   function lost(reason) {
     if (retry.running) return
-    if (beadKeysHeld || agentQuery !== "") closeBeadKeys()
-    // Hold from the first failure only: every retry fails again while
-    // reflexd is down, and must not push the 15 s out. Snapshot without any
-    // bar filter so the rail holds the full bead list while reconnecting.
-    var snap = Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, "", null, pasts)
+    var snap = Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, null, pasts)
     if (!held && !snap.stale && snap.beads.length + snap.more > 0) {
       held = { beads: snap.beads, more: snap.more }
       hold.restart()
@@ -4473,11 +3656,6 @@ Item {
     missingHold = Rail.emptyHold()
     listedAgents = []
     probes = []
-    // reflexd renumbers its inbox items on a restart, so a pending id kept
-    // across the drop would shadow a new item that got the same number and
-    // readsOf would skip it for good. The items and posts already announced
-    // go with them, and the first listing after the link is up is quiet
-    // anyway (Rail.itemArrivals, postArrivals).
     dismissing = {}
     itemSeen = ({})
     postSeen = ({})
@@ -4487,15 +3665,12 @@ Item {
     postsSettled = false
     routeSettled = false
     noteAwake()
-    // The lost list is reflexd's: with the link down it is not known, and
-    // the next listing is quiet rather than news.
     stoppedCalling = false
     stoppedBusy = ({})
     stoppedFailed = ({})
     stoppedKnown = ({})
     stoppedSettled = false
     stopped = []
-    if (stoppedOpen) closeStopped()
     lastError = Rail.redact(reason, token)
     failures++
     retry.interval = Rail.backoff(failures)
@@ -4533,7 +3708,6 @@ Item {
       answered: answered,
       updates: { behind: behindTools, target: updateTarget, runs: updateRuns },
       peeked: peeked,
-      peekPinned: peekPinned,
       waits: Object.keys(waits),
       settled: settled,
       arrivals: arrivals,
@@ -4553,7 +3727,6 @@ Item {
         failure: peekFailure,
         detail: peekDetail,
         focused: peekFocused,
-        yielding: peekYielding,
         count: peekCount,
         index: peekIndex,
         sent: peekSent,
@@ -4581,6 +3754,7 @@ Item {
         questions: inboxQuestions.length,
         cursor: inboxCursor,
         filter: inboxFilter,
+        stateFilter: inboxStateFilter,
         focused: inboxFocused,
         opened: inboxOpened,
         answered: inboxAnswered,
@@ -4605,18 +3779,6 @@ Item {
       feedOpen: view.posts,
       feedUrgent: view.urgent,
       screens: screens,
-      // What was typed at the bar and what it kept (G-rail-filter-keys): the
-      // e2e reads it, and no other field of the dump changes for it.
-      railKeys: {
-        query: agentQuery,
-        held: beadKeysHeld,
-        focused: beadKeysFocused,
-        screen: beadKeysScreen,
-        sel: beadSelAt,
-        shown: beadSelShown,
-        drawn: view.beads.length,
-        found: view.found || { n: 0, of: 0 }
-      },
       recents: recents.slice(0, 8),
       memory: { sends: memory.sends.length, corrections: memory.corrections.length },
       frontPane: frontPane,
@@ -4624,29 +3786,15 @@ Item {
       closed: closed,
       gate: {
         mode: gateMode,
-        away: gateStatus ? gateStatus.away : "",
+        away: gateAway,
         isAway: gateStatus ? gateStatus.isAway : false,
         idleSec: idleSec,
-        idleKnown: idleKnown,
         shadow: gateStatus ? gateStatus.shadow === true : gate.shadow,
-        deferredOnly: gateDeferredOnly,
         pushes: gatePushes,
         reads: gateReads,
         sets: gateSets,
         setError: gateSetError,
-        adopts: gateAdopts,
-        vetos: vetoes,
-        vetoError: vetoError,
-        last: gateLast ? { harness: gateLast.harness, verdict: gateLast.verdict, shadow: gateLast.shadow, source: gateLast.source, jevMs: gateLast.jevMs, command: gateLast.command, reason: gateLast.reason, pane: gateLast.pane } : null,
-        decisions: gateLog && Array.isArray(gateLog.events) ? gateLog.events.length : 0,
         error: gateError
-      },
-      hooks: {
-        status: hookStatus,
-        busy: Object.keys(hookBusy),
-        queued: hookQueue.length,
-        changed: hookChanges,
-        error: hookError
       },
       harness: harness,
       harnesses: harnesses,
@@ -4658,16 +3806,13 @@ Item {
       stopped: stopped.map(function (r) { return r.pane + " " + r.why }),
       stoppedReads: stoppedReads,
       stoppedAt: stoppedAt,
-      stoppedOpen: stoppedOpen,
       stoppedArm: stoppedArm,
-      stoppedSel: stoppedSel,
       stoppedBusy: Object.keys(stoppedBusy),
       stoppedFailed: Object.keys(stoppedFailed),
       stoppedError: stoppedError,
       stoppedAnnounced: stoppedAnnounced,
       resumed: resumed,
       stoppedDismissed: stoppedDismissed,
-      stoppedCard: stoppedCard,
       bus: {
         pending: busPending.map(function (r) { return r.id + " " + r.op }),
         noticed: busNoticed,
@@ -4689,6 +3834,7 @@ Item {
     printErrors: false
     onLoaded: {
       var paths = Ask.envPaths(text())
+      root.rootDirs = Array.isArray(paths.roots) ? paths.roots : []
       root.newParent = Ask.newParent(paths.newRoot, paths.roots, Quickshell.env("HOME") || "")
       // The Permission Guard's knobs are pushed live, so a new mode or away
       // rule here applies without restarting reflexd.
@@ -4747,7 +3893,6 @@ Item {
         // mode the web Settings page just set is not reset by a reconnect.
         root.readIdle()
         root.readGate()
-        root.refreshHooks()
       } else if (status === WebSocket.Error) {
         root.lost(socket.errorString)
       } else if (status === WebSocket.Closed && socket.active) {
@@ -4811,18 +3956,6 @@ Item {
     // Tab and shift+tab on the card: the next or previous waiting question,
     // the way the card's own ⇥ steps through them.
     function nextPeek(dir: int): string { return root.nextPeek(dir) }
-    // The pin (board 17.6): the lasting "keep Peek open" switch, which the
-    // card's header presses too. peekAway and peekTakeKeys stand in for the
-    // clicks the e2e has no pointer for. omarchy-shell passes the word as a
-    // string and Qt reads any non-empty string as true for a typed bool, so
-    // this takes a string and Rail.pinWord reads it: "true" pins, "false"
-    // unpins, any other word is refused and leaves the pin as it was.
-    function peekPin(on: string): string {
-      var w = Rail.pinWord(on)
-      return w === null ? "refused" : root.setPeekPinned(w)
-    }
-    function peekAway(): string { return root.awayPeek(false) }
-    function peekTakeKeys(): string { return root.takePeekKeys() }
     // A route item (reflexd asking where a request should go): Peek on it by
     // item id, and the Answer of its notice. No pane, so no terminal behind it.
     function peekRoute(item: string): string {
@@ -4831,35 +3964,7 @@ Item {
     function peekRouteHere(item: string): string {
       return root.openRoute(item, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "notice") ? "ok" : "no question"
     }
-    // The stopped list (board 7): open it on a monitor, take a key on it, or
-    // resume / dismiss one by pane (a notification's actions, and the e2e).
-    function stoppedHere(screen: string): string {
-      return root.openStopped(screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "")) ? "ok" : "none"
-    }
-    function stoppedKey(key: string): string { return root.stoppedKey(key) }
     function stoppedResume(pane: string): string { return root.resumeStopped(pane) ? "ok" : "refused" }
-    // Find on the rail (ReflexApp-2.5, EdgeStrip-2.0/1.8, Panels-1.6):
-    // SUPER+SHIFT+R starts Find on the focused monitor with the plate on the
-    // first bead.
-    function find(): string {
-      return root.startFind(Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", 0) ? "ok" : "refused"
-    }
-    function beadsHold(screen: string): string {
-      return root.holdBeadKeys(screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), true) ? "held" : "refused"
-    }
-    function beadsRelease(): string {
-      root.closeBeadKeys()
-      return "released"
-    }
-    function beadsKey(key: string): string { return root.beadKey(key) }
-    // Typing, one character at a time, as the bar does: anything the filter
-    // does not take is ignored, not swallowed.
-    function beadsType(text: string): string {
-      var t = String(text === undefined || text === null ? "" : text)
-      var out = ""
-      for (var i = 0; i < t.length && i < 200; i++) out = root.beadKey(t.charAt(i))
-      return out
-    }
     function stoppedDismiss(pane: string): string { return root.dismissStopped(pane) ? "ok" : "refused" }
     // A post's Open (board 10): the web app, where the For You feed
     // and the inbox are read and answered (reflex-web, ADR 0001).
@@ -4918,10 +4023,6 @@ Item {
       root.failures = 0
       root.connect()
     }
-    // One harness's Permission Guard hook, and all of them: what Peek's chips
-    // and their Install All / Reinstall All / Remove All click.
-    function gateHook(kind: string, action: string): string { return root.setHook(kind, action) ? "ok" : "busy" }
-    function gateHooks(action: string): string { root.queueHooks(action); return "ok" }
     function gateRead(): void {
       root.readGate()
       root.readIdle()

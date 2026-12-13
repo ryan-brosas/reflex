@@ -810,10 +810,22 @@ function askQuestion(input, shown, screen) {
   return fits.length ? fits[0] : null
 }
 
+// Home-directory abbreviation for file paths shown on a Peek card
+// (Asks.abbreviatingHome): "/home/alice/repo/x.ts" -> "~/repo/x.ts".
+function abbreviatingHome(path, home) {
+  var p = path === undefined || path === null ? "" : String(path)
+  if (!p) return ""
+  var h = home === undefined || home === null ? "" : String(home).replace(/\/+$/, "")
+  if (!h) return p
+  if (p === h) return "~"
+  if (p.indexOf(h + "/") === 0) return "~" + p.slice(h.length)
+  return p
+}
+
 // A tool waiting for your OK, as words taken from the call itself
 // (Asks.tool): the kind of request, what it is for, the command, plan, file
 // or address it would use, and a note ("+12 \u22123", "40 lines").
-function askTool(call, shown) {
+function askTool(call, shown, home) {
   var i = call && call.input && typeof call.input === "object" ? call.input : {}
   var name = String(call && call.name ? call.name : "")
   function s(k) {
@@ -840,7 +852,7 @@ function askTool(call, shown) {
       }
       d = {
         header: "Edit", question: "Edit " + (file !== null ? file : "a file") + "?",
-        code: s("file_path") || "", note: "+" + added + " \u2212" + gone
+        code: abbreviatingHome(s("file_path") || "", home), note: "+" + added + " \u2212" + gone
       }
       break
     case "Write":
@@ -850,13 +862,13 @@ function askTool(call, shown) {
         : "Write"
       d = {
         header: "Write", question: writeVerb + " " + (file !== null ? file : "a file") + "?",
-        code: s("file_path") || "", note: n === 1 ? "1 line" : n + " lines"
+        code: abbreviatingHome(s("file_path") || "", home), note: n === 1 ? "1 line" : n + " lines"
       }
       break
     case "NotebookEdit":
       d = {
         header: "Edit", question: "Edit " + (s("notebook_path") !== null ? baseName(s("notebook_path")) : "a notebook") + "?",
-        code: s("notebook_path") || "", note: ""
+        code: abbreviatingHome(s("notebook_path") || "", home), note: ""
       }
       break
     case "WebFetch":
@@ -929,7 +941,7 @@ function activeRegion(screen, options) {
 // What the card shows for this item (Asks.read): Claude's pending calls
 // first -- its AskUserQuestion, or the tool the screen's prompt is about --
 // and the screen alone when neither fits.
-function askRead(options, screen, calls) {
+function askRead(options, screen, calls, home) {
   var shown = Array.isArray(options) ? options : []
   var list = Array.isArray(calls) ? calls : []
   var text = String(screen === undefined || screen === null ? "" : screen)
@@ -944,7 +956,7 @@ function askRead(options, screen, calls) {
   }
   if (prompting(active)) {
     var call = askPermission(list, active)
-    if (call) return askTool(call, shown)
+    if (call) return askTool(call, shown, home)
   }
   return detail(text, shown)
 }
@@ -1020,7 +1032,7 @@ function clip(text, max) {
 // screen: the pane's last lines, read for this ask item; calls: the reader's
 // pending calls (Question.pending), "" or a list for none. "" screen leaves
 // the card as Rail.peek made it, with detail "" on every choice.
-function view(v, screen, calls) {
+function view(v, screen, calls, home) {
   if (!v) return v
   var out = {}
   for (var k in v) if (Object.prototype.hasOwnProperty.call(v, k)) out[k] = v[k]
@@ -1034,10 +1046,10 @@ function view(v, screen, calls) {
   var list = callsOf(calls)
   // Claude's own session file first, and the screen after it; the screen
   // says which call (and which choice's key) the card is about.
-  var d = list.length ? (screen ? askRead(numbered, screen, list) : null) : (screen ? detail(screen, numbered) : null)
+  var d = list.length ? (screen ? askRead(numbered, screen, list, home) : null) : (screen ? detail(screen, numbered) : null)
   out.options = given.map(function (o) {
     var c = d && Object.prototype.hasOwnProperty.call(d.choices, o.key) ? d.choices[o.key] : null
-    var showed = { key: o.key, label: c ? clip(c.label, MAX_LABEL) : o.label, detail: c ? clip(c.detail, MAX_DETAIL) : "", keys: o.keys }
+    var showed = { key: o.key, label: c ? clip(c.label, MAX_LABEL) : o.label, detail: c ? clip(c.detail, MAX_DETAIL) : "" }
     if (c && c.preview) showed.preview = true
     return showed
   })
@@ -1094,6 +1106,6 @@ if (typeof module !== "undefined") {
     canonicalHeader: canonicalHeader, MAX_CODE: MAX_CODE, boxes: boxes, screenOf: screenOf, bodyOf: bodyOf,
     transcript: transcript, pending: pending, pendingOf: pendingOf, askRead: askRead, askQuestion: askQuestion,
     askTool: askTool, askPermission: askPermission, activeRegion: activeRegion, squash: squash, promptText: promptText,
-    plainMd: plainMd
+    plainMd: plainMd, abbreviatingHome: abbreviatingHome
   }
 }

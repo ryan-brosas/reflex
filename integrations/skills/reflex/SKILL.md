@@ -1,12 +1,11 @@
 ---
 name: reflex
-description: Move this agent session between machines (this Mac, the user's other Macs, an instabox box) with Reflex, keeping the conversation, fetch files from the Mac that moved it, and inspect Reflex Permission Guard logs (including deferred or blocked commands). Use when the user asks to move, send or continue this session on instabox, a sandbox, a VM or another machine, when Reflex asks you to move or to build the user's instabox template, when a file or folder you need is on the Mac this session came from, when some work would be better on a box of its own (a lane), when checking what Reflex Permission Guard approved, escalated, blocked, or deferred (`reflex gate deferred` / `reflex permissions`), before starting another agent (hc run, a helper, a lane's agents), or whenever the user names a harness profile like claude[work].
+description: Move this agent session between machines (this Mac or Linux desktop, your other machines, an instabox box) with Reflex, keeping the conversation, fetch files from the machine that moved it, and inspect Reflex Permission Guard logs (including deferred or blocked commands). Use when the user asks to move, send or continue this session on instabox, a sandbox, a VM or another machine, when Reflex asks you to move or to build the user's instabox template, when a file or folder you need is on the machine this session came from, when some work would be better on a box of its own (a lane), when checking what Reflex Permission Guard approved, escalated, blocked, or deferred (`reflex gate deferred` / `reflex permissions`), before starting another agent (hc run, a helper, a lane's agents), or whenever the user names a harness profile like claude[work].
 ---
 
 # Moving a session with Reflex
 
-Reflex (the Mac app that runs your terminal, on this Mac or the one that
-moved you here) moves a session between turns: it closes you where you are
+Reflex (the desktop app or Linux daemon that runs your terminal, on this Mac or Linux desktop or the one that moved you here) moves a session between turns: it closes you where you are
 and resumes the same conversation on the other machine, in the same project
 at the same `~` path. You can't move yourself mid-turn, so you say where and
 what the work needs, and end your turn. The user approves every move in
@@ -14,7 +13,7 @@ Reflex unless they set auto-approve in Settings. From another machine,
 `reflex home` reaches that Reflex over herdr-core's line.
 
 Everything goes through the `reflex` command (`reflex --help`). If it isn't on
-PATH, it's at `/Applications/Reflex.app/Contents/Resources/scripts/reflex.sh`.
+PATH, it's at `/Applications/Reflex.app/Contents/Resources/scripts/reflex.sh` on macOS or `~/.local/bin/reflex` on Linux.
 Run commands on the machine with `hc exec --on NAME -- sh -lc '...'` (exit codes
 come back), and write files there with `hc file write --on NAME PATH`.
 
@@ -42,11 +41,11 @@ NAME=$(reflex machine new)    # a fresh instabox box, added to herdr-core
 ```
 
 Make the new machine work like this one for the user's agents. **Read here,
-change only there.** Work out what to do from what is on this Mac, and keep a
+change only there.** Work out what to do from what is on this machine, and keep a
 list of every file you read to decide (the manifest's `inputs`).
 
 - **Harnesses.** claude, pi and codex are preinstalled there. Match versions
-  where this Mac's are newer (`npm i -g ...`).
+  where this machine's are newer (`npm i -g ...`).
 - **pi.** `~/.pi/agent/settings.json`'s `packages`. Each package that is a
   local path here (`../../VCS/.../pi-foo`) becomes its published package
   there: read its `package.json` (`name`, `repository`). Then use
@@ -57,7 +56,7 @@ list of every file you read to decide (the manifest's `inputs`).
   non-secret settings too (theme, models, `APPEND_SYSTEM.md`, `AGENTS.md`,
   skills). Leave out `extensions/reflex-shells.ts`: Reflex installs it where
   it's needed. Then `pi list` there shows them. The sandbox comes with pi
-  packages of its own (an mcp extension, say): remove the ones this Mac
+  packages of its own (an mcp extension, say): remove the ones this machine
   doesn't use, so pi starts there without extension warnings.
 - **Claude and Codex.** The user's instructions (`~/.claude/CLAUDE.md`,
   `~/.codex/AGENTS.md`), skills, `settings.json` (hooks that point at local
@@ -110,7 +109,7 @@ Write the manifest here, in a temp file:
 }
 ```
 
-`inputs` are the files on this Mac the setup came from. Reflex rehashes them to
+`inputs` are the files on this machine the setup came from. Reflex rehashes them to
 tell when the template goes stale, so list every one that would change it.
 
 ```sh
@@ -119,11 +118,11 @@ reflex snapshot $NAME --manifest /path/to/manifest.json
 
 ## 4. Move
 
-Wherever you are (this Mac, another Mac, an instabox box), Reflex does the
-copying, through the Mac it runs on: you say where to and what the work
+Wherever you are (this Mac or Linux desktop, another desktop, an instabox box), Reflex does the
+copying, through the machine it runs on: you say where to and what the work
 needs. The machine is one Reflex named when it asked you to move, `here`
-(the Mac Reflex runs on), one from `reflex home machines`, or a new instabox
-box from the template (`reflex machine new --template`, on a Mac with
+(the Mac or Linux desktop Reflex runs on), one from `reflex home machines`, or a new instabox
+box from the template (`reflex machine new --template`, on a machine with
 Reflex, when you have no machine yet).
 
 ### Say everything the work needs
@@ -163,7 +162,7 @@ they approve it in Reflex. Commit nothing just for the move.
 
 ## After a move
 
-On the other machine `$HOME` may differ (`/data/home` on instabox), but what was
+On the other machine `$HOME` may differ (`/data/home` on instabox, `/home/...` on Linux), but what was
 copied is at the same `~` path and the conversation is the one you had.
 Paths in earlier messages that start with the old home are now under the
 new one. A tool that's missing: install it there.
@@ -172,7 +171,7 @@ Keep a box light: it has 4 vCPUs unless the user chose a bigger size, and
 its line home shares them. Send heavy work (builds, test suites, browsers,
 benchmarks) through supercomputer rather than running it on the box; a box
 kept busy answers slowly, and the user's windows on it
-go blank while requests to their Mac stall.
+go blank while requests to their desktop stall.
 
 A box's lifetime is Reflex's to keep: it renews it while you work or type in a
 terminal, and pauses it after 15 idle minutes (10 minutes for lanes), even if
@@ -184,7 +183,7 @@ user to.
 
 ### Something missing? Ask the Reflex that moved you
 
-The Mac that moved this session is still there, a line away, and through
+The desktop that moved this session is still there, a line away, and through
 it every machine it reaches (`reflex home machines`; `reflex on NAME …` asks
 about one of them):
 
@@ -192,10 +191,10 @@ about one of them):
 reflex home ls ~/Downloads             # what's in a folder where you came from
 reflex home fetch ~/Downloads/spec.pdf ~/code/notes   # copy them here, same ~ path
 reflex home machines                   # the machines that Reflex reaches
-reflex home run 'brew list | grep foo' # a command there: its output and exit code come back
+reflex home run 'uname -a'             # a command there: its output and exit code come back
 reflex home run --cwd ~/code/app --timeout 300 'git log --oneline -5'
 reflex on mini fetch ~/notes/plan.md   # any machine that Reflex reaches, by name
-reflex on here run 'sw_vers'           # "here": the Mac that Reflex runs on
+reflex on here run 'uname -s && sw_vers 2>/dev/null || true'  # "here": the Mac or Linux desktop that Reflex runs on
 ```
 
 The user allows each (or Settings allows them; commands from a box
@@ -221,7 +220,7 @@ reflex lane new perf --repo ~/VCS/gdp-wired --branch fix/x --base origin/main --
 
 It prints the machine (`lane-NAME`) and the worktree's path there. On an
 instabox box the lane is a fork of it, so every repository, dependency and
-build is already there at the same paths, in seconds; from a Mac it's a new
+build is already there at the same paths, in seconds; from a Mac or Linux desktop it's a new
 box with the repository copied. From a box with no instabox login, the Reflex
 that moved you makes it, with its own. At most 10 lanes are up at once.
 
@@ -317,7 +316,7 @@ restarts without age decay; once a session ends, deferred/blocked entries stay
 for **7 days**, escalations for **48 hours**, and routine approvals for
 **24 hours**.
 
-Inspect the permissions list from any Mac or remote box (read-only, no token
+Inspect the permissions list from any Mac, Linux desktop, or remote box (read-only, no token
 needed):
 
 ```sh
@@ -364,10 +363,10 @@ reflex feed resolve f_0012                      # close an item you resolved
 reflex feed profile "Working on SKYX audio sync and video 18 fan blades"
 ```
 
-Posting works identically from this Mac, other Macs, and remote sandboxes. When
+Posting works identically from this machine, other desktops, and remote sandboxes. When
 you mention local or relative image/video paths (`.png`, `.jpg`, `.webp`, `.gif`,
 `.mp4`, `.mov`, `.webm`) in `--body` or `--media`, Reflex automatically turns
-them into inline visual previews in the user's Inbox on both Mac and phone.
+them into inline visual previews in the user's Inbox on desktop and phone.
 
 ## When it fails
 

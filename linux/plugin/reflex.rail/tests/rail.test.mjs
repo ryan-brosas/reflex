@@ -233,8 +233,8 @@ test("a state row's tooltip has two lines with count, mark, and hint", () => {
 
 test("view: down or empty state draws nothing, and no count", () => {
   // herdr true is "not known to be down": reflexd never said, so no warning.
-  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } })
-  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } })
+  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true })
+  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true })
 })
 
 test("herdr: a core that stopped answering reaches the rail, a healthy or older one does not", () => {
@@ -594,26 +594,6 @@ test("question: the line above the choices, numbered, marked or pi's arrow", () 
   expect(Rail.questionOf(rule)).toBe("")
 })
 
-test("pi's arrow list: arrows from the selected line, then enter", () => {
-  expect(plain(Rail.menuOf(piBody))).toEqual([
-    { key: "1", label: "Yes", keys: ["enter"] },
-    { key: "2", label: "Yes, don't ask again this session", keys: ["down", "enter"] },
-    { key: "3", label: "No, tell pi what to do", keys: ["down", "down", "enter"] },
-  ])
-  const middle = " Pick one\n   a\n \u2192 b\n   c\n hint"
-  expect(plain(Rail.menuOf(middle)).map((o) => o.keys.join(" "))).toEqual(["up enter", "enter", "down enter"])
-})
-
-test("pi's arrow list: not a numbered prompt, not one line, not far from the bottom", () => {
-  expect(Rail.menuOf(claudeBody)).toEqual([])
-  expect(Rail.menuOf(" Q\n \u2192 only\n other text at another indent")).toEqual([])
-  expect(Rail.menuOf(" Q\n \u276f Yes\n   No")).toEqual([])
-  const far = piBody.split("\n").slice(0, 7).concat(Array.from({ length: 9 }, (_, i) => "line " + i)).join("\n")
-  expect(Rail.menuOf(far)).toEqual([])
-  const ten = " Q\n \u2192 o0\n" + Array.from({ length: 11 }, (_, i) => "   o" + (i + 1)).join("\n")
-  expect(Rail.menuOf(ten).length).toBe(9)
-})
-
 test("peek: reflexd's options, answered through reflexd", () => {
   const v = plain(Rail.peek(stateWith([ask()]), "t7"))
   expect(v).toEqual({
@@ -623,17 +603,6 @@ test("peek: reflexd's options, answered through reflexd", () => {
   })
   expect(plain(Rail.choice(v, "2"))).toEqual({ key: "2", label: "No", keys: null })
   expect(Rail.choice(v, "3")).toBe(null)
-})
-
-test("peek: pi with no options from reflexd gets its arrow list, answered with keys", () => {
-  const v = Rail.peek(stateWith([ask({ body: piBody, options: [] })]), "t7")
-  expect(v.via).toBe("keys")
-  expect(v.question).toBe("Allow edit to daemon/src/main.ts?")
-  expect(plain(Rail.choice(v, "3")).keys).toEqual(["down", "down", "enter"])
-  // Only up, down and enter are ever pressed.
-  const forged = { ...plain(v), options: [{ key: "1", label: "x", keys: ["ctrl+c"] }, { key: "2", label: "y", keys: [] }] }
-  expect(Rail.choice(forged, "1")).toBe(null)
-  expect(Rail.choice(forged, "2")).toBe(null)
 })
 
 test("peek: nothing to press, the latest question, other machines, and none", () => {
@@ -689,164 +658,6 @@ test("dots: one per waiting question, at most five, the one on screen wide", () 
   expect(Rail.dots(9, 7)).toEqual([false, false, false, false, false])
   expect(Rail.dots(3, -1)).toEqual([true, false, false])
   expect(Rail.dots(4, Rail.questionIndex([], "t7"))).toEqual([true, false, false, false])
-})
-
-test("pin: the stored choice, read strictly and written plainly", () => {
-  expect(plain(Rail.peekPrefs('{"pinned":true}'))).toEqual({ pinned: true })
-  expect(plain(Rail.peekPrefs('{"pinned":false}'))).toEqual({ pinned: false })
-  // Missing, unreadable, an array, a string, a word, a number: off, never pinned.
-  for (const t of ["", "null", "[1]", '"pinned"', '{"pinned":"yes"}', '{"pinned":1}', "garbage", undefined, null, '{"other":true}']) {
-    expect(plain(Rail.peekPrefs(t))).toEqual({ pinned: false })
-  }
-  expect(Rail.peekPrefsText(true)).toBe('{"pinned":true}\n')
-  expect(Rail.peekPrefsText(false)).toBe('{"pinned":false}\n')
-  // Anything but true writes off, so nothing forged reads back as pinned.
-  expect(Rail.peekPrefsText("yes")).toBe('{"pinned":false}\n')
-})
-
-test("pin: the question after the one answered, and where the card stops", () => {
-  // Three agents asking at once, reflexd listing the newest first.
-  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 5 })]
-  expect(Rail.pinNext(inbox, "t1")).toBe("t7")
-  expect(Rail.pinNext(inbox, "t7")).toBe("t2")
-  expect(Rail.pinNext(inbox, "t2")).toBe("t1")
-  // A pane that asks nothing any more: the first question waiting.
-  expect(Rail.pinNext(inbox, "t9")).toBe("t2")
-  expect(Rail.pinNext(inbox, "")).toBe("t2")
-  // Nothing else waits, and nothing at all waits.
-  expect(Rail.pinNext([ask()], "t7")).toBe("")
-  expect(Rail.pinNext([], "t7")).toBe("")
-  expect(Rail.pinNext(null, "t7")).toBe("")
-  // A route pick and an address that is not one are never stepped to.
-  expect(Rail.pinNext([{ ...ask({ id: 4 }), kind: "route", pane: "" }, ask({ id: 6, pane: "-x" })], "t7")).toBe("")
-  // Unpinned the card still closes; pinned it steps on, or stops empty.
-  expect(plain(Rail.pinStep(false, inbox, "t1"))).toEqual({ act: "close" })
-  expect(plain(Rail.pinStep(true, inbox, "t1"))).toEqual({ act: "open", pane: "t7" })
-  expect(plain(Rail.pinStep(true, [ask()], "t7"))).toEqual({ act: "empty" })
-  expect(plain(Rail.pinStep(true, [], "t7"))).toEqual({ act: "empty" })
-  // Only the empty card fills, and only from a waiting question.
-  expect(Rail.pinFill("empty", inbox)).toBe("t2")
-  expect(Rail.pinFill("ask", inbox)).toBe("")
-  expect(Rail.pinFill("empty", [])).toBe("")
-  expect(Rail.pinFill("empty", null)).toBe("")
-  expect(Rail.pinFill("empty", [{ ...ask({ id: 4 }), kind: "route", pane: "" }])).toBe("")
-})
-
-test("pin: a click away yields only for a pinned card that may stay", () => {
-  expect(Rail.peekAway({ pinned: false, phase: "ask" })).toBe("close")
-  expect(Rail.peekAway({ pinned: true, phase: "" })).toBe("close")
-  for (const phase of ["ask", "sending", "sent", "failed", "move", "empty"]) {
-    expect(Rail.peekAway({ pinned: true, phase })).toBe("yield")
-  }
-  // The stopped list and another bar popout take the screen: they close it.
-  expect(Rail.peekAway({ pinned: true, phase: "ask", stopping: true })).toBe("close")
-  expect(Rail.peekAway({ pinned: true, phase: "ask", switching: true })).toBe("close")
-  expect(Rail.peekAway({})).toBe("close")
-  expect(Rail.peekAway(null)).toBe("close")
-  // A phase nothing sets is not one the card stands in.
-  expect(Rail.peekAway({ pinned: true, phase: "nonsense" })).toBe("close")
-})
-
-test("pin: only a card you opened takes the keys back", () => {
-  // The pin's own steps (after an answer, filling the empty card) pass "" and
-  // keep the card yielding; every other caller takes the keys.
-  for (const from of ["", undefined, null]) expect(Rail.peekTakesKeys(from)).toBe(false)
-  for (const from of ["click", "notice", "ipc", "keys", " step "]) expect(Rail.peekTakesKeys(from)).toBe(true)
-})
-
-test("pin: the item just answered is not a question waiting until reflexd drops it", () => {
-  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" })]
-  expect(plain(Rail.withoutItem(inbox, 9)).map((i) => i.id)).toEqual([8])
-  // Nothing answered yet, or an id that is not one: the inbox as it is.
-  expect(plain(Rail.withoutItem(inbox, -1)).map((i) => i.id)).toEqual([9, 8])
-  expect(plain(Rail.withoutItem(inbox, 0)).map((i) => i.id)).toEqual([9, 8])
-  expect(plain(Rail.withoutItem(inbox, "x")).map((i) => i.id)).toEqual([9, 8])
-  expect(Rail.withoutItem(null, 9)).toEqual([])
-  // Pinned, the card steps past the answered item instead of back onto it.
-  expect(plain(Rail.pinStep(true, Rail.withoutItem(inbox, 9), "t2"))).toEqual({ act: "open", pane: "t1" })
-  expect(plain(Rail.pinStep(true, Rail.withoutItem([ask({ id: 9, pane: "t2" })], 9), "t2"))).toEqual({ act: "empty" })
-  expect(Rail.pinFill("empty", Rail.withoutItem([ask({ id: 9 })], 9))).toBe("")
-})
-
-test("pin: the IPC word is read as text, never as a bool", () => {
-  // omarchy-shell passes every argument as a string, and Qt turns any
-  // non-empty string into true for a typed bool: "false" must unpin, and an
-  // unknown word must leave the pin alone.
-  expect(Rail.pinWord("true")).toBe(true)
-  expect(Rail.pinWord("false")).toBe(false)
-  expect(Rail.pinWord(true)).toBe(true)
-  expect(Rail.pinWord(false)).toBe(false)
-  for (const w of ["off", "on", "0", "1", "yes", "no", "", " true", "false ", "TRUE", "False", "null", undefined, null, 0, 1, {}, []]) {
-    expect(Rail.pinWord(w)).toBe(null)
-  }
-})
-
-test("pin: several answered items are all held back until the inbox drops them", () => {
-  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 7, pane: "t3" })]
-  let done = Rail.doneAdd([], 9)
-  done = Rail.doneAdd(done, 8)
-  expect(plain(done)).toEqual([9, 8])
-  // A later step does not forget the earlier one: reflexd still lists both.
-  expect(plain(Rail.withoutItem(inbox, done)).map((i) => i.id)).toEqual([7])
-  expect(plain(Rail.pinStep(true, Rail.withoutItem(inbox, done), "t1"))).toEqual({ act: "open", pane: "t3" })
-  // The same id twice is held once, newest last; ids that are not item ids never enter.
-  expect(plain(Rail.doneAdd(done, 9))).toEqual([8, 9])
-  expect(plain(Rail.doneAdd([], "1712345678-4242"))).toEqual([])
-  expect(plain(Rail.doneAdd([], true))).toEqual([])
-  expect(plain(Rail.doneAdd([], -3))).toEqual([])
-  expect(plain(Rail.doneAdd(null, undefined))).toEqual([])
-  expect(plain(Rail.doneAdd([], "12"))).toEqual([12])
-  // Short: past the cap the oldest go.
-  let many = []
-  for (let i = 1; i <= Rail.MAX_DONE + 4; i++) many = Rail.doneAdd(many, i)
-  expect(many).toHaveLength(Rail.MAX_DONE)
-  expect(many[0]).toBe(5)
-  expect(many[many.length - 1]).toBe(Rail.MAX_DONE + 4)
-  // The inbox dropping one forgets it; a list still holding it keeps it.
-  expect(plain(Rail.doneKeep(done, [ask({ id: 8, pane: "t1" })]))).toEqual([8])
-  expect(plain(Rail.doneKeep(done, []))).toEqual([])
-  expect(plain(Rail.doneKeep(done, null))).toEqual([])
-  // An answer that did not land is not held back.
-  expect(plain(Rail.doneDrop(done, 9))).toEqual([8])
-  expect(plain(Rail.doneDrop(done, undefined))).toEqual([9, 8])
-  expect(plain(Rail.doneDrop(null, 9))).toEqual([])
-})
-
-test("pin: the header switch, the empty card and the click away are wired", () => {
-  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
-  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
-  const serviceQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
-  const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
-  expect(peekQml).toContain("panel.rail.peekYielding")
-  expect(peekQml).toContain("\\udb82\\udd31")
-  expect(peekQml).toContain("\\udb81\\udc03")
-  expect(peekQml).toContain('panel.phase !== "empty"')
-  expect(peekQml).toContain("peek.emptyTitle")
-  expect(peekQml).toContain('panel.phase !== "ask" && panel.phase !== "failed" && panel.phase !== "move"')
-  expect(barQml).toContain("acceptsUnderFullscreen: true")
-  expect(barQml).toContain("rail.awayPeek(root.popoutSwitchClosing)")
-  expect(barQml).not.toContain("else if (rail.peekScreen === screenName) rail.closePeek()")
-  expect(serviceQml).toContain('root.dataDir + "/peek.json"')
-  expect(serviceQml).toContain("Rail.pinStep(")
-  expect(serviceQml).toContain("Rail.pinFill(")
-  // The IPC takes the word as text and Rail.pinWord reads it: a typed bool
-  // would turn "false" into true (omarchy-shell sends strings).
-  expect(serviceQml).toContain("function peekPin(on: string): string")
-  expect(serviceQml).not.toContain("function peekPin(on: bool)")
-  expect(serviceQml).toContain("Rail.pinWord(on)")
-  expect(serviceQml).toContain("function applyPeekPinned(on)")
-  expect(serviceQml).toContain("onLoaded: root.applyPeekPinned(Rail.peekPrefs(text()).pinned)")
-  expect(serviceQml).toContain("onLoadFailed: root.applyPeekPinned(false)")
-  // Only the underFullscreen change closes any card; stepping or yielding onto
-  // that screen closes only a card that is yielding.
-  expect(barQml).toContain("onUnderFullscreenChanged: root.dropUnderFullScreen(false)")
-  expect(barQml).toContain("function onPeekPhaseChanged() { root.dropUnderFullScreen(true) }")
-  expect(barQml).toContain("if (yieldingOnly && !rail.peekYielding) return")
-  expect(serviceQml).toContain('peekPhase !== "" && !peekYielding')
-  for (const k of ["peek.pinTip", "peek.pinnedTip", "peek.forKeys", "peek.pinnedWord", "peek.emptyTitle", "peek.emptyBody"]) {
-    expect(typeof en[k]).toBe("string")
-    expect(en[k].length).toBeGreaterThan(0)
-  }
 })
 
 // A request from another machine is keyed by its bus id, which is text: scripts/reflex.sh
@@ -941,91 +752,6 @@ const columnAnchor = /anchors\.(fill|top|bottom|verticalCenter|centerIn|baseline
 function anchoredChildren(body) {
   return childrenOf(body).filter((child) => columnAnchor.test(outerOf(child)))
 }
-
-test("pin: the card's Column holds nothing that anchors to it", () => {
-  const code = codeOf(fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8"))
-  const at = code.indexOf("id: column")
-  expect(at).toBeGreaterThan(0)
-  const body = blockAt(code, code.lastIndexOf("{", at))
-  const own = outerOf(body)
-  expect(own).toContain("spacing: 12")
-  // anchors.fill, top or bottom on a direct child makes Qt refuse the whole
-  // Column ("Column will not function"), and every Peek card draws over its
-  // neighbour. The yield mask and the pin's tooltip live beside it instead.
-  expect(own).not.toMatch(columnAnchor)
-  // A child's anchors sit inside the child's braces, so read each child.
-  expect(childrenOf(body).length).toBeGreaterThan(3)
-  expect(anchoredChildren(body)).toEqual([])
-})
-
-test("pin: the Column check sees an anchored direct child, and not a grandchild's", () => {
-  const column = (inner) => "spacing: 12\n" + inner
-  const bad = [
-    "MouseArea { id: bad; anchors.fill: parent; z: 4 }",
-    "Item { id: bad\n anchors.top: parent.top\n Text { text: \"x\" } }",
-    "Item { anchors.bottom: parent.bottom }",
-    "Item { anchors {} }",
-    "Item { anchors.centerIn: parent }",
-    "Item { anchors.verticalCenter: parent.verticalCenter }",
-    "Text { anchors.baseline: parent.baseline }",
-  ]
-  for (const child of bad) {
-    const body = column("Item { height: 4 }\n" + child + "\nText { text: \"y\" }")
-    expect(anchoredChildren(body).length).toBe(1)
-  }
-  // A grandchild may anchor to its own parent.
-  expect(anchoredChildren(column("Item { Rectangle { anchors.fill: parent } }"))).toEqual([])
-  expect(anchoredChildren(column("Item { height: 4 }\nText { anchors.left: parent.left }"))).toEqual([])
-})
-
-test("pin: both open functions keep the yield unless you opened the card", () => {
-  const code = codeOf(fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8"))
-  for (const name of ["openPeek", "openRoute"]) {
-    const body = fnBodyOf(code, name)
-    expect(body).toContain("if (Rail.peekTakesKeys(from)) peekYielding = false")
-    // A reset with no guard would take the keys back on the pin's own steps.
-    expect(body).not.toMatch(/(^|\n)[ \t]*peekYielding = false/)
-  }
-})
-
-test("pin: after the sent flash the pinned card settles, and never closes outright", () => {
-  const code = codeOf(fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8"))
-  const at = code.indexOf("id: afterSent")
-  expect(at).toBeGreaterThan(-1)
-  const timer = code.slice(at, code.indexOf("}", at))
-  expect(timer).toContain("onTriggered: root.settlePeek(")
-  expect(timer).not.toContain("closePeek(")
-  // settlePeek is the one place that closes an unpinned card after an answer.
-  const settle = fnBodyOf(code, "settlePeek")
-  expect(settle.indexOf("if (!peekPinned)")).toBeGreaterThan(-1)
-  expect(settle.indexOf("closePeek()")).toBeGreaterThan(settle.indexOf("if (!peekPinned)"))
-})
-
-test("pin: the empty pinned card forgets the bus request it answered", () => {
-  const code = codeOf(fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8"))
-  expect(fnBodyOf(code, "emptyPeek")).toMatch(/busShown = ""/)
-})
-
-test("pin: a yielding card refuses answer keys, and esc, del and enter still reach it", () => {
-  const src = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
-  const body = fnBodyOf(src, "peekKey")
-  const guard = body.indexOf('if (peekYielding) return "no keys"')
-  expect(guard).toBeGreaterThan(-1)
-  expect(body.indexOf('if (peekYielding) return "no keys"', guard + 1)).toBe(-1)
-  // Esc, del and enter are the card's own and come before the guard. Every
-  // answer key (tab, backtab, r, 1-9) comes after it, so none presses a key on
-  // an agent while your window holds the keyboard.
-  for (const k of ['key === "esc"', 'key === "del"', 'key === "enter"']) {
-    const at = body.indexOf(k)
-    expect(at).toBeGreaterThan(-1)
-    expect(at).toBeLessThan(guard)
-  }
-  for (const k of ['key === "tab"', 'key === "backtab"', 'key === "r"', "answer(key)", "nextPeek("]) {
-    const at = body.indexOf(k)
-    expect(at).toBeGreaterThan(-1)
-    expect(at).toBeGreaterThan(guard)
-  }
-})
 
 test("peek: keys and labels are checked and clipped, at most nine", () => {
   const many = Array.from({ length: 12 }, (_, i) => opt(String(i + 1), "choice " + i))
@@ -1564,94 +1290,7 @@ test("postNotice: posted · For You, its own words, Open and Inbox", () => {
   for (const bad of [null, undefined, { id: "" }, { id: 7 }, "post"]) expect(Rail.postNotice(bad, words)).toBe(null)
 })
 
-test("gate: verdict badges, the Shadow prefix, and their colours", () => {
-  expect(["approve", "defer", "reject_hard", "ask", "nonsense", undefined].map((v) => Rail.gateBadge({ verdict: v })))
-    .toEqual(["Approved", "Deferred", "Blocked", "Escalated", "Escalated", "Escalated"])
-  expect(Rail.gateBadge({ verdict: "approve", shadow: true })).toBe("Shadow \u00b7 Approved")
-  // A shadow decision is logged as ask carrying what the guard would have done.
-  expect(Rail.gateBadge({ verdict: "ask", rawVerdict: "approve", shadow: true })).toBe("Shadow \u00b7 Approved")
-  expect(Rail.gateBadge(null)).toBe("")
-  expect(["approve", "defer", "reject_hard", "ask"].map((v) => Rail.gateColour({ verdict: v })))
-    .toEqual(["#40D187", "#9E7AFF", "#FFB021", "#9A9A9A"])
-  expect(Rail.gateColour({ verdict: "x" })).toBe("#9A9A9A")
-  expect(Rail.gateColour(null)).toBe("")
-  expect(Rail.gateModeName("intent")).toBe("Intent-aligned")
-  expect(Rail.gateModeName("harmless")).toBe("Harmless")
-  expect(Rail.gateModeName("")).toBe("Off")
-})
-
-test("gate: the verdict line in the board's words", () => {
-  // Board 13: "Deferred by Permission Guard: runs once the turn settles, then
-  // asks." over the command it deferred.
-  expect(Rail.gateLine({ verdict: "defer" })).toBe("Deferred by Permission Guard: runs once the turn settles, then asks.")
-  expect(Rail.gateLine({ verdict: "defer", reason: "runs once the turn settles, then asks" }))
-    .toBe("Deferred by Permission Guard: runs once the turn settles, then asks.")
-  // Board 13, shadow: "Shadow · would approve: read-only command. Nothing was
-  // answered."
-  expect(Rail.gateLine({ verdict: "approve", shadow: true, reason: "read-only command" }))
-    .toBe("Shadow \u00b7 would approve: read-only command. Nothing was answered.")
-  expect(Rail.gateLine({ verdict: "ask", rawVerdict: "reject_hard", reason: "drops a database table" }))
-    .toBe("Permission Guard blocked: drops a database table.")
-  expect(Rail.gateLine({ verdict: "approve", command: "ls -la" })).toBe("Permission Guard approved: ls -la.")
-  expect(Rail.gateLine({ verdict: "ask" })).toBe("Permission Guard escalated: a question only you can answer.")
-  // A command typed over two lines stays one line of text.
-  expect(Rail.gateLine({ verdict: "approve", reason: "ls\n  -la" })).toBe("Permission Guard approved: ls -la.")
-  // The catalog's words win where it has them.
-  expect(Rail.gateLine({ verdict: "defer" }, { defer: "Deferred by Permission Guard", "tail.defer": "asks later." }))
-    .toBe("Deferred by Permission Guard: asks later.")
-  expect(Rail.gateLine(null)).toBe("")
-})
-
-test("gate: hook chips say Hook or TUI for codex, and list the Mac's harnesses", () => {
-  expect(plain(Rail.gateHooks({ agy: false, claude: true, pi: true, opencode: false, codex: "tui" }))).toEqual([
-    { kind: "claude", installed: true, note: "" },
-    { kind: "pi", installed: true, note: "" },
-    { kind: "opencode", installed: false, note: "" },
-    { kind: "agy", installed: false, note: "" },
-    { kind: "codex", installed: false, note: "TUI" }
-  ])
-  expect(plain(Rail.gateHooks({ codex: "hook" })).pop()).toEqual({ kind: "codex", installed: true, note: "Hook" })
-  expect(Rail.gateHooks(null).length).toBe(5)
-  expect(plain(Rail.gateHooks({ claude: "yes", pi: 1 })).filter((r) => r.installed)).toEqual([])
-  expect(Rail.gateHarness("codex")).toBe(true)
-  for (const bad of ["", "claude; rm -rf ~", "Claude", "pi-fabric", null, 7]) expect(Rail.gateHarness(bad)).toBe(false)
-})
-
-test("gate: a chip's PATH check asks the harness's own name, profile or not", () => {
-  // The chips name programs, bare: those five are what the check runs.
-  expect(Rail.gateKinds()).toEqual(["claude", "pi", "opencode", "agy", "codex"])
-  expect(Rail.gateKinds()).not.toBe(Rail.gateKinds())
-  // A profile runs its kind's own program, so it answers for that kind.
-  // /api/config's choices hold nothing but specs once any profile exists
-  // (computeProfileChoices drops a kind's bare name), which is why the chips
-  // cannot read them: "claude[tom]" is claude on PATH.
-  expect(["claude[tom]", "pi"].map((h) => Rail.gateOnPath(["claude[tom]", "pi"], h))).toEqual([true, true])
-  expect(Rail.gateOnPath(["claude[tom]"], "claude")).toBe(true)
-  expect(Rail.gateOnPath(["codex"], "codex")).toBe(true)
-  expect(Rail.gateOnPath(["claude[tom]", "pi"], "codex")).toBe(false)
-  expect(Rail.gateOnPath([], "claude")).toBe(false)
-  expect(Rail.gateOnPath(null, "claude")).toBe(false)
-  expect(Rail.gateOnPath("claude", "claude")).toBe(false)
-  // A longer name is another program, and no kind is an empty string.
-  expect(Rail.gateOnPath(["claude-code"], "claude")).toBe(false)
-  expect(Rail.gateOnPath(["pi-fabric"], "pi")).toBe(false)
-  expect(Rail.gateOnPath(["pi[fabric]"], "pi-fabric")).toBe(false)
-  expect(Rail.gateOnPath(["claude"], "")).toBe(false)
-  expect(Rail.gateOnPath(["claude"], null)).toBe(false)
-  expect(Rail.gateOnPath(["claude"], 7)).toBe(false)
-})
-
-test("gate: `reflex gate status --json` is read only when it is the object", () => {
-  expect(plain(Rail.parseGateStatus('{"codex":"hook"}'))).toEqual({ codex: "hook" })
-  expect(Rail.parseGateStatus(" ")).toBe(null)
-  expect(Rail.parseGateStatus("not json")).toBe(null)
-  expect(Rail.parseGateStatus("[1]")).toBe(null)
-  expect(Rail.parseGateStatus('{"a":1}'.repeat(1000))).toBe(null)
-  expect(Rail.parseGateStatus(42)).toBe(null)
-  expect(Rail.parseGateStatus(null)).toBe(null)
-})
-
-test("gate: the knobs in reflexd.env, and the body pushed when they change", () => {
+test("gate: parseGate and gateConfigBody read Overnight Mode knobs cleanly", () => {
   expect(plain(Rail.parseGate(""))).toEqual({ mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false })
   const env = Rail.parseGate("# c\nREFLEX_GATE_MODE=harmless\nREFLEX_GATE_AWAY=on\nREFLEX_GATE_AWAY_IDLE_SEC=120\nREFLEX_UNDO_MS=2000\nREFLEX_GATE_SHADOW=1\n")
   expect(plain(env)).toEqual({ mode: "harmless", away: "on", awayIdleSec: 120, undoMs: 2000, shadow: true })
@@ -1664,151 +1303,6 @@ test("gate: the knobs in reflexd.env, and the body pushed when they change", () 
   // An idle time it could not read is 0: an unknown idle never reads as away.
   expect(Rail.gateConfigBody(null, null).idleSec).toBe(0)
   expect(Rail.gateConfigBody(null, 1e9).idleSec).toBe(86400)
-})
-
-// The web Settings page POSTs /api/gate/config and cannot write reflexd.env, so
-// the bar writes back the knobs reflexd reports that the file does not say. Only
-// values linux/bin/reflex-gate-set accepts: a refused one would retry for ever.
-test("gate: the knobs another surface changed, in reflexd.env's own keys", () => {
-  const env = plain(Rail.parseGate(""))
-  // Nothing changed: nothing to write.
-  expect(Rail.gateAdopt(env, { mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false })).toEqual([])
-  expect(Rail.gateAdopt(env, null)).toEqual([])
-  expect(Rail.gateAdopt(null, {})).toEqual([])
-  // The web set a mode, an away rule and shadow, and turned the undo delay on.
-  expect(Rail.gateAdopt(env, { mode: "intent", away: "off", awayIdleSec: 120, undoMs: 500, shadow: true })).toEqual([
-    { key: "mode", value: "intent" },
-    { key: "away", value: "off" },
-    { key: "away-idle", value: "120" },
-    { key: "undo", value: "500" },
-    { key: "shadow", value: "on" }
-  ])
-  expect(Rail.gateAdopt(plain(Rail.parseGate("REFLEX_GATE_MODE=harmless\nREFLEX_GATE_SHADOW=1\n")), { mode: "off", shadow: false }))
-    .toEqual([{ key: "mode", value: "off" }, { key: "shadow", value: "off" }])
-  // A value the helper would refuse (or a knob it does not have) is not written:
-  // no write loop over a setting that can never land.
-  expect(Rail.gateAdopt(env, { mode: "nonsense", away: "sometimes", awayIdleSec: 5, undoMs: 99999, shadow: "yes" })).toEqual([])
-  expect(Rail.gateAdopt(env, { awayIdleSec: 100000 })).toEqual([])
-  expect(Rail.gateAdopt(env, ["mode"])).toEqual([])
-})
-
-test("gate: an event is clipped, and the newest is the one Peek shows", () => {
-  const log = {
-    events: [
-      { id: "e2", at: 1700000000000, verdict: "ask", rawVerdict: "approve", shadow: true, command: "ls " + "x".repeat(600), reason: "", harness: "claude", profile: "tom", source: "hook", pane: "t7", cwd: "/mnt/hdd2/projects/reflex", session: "s1", away: false },
-      { id: "e1", at: 1, verdict: "defer" }
-    ]
-  }
-  const e = plain(Rail.gateLatest(log))
-  expect(e.verdict).toBe("approve")
-  expect(e.rawVerdict).toBe("approve")
-  expect(e.shadow).toBe(true)
-  expect(e.harness).toBe("claude")
-  expect(e.profile).toBe("tom")
-  expect(e.source).toBe("hook")
-  expect(e.command.length).toBe(400)
-  // A plain event keeps its own verdict as the raw one.
-  expect(plain(Rail.gateLatest(log)).verdict).toBe("approve")
-  expect(plain(Rail.gateEvent({ verdict: "defer" })).rawVerdict).toBe("defer")
-  expect(plain(Rail.gateEvent({ verdict: "defer" })).source).toBe("tui")
-  expect(Rail.gateLatest({ events: [] })).toBe(null)
-  expect(Rail.gateLatest({ events: [null, "x", 7] })).toBe(null)
-  expect(Rail.gateLatest(null)).toBe(null)
-  expect(Rail.gateEvent(undefined)).toBe(null)
-  expect(Rail.gateEvent("x")).toBe(null)
-})
-
-test("gate: decisions are the card's own pane, deferred-only, and how many", () => {
-  const log = {
-    events: [
-      { id: "a", at: 5, pane: "t7", verdict: "approve", rawVerdict: "approve", jevMs: 210, command: "ls" },
-      { id: "b", at: 4, pane: "vps/t1", verdict: "defer", rawVerdict: "defer", command: "gh pr merge 212" },
-      { id: "c", at: 3, pane: "t7", verdict: "ask", rawVerdict: "reject_hard", shadow: true, reason: "rm -rf ~" },
-      { id: "d", at: 2, pane: "t7", verdict: "ask", rawVerdict: "ask" }
-    ]
-  }
-  // The card's pane only: another agent's deferred command never draws here.
-  expect(Rail.gateDecisions(log, "t7").map((e) => e.id)).toEqual(["a", "c", "d"])
-  expect(Rail.gateDecisions(log, "vps/t1").map((e) => e.id)).toEqual(["b"])
-  expect(Rail.gateDecisions(log, "other")).toEqual([])
-  // An empty pane keeps every row, for a caller with no card open.
-  expect(Rail.gateDecisions(log, "").length).toBe(4)
-  // Deferred only: a deferred verdict, or a shadow ask that would have blocked.
-  expect(Rail.gateDecisions(log, "t7", true).map((e) => e.id)).toEqual(["c"])
-  expect(Rail.gateIsDeferred(Rail.gateDecisions(log, "t7")[1])).toBe(true)
-  expect(Rail.gateDeferredCount(Rail.gateDecisions(log, "t7"))).toBe(1)
-  expect(Rail.gateDeferredCount(Rail.gateDecisions(log, ""))).toBe(2)
-  expect(Rail.gateDeferredCount(null)).toBe(0)
-  // The first five, and at most the cap asked for.
-  const many = { events: Array.from({ length: 9 }, (_, i) => ({ id: "e" + i, at: 9 - i, pane: "t7", verdict: "approve" })) }
-  expect(Rail.gateDecisions(many, "t7").map((e) => e.id)).toEqual(["e0", "e1", "e2", "e3", "e4"])
-  expect(Rail.gateDecisions(many, "t7", false, 2).map((e) => e.id)).toEqual(["e0", "e1"])
-  expect(Rail.gateDecisions(null, "t7")).toEqual([])
-  expect(Rail.gateIsDeferred(null)).toBe(false)
-  // The verdict line above the card is the same scoping: this agent's newest
-  // decision, and nothing at all rather than another pane's.
-  expect(Rail.gateLatest(log, "t7").id).toBe("a")
-  expect(Rail.gateLatest(log, "vps/t1").id).toBe("b")
-  expect(Rail.gateLatest(log, "other")).toBe(null)
-  // Veto: the pane a "Veto: never run it" posts. The decision's own pane, else
-  // the pane the card is about, and nothing at all when neither is a pane.
-  expect(Rail.gateVetoPane({ pane: "t7" }, "t1")).toBe("t7")
-  expect(Rail.gateVetoPane({ pane: "vps/t7" }, "")).toBe("vps/t7")
-  expect(Rail.gateVetoPane({ pane: "" }, "t1")).toBe("t1")
-  expect(Rail.gateVetoPane(null, "vps/t1")).toBe("vps/t1")
-  expect(Rail.gateVetoPane({ pane: "../etc" }, "t1")).toBe("t1")
-  expect(Rail.gateVetoPane({ pane: "t7" }, "")).toBe("t7")
-  expect(Rail.gateVetoPane({ pane: "--help" }, "-x")).toBe("")
-  expect(Rail.gateVetoPane(null, null)).toBe("")
-  expect(Rail.gateVetoPane({ pane: "t7; rm -rf ~" }, "")).toBe("")
-  expect(Rail.gateLatest(log).id).toBe("a")
-})
-
-test("gate: Jev latency, the relative age, and the header's pills", () => {
-  expect(Rail.gateEvent({ verdict: "approve", jevMs: 212 }).jevMs).toBe(212)
-  expect(Rail.gateEvent({ verdict: "approve", jevMs: "nonsense" }).jevMs).toBe(0)
-  expect(Rail.gateEvent({ verdict: "approve", jevMs: -5 }).jevMs).toBe(0)
-  expect(Rail.gateEvent({ verdict: "approve" }).jevMs).toBe(0)
-  const e = Rail.gateEvent({ verdict: "approve", at: 1700000000000 })
-  expect(Rail.gateAgo(e, 1700000000000 + 9000)).toBe("9s")
-  expect(Rail.gateAgo(e, 1700000000000 + 3 * 60000)).toBe("3m")
-  // A decision with no time is not marked with an age at all.
-  expect(Rail.gateAgo(Rail.gateEvent({ verdict: "approve" }), 1700000000000)).toBe("")
-  // Board 13: pill Active, Shadow or Off; Offline when reflexd is not answering.
-  expect(Rail.gatePill({ shadow: false }, "harmless", true)).toBe("Active")
-  expect(Rail.gatePill({ shadow: true }, "intent", true)).toBe("Shadow")
-  expect(Rail.gatePill({ shadow: false }, "off", true)).toBe("Off")
-  expect(Rail.gatePill({}, "harmless", false)).toBe("Offline")
-  expect(Rail.gatePill(null, "harmless", true)).toBe("Active")
-  expect(Rail.gatePresence({ isAway: false }, "harmless")).toBe("Present")
-  expect(Rail.gatePresence({ isAway: true }, "intent")).toBe("Away")
-  // Off says nothing about presence, and neither does a status that never came.
-  expect(Rail.gatePresence({ isAway: true }, "off")).toBe("")
-  expect(Rail.gatePresence(null, "harmless")).toBe("")
-})
-
-test("gate: the mode tiles, When away and the TUI undo delay in the Mac's words", () => {
-  expect(Rail.gateModes().map((m) => m.mode)).toEqual(["off", "harmless", "intent"])
-  expect(plain(Rail.gateModes()[2])).toEqual({
-    mode: "intent",
-    name: "Intent-aligned",
-    detail: "Approves safe progress & workflow actions; overrides cautious harness blocks."
-  })
-  expect(Rail.gateModes({ "mode.off": "Frei" })[0].name).toBe("Frei")
-  expect(Rail.gateModes({ "modeDetail.off": "Nichts laeuft von selbst." })[0].detail).toBe("Nichts laeuft von selbst.")
-  expect(Rail.gateAwayName("auto", 600)).toBe("Auto (after 10m idle)")
-  expect(Rail.gateAwayName("auto", 120)).toBe("Auto (after 2m idle)")
-  expect(Rail.gateAwayName("auto", 1)).toBe("Auto (after 10m idle)")
-  expect(Rail.gateAwayName("on", 600)).toBe("Overnight (Away now)")
-  expect(Rail.gateAwayName("off", 600)).toBe("Always active")
-  expect(Rail.gateAwayName("auto", 600, { awayAuto: "Auto (nach {min}m)" })).toBe("Auto (nach 10m)")
-  expect([0, 500, 1000, 5000, 99999, -1].map((ms) => Rail.gateUndoName(ms)))
-    .toEqual(["Instant (0 s)", "0.5 s", "1 s", "5 s", "10 s", "Instant (0 s)"])
-  expect(Rail.gateNextUndo(0)).toBe(500)
-  expect(Rail.gateNextUndo(2000)).toBe(3000)
-  expect(Rail.gateNextUndo(5000)).toBe(0)
-  expect(Rail.gateNextUndo(99999)).toBe(0)
-  expect(["auto", "on", "off", "", null].map(Rail.gateNextAway)).toEqual(["on", "off", "auto", "auto", "auto"])
 })
 
 // Stopped (agents hc lost): GET /api/stopped's rows, the ring on the rail, the
@@ -1890,32 +1384,6 @@ test("the ring's tooltip: how many, why, and what a click does", () => {
   expect(Rail.stoppedBead(null)).toBe(null)
 })
 
-test("the stopped card: rows, keys, and what each row is doing", () => {
-  const now = 1700000000000
-  const rows = Rail.stoppedRows([
-    stoppedRow({ at: String(now - 2 * 3600 * 1000) }),
-    stoppedRow({ pane: "vps/t8", kind: "claude", cwd: "/home/u/api", title: "Fix the login redirect", why: "signaled", at: String(now - 14 * 60 * 1000), profile: "work" }),
-  ])
-  const card = plain(Rail.stoppedCard(rows, now, {}, {}, {}))
-  expect(card.count).toBe(2)
-  expect(card.rows.map((r) => [r.key, r.pane, r.machine])).toEqual([["1", "t9", ""], ["2", "vps/t8", "vps"]])
-  expect(card.rows[0]).toMatchObject({ title: "Ask bar designs on Paper", state: "", sub: "pi \u00b7 reflex \u00b7 lost in a restart \u00b7 2 h ago" })
-  expect(card.rows[1]).toMatchObject({ title: "Fix the login redirect", profile: "work", sub: "claude[work] \u00b7 api \u00b7 crashed \u00b7 14 min ago" })
-  // On its way back, and stuck: the subtitle says so instead.
-  const busy = plain(Rail.stoppedCard(rows, now, { resuming: "resuming\u2026" }, { t9: true }, {}))
-  expect(busy.rows[0]).toMatchObject({ state: "busy", sub: "pi \u00b7 reflex \u00b7 resuming\u2026" })
-  const failed = plain(Rail.stoppedCard(rows, now, { couldNotResume: "couldn't resume it" }, {}, { t9: true }))
-  expect(failed.rows[0]).toMatchObject({ state: "failed", sub: "pi \u00b7 reflex \u00b7 couldn't resume it" })
-  // Nine keys at most: the rest wait their turn, and the count still says how
-  // many were lost.
-  const many = Rail.stoppedRows(Array.from({ length: 12 }, (_, i) => stoppedRow({ pane: "t" + (100 + i) })))
-  const capped = plain(Rail.stoppedCard(many, now, {}, {}, {}))
-  expect(capped.rows.map((r) => r.key)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9"])
-  expect(capped.count).toBe(12)
-  expect(capped.more).toBe(3)
-  expect(plain(Rail.stoppedCard([], now, {}, {}, {}))).toEqual({ count: 0, rows: [], more: 0 })
-})
-
 test("resume: the body /api/resume takes, and where it resumes", () => {
   const local = Rail.stoppedRows([stoppedRow({ session: "abc" })])[0]
   expect(plain(Rail.resumeBody(local))).toEqual({
@@ -1931,29 +1399,6 @@ test("resume: the body /api/resume takes, and where it resumes", () => {
   expect(Rail.resumeBody(Rail.stoppedRows([stoppedRow({ session: "a\nb" })])[0]).session).toBe("ab")
   expect(Rail.stopPlace(Rail.stoppedRows([stoppedRow({ pane: "vps/t8", cwd: "vps:/x" })])[0])).toBe("vps:/x")
   expect(Rail.stopPlace(Rail.stoppedRows([stoppedRow({})])[0])).toBe("/mnt/hdd2/projects/reflex")
-})
-
-test("the card's footer keys: one per drawn row, nine at most", () => {
-  expect(Rail.keyList(0)).toBe("")
-  expect(Rail.keyList(1)).toBe("1")
-  expect(Rail.keyList(3)).toBe("1 2 3")
-  expect(Rail.keyList(12)).toBe("1 2 3 4 5 6 7 8 9")
-  expect(Rail.keyList(-2)).toBe("")
-  expect(Rail.keyList(undefined)).toBe("")
-})
-
-test("the stopped card's selection moves a row and stops at the ends", () => {
-  expect(Rail.stepIndex(0, 1, 3)).toBe(1)
-  expect(Rail.stepIndex(1, -1, 3)).toBe(0)
-  // The ends hold: a further press stays on the drawn row, it does not wrap.
-  expect(Rail.stepIndex(0, -1, 3)).toBe(0)
-  expect(Rail.stepIndex(2, 1, 3)).toBe(2)
-  expect(Rail.stepIndex(0, 1, 1)).toBe(0)
-  // No rows select nothing.
-  expect(Rail.stepIndex(0, 1, 0)).toBe(0)
-  // A card that shrank under the selection lands back on a drawn row.
-  expect(Rail.stepIndex(4, -1, 2)).toBe(1)
-  expect(Rail.stepIndex(-3, 1, 2)).toBe(1)
 })
 
 test("a stopped mark is its own, and takes the bar's own colour", () => {
@@ -1976,7 +1421,7 @@ test("open in: --list is read, clipped and refused", () => {
       { id: "attach", name: "Open terminal", kind: "herdr" },
       { id: "files", name: "Files", kind: "files" },
       { id: "zed", name: "Zed", kind: "editor" },
-      { id: "shell", name: "Shell", kind: "shell" },
+      { id: "terminal", name: "Terminal", kind: "terminal" },
       // Refused: an option-shaped id, an unknown kind, a bare name.
       { id: "--exec", name: "x", kind: "editor" },
       { id: "weird", name: "x", kind: "browser" },
@@ -1991,7 +1436,7 @@ test("open in: --list is read, clipped and refused", () => {
     { id: "attach", name: "Open terminal", kind: "herdr" },
     { id: "files", name: "Files", kind: "files" },
     { id: "zed", name: "Zed", kind: "editor" },
-    { id: "shell", name: "Shell", kind: "shell" },
+    { id: "terminal", name: "Terminal", kind: "terminal" },
   ])
   // A name that is missing or too long is clipped, never empty.
   const odd = plain(Rail.openList(JSON.stringify({ targets: [{ id: "code", name: "C".repeat(90), kind: "editor" }, { id: "attach", kind: "herdr" }] })))
@@ -1999,7 +1444,7 @@ test("open in: --list is read, clipped and refused", () => {
   expect(odd.targets[0].name.length).toBe(48)
   expect(odd.targets[1].name).toBe("attach")
   // Anything else is nothing at all.
-  for (const bad of ["", "not json", "{}", '{"targets":[]}', '{"targets":[{"id":"-x","kind":"shell"}]}', null, undefined]) {
+  for (const bad of ["", "not json", "{}", '{"targets":[]}', '{"targets":[{"id":"-x","kind":"terminal"}]}', null, undefined]) {
     expect(Rail.openList(bad)).toBe(null)
   }
 })
@@ -2259,280 +1704,6 @@ test("probe: what `hc get --json` says about a held pane", () => {
     { address: "t9x" },
     null,
   ]) expect(Rail.paneGone(kept)).toBe(false)
-})
-
-test("filter: filterAdd appends allowed characters, queryOf caps length, filterTrim drops the last", () => {
-  // The Mac appends only these characters; anything else is ignored, not a
-  // swallowed key (EdgeStrip-2.0).
-  expect(Rail.filterAdd("", "a")).toBe("a")
-  expect(Rail.filterAdd("a", "b")).toBe("ab")
-  expect(Rail.filterAdd("a b", "-")).toBe("a b-")
-  expect(Rail.filterAdd("x", ".")).toBe("x.")
-  expect(Rail.filterAdd("x", "_")).toBe("x_")
-  expect(Rail.filterAdd("x", "5")).toBe("x5")
-  expect(Rail.filterAdd("x", " ")).toBe("x ")
-  for (const bad of ["/", ";", "$(", "\n", "'", "\"", "&&", "\u00e9", "$(id)"]) expect(Rail.filterAdd("x", bad)).toBe("x")
-  for (const notText of ["", null, undefined, {}, true, "ab"]) expect(Rail.filterAdd("x", notText)).toBe("x")
-  // 40 characters at most, so a pressed key can never grow it forever.
-  expect(Rail.filterAdd("a".repeat(40), "b")).toBe("a".repeat(40))
-  expect(Rail.queryOf("abcdefghij".repeat(5))).toBe("abcdefghij".repeat(4))
-  // Backspace takes one off and an empty query stays empty.
-  expect(Rail.filterTrim("api")).toBe("ap")
-  expect(Rail.filterTrim("")).toBe("")
-  expect(Rail.filterTrim(null)).toBe("")
-})
-
-test("filter: matches splits on whitespace across title, folder, kind, spec, machine and state, dropping pane", () => {
-  const bead = { pane: "vps/t7", machine: "vps", kind: "claude", spec: "claude[tom]", folder: "reflex", mark: "waiting", title: "Wire the rail" }
-  expect(Rail.matches(bead, "")).toBe(true)
-  expect(Rail.matches(bead, "   ")).toBe(true)
-  for (const kept of ["wire", "WIRE", "refl", "claude[tom]", "vps", "wait", "wire reflex", "vps wait"]) {
-    expect(Rail.matches(bead, kept)).toBe(true)
-  }
-  expect(Rail.matches(bead, "t7")).toBe(false)
-  expect(Rail.matches(bead, "wire t7")).toBe(false)
-  expect(Rail.matches(bead, "wire hermes")).toBe(false)
-  expect(Rail.matches({ kind: "pi", folder: "reflex", mark: "working" }, "pi reflex")).toBe(true)
-  expect(Rail.matches({ kind: "pi", folder: "jev", mark: "working" }, "pi reflex")).toBe(false)
-  // A state row, a stopped row and a starting bead match their state word.
-  expect(Rail.matches({ state: true, mark: "done", count: 3 }, "done")).toBe(true)
-  expect(Rail.matches(Rail.stoppedRows([stoppedRow({})])[0], "stopped")).toBe(true)
-  expect(Rail.matches(Rail.stoppedRows([stoppedRow({})])[0], "done")).toBe(false)
-  expect(Rail.matches({ starting: true, mark: "working", kind: "claude", folder: "fresh" }, "starting")).toBe(true)
-  expect(Rail.matches(null, "x")).toBe(false)
-  // filtered keeps the order it came in, and an empty query copies the list.
-  const list = [{ pane: "t2", mark: "idle" }, { pane: "t1", mark: "working", folder: "app" }]
-  expect(Rail.filtered(list, "").map((b) => b.pane)).toEqual(["t2", "t1"])
-  expect(Rail.filtered(list, "app").map((b) => b.pane)).toEqual(["t1"])
-  expect(Rail.filtered(list, "zzz")).toEqual([])
-  expect(Rail.filtered(null, "x")).toEqual([])
-})
-
-test("filter: the rail's view dims non-matches instead of removing them and tracks found counts", () => {
-  const agents = [
-    agent("t1", "working", { title: "boat work" }),
-    agent("t2", "blocked", { kind: "hermes", cwd: "/p/jev" }),
-    agent("vps/t3", "idle", { cwd: "/p/reflex" }),
-  ]
-  const ord = Rail.order([], agents)
-  const all = plain(Rail.view({ agents, inbox: [] }, ord, true))
-  expect(all.beads.map((b) => b.pane)).toEqual(["t2", "t1", "vps/t3"])
-  expect(all.found).toEqual({ n: 3, of: 3 })
-  // Typing dims non-matching beads without hiding them; title matches too.
-  const boat = plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "boat"))
-  expect(boat.beads.map((b) => [b.pane, !!b.dim])).toEqual([["t2", true], ["t1", false], ["vps/t3", true]])
-  expect(boat.found).toEqual({ n: 1, of: 3 })
-  expect(boat.beads[1].title).toBe("boat work")
-  // Folder, machine, kind, state and multi-token queries dim everything else.
-  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "reflex")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["vps/t3"])
-  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "hermes")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["t2"])
-  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "waiting")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["t2"])
-  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "vps idle")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["vps/t3"])
-  // Nothing matches: every bead stays drawn (dimmed), found is 0 of 3, held does not stand in.
-  const none = plain(Rail.view({ agents, inbox: [] }, ord, true, { beads: all.beads, more: 0 }, null, null, null, null, null, "zzz"))
-  expect(none.beads.map((b) => [b.pane, !!b.dim])).toEqual([["t2", true], ["t1", true], ["vps/t3", true]])
-  expect(none.found).toEqual({ n: 0, of: 3 })
-  expect(none.stale).toBe(false)
-  // A start keeps its spot on the bar, matching "starting" and its folder.
-  const starting = [{ id: "5", at: 1, kind: "claude", folder: "fresh", machine: "" }]
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "fresh")).beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", false]])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "starting")).beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", false]])
-  const startMiss = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "pi"))
-  expect(startMiss.beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", true]])
-  expect(startMiss.found).toEqual({ n: 0, of: 1 })
-  // A folded row stays folded and reports how many of its members matched.
-  const many = []
-  for (let i = 1; i <= 14; i++) many.push(agent("t" + i, i <= 12 ? "idle" : "working", {
-    cwd: i === 1 || i >= 10 ? "/p/alpha" : "/p/beta",
-  }))
-  const foldedAll = plain(Rail.view({ agents: many }, Rail.order([], many), true))
-  expect(foldedAll.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["working:2", "idle:12"])
-  expect(foldedAll.found).toEqual({ n: 14, of: 14 })
-  const narrowed = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "alpha"))
-  expect(narrowed.beads.map((b) => b.state ? b.mark + ":" + b.matches + "/" + b.count + ":" + !!b.dim : b.pane + ":" + !!b.dim))
-    .toEqual(["working:2/2:false", "idle:4/12:false"])
-  expect(narrowed.found).toEqual({ n: 6, of: 14 })
-  const workingOnly = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "working"))
-  expect(workingOnly.beads.map((b) => b.state ? b.matches + ":" + !!b.dim : b.pane + ":" + !!b.dim))
-    .toEqual(["2:false", "0:true"])
-  expect(workingOnly.found).toEqual({ n: 2, of: 14 })
-  // The ring of stopped agents stays on the bar, tracking matching rows and found count.
-  const lost = Rail.stoppedRows([
-    { pane: "t8", kind: "claude", cwd: "/p/reflex", why: "signaled" },
-    { pane: "t9", kind: "hermes", cwd: "/p/jev", why: "signaled" },
-  ])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost)).beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 2, false]])
-  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "stopped")).beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 2, false]])
-  const lostMiss = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "working"))
-  expect(lostMiss.beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 0, true]])
-  expect(lostMiss.found).toEqual({ n: 0, of: 2 })
-  const lostJev = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "jev"))
-  expect(lostJev.beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 1, false]])
-  expect(lostJev.found).toEqual({ n: 1, of: 2 })
-})
-
-test("keys: the selection stays on a bead that is drawn", () => {
-  expect([Rail.clampIndex(0, 3), Rail.clampIndex(2, 3), Rail.clampIndex(9, 3), Rail.clampIndex(-1, 3), Rail.clampIndex(NaN, 3), Rail.clampIndex(2, 0)])
-    .toEqual([0, 2, 2, 0, 0, 0])
-  // After a filter took beads away, the index is clamped before it steps.
-  expect(Rail.stepIndex(Rail.clampIndex(9, 3), -1, 3)).toBe(1)
-  expect(Rail.stepIndex(Rail.clampIndex(0, 3), 1, 3)).toBe(1)
-  expect(Rail.snapMatch(2, [1, 3])).toBe(1)
-  expect(Rail.snapMatch(3, [1, 3])).toBe(3)
-  expect(Rail.snapMatch(0, [])).toBe(-1)
-})
-
-test("keys: beadKeyStep wraps over matching indices, keeps card shown, and double-esc closes", () => {
-  // Idle Enter refuses to act without active Find; active Find Enter opens selected match.
-  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: false }, "enter", 3)).toEqual({
-    result: "idle", query: "", sel: 0, shown: false, close: false, open: false,
-  })
-  // Typing appends allowed characters (including spaces for multi-word queries) and snaps to first match.
-  const typed1 = Rail.beadKeyStep({ query: "", sel: 2, shown: true }, "a", [1, 2])
-  expect(typed1).toEqual({ result: "ok", query: "a", sel: 1, shown: true, close: false, open: false })
-  expect(Rail.beadKeyStep(typed1, "/", [1, 2])).toEqual({
-    result: "no such key", query: "a", sel: 1, shown: true, close: false, open: false,
-  })
-  const typedSp = Rail.beadKeyStep(typed1, " ", [1, 2])
-  expect(typedSp.query).toBe("a ")
-  const typed2 = Rail.beadKeyStep(typedSp, "p", [2])
-  expect(typed2).toEqual({ result: "ok", query: "a p", sel: 2, shown: true, close: false, open: false })
-  // No match sets sel: -1 and Enter reports empty without acting.
-  expect(Rail.beadKeyStep(typed2, "enter", [2])).toEqual({
-    result: "open", query: "a p", sel: 2, shown: true, close: false, open: true,
-  })
-  expect(Rail.beadKeyStep(typed2, "enter", [])).toEqual({
-    result: "empty", query: "a p", sel: -1, shown: true, close: false, open: false,
-  })
-  // Backspace trims one character; on empty query it reports empty while leaving Find open.
-  expect(Rail.beadKeyStep(typed2, "back", [1, 2]).query).toBe("a ")
-  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: true }, "back", 3).result).toBe("empty")
-  // First Esc clears the query and keeps Find open; second Esc closes Find.
-  const esc1 = Rail.beadKeyStep(typed2, "esc", [0, 1, 2])
-  expect(esc1).toEqual({ result: "cleared", query: "", sel: 2, shown: true, close: false, open: false })
-  const esc2 = Rail.beadKeyStep(esc1, "esc", [0, 1, 2])
-  expect(esc2).toEqual({ result: "closed", query: "", sel: 0, shown: false, close: true, open: false })
-  // Arrows step and wrap across sparse matching indices only.
-  const step1 = Rail.beadKeyStep({ query: "r", sel: 1, shown: true }, "right", [1, 3])
-  expect(step1).toEqual({ result: "moved", query: "r", sel: 3, shown: true, close: false, open: false })
-  const wrapFwd = Rail.beadKeyStep(step1, "down", [1, 3])
-  expect(wrapFwd).toEqual({ result: "moved", query: "r", sel: 1, shown: true, close: false, open: false })
-  const wrapBack = Rail.beadKeyStep(wrapFwd, "left", [1, 3])
-  expect(wrapBack).toEqual({ result: "moved", query: "r", sel: 3, shown: true, close: false, open: false })
-  expect(Rail.beadKeyStep({ query: "z", sel: 0, shown: true }, "right", [])).toEqual({
-    result: "empty", query: "z", sel: -1, shown: true, close: false, open: false,
-  })
-  expect(Rail.beadKeyStep(wrapBack, "enter", [1, 3])).toEqual({
-    result: "open", query: "r", sel: 3, shown: true, close: false, open: true,
-  })
-})
-
-test("findCard builds Board 17.4 header, body variants, and verb footer", () => {
-  const words = {
-    of: "{n} of {of}", agentOne: "1 agent", agents: "{n} agents",
-    noMatch: "Nothing on the rail matches “{q}”",
-    noMatchHint: "backspace trims · esc clears",
-    noAgents: "No agents on the rail", noAgentsHint: "esc closes",
-    chipWaitingHint: "enter answers the newest question",
-    chipHint: "enter shows them all, filtered",
-    stoppedCount: "{n} stopped",
-    clear: "clear", close: "close",
-    waiting: "waiting", working: "working", done: "done", idle: "idle", starting: "starting",
-    away: "{machine} isn’t connected", startedBy: "started by {title}",
-    answer: "answer", moveStatus: "show move status", openTerminal: "open terminal", openIn: "open {folder} in {place}",
-    openInBare: "open in {place}", resumeOrDismiss: "resume or dismiss", showAll: "show all",
-  }
-  const beads = [
-    {
-      pane: "vps/t1", mark: "waiting", machine: "vps", kind: "claude", profile: "work",
-      spec: "claude[work]", folder: "reflex", title: "Wire card", waitedMs: 45000,
-      away: true, dim: false,
-    },
-    {
-      pane: "t2", mark: "working", machine: "", kind: "pi", profile: "",
-      spec: "pi", folder: "jev", title: "Background work", startedBy: "claude · root", dim: false,
-    },
-    { state: true, mark: "waiting", count: 5, matches: 2, dim: false },
-    { state: true, mark: "done", count: 4, matches: 0, dim: true },
-    { stopped: true, count: 3, matches: 1, why: "signaled", dim: false },
-  ]
-  const waitingCard = Rail.findCard(beads, 0, "", words, {
-    placeName: "Terminal", question: "Approve migration?\n1. Yes", sinceMs: 20000,
-  })
-  expect(waitingCard.countLabel).toBe("14 agents")
-  expect(waitingCard.meta).toBe("vps · 1m")
-  expect(waitingCard.title).toBe("claude[work] · reflex")
-  expect(waitingCard.line2).toBe("Approve migration?")
-  expect(waitingCard.line2Accent).toBe(true)
-  expect(waitingCard.line3).toBe("vps isn’t connected")
-  expect(waitingCard.verb).toBe("answer")
-  expect(waitingCard.escAction).toBe("close")
-
-  const localWaiting = Rail.findCard([{
-    pane: "t5", mark: "waiting", machine: "", kind: "claude", folder: "reflex",
-    waitedMs: 120000, askId: "q5", dim: false,
-  }], 0, "", words)
-  expect(localWaiting.meta).toBe("waiting 2m")
-
-  const remoteWorking = Rail.findCard([{
-    pane: "vps/t6", mark: "working", machine: "vps", kind: "pi", folder: "api", dim: false,
-  }], 0, "", words)
-  expect(remoteWorking.meta).toBe("vps · working")
-
-  const remoteNoAge = Rail.findCard([{
-    pane: "vps/t7", mark: "waiting", machine: "vps", kind: "pi", folder: "api", waitedMs: null, dim: false,
-  }], 0, "", words)
-  expect(remoteNoAge.meta).toBe("vps · waiting")
-
-  const childCard = Rail.findCard(beads, 1, "work", words, { placeName: "Kitty" })
-  expect(childCard.countLabel).toBe("5 of 14")
-  expect(childCard.line2).toBe("Background work")
-  expect(childCard.line2Accent).toBe(false)
-  expect(childCard.line3).toBe("↳ started by claude · root")
-  expect(childCard.verb).toBe("open jev in Kitty")
-  expect(childCard.escAction).toBe("clear")
-
-  const moveCard = Rail.findCard(beads, 1, "work", words, { placeName: "Zed", hasMoveNote: true })
-  expect(moveCard.verb).toBe("show move status")
-
-  const chipCard = Rail.findCard(beads, 2, "work", words)
-  expect(chipCard.title).toBe("2 waiting")
-  expect(chipCard.line2).toBe("enter answers the newest question")
-  expect(chipCard.verb).toBe("answer")
-
-  const stoppedCard = Rail.findCard(beads, 4, "work", words)
-  expect(stoppedCard.title).toBe("1 stopped")
-  expect(stoppedCard.line2).toBe("crashed")
-  expect(stoppedCard.verb).toBe("resume or dismiss")
-
-  // findVerb covers waiting bead, move-note bead, stopped ring, waiting vs other state chips,
-  // terminal vs editor open-in places, and starting beads.
-  expect(Rail.findVerb({ mark: "waiting", askId: "q1" }, "", words)).toBe("answer")
-  expect(Rail.findVerb({ mark: "waiting", askId: "q1" }, "Zed", words, { hasMoveNote: true })).toBe("answer")
-  expect(Rail.findVerb({ mark: "waiting", askId: null }, "", words, { hasMoveNote: true })).toBe("show move status")
-  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words, { hasMoveNote: true })).toBe("show move status")
-  expect(Rail.findVerb({ stopped: true }, "", words)).toBe("resume or dismiss")
-  expect(Rail.findVerb({ state: true, mark: "idle" }, "", words)).toBe("show all")
-  expect(Rail.findVerb({ state: true, mark: "waiting" }, "", words)).toBe("answer")
-  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "", words)).toBe("open terminal")
-  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Terminal", words)).toBe("open terminal")
-  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words)).toBe("open reflex in Zed")
-  expect(Rail.findVerb({ starting: true }, "", words)).toBe("")
-  expect(Rail.findVerb({ mark: "waiting", askId: "q1", folder: "reflex" }, "", words, { stale: true })).toBe("open terminal")
-  expect(Rail.findVerb({ mark: "waiting", askId: "q1", folder: "reflex" }, "Zed", words, { stale: true })).toBe("open reflex in Zed")
-  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words, { hasMoveNote: true, stale: true })).toBe("open reflex in Zed")
-  expect(Rail.findVerb({ state: true, mark: "waiting" }, "", words, { stale: true })).toBe("")
-  expect(Rail.findVerb({ state: true, mark: "idle" }, "", words, { stale: true })).toBe("show all")
-  expect(Rail.findCard(beads, 0, "", words, { placeName: "Zed", stale: true }).verb).toBe("open reflex in Zed")
-  expect(Rail.findCard(beads, 2, "", words, { stale: true }).verb).toBe("")
-
-  const missCard = Rail.findCard([{ pane: "t9", dim: true }], 0, "nope", words)
-  expect(missCard.noMatch).toBe(true)
-  expect(missCard.countLabel).toBe("0 of 1")
-  expect(missCard.title).toBe("Nothing on the rail matches “nope”")
-  expect(missCard.line2).toBe("backspace trims · esc clears")
-  expect(missCard.verb).toBe("")
-  expect(Rail.findCard([], 0, "", words).title).toBe("No agents on the rail")
 })
 
 test("unknown status stays on the bead while drawing as idle, and tooltip explains reporting agents", () => {
@@ -2874,7 +2045,7 @@ test("freeze: keeps snapshot order, drops gone beads, and adds new keys before t
   expect(unfrozen.beads.map((b) => Rail.beadKey(b))).toEqual(["t1", "t4", "t3", "stopped"])
 
   // Frozen keeps snapshot order (t3 then t1), drops t2, inserts t4 before stopped ring.
-  const frozen = plain(Rail.view({ agents: changed, inbox: [] }, Rail.order([], changed), true, null, [], stopped, [], [], null, "", snapshot))
+  const frozen = plain(Rail.view({ agents: changed, inbox: [] }, Rail.order([], changed), true, null, [], stopped, [], [], null, snapshot))
   expect(frozen.beads.map((b) => Rail.beadKey(b))).toEqual(["t3", "t1", "t4", "stopped"])
 
   // Fresh ring appended if stopped was empty when snapshot was taken, plus start/chip keys.
@@ -3075,24 +2246,6 @@ test("identity: QML wiring matches Board 17.2 header, link line, tooltip questio
   expect(inboxQml).toContain("color: panel.secondary")
 })
 
-test("find: QML wiring covers click-away/focus-loss release, menu/query handling, stale verb, and footer dot", () => {
-  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
-  const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
-
-  expect(barQml).not.toContain("mask: Region {}")
-  expect(barQml).toContain("keysPanel.barThickness")
-  expect(barQml).toContain("checkKeysFocusLoss")
-  expect(barQml).toContain("onFocusPrimedChanged:")
-  expect(barQml).toContain("onActiveFocusChanged:")
-  expect(barQml).toContain("function onCloseMenus()")
-  expect(barQml).toContain("stale: stale")
-  expect(barQml).toContain('text: "\\u00b7"; color: root.popupSecondary')
-
-  expect(svcQml).toContain("signal closeMenus()")
-  expect(svcQml).toContain("if (!alreadyHere) agentQuery = \"\"")
-  expect(svcQml).toContain("focused: beadKeysFocused")
-})
-
 test("slowLine: the three calls the Mac times, and the give-up", () => {
   expect(Rail.slowLine("POST", "/api/send", 1999, false)).toBe("")
   expect(Rail.slowLine("POST", "/api/send", 2000, false)).toBe("reflexd took 2.0 s to accept a send")
@@ -3131,31 +2284,19 @@ test("a ⋯ menu row runs by one rule for the key and the click: faded rows and 
   expect(Rail.daemonRowRuns(undefined, "restarting")).toBe(false)
 })
 
-test("badgeSplit separates urgent questions/posts from passive feed unread count", () => {
-  expect(plain(Rail.badgeSplit(1, 3, 0))).toEqual({
-    urgentCount: 1, unreadCount: 3, asks: 1, urgentPosts: 0, total: 4
-  })
-  expect(plain(Rail.badgeSplit(1, 3, 1))).toEqual({
-    urgentCount: 2, unreadCount: 2, asks: 1, urgentPosts: 1, total: 4
-  })
-  expect(plain(Rail.badgeSplit(0, 2, 0))).toEqual({
-    urgentCount: 0, unreadCount: 2, asks: 0, urgentPosts: 0, total: 2
-  })
+test("badgeTip builds Mac single-badge tooltip and badgeSplit is removed", () => {
+  expect(Rail.badgeSplit).toBeUndefined()
   const words = {
     both: "{n} for you: {questions}, {posts} \u00b7 click the {n} for the inbox",
     questions: "{n} for you: {questions} \u00b7 click the {n} for the inbox",
-    urgentUnread: "{urgent}, {unread} \u00b7 click for the inbox",
-    urgentOnly: "{urgent} \u00b7 click the {n} for the inbox",
-    unreadOnly: "{unread} in feed \u00b7 click the {n} for the inbox",
+    posts: "{n} for you: {posts} \u00b7 click the {n} for the inbox",
     questionOne: "1 question", questionMany: "{n} questions",
-    urgentOne: "1 urgent", urgentMany: "{n} urgent",
-    unreadOne: "1 unread", unreadMany: "{n} unread",
+    postOne: "1 post", postMany: "{n} posts",
   }
-  expect(Rail.badgeSplitTip(Rail.badgeSplit(1, 2, 0), words)).toBe("3 for you: 1 question, 2 unread \u00b7 click the 3 for the inbox")
-  expect(Rail.badgeSplitTip(Rail.badgeSplit(1, 3, 1), words)).toBe("2 urgent, 2 unread \u00b7 click for the inbox")
-  expect(Rail.badgeSplitTip(Rail.badgeSplit(0, 2, 0), words)).toBe("2 unread in feed \u00b7 click the 2 for the inbox")
-  expect(Rail.badgeSplitTip(Rail.badgeSplit(1, 0, 0), words)).toBe("1 for you: 1 question \u00b7 click the 1 for the inbox")
-  expect(Rail.badgeSplitTip(Rail.badgeSplit(0, 0, 0), words)).toBe("")
+  expect(Rail.badgeTip(3, 1, 2, words)).toBe("3 for you: 1 question, 2 posts \u00b7 click the 3 for the inbox")
+  expect(Rail.badgeTip(1, 1, 0, words)).toBe("1 for you: 1 question \u00b7 click the 1 for the inbox")
+  expect(Rail.badgeTip(2, 0, 2, words)).toBe("2 for you: 2 posts \u00b7 click the 2 for the inbox")
+  expect(Rail.badgeTip(0, 0, 0, words)).toBe("")
 })
 
 test("active claude --bg sessions draw as working beads in the rail and fold at MAX_BEADS", () => {
@@ -3164,14 +2305,14 @@ test("active claude --bg sessions draw as working beads in the rail and fold at 
     { id: "bg2", agent: "claude", profile: "", spec: "claude", folder: "old", cwd: "/p/old", machine: "", title: "Stopped bg", state: "background" },
     { id: "../bad", agent: "claude", spec: "claude", folder: "bad", cwd: "/p/bad", machine: "", state: "running" },
   ]
-  const v = plain(Rail.view({ agents: [agent("t1", "idle")], inbox: [] }, ["t1"], true, null, null, null, null, null, null, "", null, pasts))
+  const v = plain(Rail.view({ agents: [agent("t1", "idle")], inbox: [] }, ["t1"], true, null, null, null, null, null, null, null, pasts))
   expect(v.beads.map((b) => [b.key || b.pane, b.mark, !!b.bg, b.sessionId || ""])).toEqual([
     ["t1", "idle", false, ""],
     ["bg:bg1", "working", true, "bg1"],
   ])
   // When live + bg exceeds 8, bg beads fold into working count.
   const eight = Array.from({ length: 8 }, (_, i) => agent("t" + (i + 1), "idle"))
-  const v9 = plain(Rail.view({ agents: eight, inbox: [] }, Rail.order([], eight), true, null, null, null, null, null, null, "", null, pasts))
+  const v9 = plain(Rail.view({ agents: eight, inbox: [] }, Rail.order([], eight), true, null, null, null, null, null, null, null, pasts))
   expect(v9.beads.map((b) => b.mark + ":" + b.count)).toEqual(["working:1", "idle:8"])
 })
 
@@ -3197,14 +2338,23 @@ test("optimistic close hides bead immediately and restores only when API fails",
   expect(Object.keys(Rail.closingPrune(c, [agent("t1", "working")], 17000))).toEqual([])
 })
 
-test("QML parity wiring: hover labels, empty label, urgent/unread badge, and zero bare animation durations", () => {
+test("QML parity wiring: hover labels, single badge, cut surfaces absent, and zero bare animation durations", () => {
   const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
   expect([en["hover.waiting"], en["hover.working"], en["hover.done"]]).toEqual(["Needs you", "Working", "Done"])
-  expect(en["rail.empty"]).toBe("No agents")
+  expect(en["rail.empty"]).toBeUndefined()
   const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
+  const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
   expect(barQml).toContain('strings.t("hover.waiting")')
-  expect(barQml).toContain('strings.t("rail.empty")')
-  expect(barQml).toContain("Rail.badgeSplit")
+  expect(barQml).toContain("Rail.badgeTip")
+  expect(barQml).not.toContain("emptyRailBox")
+  expect(barQml).not.toContain("busWaiting")
+  expect(barQml).not.toContain("keysPanel")
+  expect(peekQml).not.toContain("pinButton")
+  expect(peekQml).not.toContain("emptyBox")
+  expect(peekQml).not.toContain("stoppedColumn")
+  expect(peekQml).not.toContain("gateBox")
+  expect(svcQml).not.toContain("busListen")
   for (const f of ["AskBar.qml", "BarWidget.qml", "Bead.qml", "Peek.qml"]) {
     const qml = fs.readFileSync(new URL("../" + f, import.meta.url), "utf8")
     expect(qml).not.toMatch(/^\s*duration:\s*[0-9]+\s*$/m)

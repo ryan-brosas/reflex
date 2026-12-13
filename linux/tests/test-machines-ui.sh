@@ -449,4 +449,20 @@ i=0
 while [ "$i" -lt 30 ] && [ ! -f "$d/machines-refreshed" ]; do sleep 0.05; i=$((i + 1)); done
 [ -f "$d/machines-refreshed" ] || fail "--retry success did not trigger reflex-machines.sh"
 
+# --- Boat machine removal uses `reflex machine rm` instead of `herdr machine remove` ---
+cat > "$d/bin/reflex" <<'EOF'
+#!/bin/sh
+echo "reflex $*" >> "$LOG"
+EOF
+chmod +x "$d/bin/reflex"
+mkdir -p "$d/data/boat/machines/boat1" "$d/data/machines"
+: > "$d/data/machines/boat1.folders"
+: > "$d/data/machines/boat1.sessions"
+: > "$LOG"
+PATH="$d/bin:$PATH" "$subject" --remove boat1 2> "$d/err-boat" || fail "--remove boat1 exited $?"
+grep -qx 'reflex machine rm boat1' "$LOG" || fail "boat machine remove did not call reflex machine rm: $(cat "$LOG")"
+if grep -q 'herdr machine remove' "$LOG"; then fail "boat machine remove called herdr machine remove"; fi
+[ ! -e "$d/data/machines/boat1.folders" ] || fail "boat machine remove kept boat1.folders"
+[ ! -e "$d/data/machines/boat1.sessions" ] || fail "boat machine remove kept boat1.sessions"
+
 echo "ok: reflex-machines-ui"

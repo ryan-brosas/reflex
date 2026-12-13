@@ -130,21 +130,22 @@ grep -q 'reflex-open-in' linux/install.sh || fail "install.sh does not install r
 ! grep -q 'eval' "$subject" || fail "reflex-open-in evals"
 ! grep -q 'REFLEX_TOKEN' "$subject" || fail "reflex-open-in reads REFLEX_TOKEN"
 
-# --list: the terminal first, then the folder's places, then the shell.
+# --list: the terminal first, then Files, then installed terminals, then GUI editors.
+# No shell or $VISUAL/$EDITOR target.
 reset
 out=$("$subject" --list) || fail "--list exited $?"
-printf '%s' "$out" | jq -e '.preferred == "attach" and .machine == "" and .ssh == false' > /dev/null ||
+printf '%s' "$out" | jq -e '.preferred == "attach" and .default == "attach" and .machine == "" and .ssh == false' > /dev/null ||
   fail "--list defaults: $out"
-for id in attach files editor code cursor zed windsurf subl shell; do
+for id in attach files code cursor zed windsurf subl; do
   printf '%s' "$out" | jq -e --arg id "$id" 'any(.targets[]; .id == $id)' > /dev/null ||
     fail "--list lacks $id: $out"
 done
-printf '%s' "$out" | jq -e '[.targets[].id] | .[0] == "attach" and .[1] == "files" and .[-1] == "shell"' > /dev/null ||
+printf '%s' "$out" | jq -e '(any(.targets[]; .id == "shell" or .id == "editor")) | not' > /dev/null ||
+  fail "--list should omit shell and editor: $out"
+printf '%s' "$out" | jq -e '[.targets[].id] | .[0] == "attach" and .[1] == "files"' > /dev/null ||
   fail "--list order: $out"
-printf '%s' "$out" | jq -e 'any(.targets[]; .id == "editor" and .name == "Editor \u00b7 myedit")' > /dev/null ||
-  fail "--list editor name: $out"
 # No listing line escaped its file: every place says what kind it is.
-printf '%s' "$out" | jq -e '[.targets[] | .kind] | all(. == "herdr" or . == "files" or . == "shell" or . == "editor")' > /dev/null ||
+printf '%s' "$out" | jq -e '[.targets[] | .kind] | all(. == "herdr" or . == "files" or . == "terminal" or . == "editor")' > /dev/null ||
   fail "--list kinds: $out"
 
 # Files: the folder hc knows, with a space in it and all, as one argv, and
@@ -162,44 +163,29 @@ waitfor 'xdg-open [/home/me/My Projects]' || fail "--preferred did not open File
 if seen 'hc [run'; then fail "--preferred did not use the place picked last"; fi
 [ "$(pref)" = '{"preferred":"files"}' ] || fail "--preferred rewrote the place kept: $(pref)"
 
-# Editor: $EDITOR in a terminal already in the folder.
+# Removed editor target refuses cleanly instead of opening $EDITOR.
 reset
-"$subject" --target editor t7 || fail "editor exited $?"
-waitfor 'xdg-terminal-exec [--app-id=reflex.editor]' || fail "editor argv: $(cat "$LOG")"
-seen '[--dir=/home/me/My Projects]' || fail "editor opened anywhere but the folder: $(cat "$LOG")"
-seen '[myedit]' || fail "editor command"
-if seen 'REJECTED'; then fail "an option the real xdg-terminal-exec discards: $(cat "$LOG")"; fi
-
-# $VISUAL may carry its own flags ("code --wait"): each is a word of its own,
-# and the listing names the program, not the flags. A $VISUAL that is not
-# installed is no place at all, so a click on it cannot die.
-reset
-VISUAL='myedit -n' "$subject" --target editor t7 || fail "editor with flags exited $?"
-waitfor 'xdg-terminal-exec [--app-id=reflex.editor]' || fail "flagged editor argv: $(cat "$LOG")"
-seen '[myedit] [-n] [/home/me/My Projects]' || fail "a flagged \$VISUAL was one word: $(cat "$LOG")"
-VISUAL='myedit -n' "$subject" --list |
-  jq -e 'any(.targets[]; .id == "editor" and .name == "Editor \u00b7 myedit")' > /dev/null ||
-  fail "a flagged \$VISUAL was listed with its flags"
-VISUAL='goneedit -n' "$subject" --list |
-  jq -e 'any(.targets[]; .id == "editor") | not' > /dev/null ||
-  fail "a \$VISUAL that is not installed was offered"
+if "$subject" --target editor t7 2> /dev/null; then
+  fail "removed editor target succeeded"
+fi
 
 # A GUI editor takes the folder itself.
 reset
 "$subject" --target zed t7 || fail "zed exited $?"
 waitfor 'zed [/home/me/My Projects]' || fail "zed argv: $(cat "$LOG")"
 
-# Shell: a terminal in the folder, a login shell in it.
+# Shell flag (--shell): a terminal in the folder, a login shell in it.
 reset
-"$subject" --target shell t7 || fail "shell exited $?"
+"$subject" --shell t7 || fail "--shell exited $?"
 waitfor 'xdg-terminal-exec [--app-id=reflex.shell]' || fail "shell argv: $(cat "$LOG")"
 seen '[--dir=/home/me/My Projects]' || fail "shell's working directory: $(cat "$LOG")"
 if seen 'REJECTED'; then fail "an option the real xdg-terminal-exec discards: $(cat "$LOG")"; fi
 
-# Another machine: a throw-away login shell there through hc, and this
-# machine's terminal attached to it.
+# Another machine: a throw-away login shell there through hc, falling back to
+# xdg-terminal-exec when no terminal target is chosen or preferred.
+printf '{"preferred":"attach"}\n' > "$REFLEX_DATA/open-in.json"
 reset
-"$subject" --target shell vps/t7 || fail "remote shell exited $?"
+"$subject" --shell vps/t7 || fail "remote shell exited $?"
 waitfor 'hc [run] [--bg] [--no-parent] [--rm] [--on] [vps] [--cwd] [/home/vps/api] [--json]' ||
   fail "hc run argv: $(cat "$LOG")"
 waitfor 'xdg-terminal-exec [--app-id=reflex.t9x]' || fail "the new shell's terminal: $(cat "$LOG")"
@@ -231,8 +217,8 @@ if seen 'xdg-open'; then fail "--preferred opened this machine's file manager fo
 # An editor over ssh, when hc reaches that machine with plain ssh.
 printf 'vps\thost.example\n' > "$REFLEX_DATA/open-in.tsv"
 reset
-"$subject" --list --machine vps | jq -e '.ssh == true and any(.targets[]; .id == "shell")' > /dev/null ||
-  fail "a plain ssh machine lists no shell, or no ssh"
+"$subject" --list --machine vps | jq -e '.ssh == true and (any(.targets[]; .id == "shell") | not)' > /dev/null ||
+  fail "a plain ssh machine still lists shell, or no ssh"
 "$subject" --target code vps/t7 || fail "ssh editor exited $?"
 waitfor 'code [--folder-uri] [vscode-remote://ssh-remote+host.example/home/vps/api]' ||
   fail "ssh editor argv: $(cat "$LOG")"
@@ -244,10 +230,8 @@ rm -f "$REFLEX_DATA/open-in.tsv"
 # the listing, and an editor asked for anyway falls back rather than dying.
 reset
 out=$("$subject" --list --machine vps) || fail "remote --list exited $?"
-printf '%s' "$out" | jq -e '.ssh == false and (any(.targets[]; .id == "files") | not) and any(.targets[]; .id == "shell")' > /dev/null ||
+printf '%s' "$out" | jq -e '.ssh == false and (any(.targets[]; .id == "files" or .id == "shell" or .id == "editor") | not)' > /dev/null ||
   fail "remote --list for a command target: $out"
-printf '%s' "$out" | jq -e 'any(.targets[]; .id == "editor") | not' > /dev/null ||
-  fail "remote --list offers $EDITOR for a machine reached by a command: $out"
 kept=$(pref)
 "$subject" --target code vps/t7 2> "$d/err" || fail "an editor on a command target died instead of falling back"
 seen 'attach [vps/t7]' || fail "an editor on a command target did not fall back to the terminal: $(cat "$LOG")"
@@ -316,8 +300,9 @@ reset
 "$subject" --help > /dev/null 2>&1 || true
 if seen 'hc [' || seen 'xdg-open'; then fail "--help ran something"; fi
 
-# --list includes installed Linux terminals under .terminals, and --target
-# launches an installed Linux terminal in cwd.
+# --list includes installed Linux terminals as top-level kind=="terminal"
+# targets, and --target launches an installed terminal locally and remotely;
+# --shell picks the preferred terminal for remote shells.
 for t in foot alacritty kitty ghostty wezterm; do
   # shellcheck disable=SC2016 # $@ expands in the fake, not here
   printf '#!/bin/sh\nexec %s/log-argv %s "$@"\n' "$d/bin" "$t" > "$d/bin/$t"
@@ -326,11 +311,18 @@ done
 reset
 list_terms=$("$subject" --list) || fail "--list with terminals exited $?"
 for t in foot alacritty kitty ghostty wezterm xdg-terminal-exec; do
-  printf '%s' "$list_terms" | jq -e --arg t "$t" 'any(.terminals[]; .id == $t and .kind == "terminal")' >/dev/null ||
+  printf '%s' "$list_terms" | jq -e --arg t "$t" 'any(.targets[]; .id == $t and .kind == "terminal")' >/dev/null ||
     fail "--list missing terminal $t: $list_terms"
 done
 reset
 "$subject" --target foot t7 || fail "--target foot exited $?"
 waitfor 'foot [--working-directory=/home/me/My Projects]' || fail "foot argv: $(cat "$LOG")"
+reset
+"$subject" --target foot vps/t7 || fail "remote --target foot exited $?"
+waitfor 'foot [--app-id=reflex.t9x] [--title=api] [hc] [attach] [t9x]' || fail "remote foot argv: $(cat "$LOG")"
+printf '{"preferred":"alacritty"}\n' > "$REFLEX_DATA/open-in.json"
+reset
+"$subject" --shell --machine vps || fail "remote --shell with preferred alacritty exited $?"
+waitfor 'alacritty [--class] [reflex.t9x] [-T] [t9x] [-e] [hc] [attach] [t9x]' || fail "remote alacritty argv: $(cat "$LOG")"
 
 echo "ok: open in"

@@ -387,6 +387,7 @@ const TAILSCALE_CLIS = (home: string) => [
   '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
   '/opt/homebrew/bin/tailscale',
   '/usr/local/bin/tailscale',
+  '/usr/bin/tailscale',
   join(home, '.local/bin/tailscale'),
   join(home, 'go/bin/tailscale'),
 ]
@@ -440,23 +441,39 @@ export function supportsDesktopGrant(version: string): boolean {
   return patch >= 143
 }
 
-const REMOTE_DIRECT_LAUNCH_SCRIPT = [
+export const REMOTE_DIRECT_LAUNCH_SCRIPT = [
   'set -u',
   'code="$1"',
   'exp="$2"',
-  'port=$(defaults read dev.reflex.app port 2>/dev/null || echo 47823)',
+  'os=$(uname -s 2>/dev/null || echo "")',
+  'if [ "$os" = "Darwin" ]; then',
+  '  port=$(defaults read dev.reflex.app port 2>/dev/null || echo 47823)',
+  '  dir="$HOME/Library/Application Support/Reflex/grants"',
+  'else',
+  '  data="${REFLEX_DATA:-$HOME/.local/share/reflex}"',
+  '  envf="$data/reflexd.env"',
+  '  port=""',
+  '  if [ -r "$envf" ]; then',
+  '    port=$(sed -n \'s/^REFLEX_PORT=//p; s/^export REFLEX_PORT=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\047 \')',
+  '  fi',
+  '  [ -n "$port" ] || port=47823',
+  '  dir="$data/grants"',
+  'fi',
   'case "$port" in ""|*[!0-9]*) port=47823 ;; esac',
   'health=$(curl -fsS -m 1 "http://127.0.0.1:$port/api/health" 2>/dev/null || true)',
   'case "$health" in *\'"reflexd"\'*) ;; *) echo "NO_REFLEXD"; exit 0 ;; esac',
   'ts=""',
-  'for c in /Applications/Tailscale.app/Contents/MacOS/Tailscale /opt/homebrew/bin/tailscale /usr/local/bin/tailscale "$HOME/.local/bin/tailscale" "$HOME/go/bin/tailscale"; do',
+  'for c in /Applications/Tailscale.app/Contents/MacOS/Tailscale /opt/homebrew/bin/tailscale /usr/local/bin/tailscale /usr/bin/tailscale "$HOME/.local/bin/tailscale" "$HOME/go/bin/tailscale"; do',
   '  if [ -x "$c" ]; then ts="$c"; break; fi',
   'done',
   '[ -n "$ts" ] || { echo "NO_TAILSCALE"; exit 0; }',
   'serve=$("$ts" serve status --json 2>/dev/null || echo "{}")',
-  'ver=$(defaults read /Applications/Reflex.app/Contents/Info CFBundleShortVersionString 2>/dev/null || echo "")',
+  'if [ "$os" = "Darwin" ]; then',
+  '  ver=$(defaults read /Applications/Reflex.app/Contents/Info CFBundleShortVersionString 2>/dev/null || echo "")',
+  'else',
+  '  ver="0.1.143"',
+  'fi',
   'printf "PORT=%s\\nVER=%s\\nSERVE_BEGIN\\n%s\\nSERVE_END\\n" "$port" "$ver" "$serve"',
-  'dir="$HOME/Library/Application Support/Reflex/grants"',
   'mkdir -p "$dir" && chmod 700 "$dir"',
   'umask 077',
   'printf "%s\\n" "$exp" > "$dir/$code"',
@@ -558,12 +575,18 @@ function randomSecret(): string {
   return randomBytes(16).toString('hex')
 }
 
-export function classifyStderr(text: string): {code: DesktopErrorCode; message: string; accessibilityWarning: boolean} {
+export function classifyStderr(
+  text: string,
+  os: 'macos' | 'linux' = process.platform === 'darwin' ? 'macos' : 'linux',
+): {code: DesktopErrorCode; message: string; accessibilityWarning: boolean} {
   const accessibilityWarning = /Accessibility permission is missing/i.test(text)
   if (/VOXL_ERR:not_installed/i.test(text)) {
     return {
       code: 'not_installed',
-      message: 'voxl is not installed on this Mac (brew install x264 opus pkgconf esbuild && cargo install voxl-server).',
+      message:
+        os === 'linux'
+          ? 'voxl is not installed on this machine (cargo install --locked voxl-server).'
+          : 'voxl is not installed on this Mac (brew install x264 opus pkgconf esbuild && cargo install voxl-server).',
       accessibilityWarning,
     }
   }
@@ -580,7 +603,9 @@ export function classifyStderr(text: string): {code: DesktopErrorCode; message: 
     return {
       code: 'screen_recording_denied',
       message:
-        'Screen Recording permission is missing. Allow Reflex (and voxl if listed) in System Settings → Privacy & Security → Screen & System Audio Recording, then retry.',
+        os === 'linux'
+          ? 'Screen capture permission was denied by the display session. Allow screen capture for voxl, then retry.'
+          : 'Screen Recording permission is missing. Allow Reflex (and voxl if listed) in System Settings → Privacy & Security → Screen & System Audio Recording, then retry.',
       accessibilityWarning,
     }
   }
@@ -591,14 +616,20 @@ export function classifyStderr(text: string): {code: DesktopErrorCode; message: 
   ) {
     return {
       code: 'display_asleep',
-      message: 'The display is asleep or offline (common on headless Macs). Retry to wake the display.',
+      message:
+        os === 'linux'
+          ? 'The display is asleep or offline (common on headless machines). Retry to wake the display.'
+          : 'The display is asleep or offline (common on headless Macs). Retry to wake the display.',
       accessibilityWarning,
     }
   }
   if (/Permission denied|Connection refused|Could not resolve hostname|Operation timed out|Connection closed by remote/i.test(text)) {
     return {
       code: 'ssh_failed',
-      message: 'Could not reach this Mac over SSH (asleep, offline, or SSH tunnel refused).',
+      message:
+        os === 'linux'
+          ? 'Could not reach this machine over SSH (asleep, offline, or SSH tunnel refused).'
+          : 'Could not reach this Mac over SSH (asleep, offline, or SSH tunnel refused).',
       accessibilityWarning,
     }
   }
@@ -692,13 +723,27 @@ export const REMOTE_VOXL_LAUNCHER = [
 // relay to the remote Mac's own reflexd (/desktop/this-mac/*), inheriting
 // Reflex.app's macOS Screen Recording & Accessibility TCC permissions rather
 // than spawning voxl under sshd-keygen-wrapper.
-const REMOTE_REFLEXD_RELAY_PROBE = [
+export const REMOTE_REFLEXD_RELAY_PROBE = [
   'set -u',
-  'port=$(defaults read dev.reflex.app port 2>/dev/null || echo 47823)',
+  'os=$(uname -s 2>/dev/null || echo "")',
+  'if [ "$os" = "Darwin" ]; then',
+  '  port=$(defaults read dev.reflex.app port 2>/dev/null || echo 47823)',
+  '  tok=$(cat "$HOME/Library/Application Support/Reflex/token" 2>/dev/null || true)',
+  'else',
+  '  data="${REFLEX_DATA:-$HOME/.local/share/reflex}"',
+  '  envf="$data/reflexd.env"',
+  '  port=""',
+  '  tok=""',
+  '  if [ -r "$envf" ]; then',
+  '    port=$(sed -n \'s/^REFLEX_PORT=//p; s/^export REFLEX_PORT=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\047 \')',
+  '    tok=$(sed -n \'s/^REFLEX_TOKEN=//p; s/^export REFLEX_TOKEN=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\047 \')',
+  '  fi',
+  '  [ -n "$port" ] || port=47823',
+  '  [ -n "$tok" ] || tok=$(cat "$data/token" 2>/dev/null || true)',
+  'fi',
   'case "$port" in ""|*[!0-9]*) port=47823 ;; esac',
   'health=$(curl -fsS -m 1 "http://127.0.0.1:$port/api/health" 2>/dev/null || true)',
   'case "$health" in *\'"reflexd"\'*) ;; *) exit 1 ;; esac',
-  'tok=$(cat "$HOME/Library/Application Support/Reflex/token" 2>/dev/null || true)',
   '[ -n "$tok" ] || exit 1',
   'printf "PORT=%s\\nTOKEN=%s\\n" "$port" "$tok"',
 ].join('\n') + '\n'
@@ -798,7 +843,7 @@ export class VoxlManager {
         return this.localNameCache
       }
     }
-    this.localNameCache = hostname().replace(/\.local$/, '') || 'This Mac'
+    this.localNameCache = hostname().replace(/\.local$/, '') || (process.platform === 'darwin' ? 'This Mac' : 'This Machine')
     return this.localNameCache
   }
 
@@ -1116,10 +1161,23 @@ export class VoxlManager {
     entry.lastActivityAt = Date.now()
 
     let proc: ReturnType<typeof Bun.spawn>
+    const targetOs: 'macos' | 'linux' = entry.local
+      ? process.platform === 'darwin'
+        ? 'macos'
+        : 'linux'
+      : parseInstaboxTarget(entry.target) || this.remoteProbeCache.get(entry.machineId)?.os === 'linux'
+        ? 'linux'
+        : 'macos'
     if (entry.local) {
       const bin = findVoxlBinary(this.cfg.home)
       if (!bin) {
-        this.cleanupEntryProcess(entry, 'not_installed', 'voxl is not installed on this Mac (brew install x264 opus pkgconf esbuild && cargo install voxl-server).')
+        this.cleanupEntryProcess(
+          entry,
+          'not_installed',
+          targetOs === 'linux'
+            ? 'voxl is not installed on this machine (cargo install --locked voxl-server).'
+            : 'voxl is not installed on this Mac (brew install x264 opus pkgconf esbuild && cargo install voxl-server).',
+        )
         return {ok: false, code: 'not_installed', error: entry.errorMessage}
       }
       wakeMacDisplay(15)
@@ -1250,7 +1308,7 @@ export class VoxlManager {
       if (entry.proc !== proc) return
       entry.proc = null
       entry.stdin = null
-      const diag = classifyStderr(entry.stderrTail)
+      const diag = classifyStderr(entry.stderrTail, targetOs)
       entry.accessibilityWarning = diag.accessibilityWarning
       if (entry.state.phase === 'starting' || entry.state.phase === 'running') {
         entry.state = stepVoxlLifecycle(entry.state, 'process_exit')
@@ -1277,7 +1335,7 @@ export class VoxlManager {
     const deadline = Date.now() + 15_000
     while (Date.now() < deadline) {
       if (entry.proc !== proc) {
-        const diag = classifyStderr(entry.stderrTail)
+        const diag = classifyStderr(entry.stderrTail, targetOs)
         const code = diag.code || entry.errorCode || 'start_failed'
         const msg = diag.message || entry.errorMessage || 'voxl exited during startup.'
         return {ok: false, code, error: msg}
@@ -1315,7 +1373,7 @@ export class VoxlManager {
           if (res.ok) {
             if (entry.proc !== proc) break
             entry.state = stepVoxlLifecycle(entry.state, 'healthy')
-            const diag = classifyStderr(entry.stderrTail)
+            const diag = classifyStderr(entry.stderrTail, targetOs)
             entry.accessibilityWarning = diag.accessibilityWarning
             if (entry.local) {
               keepMacDisplayAwakeForPid(proc.pid)
@@ -1331,7 +1389,7 @@ export class VoxlManager {
       await Host.sleep(150)
     }
 
-    const diag = classifyStderr(entry.stderrTail)
+    const diag = classifyStderr(entry.stderrTail, targetOs)
     const code = diag.code || 'start_failed'
     const msg = diag.message || 'Timed out waiting for voxl to become ready on loopback.'
     this.stop(entry.machineId)
@@ -1452,6 +1510,14 @@ export class VoxlManager {
     return {machineId: id, port: entry.port, secret: entry.secret, prefix: entry.upstreamPrefix}
   }
 
+  private platformForMachine(id: string): 'macos' | 'linux' {
+    if (id === LOCAL_DESKTOP_ID) return process.platform === 'darwin' ? 'macos' : 'linux'
+    const entry = this.entries.get(id)
+    if (entry && parseInstaboxTarget(entry.target)) return 'linux'
+    if (this.remoteProbeCache.get(id)?.os === 'linux') return 'linux'
+    return 'macos'
+  }
+
   // Authenticated HTTP reverse proxy for /desktop/<machine>/<subpath>.
   async proxyHttp(
     req: Request,
@@ -1466,7 +1532,7 @@ export class VoxlManager {
     const started = await this.ensureStarted(id, {resetBackoff: subpath === '/' || subpath === '/index.html'})
     if (!started.ok) {
       if (subpath === '/' || subpath === '/index.html') {
-        return new Response(errorHtml(id, started.code, started.error), {
+        return new Response(errorHtml(id, started.code, started.error, this.platformForMachine(id)), {
           status: 503,
           headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'},
         })
@@ -1575,7 +1641,7 @@ export class VoxlManager {
       })
     } catch (err) {
       return new Response(
-        subpath === '/' ? errorHtml(id, 'start_failed', `Upstream voxl unreachable: ${String((err as Error)?.message ?? err)}`) : 'Bad Gateway',
+        subpath === '/' ? errorHtml(id, 'start_failed', `Upstream voxl unreachable: ${String((err as Error)?.message ?? err)}`, this.platformForMachine(id)) : 'Bad Gateway',
         {status: 502, headers: {'content-type': subpath === '/' ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8'}},
       )
     }
@@ -1842,20 +1908,26 @@ export class VoxlManager {
         ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
         : 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
     if (id === LOCAL_DESKTOP_ID) {
+      if (process.platform !== 'darwin') {
+        return {ok: false, message: 'System Settings permissions are macOS-only.'}
+      }
       const r = await Host.run('/usr/bin/open', [prefUrl], '', 4096, 5000)
       return {ok: r.ok && r.v.status === 0, message: r.ok && r.v.status === 0 ? 'Opened System Settings on this Mac.' : 'Could not open System Settings.'}
     }
     const machines = await this.discoverMachines()
     const m = machines.find((x) => x.id === id)
     if (!m || !m.target) return {ok: false, message: `Unknown machine: ${id}`}
+    if (m.os === 'linux') {
+      return {ok: false, message: `System Settings permissions are macOS-only (${m.name} runs Linux).`}
+    }
     const r = await Host.run(
       '/usr/bin/ssh',
-      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', m.target, '--', `open ${shSingleQuote(prefUrl)}`],
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', m.target, '--', `[ "$(uname -s)" = "Darwin" ] && /usr/bin/open ${shSingleQuote(prefUrl)}`],
       '',
       4096,
       12_000,
     )
-    return {ok: r.ok && r.v.status === 0, message: r.ok && r.v.status === 0 ? `Opened System Settings on ${m.name}.` : `Could not reach ${m.name} over SSH.`}
+    return {ok: r.ok && r.v.status === 0, message: r.ok && r.v.status === 0 ? `Opened System Settings on ${m.name}.` : `Could not open System Settings on ${m.name}.`}
   }
 }
 
@@ -1863,7 +1935,7 @@ function escHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]!))
 }
 
-function errorHtml(machineId: string, code: DesktopErrorCode, message: string): string {
+function errorHtml(machineId: string, code: DesktopErrorCode, message: string, platform: 'macos' | 'linux' = 'macos'): string {
   const title =
     code === 'not_installed'
       ? `Install voxl on ${machineId}`
@@ -1872,7 +1944,12 @@ function errorHtml(machineId: string, code: DesktopErrorCode, message: string): 
         : code === 'display_asleep'
           ? 'Display Asleep'
           : 'Desktop Stream Unavailable'
-  const cmd = code === 'not_installed' ? '<pre>brew install x264 opus pkgconf esbuild\ncargo install voxl-server</pre>' : ''
+  const cmd =
+    code === 'not_installed'
+      ? platform === 'linux'
+        ? '<pre>cargo install --locked voxl-server</pre>'
+        : '<pre>brew install x264 opus pkgconf esbuild\ncargo install voxl-server</pre>'
+      : ''
   const isPerm = code === 'screen_recording_denied'
   const actionsHtml = isPerm
     ? `<div class="stack">

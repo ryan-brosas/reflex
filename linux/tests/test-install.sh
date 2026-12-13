@@ -51,18 +51,16 @@ for f in awake remote; do
   grep -q "ln -sfn \.\./$f\.json \"\$share/web/$f\.json\"" linux/install.sh ||
     fail "web/$f.json is not linked into the served web folder: an update that recopies web/ hides its rows"
 done
-# setup.json, machines.json and profile-usage.json are the private ones: no link.
-for f in setup machines profile-usage; do
+# machines.json and profile-usage.json are the private ones: no link.
+for f in machines profile-usage; do
   grep -q "ln -sfn .*$f\.json" linux/install.sh &&
     fail "install.sh links $f.json into web/, which reflexd serves without a token"
 done
 
-# One run at install writes the Remote Access and setup states, so the rows are
+# One run at install writes the Remote Access state, so the rows are
 # there on the first page load instead of only after you happen to run the helper.
 grep -q "\"\$bin/reflex-remote\" status" linux/install.sh ||
   fail "install.sh never runs reflex-remote, so its rows wait for you to run it"
-grep -q "\"\$share/bin/reflex-roots\" --refresh" linux/install.sh ||
-  fail "install.sh never refreshes setup.json, so the Setup/Roots state waits for a manual run"
 
 # About shows the build this install came from (the Mac's Version line), so the
 # marker beside the page carries version, build and commit from reflex-updates
@@ -77,7 +75,7 @@ grep -qF "printf '%s\\n' '{\"os\":\"linux\"}' > \"\$share/web.new/linux-hub.json
 
 # Real multi-run install.sh verification in a staged temp repo: REFLEX_ROOTS set
 # on a rerun rewrites REFLEX_ROOTS in reflexd.env at mode 0600, keeps the token,
-# keeps setup.json out of web/, and updates setup.json; a subsequent rerun without
+# and keeps private JSON out of web/; a subsequent rerun without
 # REFLEX_ROOTS preserves the explicit roots.
 command -v jq >/dev/null 2>&1 || {
   echo "ok: install (static only; no jq)"
@@ -162,7 +160,6 @@ run_install() {
 }
 
 envfile="$d/home/.local/share/reflex/reflexd.env"
-setupjson="$d/home/.local/share/reflex/setup.json"
 webdir="$d/home/.local/share/reflex/web"
 
 # Run 1: initial install defaults to REFLEX_ROOTS=auto.
@@ -173,13 +170,14 @@ run_install SYSCTL_LOG="$d/sysctl.log"
 grep -qFx 'REFLEX_ROOTS=auto' "$envfile" || fail "initial install did not write REFLEX_ROOTS=auto"
 token1=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)
 [ -n "$token1" ] || fail "initial install wrote empty REFLEX_TOKEN"
-# machines.json, setup.json and profile-usage.json are private: reflexd serves
+# machines.json and profile-usage.json are private: reflexd serves
 # web/ without the token, so none of them is linked there (GET /api/data/<name>).
-for f in machines.json setup.json profile-usage.json; do
+for f in machines.json profile-usage.json; do
   [ ! -e "$webdir/$f" ] && [ ! -L "$webdir/$f" ] ||
     fail "install.sh links $f into web/, which reflexd serves without a token"
 done
-[ "$(jq -r '.rootsMode' "$setupjson")" = "auto" ] || fail "setup.json rootsMode not auto on Run 1"
+[ -x "$d/home/.local/share/reflex/scripts/reflex-remote.sh" ] ||
+  fail "install.sh did not install scripts/reflex-remote.sh"
 
 # reflex-keys: the binary in share/bin (reflex-profiles looks there), the
 # ~/.local/bin link its service runs it from, the systemd user unit, and the
@@ -203,28 +201,26 @@ linkbin="$d/home/.local/share/reflex/bin/reflex-link"
 grep -q 'reflex-link\.service' "$d/sysctl.log" ||
   fail "install.sh did not enable or restart reflex-link.service"
 
-# Plan usage for the Profiles accounts: both units installed, the timer enabled
-# and restarted. Its file (written 0600 by reflex profiles usage) is NOT linked
-# into web/, which reflexd serves without the token; the page reads it through
-# GET /api/data/profile-usage.json.
+# Plan usage for the Profiles accounts: service is installed (run lazily on
+# profilesRefresh); the legacy timer is not installed and is disabled if present.
+# Its file (written 0600 by reflex profiles usage) is NOT linked into web/, which
+# reflexd serves without the token; the page reads it through GET /api/data/profile-usage.json.
 unitsdir="$d/home/.config/systemd/user"
 [ -f "$unitsdir/reflex-profile-usage.service" ] ||
   fail "install.sh did not install reflex-profile-usage.service"
-[ -f "$unitsdir/reflex-profile-usage.timer" ] ||
-  fail "install.sh did not install reflex-profile-usage.timer"
-grep -q 'systemctl --user enable --quiet .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
-  fail "install.sh did not enable reflex-profile-usage.timer"
-grep -q 'systemctl --user restart .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
-  fail "install.sh did not restart reflex-profile-usage.timer"
+[ ! -e "$unitsdir/reflex-profile-usage.timer" ] ||
+  fail "install.sh should not install removed reflex-profile-usage.timer"
+grep -q 'systemctl --user disable --now reflex-profile-usage\.timer' "$d/sysctl.log" ||
+  fail "install.sh did not disable legacy reflex-profile-usage.timer"
 # Links an earlier install made are gone after the next one: web/ is rebuilt
 # from the checkout on every run (no line of install.sh removes them by name).
-for f in machines.json setup.json profile-usage.json; do
+for f in machines.json profile-usage.json; do
   ln -s "../$f" "$webdir/$f"
 done
 
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"
-for f in machines.json setup.json profile-usage.json; do
+for f in machines.json profile-usage.json; do
   [ ! -e "$webdir/$f" ] && [ ! -L "$webdir/$f" ] ||
     fail "a rerun left the stale web/$f link"
 done
@@ -232,8 +228,6 @@ done
 grep -qFx "REFLEX_ROOTS=$d/src:$d/work" "$envfile" || fail "rerun ignored REFLEX_ROOTS"
 token2=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)
 [ "$token1" = "$token2" ] || fail "rerun rotated REFLEX_TOKEN"
-[ "$(jq -r '.rootsMode' "$setupjson")" = "explicit" ] || fail "setup.json rootsMode not explicit on Run 2"
-[ "$(jq -c '.roots' "$setupjson")" = "[\"$d/src\",\"$d/work\"]" ] || fail "setup.json roots mismatch on Run 2"
 
 # Run 3: rerun without REFLEX_ROOTS preserves explicit roots and token, and
 # leaves a reflex-keys you linked or wrote yourself alone (the same rule as
@@ -276,16 +270,14 @@ grep -qF 'install: reflex-keys did not build: bun: simulated keys build error' "
 ! grep -q 'reflex-keys\.service' "$d/sysctl-rerun-fail.log" ||
   fail "rerun with failed build enabled or restarted reflex-keys.service"
 
-# Fresh first install with unnormalized REFLEX_ROOTS normalizes in reflexd.env and setup.json.
+# Fresh first install with unnormalized REFLEX_ROOTS normalizes in reflexd.env.
 mkdir -p "$d/home-first/work"
 env -i HOME="$d/home-first" USER=tester PATH="$d/bin:$d/sys" REFLEX_ROOTS="$d/src/:~/work/" \
   sh "$d/repo/linux/install.sh" </dev/null >"$d/out" 2>&1 ||
   fail "first install with unnormalized REFLEX_ROOTS failed: $(cat "$d/out")"
 env_first="$d/home-first/.local/share/reflex/reflexd.env"
-setup_first="$d/home-first/.local/share/reflex/setup.json"
 [ "$(stat -c %a "$env_first")" = 600 ] || fail "first install reflexd.env mode is not 600"
 grep -qFx "REFLEX_ROOTS=$d/src:$d/home-first/work" "$env_first" || fail "first install did not normalize REFLEX_ROOTS: $(cat "$env_first")"
-[ "$(jq -c '.roots' "$setup_first")" = "[\"$d/src\",\"$d/home-first/work\"]" ] || fail "first install setup.json roots not normalized: $(cat "$setup_first")"
 
 # Fresh first install with invalid REFLEX_ROOTS fails cleanly without leaving reflexd.env.
 mkdir -p "$d/home-bad"
@@ -403,6 +395,24 @@ run_hints "alacritty 0.13.0" > /dev/null
 python3 -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); assert len(d["hints"]["enabled"]) == 1' "$alac" ||
   fail "0.13.0 did not add hints"
 
+# --configure-foot-hints adds [url] hints once and respects existing [url].
+mkdir -p "$d/cfg/foot"
+foot_ini=$d/cfg/foot/foot.ini
+cat >"$foot_ini" <<'EOF'
+font=monospace:size=11
+EOF
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-foot-hints > /dev/null
+grep -qF '[url]' "$foot_ini" || fail "foot.ini did not add [url]"
+grep -qF "launch = xdg-open \${url}" "$foot_ini" || fail "foot.ini missing launch"
+grep -qF 'osc8-underline = always' "$foot_ini" || fail "foot.ini missing osc8-underline"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-foot-hints > /dev/null
+[ "$(grep -c '^\[url\]' "$foot_ini")" -eq 1 ] || fail "foot.ini rerun duplicated [url]"
+
+printf '[url]\n%s\n' "launch = custom \${url}" > "$foot_ini"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-foot-hints > /dev/null
+grep -qF "launch = custom \${url}" "$foot_ini" || fail "foot.ini overwrote existing launch"
+! grep -qF 'launch = xdg-open' "$foot_ini" || fail "foot.ini appended duplicate launch"
+
 # The Ask bar's chord (SettingsView-1.4, Hotkey-1.1/1.2): wire-up in install.sh
 # and real execution of install.sh's own Ask-bar bind + crib functions against
 # stubbed hyprctl JSON in a temp XDG_CONFIG_HOME and $share.
@@ -410,8 +420,6 @@ grep -qF "ln -sfn ../ask-key \"\$share/web/ask-key\"" linux/install.sh ||
   fail "the recorded chord is not served beside the web UI"
 grep -qE '^[[:space:]]*bindAskBar$' linux/install.sh ||
   fail "install.sh never calls bindAskBar"
-grep -qE '^[[:space:]]*bindFind$' linux/install.sh ||
-  fail "install.sh never calls bindFind"
 grep -qE '^[[:space:]]*printKeysCrib$' linux/install.sh ||
   fail "install.sh never calls printKeysCrib"
 
@@ -551,99 +559,8 @@ assert_key "unread" "unreadable bind line"
 ! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "unread crib wrongly named SUPER+R"
 
 # 9. No ask-key file at all (no omarchy-shell) -> crib defaults to SUPER+R.
-rm -f "$askkey" "$d/share/find-key"
+rm -f "$askkey"
 share="$d/share" sh -eu -c '. "$1"; printKeysCrib' _ "$d/ask.sh" > "$d/out"
 grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "no ask-key crib did not default to SUPER+R"
-grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "no find-key crib did not default to SUPER+SHIFT+R"
-
-# Find on the rail's chord (SUPER+SHIFT+R): bindFind and printKeysCrib.
-findkey=$d/share/find-key
-run_find() {
-  : > "$hypr_log"
-  XDG_CONFIG_HOME="$d/cfg" share="$d/share" \
-    HYPR_BINDS_JSON="$hypr_json" HYPR_LOG="$hypr_log" HYPR_SILENT="${1:-}" \
-    HYPR_RAW="${2:-}" HYPR_EXIT="${3:-0}" PATH="$d/bin:$PATH" \
-    sh -eu -c '. "$1"; bindFind; printKeysCrib' _ "$d/ask.sh" > "$d/out"
-}
-assert_find_key() {
-  got=$(cat "$findkey" 2> /dev/null || :)
-  [ "$got" = "$1" ] || fail "find-key: expected '$1', got '$got' ($2)"
-}
-
-# 10. Free (commented Omarchy SSH example + trailing comment without newline) -> appends on a fresh line.
-printf '%s\n' '[]' > "$hypr_json"
-printf '%s\n%s' '-- o.bind("SUPER + SHIFT + R", "SSH", "xdg-terminal-exec -e ssh your-server")' '-- trailing comment' > "$binds"
-run_find
-assert_find_key "SUPER+SHIFT+R" "SUPER+SHIFT+R free"
-grep -qxF 'o.bind("SUPER + SHIFT + R", "Reflex Find", { ipc = "reflex.rail.find" })' "$binds" ||
-  fail "SUPER+SHIFT+R free did not append o.bind on its own line"
-[ "$(wc -l < "$hypr_log")" -eq 1 ] || fail "SUPER+SHIFT+R free did not reload Hyprland"
-grep -qxF 'Find: SUPER+SHIFT+R' "$d/out" || fail "SUPER+SHIFT+R free did not echo bound chord"
-grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "SUPER+SHIFT+R free crib missing chord"
-
-# 10b. Rerun is idempotent and does not duplicate or reload.
-run_find
-assert_find_key "SUPER+SHIFT+R" "SUPER+SHIFT+R rerun"
-[ "$(grep -c 'reflex\.rail\.find' "$binds")" -eq 1 ] || fail "SUPER+SHIFT+R rerun duplicated bind"
-[ ! -s "$hypr_log" ] || fail "SUPER+SHIFT+R rerun still reloaded Hyprland"
-grep -qxF 'Find: SUPER+SHIFT+R' "$d/out" || fail "SUPER+SHIFT+R rerun did not echo bound chord"
-
-# 11. Taken in Hyprland -> records taken, leaves bindings.lua untouched, crib uses ipc fallback.
-printf '%s\n' '[{"modmask":65,"submap":"","key":"r","description":"SSH"}]' > "$hypr_json"
-printf '%s\n' '-- user binds' > "$binds"
-run_find
-assert_find_key "taken" "SUPER+SHIFT+R taken in hyprctl"
-! grep -q 'reflex\.rail\.find' "$binds" || fail "taken chord still wrote a bind line"
-[ ! -s "$hypr_log" ] || fail "taken chord still reloaded Hyprland"
-! grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "taken crib wrongly named SUPER+SHIFT+R"
-grep -q 'omarchy-shell reflex\.rail find.*Find on the rail' "$d/out" || fail "taken crib missing fallback"
-
-# 11b. Taken by an uncommented bind in bindings.lua even when hyprctl lists [] -> skips bind.
-printf '%s\n' '[]' > "$hypr_json"
-printf 'o.bind("SUPER + SHIFT + R", "SSH", "xdg-terminal-exec -e ssh box")\n' > "$binds"
-run_find
-assert_find_key "taken" "SUPER+SHIFT+R taken in bindings.lua"
-! grep -q 'reflex\.rail\.find' "$binds" || fail "file-taken chord still wrote a bind line"
-
-# 12. Hyprland silent, non-JSON stdout (e.g. HYPRLAND_INSTANCE_SIGNATURE not set!), or non-array JSON -> unasked, binds nothing.
-for mode in silent raw0 raw1 nonarray; do
-  printf '%s\n' '-- user binds' > "$binds"
-  case "$mode" in
-    silent) run_find 1 ;;
-    raw0) run_find "" 'HYPRLAND_INSTANCE_SIGNATURE not set!' 0 ;;
-    raw1) run_find "" 'HYPRLAND_INSTANCE_SIGNATURE not set!' 1 ;;
-    nonarray) run_find "" '{}' 0 ;;
-  esac
-  assert_find_key "unasked" "$mode"
-  ! grep -q 'reflex\.rail\.find' "$binds" || fail "$mode still wrote a bind line"
-  [ ! -s "$hypr_log" ] || fail "$mode still reloaded Hyprland"
-  grep -q 'omarchy-shell reflex\.rail find' "$d/out" || fail "$mode missing manual command hint"
-  ! grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "$mode crib wrongly named SUPER+SHIFT+R"
-done
-
-# 13. Recovery when live Reflex Find owns SUPER+SHIFT+R, and non-root submaps do not block.
-printf '%s\n' '[{"modmask":65,"submap":"","key":"R","description":"Reflex Find"},{"modmask":65,"submap":"resize","key":"R","description":"Other"}]' > "$hypr_json"
-printf '%s\n' '-- rewritten bindings' > "$binds"
-run_find
-assert_find_key "SUPER+SHIFT+R" "recovery and non-root submap"
-grep -qxF 'o.bind("SUPER + SHIFT + R", "Reflex Find", { ipc = "reflex.rail.find" })' "$binds" ||
-  fail "recovery did not restore SUPER+SHIFT+R"
-
-# 14. Existing o.rebind line preserves custom chord in find-key and crib.
-printf '%s\n' '[]' > "$hypr_json"
-printf 'o.rebind("SUPER + SHIFT + F", "Reflex Find", { ipc = "reflex.rail.find" })\n' > "$binds"
-run_find
-assert_find_key "SUPER+SHIFT+F" "o.rebind named chord"
-[ "$(grep -c 'reflex\.rail\.find' "$binds")" -eq 1 ] || fail "o.rebind line was duplicated"
-grep -qxF 'Find: SUPER+SHIFT+F' "$d/out" || fail "o.rebind chord was not echoed"
-grep -q 'SUPER+SHIFT+F *Find on the rail' "$d/out" || fail "o.rebind crib missing SUPER+SHIFT+F"
-
-# 15. Missing bindings.lua -> records missing, does not create file, crib uses fallback.
-rm -f "$binds"
-run_find
-assert_find_key "missing" "missing bindings.lua"
-[ ! -e "$binds" ] || fail "missing bindings.lua was created by bindFind"
-! grep -q 'SUPER+SHIFT+R *Find on the rail' "$d/out" || fail "missing crib wrongly named SUPER+SHIFT+R"
-grep -q 'omarchy-shell reflex\.rail find.*Find on the rail' "$d/out" || fail "missing crib missing fallback"
 
 echo "ok: install"

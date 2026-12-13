@@ -738,7 +738,11 @@ shared_of() { # shared_of MACHINE
   case $_so in *[\"\$\`\\]*) _so= ;; esac
   printf '%s\n' "${_so:-$SHARED}"
 }
-BOAT_LOGIN="$HOME/Library/Application Support/ascii/boat/config.json"
+if [ "$(uname)" = Darwin ]; then
+  BOAT_LOGIN="$HOME/Library/Application Support/ascii/boat/config.json"
+else
+  BOAT_LOGIN="${XDG_CONFIG_HOME:-$HOME/.config}/ascii/boat/config.json"
+fi
 
 # The boat CLI on PEER when it's logged in there (its path), else nothing.
 peer_boat() { # peer_boat PEER
@@ -755,11 +759,17 @@ peer_instabox() { # peer_instabox PEER
 # resumes them while this Mac is off. A login of its own is left alone.
 give_boat() { # give_boat PEER BOAT
   [ -f "$BOAT_LOGIN" ] || return 1
-  rsh "$1" '[ ! -f "$HOME/Library/Application Support/ascii/boat/config.json" ]' >/dev/null 2>&1 || return 1
+  rsh "$1" '[ ! -f "$HOME/Library/Application Support/ascii/boat/config.json" ] && [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/ascii/boat/config.json" ]' >/dev/null 2>&1 || return 1
   if ! rsh "$1" 'PATH="$HOME/.ascii/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH" command -v boat' >/dev/null 2>&1; then
     put "$1" "$2" .ascii/bin/boat && rsh "$1" 'chmod 700 "$HOME/.ascii/bin/boat"' >/dev/null 2>&1 || return 1
   fi
-  put "$1" "$BOAT_LOGIN" "Library/Application Support/ascii/boat/config.json" || return 1
+  _ros=$(rsh "$1" 'uname -s' 2>/dev/null || true)
+  if [ "$_ros" = Darwin ]; then
+    _rdest="Library/Application Support/ascii/boat/config.json"
+  else
+    _rdest=".config/ascii/boat/config.json"
+  fi
+  put "$1" "$BOAT_LOGIN" "$_rdest" || return 1
   say "$1 has your boat login now"
 }
 
@@ -803,7 +813,7 @@ mesh_sync() {
         # marker is read from this machine folder, never from the peer: where
         # the other one keeps its own (another home, another OS) is no path
         # here.)
-        next if -e "$ENV{HOME}/Library/Application Support/Reflex/boat/shared/$m->{name}" || -e "$ENV{MYSH}/$m->{name}";
+        next if -e "$ENV{HOME}/.local/share/reflex/boat/shared/$m->{name}" || -e "$ENV{HOME}/Library/Application Support/Reflex/boat/shared/$m->{name}" || -e "$ENV{MYSH}/$m->{name}";
         my $t = $theirs{$m->{name}};
         my ($id) = ($m->{target} // "") =~ /^\S*boat ssh (bx_\w+)$/;
         my ($ib) = ($m->{target} // "") =~ /^\S*instabox ssh (m_\w+) --$/;
@@ -1091,7 +1101,7 @@ lane_home() { # lane_home SUB ARGS...
   _n=$#
   while [ $_n -gt 0 ]; do
     a=$1; shift; _n=$((_n - 1))
-    case $a in --force) die "lane rm --force only from a Mac: it can lose work" ;; esac
+    case $a in --force) die "lane rm --force only from your desktop: it can lose work" ;; esac
     set -- "$@" "$a"
     if [ "$a" = --repo ] && [ $_n -gt 0 ]; then
       r=$1; shift; _n=$((_n - 1)); r=$(cd "$r" 2>/dev/null && pwd -P) || die "no folder $r"; set -- "$@" "$r"
@@ -1255,7 +1265,9 @@ creds() {
     if [ -f "$HOME/$rel" ]; then
       put "$m" "$HOME/$rel" "$rel"
     elif [ -d "$HOME/$rel" ]; then   # a folder: as it is, yours alone there
-      COPYFILE_DISABLE=1 tar -C "$(dirname "$HOME/$rel")" --no-mac-metadata --no-xattrs -cf "$T/secret.tar" "$(basename "$rel")"
+      _tarf=""
+      tar --version 2>/dev/null | grep -q bsdtar && _tarf="--no-mac-metadata --no-xattrs"
+      COPYFILE_DISABLE=1 tar -C "$(dirname "$HOME/$rel")" $_tarf -cf "$T/secret.tar" "$(basename "$rel")"
       _sd="$rh/$(dirname "$rel")"
       _sr=$(send "$m" "$T/secret.tar")
       rsh "$m" "umask 077; mkdir -p $(q "$_sd") && gunzip -c $(q "$_sr") | tar -xf - -C $(q "$_sd"); s=\$?; rm -f $(q "$_sr"); exit \$s" >/dev/null || die "copying ~/$rel to $m failed"
@@ -1267,7 +1279,7 @@ creds() {
   # boat's own login, the account's (the sandbox's token sees only that
   # sandbox): supercomputer and boat there reach your images and machines.
   # The sandbox's token stays beside it.
-  bc="$HOME/Library/Application Support/ascii/boat/config.json"
+  bc="$BOAT_LOGIN"
   if [ -f "$bc" ] && ours "$m"; then
     rsh "$m" 'c="$HOME/.config/ascii/boat"; [ -f "$c/config.json" ] && [ ! -f "$c/sandbox.json" ] && cp -p "$c/config.json" "$c/sandbox.json"; true' >/dev/null
     put "$m" "$bc" .config/ascii/boat/config.json
@@ -1308,11 +1320,14 @@ creds() {
   fi
   if [ $claude = 1 ]; then
     tmp="$T/claude.json"
-    if security find-generic-password -s "Claude Code-credentials" -w > "$tmp" 2>/dev/null; then
+    if [ "$(uname)" = Darwin ] && command -v security >/dev/null 2>&1 && security find-generic-password -s "Claude Code-credentials" -w > "$tmp" 2>/dev/null; then
       put "$m" "$tmp" .claude/.credentials.json
       copied="$copied .claude/.credentials.json"
+    elif [ -s "$HOME/.claude/.credentials.json" ]; then
+      put "$m" "$HOME/.claude/.credentials.json" .claude/.credentials.json
+      copied="$copied .claude/.credentials.json"
     else
-      say "Claude's login isn't readable from the Keychain: claude there uses boat's"
+      say "Claude's login isn't readable here: claude there uses boat's"
     fi
   fi
   # A machine with your logins never becomes a template.
@@ -1630,7 +1645,7 @@ ask_home() { # ask_home OP WAIT_SECONDS KEY=VALUE... [-- LIST...]
     _n=$((_n + 1))
     if [ $_n -gt "$_wait" ]; then
       rm -f "$HOME/.reflex/bus/out/$_id.json"
-      die "no Reflex answered in $_wait s (is the Mac that moved this session awake, with Reflex running?)"
+      die "no Reflex answered in $_wait s (is the desktop that moved this session awake, with Reflex running?)"
     fi
     sleep 1
   done

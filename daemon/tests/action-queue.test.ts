@@ -43,13 +43,11 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 37 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 36 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
       ['log', []],
-      ['railStatus', []],
-      ['railEnable', []],
       ['doctor', []],
       ['updatesCheck', []],
       ['update', ['jev-fabric']],
@@ -72,6 +70,7 @@ test('all 37 actions accept valid args and write mode 0600 JSON with exact schem
       ['memoryList', []],
       ['memoryRemove', ['corr:0']],
       ['memoryForget', []],
+      ['foldersList', []],
       ['folderRemove', ['/home/u/code']],
       ['openInList', []],
       ['fontsList', []],
@@ -111,6 +110,8 @@ test('all 37 actions accept valid args and write mode 0600 JSON with exact schem
     // so a row that moved under the page cannot remove a different entry.
     expect(enqueueAction(dir, {action: 'memoryRemove', args: ['corr:3:1734000000000']}, true, 4).ok).toBe(true)
     expect(enqueueAction(dir, {action: 'update', args: ['reflex']}, true, 5).ok).toBe(true)
+    expect(enqueueAction(dir, {action: 'update', args: ['instabox']}, true, 5).ok).toBe(true)
+    expect(enqueueAction(dir, {action: 'update', args: ['boat']}, true, 5).ok).toBe(true)
     for (const provider of ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel']) {
       expect(enqueueAction(dir, {action: 'routeKeyRemove', args: [provider]}, true, 6).ok).toBe(true)
       expect(enqueueAction(dir, {action: 'routeKeyOpen', args: [provider]}, true, 7).ok).toBe(true)
@@ -136,6 +137,8 @@ test('unknown actions and bad args are refused without writing any queue files',
       {action: 'toString'},
       {action: 'profileUsage'},
       {action: 'profileUsage', args: []},
+      {action: 'railStatus'},
+      {action: 'railEnable'},
       JSON.parse('{"__proto__":{"x":1},"action":"__proto__"}'),
     ]
     for (const p of unknownPayloads) {
@@ -238,7 +241,7 @@ test('desktopOnly actions are refused when !local and allowed when local', () =>
 
 test('readActionStatus follows done -> running -> queued, refuses traversal and symlinks', () =>
   withTempDir((dir) => {
-    const enq = enqueueAction(dir, {action: 'doctor'}, true)
+    const enq = enqueueAction(dir, {action: 'updatesCheck'}, true)
     expect(enq.ok).toBe(true)
     if (!enq.ok) return
     const id = enq.id

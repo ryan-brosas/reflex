@@ -34,17 +34,19 @@ widened=0
 bind_declined=0
 
 usage() {
-  echo "usage: reflex-pair [--off] [--yes] [--lan]"
+  echo "usage: reflex-pair [--off] [--yes] [--lan] [--no-wait]"
 }
 
 off=0
 assume_yes=0
 lan=0
+no_wait=0
 while [ $# -gt 0 ]; do
   case $1 in
     --off) off=1 ;;
     --yes | -y) assume_yes=1 ;;
     --lan) lan=1 ;;
+    --no-wait) no_wait=1 ;;
     -h | --help)
       usage
       exit 0
@@ -72,9 +74,10 @@ fi
 
 tmp=$(mktemp -d)
 code=
+keep_pairfile=0
 
 cleanup() {
-  if [ -f "$pairfile" ]; then
+  if [ "$keep_pairfile" = 0 ] && [ -f "$pairfile" ]; then
     left=$(cat "$pairfile" 2> /dev/null || true)
     # An empty file means reflexd traded the code; ours means nobody did.
     if [ -z "$left" ] || [ "$left" = "$code" ]; then
@@ -98,6 +101,10 @@ if [ -n "$envdata" ]; then
   data=$envdata
   pairfile=$data/pair.txt
 fi
+statefile=$data/remote.json
+web_dir=${REFLEX_WEB:-$data/web}
+ts_state=''
+kind=''
 
 port=$(setting REFLEX_PORT)
 port=${port:-47823}
@@ -214,6 +221,57 @@ lan_ip() {
   printf '%s' "$addr"
 }
 
+write_remote_state() {
+  w_pairing=$1
+  w_pstate=$2
+  w_url=${3:-}
+  w_bind=$(setting REFLEX_BIND)
+  w_bind=$(printf '%s' "$w_bind" | tr -cd '0-9a-zA-Z.:')
+  w_on=false
+  case $w_bind in
+    '' | 127.0.0.1 | localhost) w_bind=127.0.0.1 ;;
+    *) w_on=true ;;
+  esac
+  if [ -z "$w_url" ]; then
+    if [ "$w_on" = true ]; then
+      w_lan=$(lan_ip)
+      w_url="http://${w_lan:-127.0.0.1}:$port"
+    else
+      w_url="http://127.0.0.1:$port"
+    fi
+  fi
+  w_net=false
+  if [ "$ts_state" = Running ] || [ "$kind" = https ] || [ "$kind" = tailnet ]; then
+    w_net=true
+  fi
+  mkdir -p "$data" 2> /dev/null || return 0
+  w_tmp="$statefile.new.$$"
+  if jq -n \
+    --argjson on "$w_on" \
+    --arg bind "$w_bind" \
+    --arg url "$w_url" \
+    --argjson port "$port" \
+    --argjson tailnet "$w_net" \
+    --argjson pairing "$w_pairing" \
+    --arg pairState "$w_pstate" \
+    --argjson at "$(date +%s)" \
+    '{on:$on,bind:$bind,url:$url,port:$port,tailnet:$tailnet,pairing:$pairing,pairState:$pairState,at:$at}' > "$w_tmp" 2> /dev/null; then
+    chmod 644 "$w_tmp" 2> /dev/null || true
+    mv "$w_tmp" "$statefile" 2> /dev/null || rm -f "$w_tmp"
+  else
+    rm -f "$w_tmp"
+  fi
+  if [ -n "${web_dir:-}" ] && [ -d "$web_dir" ] && [ ! -L "$web_dir/remote.json" ]; then
+    w_web_tmp="$web_dir/remote.json.new.$$"
+    if cat "$statefile" > "$w_web_tmp" 2> /dev/null; then
+      chmod 644 "$w_web_tmp" 2> /dev/null || true
+      mv "$w_web_tmp" "$web_dir/remote.json" 2> /dev/null || rm -f "$w_web_tmp"
+    else
+      rm -f "$w_web_tmp"
+    fi
+  fi
+}
+
 # This machine on your tailnet, asked of tailscaled (Tailnet.detect), and the
 # Serve handler that already forwards to reflexd, if there is one.
 ts_bin=$(ts_cli) || ts_bin=''
@@ -258,6 +316,7 @@ if [ "$off" = 1 ]; then
     exit 1
   fi
   rm -f "$pairfile"
+  write_remote_state false off ""
   echo "Phone link off: reflexd listens on 127.0.0.1 only."
   exit 0
 fi
@@ -334,6 +393,7 @@ fi
 # Mac's bind on loopback and treats the LAN as a setting of its own, so this is
 # never automatic: --lan (or a REFLEX_BIND line the user wrote) opens it, and
 # --yes allows only `tailscale serve`.
+existing_bind=$(setting REFLEX_BIND)
 if [ -z "$url" ] && [ "$ts_state" = Running ]; then
   thost=${ts_dns:-$ts_ip}
   if [ -n "$thost" ]; then
@@ -348,18 +408,23 @@ if [ -z "$url" ] && [ "$ts_state" = Running ]; then
       widened=1
       kind=tailnet
       url="http://$thost:$port"
+    elif [ "$existing_bind" = 0.0.0.0 ]; then
+      kind=tailnet
+      url="http://$thost:$port"
     else
       bind_declined=1
       echo "reflex-pair: not opening reflexd to this network. An https Serve link keeps it on 127.0.0.1: run reflex-pair --yes to allow tailscale serve. Plain http over the tailnet and this Wi-Fi needs reflex-pair --lan, or your own REFLEX_BIND=0.0.0.0 in $envfile." >&2
     fi
   fi
 fi
-if [ -z "$url" ] && [ "$bind_declined" = 0 ] && [ "$lan" = 1 ]; then
+if [ -z "$url" ] && [ "$bind_declined" = 0 ] && { [ "$lan" = 1 ] || [ "$existing_bind" = 0.0.0.0 ]; }; then
   lanaddr=$(lan_ip)
   if [ -n "$lanaddr" ]; then
-    plain_warning
-    set_bind 0.0.0.0 || exit 1
-    widened=1
+    if [ "$existing_bind" != 0.0.0.0 ]; then
+      plain_warning
+      set_bind 0.0.0.0 || exit 1
+      widened=1
+    fi
     kind=lan
     url="http://$lanaddr:$port"
   fi
@@ -381,10 +446,11 @@ if ! printf '%s\n' "$code" | grep -Eqx '[0-9a-f]{32}'; then
   exit 1
 fi
 (umask 077; printf '%s\n' "$code" > "$pairfile")
+write_remote_state true open "$url"
 
 printf '\nTake Reflex with you\n'
 printf '%s\n\n' "$url/?p=$code"
-if command -v qrencode > /dev/null 2>&1; then
+if [ "$no_wait" = 0 ] && command -v qrencode > /dev/null 2>&1; then
   qrencode -t ANSIUTF8 "$url/?p=$code"
 fi
 mins=$((ttl / 60))
@@ -402,6 +468,41 @@ if [ "$widened" = 1 ]; then
   printf 'Unencrypted: this link is plain http, so anyone on this network could read what passes — including the key that types into your agents.\n'
   printf 'reflexd also answers on this Wi-Fi now; reflex-pair --off closes that again.\n'
 fi
+
+if [ "$no_wait" = 1 ]; then
+  keep_pairfile=1
+  if [ "${REFLEX_PAIR_NO_WATCH:-0}" != 1 ]; then
+    watch_poll=${REFLEX_PAIR_POLL:-1}
+    (
+      trap '' HUP INT TERM
+      start=$(date +%s)
+      while :; do
+        sleep "$watch_poll"
+        if [ ! -f "$pairfile" ]; then
+          exit 0
+        fi
+        cur=$(cat "$pairfile" 2> /dev/null || true)
+        if [ -z "$cur" ]; then
+          rm -f "$pairfile"
+          note "Your phone is in"
+          write_remote_state false paired "$url"
+          exit 0
+        fi
+        if [ "$cur" != "$code" ]; then
+          exit 0
+        fi
+        now=$(date +%s)
+        if [ $((now - start)) -ge "$ttl" ]; then
+          rm -f "$pairfile"
+          write_remote_state false expired "$url"
+          exit 0
+        fi
+      done
+    ) < /dev/null > /dev/null 2>&1 &
+  fi
+  exit 0
+fi
+
 printf 'Ctrl-C to stop.\n'
 
 # reflexd wipes pair.txt as it hands the phone its token (Pairing.check).
@@ -409,6 +510,8 @@ start=$(date +%s)
 while :; do
   sleep 0.5
   if [ ! -s "$pairfile" ]; then
+    rm -f "$pairfile"
+    write_remote_state false paired "$url"
     note "Your phone is in"
     printf '\nYour phone is in. Add the page to your Home Screen to keep it one tap away.\n'
     if [ "$widened" = 1 ]; then
@@ -419,6 +522,7 @@ while :; do
   now=$(date +%s)
   if [ $((now - start)) -ge "$ttl" ]; then
     rm -f "$pairfile"
+    write_remote_state false expired "$url"
     say "This code expired. Run reflex-pair again for a new one."
     exit 1
   fi

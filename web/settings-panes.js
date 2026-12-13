@@ -27,7 +27,7 @@
       glyph: '❯',
       tint: '#5c8cff',
       blurb: 'The tab and rail at the right edge of your screen.',
-      keywords: 'edge tab rail hover delay rest questions surface visible sliver menu bar menubar status icon dock keep the rail open keep peek open pin pinned',
+      keywords: 'edge tab rail rest questions surface visible bar plugin peek',
     },
     {
       id: 'terminal',
@@ -158,6 +158,11 @@
   // same order, and "this desktop" for the Mac's "this Mac" (GLOSSARY:
   // Machine, Hub). reflexd already stores and validates both (ADR 0004).
   const APPROVALS = {
+    moveApproval: [
+      ['ask', 'Ask every time'],
+      ['made', 'Allow for sandboxes Reflex made'],
+      ['always', 'Always allow'],
+    ],
     fileApproval: [
       ['ask', 'Ask every time'],
       ['made', 'Allow for sandboxes Reflex made'],
@@ -185,7 +190,6 @@
       ? {text: 'Commands from boat and instabox sandboxes run here without asking.', warn: true}
       : {text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.', warn: false}
   }
-
 
   // Setup's live checks (SettingsView.swift:2446 CheckRow), as
   // reflex-doctor --json prints them through the allowlisted `doctor` action.
@@ -217,6 +221,7 @@
   function setupMissing(rows) {
     return Array.isArray(rows) ? rows.filter((r) => r && r.ok === false).length : 0
   }
+
 
   // SettingsView.swift:2480 — About's one line naming the build this is:
   // `Version 0.1.203 (1234 · 52d957a)`, with the Mac's own fallbacks dev, –
@@ -388,8 +393,6 @@
     APPROVALS,
     approvalValue,
     approvalFooter,
-    parseSetupChecks,
-    setupMissing,
     aboutVersion,
     daemonLine,
     queueAction,
@@ -399,6 +402,8 @@
     HOOK_HARNESS_LIST,
     parseHooksStatus,
     parseToolUpdatesData,
+    parseSetupChecks,
+    setupMissing,
   }
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api

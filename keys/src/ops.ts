@@ -468,7 +468,7 @@ export async function status(): Promise<Status[]> {
 }
 
 export function statusText(xs: Status[]): string {
-  if (!xs.length) return 'no profiles held or received here (reflex-keys seed SPEC on the Mac where it is signed in)'
+  if (!xs.length) return 'no profiles held or received here (reflex-keys seed SPEC on the machine where it is signed in)'
   return xs.map(s => [
     `${s.profile}: held by ${s.holder}, epoch ${s.epoch}, gen ${s.gen}; here: ${s.here}, login ${s.login} (${s.where})`,
     `  access token ends ${ago(s.expires)}${s.loginEnds ? `; the login ends ${ago(s.loginEnds)}` : ''}${s.refreshed ? `; refreshed ${ago(s.refreshed)}` : ''}`,

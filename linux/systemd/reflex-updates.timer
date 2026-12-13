@@ -1,10 +1,10 @@
-# Check for newer herdr-core, herdr, jev-fabric and reflex hourly.
+# Check for newer herdr-core, herdr, jev-fabric, instabox, boat and reflex daily.
 [Unit]
-Description=Reflex: check installed CLIs for newer releases hourly
+Description=Reflex: check installed CLIs for newer releases daily
 
 [Timer]
 OnStartupSec=15min
-OnUnitActiveSec=1h
+OnUnitActiveSec=24h
 RandomizedDelaySec=5m
 
 [Install]

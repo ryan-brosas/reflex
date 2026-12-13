@@ -105,11 +105,45 @@ run
 
 # Answering, but wrong: herdr:false while the core answers. reflexd is the one
 # to blame, but only after 30 s of it and only when the core is really there
-# (Stalls.recover: "...but it answers"). The core probe reads the AF_UNIX
-# table, which the test points at its own file.
+# (Stalls.recover: "...but it answers"). core_up checks socket existence,
+# AF_UNIX listening state, and `timeout 3 hc ls --json` (terminal.list RPC).
 core=$d/core.sock
 proc=$d/proc-net-unix
 export REFLEX_CORE_SOCKET="$core" REFLEX_PROC_NET_UNIX="$proc"
+cat > "$d/bin/hc" <<'EOF'
+#!/bin/sh
+echo "hc $*" >> "$LOG"
+[ -n "${STUB_HC_FAIL:-}" ] && exit 1
+printf '{"terminals":[]}\n'
+EOF
+chmod +x "$d/bin/hc"
+sock_pid=
+start_sock() {
+  rm -f "$core"
+  python3 - "$core" <<'PY' &
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+s.listen(1)
+time.sleep(60)
+PY
+  sock_pid=$!
+  i=0
+  while [ ! -S "$core" ] && [ "$i" -lt 40 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -S "$core" ] || fail "fake core socket did not appear"
+}
+stop_sock() {
+  if [ -n "${sock_pid:-}" ]; then
+    kill "$sock_pid" 2> /dev/null || true
+    wait "$sock_pid" 2> /dev/null || true
+    sock_pid=
+  fi
+  rm -f "$core"
+}
+trap 'stop_sock; rm -rf "$d"' EXIT
 # $1 is the AF_UNIX flags word: 00010000 while the core accepts connections.
 listen() {
   {
@@ -117,6 +151,7 @@ listen() {
     printf '0000000000000000: 00000002 00000000 %s 0001 01 4242 %s\n' "$1" "$core"
   } > "$proc"
 }
+start_sock
 rm -f "$state/restarted-at" "$state/herdr-off-since"
 listen 00010000
 export STUB_BODY='{"herdr":false,"agents":[]}'
@@ -129,11 +164,18 @@ run
 [ "$(count 'systemctl --user restart reflexd')" = 1 ] ||
   fail "no restart while the core was up"
 [ "$(count '^curl')" = 1 ] || fail "not asked once while herdr was false"
+[ "$(count '^hc ls --json')" = 1 ] || fail "did not probe core with hc ls --json"
 grep -q 'said herdr-core was unreachable' "$d/out" || fail "no core-up line"
 grep -q 'but the core is up' "$d/out" || fail "no core-up line"
 [ ! -f "$state/herdr-off-since" ] || fail "herdr-off-since kept after a restart"
 
-# The core is down too: then the core is the trouble, and reflexd is left be.
+# /proc/net/unix alone says 00010000, but hc terminal.list fails: no restart.
+rm -f "$state/restarted-at" "$state/herdr-off-since"
+printf '%s\n' "$(( $(date +%s) - 60 ))" > "$state/herdr-off-since"
+STUB_HC_FAIL=1 run
+[ "$(count 'restart')" = 0 ] || fail "restarted reflexd when hc probe failed"
+
+# The core is down too (stale socket / 00000000): hc is NOT invoked, no restart.
 rm -f "$state/restarted-at" "$state/herdr-off-since"
 listen 00000000
 run
@@ -141,7 +183,15 @@ run
 printf '%s\n' "$(( $(date +%s) - 60 ))" > "$state/herdr-off-since"
 run
 [ "$(count 'restart')" = 0 ] || fail "restarted reflexd while the core was down"
+[ "$(count '^hc ')" = 0 ] || fail "invoked hc when /proc/net/unix showed core down"
 [ -f "$state/herdr-off-since" ] || fail "herdr-off-since dropped while the core was down"
+
+# Missing socket: hc is NOT invoked (must not auto-start a stopped core).
+stop_sock
+listen 00010000
+run
+[ "$(count 'restart')" = 0 ] || fail "restarted reflexd when socket missing"
+[ "$(count '^hc ')" = 0 ] || fail "invoked hc when core socket did not exist"
 
 # herdr:true again: the clock goes with it.
 unset STUB_BODY

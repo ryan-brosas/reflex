@@ -116,33 +116,7 @@ shifted() {
   if [ -f "$SAY" ]; then cat "$SAY"; else echo ok; fi
 }
 case $2 in
-  dump) next_dump | jq --argjson sel "$(cat "$SEL")" '.stoppedSel = $sel' ;;
-  stoppedKey)
-    case $3 in
-      down) echo $(($(cat "$SEL") + 1)) > "$SEL"; echo moved ;;
-      up) echo $(($(cat "$SEL") - 1)) > "$SEL"; echo moved ;;
-      del | x)
-        shifted && exit 0
-        pane=$(jq -r --argjson s "$(cat "$SEL")" '(.stopped[$s] // "") | split(" ")[0]' "$DUMP")
-        if [ -n "$pane" ] && [ "$(jq -r '.stoppedArm // ""' "$DUMP")" = "$pane" ]; then
-          edit --arg p "$pane" '.stopped |= map(select(split(" ")[0] != $p)) | .stoppedArm = ""'
-          echo dismissed
-        else
-          edit --arg p "$pane" '.stoppedArm = $p'
-          echo armed
-        fi
-        ;;
-      [1-9] | enter)
-        shifted && exit 0
-        if [ "$3" = enter ]; then i=$(cat "$SEL"); else i=$(($3 - 1)); fi
-        pane=$(jq -r --argjson i "$i" '(.stopped[$i] // "") | split(" ")[0]' "$DUMP")
-        [ -n "$pane" ] || { echo "no such row"; exit 0; }
-        edit --arg p "$pane" '.stoppedBusy = ((.stoppedBusy // []) + [$p])'
-        echo ok
-        ;;
-      *) echo ok ;;
-    esac
-    ;;
+  dump) next_dump ;;
   peekKey | askKey)
     shifted && exit 0
     if [ -f "$SAY" ]; then cat "$SAY"; exit 0; fi
@@ -219,47 +193,6 @@ is "an own pane is not counted as refused" 0 "$(tally refused)"
 refuses "guard let t33k through" guard dismiss t33k
 is "the refusal is counted" 1 "$(tally refused)"
 is "the refusal says what and which" "refused: dismiss on 't33k': this run did not create it" "$(cat "$d/own.refused")"
-
-# 3. The run that went wrong, replayed. Row 1 is the user's. The keys that
-# act on a row never reach the card when that row is not the run's.
-mkdump "$nopeek" "$noask"
-echo 0 > "$SEL"
-reset
-refuses "key 1 resumed row 1, the user's t33k" g_stopped_key 1
-never "key 1 reached the card with the user's t33k on row 1" "stoppedKey 1"
-t "down only moves the selection and goes through" g_stopped_key down
-saw "down reached the card" "stoppedKey down"
-refuses "del armed a dismiss on row 2, the user's t33m" g_stopped_key del
-never "del reached the card with the user's t33m selected" "stoppedKey del"
-refuses "enter resumed the user's t33m" g_stopped_key enter
-never "enter reached the card with the user's t33m selected" "stoppedKey enter"
-refuses "x dismissed the user's t33m" g_stopped_key x
-refuses "5 resumed the user's t3cg" g_stopped_key 5
-never "key 5 reached the card" "stoppedKey 5"
-refuses "9 passed with no row 9" g_stopped_key 9
-refuses "an unknown key passed" g_stopped_key frobnicate
-t "esc closes the card" g_stopped_key esc
-saw "esc reached the card" "stoppedKey esc"
-# The run's own rows are acted on, found by pane: row 6 is t3h3, and with row 7
-# selected, del acts on t3h4.
-t "6 (t3h3, the run's) is not refused" g_stopped_key 6
-saw "6 reached the card" "stoppedKey 6"
-echo 6 > "$SEL"
-is "del on the run's t3h4 arms it" armed "$(g_stopped_key del)"
-
-# 4. Selecting a row is by pane, whatever its place: t3h4 is row 7, six downs
-# from the top; a user's pane is not selected at all.
-echo 0 > "$SEL"
-reset
-is "the selection reached t3h4" moved "$(g_stopped_select t3h4)"
-saw "t3h4 took six downs" "stoppedKey down" 6
-is "the selection is on t3h4's row" 6 "$(cat "$SEL")"
-is "a selection already on t3h4 presses nothing" here "$(g_stopped_select t3h4)"
-reset
-refuses "the user's t3cg was selected" g_stopped_select t3cg
-never "a key was pressed to select the user's t3cg" "stoppedKey"
-own t999
-refuses "a pane that is not on the card was selected" g_stopped_select t999
 
 # 5. Which rows are the run's, in the card's order, and which are not.
 is "the run's rows, in order" "t3h3 t3h4 " "$(own_of "$DUMP" "$panes" | tr '\n' ' ')"
@@ -455,81 +388,12 @@ is "the window that has focus is on DP-1 (id 1)" DP-1 "$(active_window_monitor)"
 printf '{}\n' > "$ACTIVE"
 is "no window has focus: no monitor" "" "$(active_window_monitor)"
 
-# 14. A list that shifts between the read of a row and its key. Every key that
-# acts on a row reads it twice, the second time right before the key, and the
-# plugin's own account after it has to say the key landed on the run's pane.
-mklist() { jq -n --arg l "$*" '{stopped: ($l | split(" ") | map(. + " restart")), stoppedSel: 0, peek: null, ask: {selected: "", rows: []}, beads: []}'; }
-last_refusal() { tail -n 1 "$own_file.refused"; }
-export G_SETTLE=2
-export G_GRACE=0
-L1="f1 f2 t3h3 t3h4"
-stopped_scene() { # the run's t3h4 on row 4, selected; both reads see it there
-  mkdump "$nopeek" "$noask"
-  reset
-  mklist "$L1" > "$DUMP"
-  echo 3 > "$SEL"
-}
-stopped_scene
-mklist "$L1" > "$QUEUE/1"
-mklist f1 f2 t3h3 f9 t3h4 > "$QUEUE/2"
-refuses "del went to the card after a user's f9 took t3h4's row" g_stopped_key del
-never "del reached the card with f9 on the selected row" "stoppedKey del"
-is "the refusal says the row moved" "refused: stopped key del: the row moved from 't3h4' to 'f9' before the key" "$(last_refusal)"
-# The same shift lands after the second read, so only the card's own account
-# afterwards can tell: it dismissed f9 and t3h4 is still listed.
-stopped_scene
-mklist "$L1" > "$QUEUE/1"
-mklist "$L1" > "$QUEUE/2"
-mklist "$L1" > "$AFTER"
-echo dismissed > "$SAY"
-refuses "del dismissed another row and t3h4 stayed" g_stopped_key del
-saw "the key was pressed (it was too late to hold back)" "stoppedKey del"
-is "the refusal says t3h4 stayed" "refused: stopped key del: it landed wrong, did not drop t3h4 (meant for t3h4)" "$(last_refusal)"
-stopped_scene
-mklist "$L1" | jq '.stoppedArm = "f9"' > "$AFTER"
-echo armed > "$SAY"
-refuses "del armed another row" g_stopped_key del
-is "the refusal says whose Dismiss is armed" "refused: stopped key del: it landed wrong, armed f9 (meant for t3h4)" "$(last_refusal)"
-stopped_scene
-mklist f2 t3h3 > "$AFTER"
-echo dismissed > "$SAY"
-refuses "del dismissed t3h4 and the user's f1 with it" g_stopped_key del
-is "the refusal says f1 went too" "refused: stopped key del: it landed wrong, also dropped f1 (meant for t3h4)" "$(last_refusal)"
-stopped_scene
-mklist "$L1" | jq '.stoppedBusy = ["f9"]' > "$AFTER"
-echo ok > "$SAY"
-refuses "4 resumed the user's f9" g_stopped_key 4
-is "the refusal says f9 is resuming" "refused: stopped key 4: it landed wrong, also resumed f9 (meant for t3h4)" "$(last_refusal)"
-stopped_scene
-mklist "$L1" > "$AFTER"
-echo ok > "$SAY"
-refuses "4 said ok and nothing began to resume" g_stopped_key 4
-is "the refusal says t3h4 did not start" "refused: stopped key 4: it landed wrong, did not start resuming t3h4 (meant for t3h4)" "$(last_refusal)"
-# The same keys when they land where they were meant to.
-stopped_scene
-mklist "$L1" | jq '.stoppedArm = "t3h4"' > "$AFTER"
-echo armed > "$SAY"
-t "del armed t3h4" g_stopped_key del
-stopped_scene
-mklist f1 f2 t3h3 > "$AFTER"
-echo dismissed > "$SAY"
-t "del dismissed t3h4 and nothing else" g_stopped_key del
-stopped_scene
-mklist "$L1" | jq '.stoppedBusy = ["t3h4"]' > "$AFTER"
-echo ok > "$SAY"
-t "4 began resuming t3h4" g_stopped_key 4
-stopped_scene
-mklist f1 f2 t3h3 > "$AFTER"
-echo ok > "$SAY"
-t "4 resumed t3h4 and its row is already gone" g_stopped_key 4
-stopped_scene
-is "del twice on t3h4, by the card's own rules: armed" armed "$(g_stopped_key del)"
-is "then dismissed" dismissed "$(g_stopped_key del)"
-is "and t3h4 is gone from the card" "f1 f2 t3h3" "$(jq -r '[.stopped[] | split(" ")[0]] | join(" ")' "$DUMP")"
-
 # 15. Peek's card: the pane it shows is read twice, and an answer has to have
 # taken that pane's question and no other waiting agent's; enter has to have
 # opened that pane's terminal and no other.
+last_refusal() { tail -n 1 "$own_file.refused"; }
+export G_SETTLE=2
+export G_GRACE=0
 mkpeek() { jq -n --arg p "$1" --argjson b "$2" '{stopped: [], stoppedSel: 0, peek: {pane: $p, phase: "ask"}, ask: {selected: "", rows: []}, beads: $b}'; }
 W3='{"pane":"t3h3","mark":"waiting","askId":5}'
 W77='{"pane":"t77","mark":"waiting","askId":9}'
@@ -683,12 +547,10 @@ mkdump "$nopeek" "$noask"
 echo 0 > "$SEL"
 reset
 (
-  # shellcheck disable=SC2329 # g_stopped_key and g_hc call it
+  # shellcheck disable=SC2329 # g_hc calls it
   guard() { return 0; }
-  g_stopped_key del > /dev/null
   g_hc kill t33k > /dev/null
 )
-saw "canary: the stub saw an unguarded del" "stoppedKey del"
 saw "canary: the stub saw an unguarded hc kill" "hc kill t33k"
 
 # 19. The scripts themselves call none of the actions directly: every kill,
@@ -719,7 +581,6 @@ $ug
 EOF
           case $ug_verb in
             peekKey) case ${ug_key:-} in esc | backtab) ;; *) echo "$ug" ;; esac ;;
-            stoppedKey) case ${ug_key:-} in esc | down | up | left | right) ;; *) echo "$ug" ;; esac ;;
             askKey) case ${ug_key:-} in esc | up | down | tab | backtab | backspace | ctrl+z | ctrl+v | ctrl+p | ctrl+n | ctrl+shift+enter) ;; *) echo "$ug" ;; esac ;;
             stoppedResume | stoppedDismiss | closeArm | askEnterOn | askEnterOpenOn | removeBg) echo "$ug" ;;
             \$*) echo "$ug" ;;
@@ -740,11 +601,6 @@ plant "hc kill, quoted and spaced" '  hc   "kill"   "$p"'
 plant "hc rm" '  hc rm "$p"'
 plant "hc keys" '  hc keys "$agent" 1'
 plant "hc send" '  hc send "$agent" hello'
-plant "stoppedKey 1" '  omarchy-shell reflex.rail stoppedKey 1'
-plant "stoppedKey held in a variable" '  omarchy-shell reflex.rail stoppedKey "$k"'
-plant "stoppedKey del" '  omarchy-shell reflex.rail stoppedKey del'
-plant "stoppedKey enter, quoted" '  omarchy-shell reflex.rail "stoppedKey" '"'enter'"
-plant "stoppedKey x" '  omarchy-shell reflex.rail stoppedKey x'
 plant "peekKey enter" '  omarchy-shell reflex.rail peekKey enter > /dev/null 2>&1'
 plant "peekKey space" '  omarchy-shell reflex.rail peekKey space'
 plant "peekKey del" '  omarchy-shell reflex.rail peekKey del'
@@ -781,8 +637,6 @@ not_planted "a guarded call" '  g_hc kill "$p"'
 not_planted "a guarded answer" '  g_answer 2 > /dev/null 2>&1'
 not_planted "a guarded peek key" '  g_peek_key enter'
 not_planted "esc on the card" '  omarchy-shell reflex.rail peekKey esc > /dev/null 2>&1'
-not_planted "esc on the Stopped card" '  omarchy-shell reflex.rail stoppedKey esc'
-not_planted "down on the Stopped card" '  omarchy-shell reflex.rail stoppedKey down'
 not_planted "esc on the Ask bar" '  omarchy-shell reflex.rail askKey esc'
 not_planted "the dry run" '  r=$(omarchy-shell reflex.rail askKey "ctrl+shift+enter" 2> /dev/null)'
 not_planted "a comment" '  # hc kill, then omarchy-shell reflex.rail peekKey enter'

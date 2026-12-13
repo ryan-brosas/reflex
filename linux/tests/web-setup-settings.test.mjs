@@ -8,6 +8,7 @@ const ROOT = path.resolve(import.meta.dir, '../..')
 const PANES_SRC = fs.readFileSync(path.join(ROOT, 'web/settings-panes.js'), 'utf8')
 const APP_SRC = fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8')
 const PLAN_SRC = fs.readFileSync(path.join(ROOT, 'web/plan-usage.js'), 'utf8')
+const TERM_THEMES_SRC = fs.readFileSync(path.join(ROOT, 'web/term-themes.js'), 'utf8')
 
 function makeEl(id = '') {
   const listeners = new Map()
@@ -81,17 +82,17 @@ async function bootWebApp(opts = {}) {
   const docEl = makeEl('html')
   const body = makeEl('body')
   const storeData = new Map()
-  let currentSetup = opts.setup
   let currentConfig = opts.config
   // Settings › Machines › what agents elsewhere may do (drag the daemon's
   // /api/settings): the values already stored, whether this page is the
   // desktop (local) or a phone, and a value the daemon refuses.
   let currentSettings = opts.settings === undefined ? {fileApproval: 'made', runApproval: 'ask'} : opts.settings
+  let currentRemote = opts.remote ? {...opts.remote} : null
+  let currentGate = opts.gate || {mode: 'harmless', away: 'auto', undoMs: 5000, shadow: false, counts: {}, entries: []}
   const settingsLocal = opts.settingsLocal !== false
   const settingsPostError = opts.settingsPostError || ''
-  let currentDoctor = opts.doctor
-  // opts.answers: {action: result} answers a named action's done receipt
-  // instead of the doctor's; opts.unauthorized: actions the daemon answers 401.
+  // opts.answers: {action: result} answers a named action's done receipt;
+  // opts.unauthorized: actions the daemon answers 401.
   const actionIds = new Map()
   let nextActionId = 0xd1
   let focused = true
@@ -185,16 +186,10 @@ async function bootWebApp(opts = {}) {
         const val = typeof opts.answers[acted] === 'function' ? opts.answers[acted](actionPosts.at(-1)) : opts.answers[acted]
         return jsonRes({ok: true, state: 'done', result: val})
       }
-      // 'fail' is reflex-actions saying the doctor could not run.
-      if (currentDoctor === 'fail') return jsonRes({ok: true, state: 'done', result: {ok: false, text: 'reflex-doctor failed (exit 1).'}})
-      return jsonRes({
-        ok: true,
-        state: 'done',
-        result: {ok: true, text: 'Checked this desktop.', data: currentDoctor ?? {exitCode: 1}},
-      })
+      return jsonRes({ok: true, state: 'done', result: {ok: true, text: 'Done', data: []}})
     }
     if (u.endsWith('ask-key')) return opts.askKey ? {ok: true, status: 200, text: async () => opts.askKey} : jsonRes({}, false, 404)
-    if (u.endsWith('remote.json')) return opts.remote ? jsonRes(opts.remote) : jsonRes({}, false, 404)
+    if (u.endsWith('remote.json')) return currentRemote ? jsonRes(currentRemote) : jsonRes({}, false, 404)
     if (u.endsWith('tailscale.json')) return opts.tailscale ? jsonRes(opts.tailscale) : jsonRes({}, false, 404)
     if (u.endsWith('linux-hub.json'))
       return opts.hub ? jsonRes(opts.hub) : opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
@@ -214,10 +209,16 @@ async function bootWebApp(opts = {}) {
           return {ok: false}
         }}
       }
-      if (name === 'setup.json') return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
       if (name === 'machines.json') return opts.machines ? jsonRes(opts.machines) : jsonRes({}, false, 404)
       if (name === 'profile-usage.json') return opts.usage ? jsonRes(opts.usage) : jsonRes({}, false, 404)
       return jsonRes({ok: false}, false, 404)
+    }
+    if (u.includes('/api/gate/')) {
+      if (((init && init.method) || 'GET') === 'POST') {
+        const patch = JSON.parse((init && init.body) || '{}')
+        currentGate = {...currentGate, ...patch}
+      }
+      return jsonRes(currentGate)
     }
     if (u.endsWith('profiles.json')) return opts.profiles ? jsonRes(opts.profiles) : jsonRes({}, false, 404)
     if (u.includes('/api/session')) return jsonRes({ok: true})
@@ -301,6 +302,8 @@ async function bootWebApp(opts = {}) {
   vm.runInContext(PANES_SRC, ctx, {filename: 'settings-panes.js'})
   win.ReflexSettingsPanes = ctx.ReflexSettingsPanes
   vm.runInContext(PLAN_SRC, ctx, {filename: 'plan-usage.js'})
+  vm.runInContext(TERM_THEMES_SRC, ctx, {filename: 'term-themes.js'})
+  win.ReflexTermThemes = ctx.ReflexTermThemes
   vm.runInContext(APP_SRC, ctx, {filename: 'app.js'})
   await new Promise((r) => setTimeout(r, 30))
   const shell = getEl('shell')
@@ -340,14 +343,17 @@ async function bootWebApp(opts = {}) {
     setFocused: (v) => {
       focused = Boolean(v)
     },
-    setSetup: (next) => {
-      currentSetup = next
+    setSettings: (next) => {
+      currentSettings = {...currentSettings, ...next}
+    },
+    setRemote: (next) => {
+      currentRemote = next ? {...next} : null
     },
     setConfig: (next) => {
       currentConfig = next
     },
-    setDoctor: (next) => {
-      currentDoctor = next
+    setGate: (next) => {
+      currentGate = {...currentGate, ...next}
     },
     intervalMs: () => [...intervals.values()].map((i) => i.ms),
     fireInterval,
@@ -373,20 +379,25 @@ const SAMPLE_STATE = {
   folders: 42,
 }
 
-test('Linux hub renders Roots, harness grid, Your setup, and Agent status even from a macOS browser', async () => {
-  const {shell, fetches, settingsPosts, docEl, getEl, dispatchDoc, openPane} = await bootWebApp({
+test('Linux hub renders Roots, extra folders, and Routing provider from /api/settings without setup.json or Mac copy', async () => {
+  const {shell, fetches, settingsPosts, actionPosts, docEl, dispatchDoc, openPane} = await bootWebApp({
     hubOs: 'linux',
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi'},
+    settings: {roots: ['/home/ada/src', '/mnt/hdd2/projects'], jevProvider: 'gemini'},
     ping: {ok: true, ms: 37},
+    answers: {
+      foldersList: {ok: true, data: ['/tmp/ask-proj']},
+      folderRemove: {ok: true, text: 'Removed'},
+    },
   })
   expect(docEl.dataset.hubOs).toBe('linux')
-  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(true)
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(false)
   expect(fetches.some((u) => u.endsWith('memory.json'))).toBe(false)
 
   await openPane('projects')
+  await new Promise((r) => setTimeout(r, 25))
   const projHtml = shell.innerHTML
   expect(projHtml).toContain('Scan now')
   expect(projHtml).toContain('42 repositories')
@@ -395,11 +406,10 @@ test('Linux hub renders Roots, harness grid, Your setup, and Agent status even f
   expect(projHtml).toContain('/mnt/hdd2/projects')
   expect(projHtml).toContain('data-root-remove="/home/ada/src"')
   expect(projHtml).toContain('data-roots-auto')
-  expect(projHtml).toContain('data-setup-harness')
-  expect(projHtml).toContain('class="setup-tile on" data-setup-harness-set="pi" aria-pressed="true"')
-  expect(projHtml).toContain('class="setup-tile" data-setup-harness-set="claude"')
-  expect(projHtml).toContain('class="setup-tile" data-setup-harness-set="codex"')
-  expect(projHtml).toContain('class="setup-tile off" disabled aria-disabled="true" title="grok is not installed">grok</button>')
+  expect(projHtml).toContain('data-extra-folders')
+  expect(projHtml).toContain('Added from the Ask bar')
+  expect(projHtml).toContain('/tmp/ask-proj')
+  expect(projHtml).not.toContain('data-setup-harness')
   expect(projHtml).not.toContain('&amp;lt;')
   expect(projHtml).not.toMatch(/\bMac\b|needs you/i)
 
@@ -423,39 +433,58 @@ test('Linux hub renders Roots, harness grid, Your setup, and Agent status even f
   await new Promise((r) => setTimeout(r, 20))
   expect(settingsPosts.at(-1)).toEqual({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/mnt/work']})
 
-  const tileBtn = makeEl('tileBtn')
-  tileBtn.dataset = {setupHarnessSet: 'claude'}
-  await dispatchDoc('click', {
-    target: {closest: (s) => (s === '[data-setup-harness-set]' ? tileBtn : null)},
-  })
-  await new Promise((r) => setTimeout(r, 20))
-  expect(settingsPosts.at(-1)).toEqual({harness: 'claude'})
+  await openPane('routing')
+  expect(shell.innerHTML).toContain('data-route-provider="gemini"')
+  expect(shell.innerHTML).toContain('Active')
 
   await openPane('setup')
-  expect(fetches.some((u) => u.includes('/api/decision/ping'))).toBe(true)
-  expect(getEl('setupLatency').textContent).toBe('37 ms')
-  await openPane('about')
-  await openPane('setup')
   const setupHtml = shell.innerHTML
-  expect(setupHtml).toContain('data-your-setup')
-  expect(setupHtml).toContain('Ada Lovelace')
-  expect(setupHtml).toContain('<b>42</b><span>repos</span>')
-  expect(setupHtml).toContain('<b>3</b><span>agents</span>')
-  expect(setupHtml).toContain('<b>claude</b><span>starts new</span>')
-  expect(setupHtml).toContain('<span>Gemini Decision</span>')
-  expect(setupHtml).toContain('37 ms')
-  expect(setupHtml).toContain('data-agent-status')
-  const agentStatusSlice = setupHtml.slice(setupHtml.indexOf('data-agent-status'))
-  expect(agentStatusSlice).toContain('codex doesn&#39;t yet, so it shows without a status.')
-  expect(agentStatusSlice).not.toMatch(/\b(amp|opencode|agy|grok)\b/)
+  expect(setupHtml).not.toContain('data-your-setup')
+  expect(setupHtml).not.toContain('data-agent-status')
+  expect(setupHtml).toContain('data-doctor-run')
+  expect(actionsOf(actionPosts, 'doctor')).toBeGreaterThanOrEqual(1)
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(false)
   expect(setupHtml).not.toMatch(/\bMac\b|needs you/i)
+})
+
+test('Linux Setup pane renders live doctor checks, missing badge, and Re-check without setup.json or hero cards', async () => {
+  const {shell, fetches, actionPosts, dispatchDoc, openPane} = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    answers: {
+      doctor: {
+        ok: true,
+        text: '2 issues',
+        data: [
+          {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH', fix: ''},
+          {id: 'key', title: 'Decision key', state: 'warn', ok: false, detail: 'missing', fix: 'reflex-decision-key set'},
+          {id: 'rail', title: 'Rail plugin', state: 'fail', ok: false, detail: 'not loaded', fix: 'omarchy plugin enable reflex.rail'},
+        ],
+      },
+    },
+  })
+  await openPane('setup')
+  const html = shell.innerHTML
+  expect(html).not.toContain('data-your-setup')
+  expect(html).not.toContain('data-agent-status')
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(false)
+  expect(html).toContain('<span class="set-badge">2</span>')
+  expect(html).toContain('Checks <span class="n">2</span>')
+  expect(html).toContain('Decision key')
+  expect(html).toContain('data-copy-cmd="reflex-decision-key set"')
+  expect(html).toContain('omarchy plugin enable reflex.rail')
+
+  const before = actionsOf(actionPosts, 'doctor')
+  const btn = makeEl('doctorRunBtn')
+  await dispatchDoc('click', {target: {closest: (s) => (s === '[data-doctor-run]' ? btn : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(actionsOf(actionPosts, 'doctor')).toBe(before + 1)
 })
 
 test('Non-Linux hub hides Linux Setup & Roots UI even from a Linux browser', async () => {
   const {shell, fetches, docEl, openPane} = await bootWebApp({
     hubOs: '',
     userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'claude'},
   })
@@ -473,12 +502,12 @@ test('Non-Linux hub hides Linux Setup & Roots UI even from a Linux browser', asy
   expect(shell.innerHTML).not.toContain('data-agent-status')
 })
 
-test('Roots list refreshes while a Roots button is focused or when blurred, and pauses only while typing in #rootsAddPath', async () => {
-  const {shell, document, openPane, setFocused, setSetup, tickAwake} = await bootWebApp({
+test('Roots list refreshes from /api/settings while a Roots button is focused, and pauses only while typing in #rootsAddPath', async () => {
+  const {shell, document, openPane, setFocused, setSettings, tickAwake} = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi'},
+    settings: {roots: ['/home/ada/src', '/mnt/hdd2/projects']},
   })
 
   await openPane('projects')
@@ -486,7 +515,7 @@ test('Roots list refreshes while a Roots button is focused or when blurred, and 
   rootsBtn.closest = (sel) => (sel.split(',').some((s) => s.trim() === '[data-roots]') ? makeEl('roots') : null)
   document.activeElement = rootsBtn
 
-  setSetup({...SAMPLE_SETUP, roots: [...SAMPLE_SETUP.roots, '/mnt/new']})
+  setSettings({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/mnt/new']})
   await tickAwake()
   expect(shell.innerHTML).toContain('/mnt/new')
 
@@ -495,224 +524,102 @@ test('Roots list refreshes while a Roots button is focused or when blurred, and 
   document.activeElement = rootsInput
   setFocused(true)
 
-  setSetup({...SAMPLE_SETUP, roots: [...SAMPLE_SETUP.roots, '/mnt/new', '/mnt/typing']})
+  setSettings({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/mnt/new', '/mnt/typing']})
   await tickAwake()
   expect(shell.innerHTML).not.toContain('/mnt/typing')
 
   setFocused(false)
   await tickAwake()
   expect(shell.innerHTML).toContain('/mnt/typing')
-
-  setSetup({...SAMPLE_SETUP, roots: [...SAMPLE_SETUP.roots, '/mnt/new', '/mnt/typing', '/mnt/after-blur']})
-  await tickAwake()
-  expect(shell.innerHTML).toContain('/mnt/after-blur')
 })
 
-test('Updating setup.json + /api/config refreshes the active Projects harness tile and Your setup card live', async () => {
-  const {shell, openPane, setSetup, setConfig, tickAwake} = await bootWebApp({
+test('Terminal pane wires fontsList, Terminal appearance mode, and #termThemeSearch filtering', async () => {
+  const {shell, openPane, actionPosts, dispatchDoc} = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
-    config: {harness: 'pi'},
-  })
-
-  await openPane('projects')
-  expect(shell.innerHTML).toContain('class="setup-tile on" data-setup-harness-set="pi" aria-pressed="true"')
-  expect(shell.innerHTML).toContain('class="setup-tile" data-setup-harness-set="claude"')
-
-  setSetup({...SAMPLE_SETUP, harness: 'claude'})
-  setConfig({harness: 'claude'})
-  await tickAwake()
-  expect(shell.innerHTML).toContain('class="setup-tile on" data-setup-harness-set="claude" aria-pressed="true"')
-  expect(shell.innerHTML).toContain('class="setup-tile" data-setup-harness-set="pi"')
-
-  await openPane('setup')
-  expect(shell.innerHTML).toContain('<b>claude</b><span>starts new</span>')
-
-  setSetup({...SAMPLE_SETUP, harness: 'codex'})
-  await tickAwake()
-  setConfig({harness: 'codex'})
-  await tickAwake()
-  expect(shell.innerHTML).toContain('<b>codex</b><span>starts new</span>')
-})
-
-const DOCTOR_TWO_MISSING = [
-  {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH: /usr/bin/hc', fix: ''},
-  {
-    id: 'reflexd',
-    title: 'reflexd',
-    state: 'fail',
-    ok: false,
-    detail: 'not answering on http://127.0.0.1:47823',
-    fix: 'systemctl --user start reflexd',
-  },
-  {id: 'your-token', title: 'your token', state: 'ok', ok: true, detail: 'reflexd accepts it', fix: ''},
-  {
-    id: 'rail',
-    title: 'rail',
-    state: 'warn',
-    ok: false,
-    detail: 'off, so your agents are not in the bar',
-    fix: 'omarchy plugin enable reflex.rail --section right --index 0',
-  },
-]
-
-test('Linux Settings shows a missing badge and every doctor row with its fix', async () => {
-  const {shell, fetches, actionPosts, openPane} = await bootWebApp({
-    hubOs: 'linux',
-    setup: SAMPLE_SETUP,
-    state: SAMPLE_STATE,
-    config: {harness: 'pi'},
-    doctor: DOCTOR_TWO_MISSING,
-  })
-
-  await openPane('setup')
-  expect(actionPosts.find((p) => p && p.action === 'doctor')).toEqual({action: 'doctor', args: []})
-  expect(fetches.some((u) => u.startsWith('/api/action?'))).toBe(true)
-
-  const sidebar = shell.innerHTML.slice(shell.innerHTML.indexOf('data-set-pane="setup"'))
-  expect(sidebar.slice(0, sidebar.indexOf('</button>'))).toContain('class="set-badge" aria-label="2 missing">2</span>')
-
-  const html = shell.innerHTML
-  expect(html).toContain('<span class="n">2</span>')
-  for (const title of ['hc', 'reflexd', 'your token', 'rail']) expect(html).toContain(`<b>${title}</b>`)
-  // A passing row is a tick, with no fix and no Copy beside it.
-  expect(html).toContain('<span class="g done"><i></i></span><div><b>hc</b><span>on PATH: /usr/bin/hc</span></div></div>')
-  expect(html).toContain('<span class="g blocked"><i></i></span><div><b>reflexd</b>')
-  expect(html).toContain('<code class="route-cmd">systemctl --user start reflexd</code>')
-  expect(html).toContain('data-copy-cmd="systemctl --user start reflexd"')
-  expect(html).toContain('data-copy-cmd="omarchy plugin enable reflex.rail --section right --index 0"')
-  expect(html).toContain('Same checks in a terminal')
-})
-
-test('A Mac hub never runs the doctor, and a failed or non-list answer leaves the copy row', async () => {
-  const mac = await bootWebApp({
-    hubOs: '',
-    setup: SAMPLE_SETUP,
-    state: SAMPLE_STATE,
-    config: {harness: 'pi'},
-    doctor: DOCTOR_TWO_MISSING,
-  })
-  await mac.openPane('setup')
-  expect(mac.fetches.some((u) => u.includes('/api/action'))).toBe(false)
-  expect(mac.shell.innerHTML).not.toContain('class="set-badge"')
-  expect(mac.shell.innerHTML).toContain('Where the checks are')
-
-  const failed = await bootWebApp({
-    hubOs: 'linux',
-    setup: SAMPLE_SETUP,
-    state: SAMPLE_STATE,
-    config: {harness: 'pi'},
-    doctor: 'fail',
-  })
-  await failed.openPane('setup')
-  expect(failed.shell.innerHTML).not.toContain('class="set-badge"')
-  expect(failed.shell.innerHTML).toContain('Check this machine')
-  expect(failed.shell.innerHTML).toContain('data-copy-cmd="~/.local/share/reflex/bin/reflex-doctor"')
-
-  const plain = await bootWebApp({hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, config: {harness: 'pi'}})
-  await plain.openPane('setup')
-  expect(plain.shell.innerHTML).not.toContain('class="set-badge"')
-  expect(plain.shell.innerHTML).toContain('Check this machine')
-
-  const escaped = await bootWebApp({
-    hubOs: 'linux',
-    setup: SAMPLE_SETUP,
-    state: SAMPLE_STATE,
-    config: {harness: 'pi'},
-    doctor: [{id: 'hc', title: 'hc', state: 'warn', ok: false, detail: '<img src=x>', fix: ''}],
-  })
-  await escaped.openPane('setup')
-  expect(escaped.shell.innerHTML).toContain('&lt;img src=x&gt;')
-  expect(escaped.shell.innerHTML).not.toContain('<img src=x>')
-})
-
-test('the checks refresh on the 10 s timer while Settings is open and stop when it closes', async () => {
-  const {shell, openPane, setDoctor, fireInterval, intervalMs, dispatchDoc} = await bootWebApp({
-    hubOs: 'linux',
-    setup: SAMPLE_SETUP,
-    state: SAMPLE_STATE,
-    config: {harness: 'pi'},
-    doctor: DOCTOR_TWO_MISSING,
-  })
-  await openPane('setup')
-  expect(intervalMs()).toContain(10000)
-  expect(shell.innerHTML).toContain('class="set-badge"')
-
-  setDoctor([
-    {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH', fix: ''},
-    {id: 'reflexd', title: 'reflexd', state: 'ok', ok: true, detail: 'answering', fix: ''},
-  ])
-  await fireInterval(10000)
-  expect(shell.innerHTML).not.toContain('class="set-badge"')
-  expect(shell.innerHTML).toContain('<span class="g done"><i></i></span><div><b>reflexd</b>')
-  expect(shell.innerHTML).not.toContain('<span class="g blocked"><i></i></span>')
-
-  await dispatchDoc('click', {
-    target: {closest: (s) => (s === '[data-tab]' ? {dataset: {tab: 'agents'}} : null)},
-  })
-  await new Promise((r) => setTimeout(r, 20))
-  expect(intervalMs()).not.toContain(10000)
-})
-
-test('Profile choices from /api/config drive New sessions start with tiles and skip unreachable setup.json polling', async () => {
-  const profileChoices = ['claude[personal]', 'claude[work]', 'codex[team]', 'pi', 'pi-fabric', 'opencode']
-  const {shell, fetches, settingsPosts, dispatchDoc, openPane, setConfig, tickAwake} = await bootWebApp({
-    hubOs: 'linux',
-    setup: {
-      ...SAMPLE_SETUP,
-      harness: 'agy',
-      installed: ['claude', 'pi'],
+    answers: {
+      fontsList: {ok: true, data: ['JetBrains Mono', 'Fira Code']},
     },
+  })
+
+  await openPane('terminal')
+  expect(actionPosts.some((p) => p.action === 'fontsList')).toBe(true)
+  const html = shell.innerHTML
+  expect(html).toContain('Terminal appearance')
+  expect(html).toContain('data-term-mode="follow"')
+  expect(html).toContain('data-term-mode="dark"')
+  expect(html).toContain('data-term-mode="light"')
+  expect(html).toContain('data-term-font')
+  expect(html).toContain('JetBrains Mono')
+  expect(html).toContain('Fira Code')
+  expect(html).toContain('id="termThemeSearch"')
+
+  const modeBtn = makeEl('')
+  modeBtn.dataset = {termMode: 'light'}
+  await dispatchDoc('click', {target: {closest: (s) => (s === '[data-term-mode]' ? modeBtn : null)}})
+  expect(shell.innerHTML).toContain('data-term-mode="light" aria-pressed="true"')
+
+  await shell.dispatch('change', {target: {dataset: {termFont: ''}, value: 'JetBrains Mono', closest: () => null}})
+  expect(shell.innerHTML).toContain('<option value="JetBrains Mono" selected>')
+})
+
+test('Routing moves Harness hooks into Permission Guard when Guard is enabled and hides them when Off', async () => {
+  const enabled = await bootWebApp({
+    hubOs: 'linux',
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    state: SAMPLE_STATE,
+    gate: {mode: 'harmless', away: 'auto', undoMs: 5000, shadow: false, counts: {}, entries: []},
+    answers: {
+      hooksStatus: {ok: true, text: 'Loaded', data: {claude: true, codex: 'tui', pi: false}},
+      hooksInstall: {ok: true, text: 'Installed', data: {claude: true, codex: 'hook', pi: true}},
+    },
+  })
+  await enabled.openPane('routing')
+  expect(enabled.actionPosts.some((p) => p.action === 'hooksStatus')).toBe(true)
+  expect(enabled.shell.innerHTML).toContain('data-hooks-section')
+  expect(enabled.shell.innerHTML).toContain('data-hooks-install="pi"')
+
+  const hookInst = makeEl('')
+  hookInst.dataset = {hooksInstall: 'pi'}
+  await enabled.dispatchDoc('click', {target: {closest: (s) => (s === '[data-hooks-install]' ? hookInst : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(enabled.actionPosts.some((p) => p.action === 'hooksInstall' && p.args[0] === 'pi')).toBe(true)
+
+  const offW = await bootWebApp({
+    hubOs: 'linux',
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    state: SAMPLE_STATE,
+    gate: {mode: 'off', away: 'auto', undoMs: 5000, shadow: false, counts: {}, entries: []},
+    answers: {
+      hooksStatus: {ok: true, text: 'Loaded', data: {claude: true, codex: 'tui', pi: false}},
+    },
+  })
+  await offW.openPane('routing')
+  expect(offW.shell.innerHTML).not.toContain('data-hooks-section')
+})
+
+test('Profile choices from /api/config drive General default harness picker without setup.json', async () => {
+  const profileChoices = ['claude[personal]', 'claude[work]', 'codex[team]', 'pi', 'pi-fabric', 'opencode']
+  const {shell, fetches, settingsPosts, openPane} = await bootWebApp({
+    hubOs: 'linux',
     state: SAMPLE_STATE,
     config: {
       harness: 'claude[work]',
       choices: profileChoices,
     },
+    settings: {harness: 'claude[work]'},
   })
 
-  await openPane('projects')
+  await openPane('general')
   const html = shell.innerHTML
-  expect(html).toContain(
-    'class="setup-tile on" data-setup-harness-set="claude[work]" aria-pressed="true"',
-  )
-  expect(html).toContain(
-    'class="setup-tile" data-setup-harness-set="claude[personal]"',
-  )
-  expect(html).toContain('class="setup-tile" data-setup-harness-set="pi"')
-  expect(html).toContain(
-    'class="setup-tile off" disabled aria-disabled="true" title="codex is not installed">codex[team]</button>',
-  )
-  expect(html).not.toContain('data-setup-harness-set="claude"')
-  expect(html).not.toContain('>codex</button>')
-  expect(html).not.toContain('>agy</button>')
-  expect(html).not.toContain('>amp</button>')
-  expect(html).not.toContain('>grok</button>')
+  expect(html).toContain('data-setting-select="harness"')
+  expect(html).toContain('<option value="claude[work]" selected>')
+  expect(html).toContain('<option value="claude[personal]">')
+  expect(fetches.some((u) => u.endsWith('setup.json'))).toBe(false)
 
-  const workBtn = makeEl('workBtn')
-  workBtn.dataset = {setupHarnessSet: 'claude[work]'}
-  await dispatchDoc('click', {
-    target: {closest: (s) => (s === '[data-setup-harness-set]' ? workBtn : null)},
-  })
+  await shell.dispatch('change', {target: {dataset: {settingSelect: 'harness'}, value: 'pi', closest: () => null}})
   await new Promise((r) => setTimeout(r, 20))
-  expect(settingsPosts.at(-1)).toEqual({harness: 'claude[work]'})
-
-  const beforeConfigPolls = fetches.filter((u) => u.includes('/api/config')).length
-  await tickAwake()
-  const afterConfigPolls = fetches.filter((u) => u.includes('/api/config')).length
-  expect(afterConfigPolls).toBe(beforeConfigPolls)
-
-  setConfig({
-    harness: 'claude[work]',
-    choices: ['claude[work]', 'pi', 'opencode'],
-  })
-  await dispatchDoc('visibilitychange')
-  await new Promise((r) => setTimeout(r, 30))
-  expect(shell.innerHTML).not.toContain('codex[team]')
-  expect(shell.innerHTML).not.toContain('claude[personal]')
-  expect(shell.innerHTML).toContain(
-    'class="setup-tile off" disabled aria-disabled="true" title="opencode is not installed">opencode</button>',
-  )
+  expect(settingsPosts.at(-1)).toEqual({harness: 'pi'})
 })
 
 test('Linux hub Settings › Machines has the Mac trust pickers, and one picker is one key of /api/settings', async () => {
@@ -727,10 +634,13 @@ test('Linux hub Settings › Machines has the Mac trust pickers, and one picker 
   expect(fetches.some((u) => u.endsWith('/api/settings'))).toBe(true)
   const html = shell.innerHTML
   expect(html).toContain('What agents elsewhere may do')
+  expect(html).toContain('Move itself')
   expect(html).toContain('Take files from this desktop')
   expect(html).toContain('Run commands on this desktop')
+  expect(html).toContain('data-approval="moveApproval"')
   expect(html).toContain('data-approval="fileApproval"')
   expect(html).toContain('data-approval="runApproval"')
+  expect(html.indexOf('data-approval="moveApproval"')).toBeLessThan(html.indexOf('data-approval="fileApproval"'))
   expect(html).toContain('<option value="made" selected>Allow for sandboxes Reflex made</option>')
   expect(html).toContain('<option value="ask" selected>Ask every time</option>')
   // (Under Machines, not before it: the Mac draws Sessions first, then Trust.)
@@ -916,18 +826,18 @@ const actionsOf = (posts, name) => posts.filter((p) => p && p.action === name).l
 
 const dataReads = (fetches, name) => fetches.filter((u) => u === `/api/data/${name}`).length
 
-test('plan usage is read from /api/data/profile-usage.json with the token when Profiles opens, never from a web/ file, an action or a timer', async () => {
+test('plan usage reads from /api/data/profile-usage.json, triggers profilesRefresh when missing/stale, and polls 15s only while Profiles is open', async () => {
   const opts = {
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi', choices: PROFILE_CHOICES},
     profiles: {},
     usage: PLAN_USAGE,
   }
   const w = await bootWebApp(opts)
-  // Settings is open on its first pane: nothing asked for usage, and no bars.
+  // Settings is open on its first pane: nothing asked for usage, and only the 15s remoteTimer exists.
   expect(dataReads(w.fetches, 'profile-usage.json')).toBe(0)
+  expect(w.intervalMs().filter((ms) => ms === 15000)).toHaveLength(1)
 
   await w.openPane('profiles')
   await new Promise((r) => setTimeout(r, 30))
@@ -936,38 +846,40 @@ test('plan usage is read from /api/data/profile-usage.json with the token when P
   expect(w.shell.innerHTML).toContain('class="prof-usage')
   expect(w.shell.innerHTML).toContain('width:31%')
   expect(w.shell.innerHTML).toContain('width:47%')
+  expect(w.intervalMs().filter((ms) => ms === 15000)).toHaveLength(2)
 
   // The page never reads the static file (reflexd serves web/ to anyone) and
   // never queues the retired profileUsage action.
   expect(w.fetches.filter((u) => u.includes('profile-usage') && u !== '/api/data/profile-usage.json')).toEqual([])
   expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(0)
+  // Fresh usage (< 180s) does not queue profilesRefresh automatically.
+  expect(actionsOf(w.actionPosts, 'profilesRefresh')).toBe(0)
 
-  // The awake timer's tick (5 s) and every other timer leave it alone.
-  await w.tickAwake()
-  await w.fireInterval(10000)
+  // The 15s Profiles poll refreshes profiles + usage while open, and stops when leaving.
   await w.fireInterval(15000)
-  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(1)
+  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(2)
 
   // Opening the pane again asks again; a read that fails (offline) keeps the bars it had.
   opts.dataDown = true
   await w.openPane('about')
+  expect(w.intervalMs().filter((ms) => ms === 15000)).toHaveLength(1)
   await w.openPane('profiles')
   await new Promise((r) => setTimeout(r, 30))
-  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(2)
+  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(3)
   expect(w.shell.innerHTML).toContain('width:31%')
 })
 
-test('a hub with no usage file saved draws the accounts without bars, and a Mac hub never asks', async () => {
+test('a hub with no usage file triggers profilesRefresh on Profiles open, and a Mac hub never asks', async () => {
   const none = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi', choices: PROFILE_CHOICES},
     profiles: {},
   })
   await none.openPane('profiles')
   await new Promise((r) => setTimeout(r, 30))
-  expect(dataReads(none.fetches, 'profile-usage.json')).toBe(1)
+  expect(dataReads(none.fetches, 'profile-usage.json')).toBeGreaterThanOrEqual(1)
+  expect(actionsOf(none.actionPosts, 'profilesRefresh')).toBe(1)
   expect(none.shell.innerHTML).toContain('claude')
   expect(none.shell.innerHTML).not.toContain('class="prof-usage')
 
@@ -981,10 +893,9 @@ test('a hub with no usage file saved draws the accounts without bars, and a Mac 
   expect(mac.fetches.filter((u) => u.includes('profile-usage'))).toEqual([])
 })
 
-test('machines.json and setup.json are read from /api/data with the token, not as files beside the page', async () => {
+test('machines.json is read from /api/data with the token, and setup.json is never fetched', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi'},
     profiles: {},
@@ -993,11 +904,10 @@ test('machines.json and setup.json are read from /api/data with the token, not a
   await w.fireInterval(10000)
   await w.fireInterval(15000)
   await new Promise((r) => setTimeout(r, 30))
-  for (const name of ['setup.json', 'machines.json']) {
-    expect(dataReads(w.fetches, name)).toBeGreaterThan(0)
-    for (const c of w.calls.filter((c) => c.url === `/api/data/${name}`)) expect(c.authorization).toBe('Bearer test-token')
-    expect(w.fetches.filter((u) => u.endsWith(name) && u !== `/api/data/${name}`)).toEqual([])
-  }
+  expect(dataReads(w.fetches, 'setup.json')).toBe(0)
+  expect(dataReads(w.fetches, 'machines.json')).toBeGreaterThan(0)
+  for (const c of w.calls.filter((c) => c.url === '/api/data/machines.json')) expect(c.authorization).toBe('Bearer test-token')
+  expect(w.fetches.filter((u) => u.endsWith('machines.json') && u !== '/api/data/machines.json')).toEqual([])
 })
 
 // One rule for the three data files: a read that failed (the token lapsed,
@@ -1038,31 +948,6 @@ test('Machines keeps its rows on 401, 500 and offline and clears them only on 40
   expect(w.shell.innerHTML).toContain('No other machine yet')
 })
 
-test('Setup keeps its card on 401, 500 and offline and clears it only on 404', async () => {
-  const opts = {hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, config: {harness: 'pi'}, profiles: {}}
-  const w = await bootWebApp(opts)
-  await w.openPane('setup')
-  await new Promise((r) => setTimeout(r, 30))
-  expect(w.shell.innerHTML).toContain('Ada Lovelace')
-
-  for (const [name, set, unset] of [
-    ['401', () => (opts.dataStatus = 401), () => delete opts.dataStatus],
-    ['500', () => (opts.dataStatus = 500), () => delete opts.dataStatus],
-    ['offline', () => (opts.dataDown = true), () => delete opts.dataDown],
-  ]) {
-    const before = dataReads(w.fetches, 'setup.json')
-    set()
-    await w.tickAwake()
-    expect(dataReads(w.fetches, 'setup.json'), name).toBeGreaterThan(before)
-    expect(w.shell.innerHTML, name).toContain('Ada Lovelace')
-    unset()
-  }
-
-  w.setSetup(null)
-  await w.tickAwake()
-  expect(w.shell.innerHTML).not.toContain('Ada Lovelace')
-})
-
 test('plan usage keeps its bars on 401 and 500 as it does offline, and clears them on 404', async () => {
   const opts = {
     hubOs: 'linux',
@@ -1093,40 +978,40 @@ test('plan usage keeps its bars on 401 and 500 as it does offline, and clears th
   expect(w.shell.innerHTML).not.toContain('width:31%')
 })
 
-test('the setup doctor runs once when Settings opens and on a timer only while the Setup pane is open', async () => {
+test('Phone pairing polls remote.json every 1500ms and transitions through paired and expired states', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
-    config: {harness: 'pi'},
-    doctor: DOCTOR_TWO_MISSING,
+    remote: {on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: false},
+    answers: {
+      pair: () => {
+        w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: true, pairState: 'open'})
+        return {ok: true, text: 'Ready', data: {url: 'https://box.ts.net/?p=9999', svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'}}
+      },
+    },
   })
-  // Settings opened on General (a phone's first pane too): one run for the
-  // badge, and no timer that would run it again.
-  expect(actionsOf(w.actionPosts, 'doctor')).toBe(1)
-  expect(w.intervalMs()).not.toContain(10000)
-  await w.tickAwake()
-  await w.fireInterval(10000)
-  await w.fireInterval(15000)
-  expect(actionsOf(w.actionPosts, 'doctor')).toBe(1)
-  await w.openPane('routing')
-  await w.openPane('terminal')
-  expect(w.intervalMs()).not.toContain(10000)
+  await w.openPane('phone')
+  expect(w.intervalMs()).not.toContain(1500)
 
-  // The Setup pane is the one that shows the checks: opening it runs them, and
-  // the 10 s timer follows while it stays open.
-  await w.openPane('setup')
-  expect(actionsOf(w.actionPosts, 'doctor')).toBe(2)
-  expect(w.intervalMs().filter((ms) => ms === 10000)).toHaveLength(1)
-  await w.fireInterval(10000)
-  expect(actionsOf(w.actionPosts, 'doctor')).toBe(3)
+  await clickTarget(w, 'data-pair-now')
+  expect(w.intervalMs()).toContain(1500)
+  expect(w.shell.innerHTML).toContain('https://box.ts.net/?p=9999')
 
-  // Leaving it stops the timer, and nothing runs the doctor again.
-  await w.openPane('about')
-  expect(w.intervalMs()).not.toContain(10000)
-  await w.fireInterval(10000)
-  await w.tickAwake()
-  expect(actionsOf(w.actionPosts, 'doctor')).toBe(3)
+  // Phone claims the code -> remote.json flips pairing: false / pairState: 'paired'
+  w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: false, pairState: 'paired'})
+  await w.fireInterval(1500)
+  expect(w.shell.innerHTML).toContain('Your phone is in')
+  expect(w.shell.innerHTML).toContain('Add the page to your Home Screen to keep it one tap away.')
+  expect(w.intervalMs()).not.toContain(1500)
+
+  // New Code -> expired
+  await clickTarget(w, 'data-pair-now')
+  expect(w.intervalMs()).toContain(1500)
+  w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: true, pairState: 'expired'})
+  await w.fireInterval(1500)
+  expect(w.shell.innerHTML).toContain('This code expired')
+  expect(w.shell.innerHTML).toContain('>New Code</button>')
+  expect(w.intervalMs()).not.toContain(1500)
 })
 
 const clickTarget = async (w, attr) => {
@@ -1175,10 +1060,9 @@ test('Show in Files says so when the page is no longer signed in, as the other a
   expect(w.shell.innerHTML).toContain('Sign in again to open the data folder.')
 })
 
-test('General pane wires live settings controls and Ask hotkeyInstall', async () => {
+test('General pane wires live settings controls, reflexd section, and Ask hotkeyInstall without Notifications or openIn', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     askKey: 'missing',
     settings: {
@@ -1186,14 +1070,9 @@ test('General pane wires live settings controls and Ask hotkeyInstall', async ()
       awakeMode: 'agents',
       awakeBattery: 20,
       awakeDisplay: false,
-      notifyWaiting: true,
-      notifyDone: true,
-      notifyPosts: true,
-      openIn: 'attach',
       harness: 'claude',
     },
     answers: {
-      openInList: {ok: true, text: 'Loaded', data: {targets: [{id: 'attach', name: 'Terminal'}, {id: 'zed', name: 'Zed'}]}},
       hotkeyInstall: {ok: true, text: 'Installed SUPER+R bind'},
     },
   })
@@ -1203,12 +1082,14 @@ test('General pane wires live settings controls and Ask hotkeyInstall', async ()
   expect(html).toContain('data-setting-set="awakeMode"')
   expect(html).toContain('data-setting-num="awakeBattery"')
   expect(html).toContain('data-setting-toggle="awakeDisplay"')
-  expect(html).toContain('data-setting-toggle="notifyWaiting"')
-  expect(html).toContain('data-setting-toggle="notifyDone"')
-  expect(html).toContain('data-setting-toggle="notifyPosts"')
-  expect(html).toContain('data-setting-select="openIn"')
   expect(html).toContain('data-setting-select="harness"')
   expect(html).toContain('data-hotkey-install')
+  expect(html).toContain('data-general-daemon')
+  expect(html).not.toContain('notifyWaiting')
+  expect(html).not.toContain('notifyDone')
+  expect(html).not.toContain('notifyPosts')
+  expect(html).not.toContain('data-setting-select="openIn"')
+  expect(html).not.toContain('Phone</div>')
 
   // Toggle startCore -> false
   const tog = makeEl('')
@@ -1227,14 +1108,6 @@ test('General pane wires live settings controls and Ask hotkeyInstall', async ()
   await w.shell.dispatch('change', {target: {dataset: {settingNum: 'awakeBattery'}, value: '30', closest: () => null}})
   await new Promise((r) => setTimeout(r, 20))
   expect(w.settingsPosts.at(-1)).toEqual({awakeBattery: 30})
-
-  // Refresh openInList and select openIn
-  await clickTarget(w, 'data-open-in-refresh')
-  expect(w.actionPosts.at(-1)).toEqual({action: 'openInList', args: []})
-  expect(w.shell.innerHTML).toContain('Zed')
-  await w.shell.dispatch('change', {target: {dataset: {settingSelect: 'openIn'}, value: 'zed', closest: () => null}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(w.settingsPosts.at(-1)).toEqual({openIn: 'zed'})
 
   // Install hotkey action
   await clickTarget(w, 'data-hotkey-install')
@@ -1292,28 +1165,46 @@ test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove +
   expect(fb.clipboard.at(-1)).toBe('~/.local/share/reflex/bin/reflex-route key gemini')
 })
 
-test('Projects pane wires pickFolder, folderRemove, Use Auto (roots: []), and newRoot', async () => {
+test('Projects pane wires pickFolder, roots removal via settings, foldersList + folderRemove on extraFolders, Use Auto, and newRoot', async () => {
+  let extras = ['/tmp/from-ask']
   const w = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     settings: {roots: ['/home/ada/src', '/mnt/hdd2/projects'], newRoot: ''},
     answers: {
       pickFolder: {ok: true, path: '/mnt/picked', text: '/mnt/picked'},
-      folderRemove: {ok: true, text: 'Removed'},
+      foldersList: () => ({ok: true, data: [...extras]}),
+      folderRemove: (post) => {
+        extras = extras.filter((x) => x !== post.args[0])
+        return {ok: true, text: 'Removed'}
+      },
     },
   })
   await w.openPane('projects')
+  expect(w.actionPosts.some((p) => p.action === 'foldersList')).toBe(true)
+  expect(w.shell.innerHTML).toContain('Added from the Ask bar')
+  expect(w.shell.innerHTML).toContain('/tmp/from-ask')
+
   await clickTarget(w, 'data-pick-root-folder')
   expect(w.actionPosts.some((p) => p.action === 'pickFolder')).toBe(true)
   expect(w.settingsPosts.at(-1)).toEqual({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/mnt/picked']})
 
+  // Removing a scanned root updates /api/settings only (never calls folderRemove)
+  const beforeFolderRm = actionsOf(w.actionPosts, 'folderRemove')
   const rmBtn = makeEl('')
   rmBtn.dataset = {rootRemove: '/home/ada/src'}
   await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-root-remove]' ? rmBtn : null)}})
   await new Promise((r) => setTimeout(r, 30))
-  expect(w.actionPosts.at(-1)).toEqual({action: 'folderRemove', args: ['/home/ada/src']})
+  expect(actionsOf(w.actionPosts, 'folderRemove')).toBe(beforeFolderRm)
   expect(w.settingsPosts.at(-1)).toEqual({roots: ['/mnt/hdd2/projects', '/mnt/picked']})
+
+  // Removing an Ask-bar extra folder calls folderRemove and refreshes foldersList
+  const extraRmBtn = makeEl('')
+  extraRmBtn.dataset = {extraFolderRemove: '/tmp/from-ask'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-extra-folder-remove]' ? extraRmBtn : null)}})
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.actionPosts.some((p) => p.action === 'folderRemove' && p.args[0] === '/tmp/from-ask')).toBe(true)
+  expect(w.shell.innerHTML).not.toContain('/tmp/from-ask')
 
   await clickTarget(w, 'data-roots-auto')
   expect(w.settingsPosts.at(-1)).toEqual({roots: []})
@@ -1372,24 +1263,21 @@ test('Machines pane wires retry, confirm+remove, test, add, move, and defaultMac
   expect(w.settingsPosts.at(-1)).toEqual({defaultMachine: 'vps'})
 })
 
-test('Profiles pane wires live actions and orders agy last', async () => {
+test('Profiles pane renders read-only LoginCards with green current chips, machine pickers, and no duplicated defaultMachine', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'claude', choices: ['agy', 'claude[work]', 'claude[missing]', 'pi']},
+    usage: PLAN_USAGE,
     profiles: {
       logins: {
         rows: [
-          {profile: 'claude[work]', login: 'usable'},
+          {profile: 'claude[work]', login: 'usable', current: ['studio'], behind: ['laptop']},
           {profile: 'claude[missing]', login: 'none'},
         ],
       },
     },
     answers: {
-      profileLogin: {ok: true, text: 'Opened login'},
-      profileDefault: {ok: true, text: 'Set default'},
-      profileRemove: {ok: true, text: 'Removed'},
       profilesRefresh: {ok: true, text: 'Refreshed'},
     },
   })
@@ -1397,52 +1285,32 @@ test('Profiles pane wires live actions and orders agy last', async () => {
   const html = w.shell.innerHTML
   expect(html.indexOf('data-prof-harness="claude[work]"')).toBeLessThan(html.indexOf('data-prof-harness="agy"'))
   expect(html).toContain('data-prof-refresh')
-  expect(html).toContain('data-prof-login="claude[missing]"')
-  expect(html).toContain('data-prof-default="claude[work]"')
+  expect(html).toContain('data-prof-chip="current"')
+  expect(html).toContain('data-prof-chip="behind"')
+  expect(html).not.toContain('data-prof-login=')
+  expect(html).not.toContain('data-prof-default=')
+  expect(html).not.toContain('data-prof-remove=')
+  expect(html).not.toContain('data-setting-select="defaultMachine"')
 
   await clickTarget(w, 'data-prof-refresh')
   expect(w.actionPosts.at(-1)).toEqual({action: 'profilesRefresh', args: []})
-
-  const loginEl = makeEl('')
-  loginEl.dataset = {profLogin: 'claude[missing]'}
-  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-login]' ? loginEl : null)}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(w.actionPosts.at(-1)).toEqual({action: 'profileLogin', args: ['claude[missing]']})
-
-  const defEl = makeEl('')
-  defEl.dataset = {profDefault: 'claude[work]'}
-  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-default]' ? defEl : null)}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(w.actionPosts.at(-1)).toEqual({action: 'profileDefault', args: ['claude[work]']})
-
-  const rmEl = makeEl('')
-  rmEl.dataset = {profRemove: 'claude[work]'}
-  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-remove]' ? rmEl : null)}})
-  expect(w.actionPosts.some((p) => p.action === 'profileRemove')).toBe(false)
-  const rmYes = makeEl('')
-  rmYes.dataset = {profRemoveYes: 'claude[work]'}
-  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-remove-yes]' ? rmYes : null)}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(w.actionPosts.at(-1)).toEqual({action: 'profileRemove', args: ['claude[work]']})
 })
 
 test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, and 403 remote guard', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     remote: {on: false, bind: '127.0.0.1', port: 47823, url: '', tailnet: false, pairing: false},
     tailscale: {state: 'off', message: 'Not running'},
     answers: {
       tailscaleOn: {ok: true, text: 'Enabled Tailscale'},
-      pair: {ok: true, text: 'Paired', data: {url: 'https://box.ts.net/?p=1234', svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'}},
+      pair: () => {
+        w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: '', tailnet: false, pairing: true, pairState: 'open'})
+        return {ok: true, text: 'Paired', data: {url: 'https://box.ts.net/?p=1234', svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'}}
+      },
       rotateToken: {ok: true, text: 'Rotated'},
-      railStatus: {ok: true, text: 'Running', data: {installed: true, enabled: true, shellActive: true}},
-      railEnable: {ok: true, text: 'Enabled'},
       updatesCheck: {ok: true, text: 'Checked', data: [{tool: 'herdr-core', installed: '0.1.0', latest: '0.2.0', state: 'behind'}]},
       update: {ok: true, text: 'Updated'},
-      hooksStatus: {ok: true, text: 'Loaded', data: {claude: true, codex: 'tui', pi: false}},
-      hooksInstall: {ok: true, text: 'Installed', data: {claude: true, codex: 'hook', pi: true}},
     },
   })
 
@@ -1467,7 +1335,6 @@ test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, 
   // Remote browser gets desktop-only message and disabled remote toggles
   const remoteW = await bootWebApp({
     hubOs: 'linux',
-    setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     settingsLocal: false,
     remote: {on: true, bind: '0.0.0.0', port: 47823, url: 'http://10.0.0.2:47823', tailnet: false, pairing: false},
@@ -1477,13 +1344,13 @@ test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, 
   expect(remoteW.shell.innerHTML).toContain('data-setting-toggle="remote" disabled')
 
   await w.openPane('rail')
-  expect(w.actionPosts.some((p) => p.action === 'railStatus')).toBe(true)
-  expect(w.shell.innerHTML).toContain('Enabled and running in Omarchy shell.')
-  await clickTarget(w, 'data-rail-enable')
-  expect(w.actionPosts.some((p) => p.action === 'railEnable')).toBe(true)
+  expect(w.actionPosts.some((p) => p.action === 'railStatus' || p.action === 'railEnable')).toBe(false)
+  expect(w.shell.innerHTML).not.toContain('data-rail-enable')
+  expect(w.shell.innerHTML).not.toContain('Keep Peek open')
 
   await w.openPane('setup')
-  expect(w.actionPosts.some((p) => p.action === 'hooksStatus')).toBe(true)
+  expect(w.shell.innerHTML).not.toContain('data-hooks-section')
+  expect(w.shell.innerHTML).toContain('data-doctor-run')
   await clickTarget(w, 'data-updates-check')
   expect(w.actionPosts.at(-1)).toEqual({action: 'updatesCheck', args: []})
   expect(w.shell.innerHTML).toContain('data-update-tool="herdr-core"')
@@ -1496,12 +1363,41 @@ test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, 
   await new Promise((r) => setTimeout(r, 20))
   expect(w.actionPosts.some((p) => p.action === 'update' && p.args[0] === 'reflex')).toBe(true)
 
-  const hookInst = makeEl('')
-  hookInst.dataset = {hooksInstall: 'pi'}
-  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-hooks-install]' ? hookInst : null)}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(w.actionPosts.some((p) => p.action === 'hooksInstall' && p.args[0] === 'pi')).toBe(true)
-
   await w.openPane('about')
-  expect(w.shell.innerHTML).toContain('herdr-core 0.1.0')
+  expect(w.shell.innerHTML).not.toContain('Tool versions')
+  expect(w.shell.innerHTML).not.toContain('Open Routing')
+})
+
+test('Mac hub skips Linux-only fontsList, profiles polling, and desktop labels, and signout clears background timers', async () => {
+  const mac = await bootWebApp({
+    hubOs: '',
+    state: SAMPLE_STATE,
+  })
+  expect(mac.getEl('sScaleLabel').textContent).toBe('Scale Mac view')
+  expect(mac.getEl('sFocusMac').textContent).toBe('Show on Mac')
+
+  await mac.openPane('terminal')
+  expect(mac.actionPosts.some((p) => p.action === 'fontsList')).toBe(false)
+  expect(mac.shell.innerHTML).not.toContain('data-term-font')
+
+  const fetchesBeforeProfiles = mac.fetches.length
+  await mac.openPane('profiles')
+  await mac.fireInterval(15000)
+  const profileFetches = mac.fetches.slice(fetchesBeforeProfiles).filter((u) => u.endsWith('profiles.json'))
+  expect(profileFetches).toEqual([])
+
+  const linux = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+  })
+  expect(linux.getEl('sScaleLabel').textContent).toBe('Scale desktop view')
+  expect(linux.getEl('sFocusMac').textContent).toBe('Show on desktop')
+
+  const signoutBtn = makeEl('signoutBtn')
+  await linux.dispatchDoc('click', {target: {closest: (s) => (s === '[data-signout]' ? signoutBtn : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  const fetchesAfterSignout = linux.fetches.length
+  await linux.tickAwake()
+  await linux.fireInterval(15000)
+  expect(linux.fetches.length).toBe(fetchesAfterSignout)
 })

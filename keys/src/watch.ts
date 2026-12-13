@@ -72,7 +72,7 @@ export async function watch(opts: {quiet: boolean}) {
 
   const supervise = async (held: string[]) => {
     const claude = new Set(held.filter(k => k.startsWith('claude')))
-    for (const k of daemons.keys()) if (!claude.has(k)) await stopDaemon(k, 'this Mac no longer holds it')
+    for (const k of daemons.keys()) if (!claude.has(k)) await stopDaemon(k, 'this machine no longer holds it')
     for (const key of claude) {
       const p = parse(key)
       const env = {...process.env, ...p.env, PATH: harnessPath()} as Record<string, string>

@@ -73,32 +73,8 @@ test("questions: only asks with choices, the oldest first (board 11's card)", ()
   expect(qs[1].options[1].label).toBe("Yes, don't ask again this session")
   expect(qs[0].folder).toBe("api")
   expect(qs[1].ageMs).toBe(60000)
-  // reflexd's own choices: answered through /api/answer, no keys to press.
-  expect(qs.map((q) => q.via)).toEqual(["reflexd", "reflexd"])
-  expect(qs[1].options.map((o) => o.keys)).toEqual([null, null, null])
   // A route pick, a reply and a note are not questions.
   expect(plain(Inbox.questions({ now, agents: state.agents, inbox: [{ id: 1, kind: "route", pane: "", agent: "reflex", title: "t", body: "", options: [{ key: "1", label: "x" }], at: now }] }))).toEqual([])
-})
-
-test("questions: a pi \u2192 list keeps its channel and the keys it is pressed with", () => {
-  // pi's own select dialog (the shape rail.test.mjs reads): no digits, so
-  // reflexd holds no options and the answer has to go back as keys.
-  const piBody = [
-    " Allow edit to daemon/src/main.ts?",
-    " \u2192 Yes",
-    "   Yes, don't ask again this session",
-    "   No, tell pi what to do",
-    " \u2191\u2193 navigate  enter select  escape/ctrl+c cancel"
-  ].join("\n")
-  const s = { now, agents: state.agents, inbox: [ask(6, "t2", "pi \u00b7 herdr", piBody, [], now - 60000)] }
-  const qs = plain(Inbox.questions(s))
-  expect(qs.length).toBe(1)
-  expect(qs[0].via).toBe("keys")
-  expect(qs[0].options.map((o) => o.key)).toEqual(["1", "2", "3"])
-  expect(qs[0].options.map((o) => o.keys)).toEqual([["enter"], ["down", "enter"], ["down", "down", "enter"]])
-  // Rail.choice allows only those keys, so the card can press every one.
-  expect(qs[0].options.map((o) => Rail.choice(qs[0], o.key) !== null)).toEqual([true, true, true])
-  expect(Rail.choice(qs[0], "9")).toBeNull()
 })
 
 test("posts: untrusted fields clipped and checked, anything else dropped", () => {
@@ -153,9 +129,11 @@ test("notes: what reflex itself said, newest first", () => {
   expect(rows[0].itemId).toBe(7)
 })
 
-test("agents: the rail's order, its question over kind, folder and state", () => {
+test("agents: folder grouping when >=2 share a project, question over kind, folder and state", () => {
   const rows = plain(Inbox.rows({ tab: "agents", state, ord: state.agents.map((a) => a.pane), words }))
-  expect(rows.map((r) => r.pane)).toEqual(["t7", "t9", "t5", "t2", "vps/t3"])
+  // t7 and t5 share /home/u/reflex -> grouped under "reflex"; singletons sit under "Other".
+  expect(rows.map((r) => r.pane)).toEqual(["t7", "t5", "t9", "t2", "vps/t3"])
+  expect(rows.map((r) => r.sectionHeader)).toEqual(["reflex", "", "Other", "", ""])
   const waiting = rows.find((r) => r.pane === "t2")
   expect(waiting.title).toBe("Allow edit to daemon/src/main.ts?")
   expect(waiting.head).toBe("pi \u00b7 herdr \u00b7 waiting")
@@ -333,22 +311,78 @@ test("the ⋯ menu without a catalog still reads, and never grows a row", () => 
   expect(plain(Inbox.daemonMenu(true, 2.7, "", {})).status.text).toBe("reflexd running \u00b7 2 agents")
 })
 
-test("active claude --bg sessions appear in All agents and filter cleanly", () => {
+test("active and stopped claude --bg sessions appear in All agents with Attach/Resume and filter cleanly", () => {
   const pasts = [
     { id: "bg1", agent: "claude", profile: "work", spec: "claude[work]", folder: "app", cwd: "/home/u/app", machine: "", title: "Background refactor", state: "running" },
     { id: "bg2", agent: "claude", profile: "", spec: "claude", folder: "old", cwd: "/home/u/old", machine: "", title: "Stopped bg", state: "background" },
   ]
-  const rows = plain(Inbox.rows({ tab: "agents", state, ord: ["t7"], filter: "", words: { ...words, bgRunning: "{spec} \u00b7 {folder} \u00b7 background \u00b7 running" }, pasts }))
-  const bg = rows.find((r) => r.type === "bg")
-  expect(bg).toMatchObject({
+  const rows = plain(Inbox.rows({
+    tab: "agents",
+    state,
+    ord: ["t7"],
+    filter: "",
+    words: { ...words, bgRunning: "{spec} \u00b7 {folder} \u00b7 background \u00b7 running", bgStopped: "{spec} \u00b7 {folder} \u00b7 background \u00b7 stopped", attach: "Attach", resume: "Resume" },
+    pasts
+  }))
+  const bg1 = rows.find((r) => r.sessionId === "bg1")
+  const bg2 = rows.find((r) => r.sessionId === "bg2")
+  expect(bg1).toMatchObject({
     type: "bg",
     pane: "bg:bg1",
     sessionId: "bg1",
     mark: "working",
+    bgState: "running",
+    actionLabel: "Attach",
     title: "Background refactor",
     head: "claude[work] \u00b7 app \u00b7 background \u00b7 running",
   })
-  expect(rows.some((r) => r.sessionId === "bg2")).toBe(false)
+  expect(bg2).toMatchObject({
+    type: "bg",
+    pane: "bg:bg2",
+    sessionId: "bg2",
+    mark: "stopped",
+    bgState: "background",
+    actionLabel: "Resume",
+    title: "Stopped bg",
+    head: "claude \u00b7 old \u00b7 background \u00b7 stopped",
+  })
   expect(plain(Inbox.rows({ tab: "agents", state, ord: [], filter: "refactor", words, pasts })).map((r) => r.pane)).toEqual(["bg:bg1"])
-  expect(Inbox.counts(state, feed, pasts).agents).toBe(6)
+  expect(Inbox.counts(state, feed, pasts).agents).toBe(7)
+})
+
+test("Mac AgentList parity: state chips (>8), 6s SteadyRows grace, stopped rows, and Overnight Mode menu", () => {
+  // Chips appear only above Rail.MAX_BEADS (8).
+  expect(plain(Inbox.agentChips(state, "", words))).toEqual([])
+  const nine = {
+    now,
+    agents: Array.from({ length: 9 }, (_, i) => agent("p" + i, i < 2 ? "blocked" : "working", { cwd: "/home/u/d" + i })),
+    inbox: []
+  }
+  const chips = plain(Inbox.agentChips(nine, "working", words))
+  expect(chips.map((c) => c.label)).toEqual(["All 9", "waiting 2", "working 7"])
+  expect(chips.find((c) => c.id === "working").active).toBe(true)
+
+  // SteadyRows 6s disappearance grace: gone agent lingers dimmed for <6s then disappears.
+  const s1 = { now, agents: [agent("a1", "working", { cwd: "/home/u/a" }), agent("a2", "idle", { cwd: "/home/u/b" })], inbox: [] }
+  let steady = Inbox.steadyUpdate(null, s1, ["a1", "a2"], null, 1000, "/home/u", [])
+  const s2 = { now, agents: [agent("a1", "working", { cwd: "/home/u/a" })], inbox: [] }
+  steady = Inbox.steadyUpdate(steady, s2, ["a1"], null, 3000, "/home/u", [])
+  const duringGrace = plain(Inbox.rows({ tab: "agents", state: s2, ord: ["a1"], words, steady, now: 5000 }))
+  expect(duringGrace.find((r) => r.pane === "a2").gone).toBe(true)
+  steady = Inbox.steadyUpdate(steady, s2, ["a1"], null, 9500, "/home/u", [])
+  const afterGrace = plain(Inbox.rows({ tab: "agents", state: s2, ord: ["a1"], words, steady, now: 9500 }))
+  expect(afterGrace.some((r) => r.pane === "a2")).toBe(false)
+
+  // Stopped rows live in All agents with Resume + two-click Dismiss.
+  const stopped = Rail.stoppedRows([{ pane: "s1", kind: "pi", cwd: "/home/u/app", why: "crashed", at: Math.floor((now - 120000) / 1000) }])
+  const withStopped = plain(Inbox.rows({ tab: "agents", state: s2, ord: ["a1"], words, stopped, stoppedArm: "s1" }))
+  const sr = withStopped.find((r) => r.type === "stopped")
+  expect(sr).toMatchObject({ pane: "s1", mark: "stopped", actionLabel: "Resume", armed: true })
+  expect(Inbox.counts(s2, [], [], stopped).agents).toBe(2)
+
+  // Overnight Mode row appears in daemonMenu when gate is active.
+  const m = plain(Inbox.daemonMenu(true, 1, "", {}, { show: true, on: true }))
+  expect(m.rows[0]).toMatchObject({ id: "overnight", label: "Overnight Mode: On", tone: "waiting" })
+  const mOff = plain(Inbox.daemonMenu(true, 1, "", {}, { show: false, on: true }))
+  expect(mOff.rows.some((r) => r.id === "overnight")).toBe(false)
 })

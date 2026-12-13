@@ -248,13 +248,13 @@ validate_action() {
     and (. as $doc | (.args // []) as $a | .action as $act |
       if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder" or $act == "routeKeyRemove" or $act == "routeKeyOpen" or $act == "pickFolder" or $act == "hotkeyInstall") and ($doc.local != true) then
         error("Change this on the desktop itself.")
-      elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
+      elif ($act | IN("restart", "log", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
                       "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
-                      "openData", "themesList", "themesFolder", "pickFolder", "hotkeyInstall")) then
+                      "openData", "themesList", "themesFolder", "foldersList", "pickFolder", "hotkeyInstall")) then
         ($a | length == 0)
       elif $act == "update" then
-        ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "reflex", "all"))
+        ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "instabox", "boat", "reflex", "all"))
       elif ($act == "routeKeyRemove" or $act == "routeKeyOpen") then
         ($a | length == 1) and ($a[0] | IN("typesafe", "gemini", "openai", "subq", "openrouter", "vercel"))
       elif ($act == "machineRetry" or $act == "machineRemove") then
@@ -430,59 +430,6 @@ dispatch_action() {
         write_done "$id" false "$out"
       fi
       ;;
-    railStatus)
-      om=$(find_cmd omarchy) || { write_done_text "$id" false "omarchy CLI not found."; return 0; }
-      if run_capture "$out" "$om" plugin list --json && jq -e 'type == "array"' "$out" >/dev/null 2>&1; then
-        shell_active=false
-        if os=$(find_cmd omarchy-shell) && "$os" shell ping >/dev/null 2>&1; then
-          shell_active=true
-        fi
-        jq --argjson active "$shell_active" '
-          (first(.[] | select(.id == "reflex.rail"))
-            // first(.[] | select((.id | tostring | endswith(".reflex.rail")) or .id == "reflex"))
-            // null) as $p
-          | {shellActive: $active, plugin: $p, installed: ($p != null), enabled: ($p.enabled // false)}
-        ' "$out" > "$data"
-        summary=$(jq -r '
-          if .installed and .enabled and .shellActive then "Rail enabled and running."
-          elif .installed and .enabled then "Rail enabled (shell not running)."
-          elif .installed then "Rail installed (disabled)."
-          else "Rail plugin not installed."
-          end
-        ' "$data")
-        write_done_text "$id" true "$summary" "$data"
-      else
-        write_done "$id" false "$out"
-      fi
-      ;;
-    railEnable)
-      om=$(find_cmd omarchy) || { write_done_text "$id" false "omarchy CLI not found."; return 0; }
-      if ! run_capture "$out" "$om" plugin enable reflex.rail --section right --index 0; then
-        write_done "$id" false "$out"
-        return 0
-      fi
-      synced=false
-      if sync_bin=$(find_cmd reflex-rail-sync 2>/dev/null || true) && [ -n "$sync_bin" ]; then
-        sync_dir=$(CDPATH='' cd -- "$(dirname -- "$sync_bin")" && pwd)
-        if [ -d "$sync_dir/../plugin/reflex.rail" ] || [ -d "$sync_dir/../../linux/plugin/reflex.rail" ] || [ "$sync_dir" != "$here" ]; then
-          sync_out="$TMP_DIR/$id.sync.txt"
-          if run_capture "$sync_out" "$sync_bin"; then
-            cat -- "$sync_out" >> "$out"
-            synced=true
-          else
-            cat -- "$sync_out" >> "$out"
-            write_done "$id" false "$out"
-            return 0
-          fi
-        fi
-      fi
-      if [ "$synced" = false ]; then
-        printf 'Skipped reflex-rail-sync (not installed).\n' >> "$out"
-      fi
-      jq -n --argjson synced "$synced" '{synced: $synced}' > "$data"
-      [ -s "$out" ] || printf 'Enabled reflex.rail.\n' > "$out"
-      write_done "$id" true "$out" "$data"
-      ;;
     doctor)
       doc=$(find_cmd reflex-doctor) || { write_done_text "$id" false "reflex-doctor not found."; return 0; }
       rc=0
@@ -608,8 +555,8 @@ dispatch_action() {
       fi
       ;;
     pair)
-      rem=$(find_cmd reflex-remote) || { write_done_text "$id" false "reflex-remote not found."; return 0; }
-      if ! run_capture "$out" "$rem" pair; then
+      pair_bin=$(find_cmd reflex-pair) || { write_done_text "$id" false "reflex-pair not found."; return 0; }
+      if ! run_capture "$out" "$pair_bin" --yes --no-wait; then
         write_done "$id" false "$out"
         return 0
       fi
@@ -698,6 +645,21 @@ dispatch_action() {
     profilesRefresh)
       rx=$(find_cmd reflex) || { write_done_text "$id" false "reflex not found."; return 0; }
       if run_capture "$out" "$rx" profiles; then
+        usage_json="$REFLEX_DATA/profile-usage.json"
+        need_usage=0
+        if [ ! -f "$usage_json" ]; then
+          need_usage=1
+        else
+          u_mtime=$(stat -c %Y "$usage_json" 2>/dev/null || echo 0)
+          u_now=$(date +%s)
+          case "$u_mtime" in
+            ''|*[!0-9]*) need_usage=1 ;;
+            *) [ $((u_now - u_mtime)) -ge 180 ] && need_usage=1 ;;
+          esac
+        fi
+        if [ "$need_usage" = 1 ] && rp=$(find_cmd reflex-profiles 2>/dev/null || true) && [ -n "$rp" ]; then
+          "$rp" usage >/dev/null 2>&1 || true
+        fi
         [ -s "$out" ] || printf 'Refreshed profiles.\n' > "$out"
         prof_json="${REFLEX_WEB:-$REFLEX_DATA/web}/profiles.json"
         if [ -s "$prof_json" ] && jq -e . "$prof_json" >/dev/null 2>&1; then
@@ -763,6 +725,15 @@ dispatch_action() {
       printf '{"sends":[],"corrections":[]}\n' > "$empty"
       write_json_0600 "$REFLEX_DATA/memory.json" "$empty"
       write_done_text "$id" true "Cleared Ask bar memory." "$empty"
+      ;;
+    foldersList)
+      folders_file="$REFLEX_DATA/folders.txt"
+      if [ -f "$folders_file" ]; then
+        jq -R -s 'split("\n") | map(select(length > 0))' "$folders_file" > "$data"
+      else
+        printf '[]\n' > "$data"
+      fi
+      write_done_text "$id" true "Loaded folders." "$data"
       ;;
     folderRemove)
       folders_file="$REFLEX_DATA/folders.txt"

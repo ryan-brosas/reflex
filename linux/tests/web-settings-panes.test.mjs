@@ -50,7 +50,18 @@ test('search reads the whole trimmed query, lowercased, in title or keywords or 
   expect(ids('no such setting')).toEqual([])
 })
 
-test('setup rows are read from the doctor and ok is never trusted', () => {
+test('rail keeps no Peek-pinning or Mac-only keywords', () => {
+  expect(S.filterPanes('keep peek open').map((p) => p.id)).toEqual([])
+  expect(S.filterPanes('keep the rail open').map((p) => p.id)).toEqual([])
+  expect(S.filterPanes('pinned').map((p) => p.id)).toEqual([])
+  const app = fs.readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
+  const rail = app.slice(app.indexOf('function renderRailSection'))
+  const linuxBlock = rail.slice(rail.indexOf('if (linux) {'), rail.indexOf('function renderProfilesSection'))
+  expect(linuxBlock).not.toContain('omarchy-shell reflex.rail peekPin')
+  expect(linuxBlock).not.toContain('Keep Peek open')
+})
+
+test('Setup checks parser keeps the doctor order and trusts state over ok', () => {
   expect(S.parseSetupChecks(null)).toBe(null)
   expect(S.parseSetupChecks(undefined)).toBe(null)
   expect(S.parseSetupChecks({exitCode: 1})).toBe(null)
@@ -66,7 +77,6 @@ test('setup rows are read from the doctor and ok is never trusted', () => {
     {id: 'machines', title: 'machines', state: 'info', ok: false},
   ])
   expect(rows.map((r) => r.id)).toEqual(['hc', 'rail', 'agents', 'reflexd', 'machines'])
-  // A row that claims ok with a failing state still counts as missing.
   expect(rows.map((r) => r.ok)).toEqual([true, false, false, false, true])
   expect(rows[2].state).toBe('fail')
   expect(rows[0].fix).toBe('')
@@ -74,22 +84,6 @@ test('setup rows are read from the doctor and ok is never trusted', () => {
   expect(S.setupMissing(rows)).toBe(3)
   expect(S.setupMissing([])).toBe(0)
   expect(S.setupMissing(null)).toBe(0)
-})
-
-test('the rail keeps Peek open: its words, and the commands the row hands over', () => {
-  // The Mac's "Keep the rail open" setting (Settings.swift:50): its own words
-  // reach the Edge & Rail pane, and no other pane claims them.
-  expect(S.filterPanes('keep the rail open').map((p) => p.id)).toEqual(['rail'])
-  expect(S.filterPanes('pinned').map((p) => p.id)).toEqual(['rail'])
-  expect(S.filterPanes('pin').map((p) => p.id)).toContain('rail')
-  // The Linux row is a pair of copy buttons, inside the pane's Linux block.
-  const app = fs.readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
-  const rail = app.slice(app.indexOf('function renderRailSection'))
-  const linuxBlock = rail.slice(rail.indexOf('if (linux) {'))
-  expect(linuxBlock).toContain('omarchy-shell reflex.rail peekPin true')
-  expect(linuxBlock).toContain('omarchy-shell reflex.rail peekPin false')
-  expect(linuxBlock).toContain('Keep Peek open')
-  expect(linuxBlock).toContain('esc still closes it')
 })
 
 test('a pane id is never guessed', () => {
@@ -156,6 +150,11 @@ test('back and forward travel one pane at a time without losing the other trail'
 })
 
 test('the trust pickers are the Mac TrustSection choices, in its order', () => {
+  expect(S.APPROVALS.moveApproval).toEqual([
+    ['ask', 'Ask every time'],
+    ['made', 'Allow for sandboxes Reflex made'],
+    ['always', 'Always allow'],
+  ])
   expect(S.APPROVALS.fileApproval).toEqual([
     ['ask', 'Ask every time'],
     ['made', 'Allow for sandboxes Reflex made'],
@@ -180,6 +179,8 @@ test('a stored approval outside its own key set reads as ask, never as an allow'
   expect(S.approvalValue({fileApproval: null}, 'fileApproval')).toBe('ask')
   expect(S.approvalValue(null, 'fileApproval')).toBe('ask')
   expect(S.approvalValue({fileApproval: 'always'}, 'nope')).toBe('ask')
+  expect(S.approvalValue({moveApproval: 'made'}, 'moveApproval')).toBe('made')
+  expect(S.approvalValue({moveApproval: 'macs'}, 'moveApproval')).toBe('ask')
 })
 
 test('the trust footer is the Mac sentence, a warning only when commands run unasked', () => {
@@ -306,7 +307,7 @@ test('queueAction keeps the result whole and polls at 250 ms for 15 s unless tol
   // The defaults, on the fake clock: a tick every 250 ms until 15 s are up.
   const c = clockOf()
   const t = fakeApi(() => ({ok: true, state: 'running', result: null}))
-  const out = await S.queueAction(t.call, 'doctor', [], {now: c.now, sleep: c.sleep})
+  const out = await S.queueAction(t.call, 'memoryList', [], {now: c.now, sleep: c.sleep})
   expect(out).toEqual({ok: false, text: 'Timed out waiting for reflex-actions.', timedOut: true})
   expect(new Set(c.sleeps)).toEqual(new Set([250]))
   expect(c.t).toBe(15000)

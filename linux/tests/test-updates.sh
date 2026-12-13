@@ -200,7 +200,7 @@ grep -qx 'reflex-updates: herdr-core did not update: it stopped with status 124.
 
 if sh "$subject" --update nonsense 2> /dev/null; then fail "an unknown tool exited 0"; fi
 if sh "$subject" --update 2> "$d/err"; then fail "a missing tool exited 0"; fi
-grep -qx 'reflex-updates: update what? herdr-core, herdr, jev-fabric, jev, reflex or all' "$d/err" ||
+grep -qx 'reflex-updates: update what? herdr-core, herdr, jev-fabric, jev, instabox, boat, reflex or all' "$d/err" ||
   fail "an unknown tool said: $(cat "$d/err")"
 
 # --reason and --failure on their own: what install.sh prints for a failure.
@@ -309,5 +309,56 @@ REFLEX_REPO="$d/selfrepo" sh "$subject" --update reflex > "$d/out" || fail "--up
 grep -qx 'ran reflex install.sh' "$LOG" || fail "--update reflex did not run install.sh"
 grep -qx 'systemctl --user restart reflexd' "$LOG" || fail "--update reflex did not restart reflexd"
 grep -qx 'reflex is 0.9.1' "$d/out" || fail "--update reflex output: $(cat "$d/out")"
+
+# instabox and boat emit rows only when installed (reusing reflex-tools logic).
+mkdir -p "$d/sandbox/bin" "$d/sandbox/data"
+for x in herdr-core herdr hc jev-fabric omarchy-notification-send systemctl; do
+  [ -e "$d/bin/$x" ] && ln -s "$d/bin/$x" "$d/sandbox/bin/$x"
+done
+cat > "$d/sandbox/bin/instabox" <<'EOF'
+#!/bin/sh
+echo "instabox $*" >> "$LOG"
+if [ "${1:-}" = update ]; then echo "instabox updated" >&2; exit 0; fi
+if [ "${1:-}" = version ]; then echo "instabox 0.4.0"; exit 0; fi
+exit 0
+EOF
+cat > "$d/sandbox/bin/boat" <<'EOF'
+#!/bin/sh
+echo "boat $*" >> "$LOG"
+if [ "${1:-}" = self-update ]; then echo "boat updated" >&2; exit 0; fi
+echo "boat 1.2.0"
+EOF
+cat > "$d/sandbox/bin/curl" <<'EOF'
+#!/bin/sh
+echo "curl $*" >> "$LOG"
+for a in "$@"; do
+  case $a in
+    *releases.herdr.dev/core/latest.json) printf '{"version":"0.1.24"}\n'; exit 0 ;;
+    *herdr.dev/latest.json) printf '{"version":"1.9.0"}\n'; exit 0 ;;
+    *jev-fabric/releases/latest) printf 'https://github.com/fabric-runtime/jev-fabric/releases/tag/v0.11.0\n'; exit 0 ;;
+    *instabox/latest) printf '{"version":"0.5.0"}\n'; exit 0 ;;
+    *api/boat/cli/version*) printf '{"version":"1.2.0"}\n'; exit 0 ;;
+  esac
+done
+exit 22
+EOF
+chmod +x "$d/sandbox/bin/instabox" "$d/sandbox/bin/boat" "$d/sandbox/bin/curl"
+: > "$LOG"
+REFLEX_DATA="$d/sandbox/data" PATH="$d/sandbox/bin:/usr/bin:/bin" \
+  INSTABOX_NPM_REGISTRY="https://npm.invalid" BOAT_API_URL="https://boat.invalid" \
+  sh "$subject" || fail "instabox/boat check failed"
+grep -qx 'instabox	0.4.0	0.5.0	behind' "$d/sandbox/data/updates.tsv" ||
+  fail "missing instabox row: $(cat "$d/sandbox/data/updates.tsv")"
+grep -qx 'boat	1.2.0	1.2.0	current' "$d/sandbox/data/updates.tsv" ||
+  fail "missing boat row: $(cat "$d/sandbox/data/updates.tsv")"
+grep -qx 'instabox version' "$LOG" || fail "instabox not asked with version subcommand"
+grep -qx 'boat --no-update --version' "$LOG" || fail "boat not asked with --no-update --version"
+: > "$LOG"
+REFLEX_DATA="$d/sandbox/data" PATH="$d/sandbox/bin:/usr/bin:/bin" sh "$subject" --update instabox > "$d/out" ||
+  fail "--update instabox failed"
+grep -qx 'instabox update' "$LOG" || fail "--update instabox did not run instabox update"
+REFLEX_DATA="$d/sandbox/data" PATH="$d/sandbox/bin:/usr/bin:/bin" sh "$subject" --update boat > "$d/out" ||
+  fail "--update boat failed"
+grep -qx 'boat self-update' "$LOG" || fail "--update boat did not run boat self-update"
 
 echo "ok: reflex-updates"

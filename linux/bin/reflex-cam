@@ -200,12 +200,115 @@ if (!token) {
 }
 
 const url = `ws://127.0.0.1:${port}/ws/cam?role=sink`
+const STANDBY_W = 1280
+const STANDBY_H = 720
+const STANDBY_IDLE_MS = Number(process.env.REFLEX_CAM_STANDBY_MS) || 1500
+const LETTERBOX_VF = 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=#141418'
+
 let ffmpeg = null
 let currentCodec = null
+let standbyProc = null
+let standbyFrame = null
+let standbyPump = null
+let standbyWatch = null
+let lastLiveFrameAt = 0
+let wsConnectedAt = 0
 let stopping = false
 let ws = null
 let keepalive = null
 let reconnectTimer = null
+
+function getStandbyFrame() {
+  if (standbyFrame) return standbyFrame
+  const header = Buffer.from(`P6\n${STANDBY_W} ${STANDBY_H}\n255\n`, 'ascii')
+  const pixels = Buffer.alloc(STANDBY_W * STANDBY_H * 3)
+  // Matte #141418 background matching app/Sources/ReflexCamera/main.swift.
+  for (let i = 0; i < pixels.length; i += 3) {
+    pixels[i] = 0x14
+    pixels[i + 1] = 0x14
+    pixels[i + 2] = 0x18
+  }
+  // Subtle centered matte card (#1e1e24 with 10% white border).
+  const cardW = 480
+  const cardH = 152
+  const x0 = Math.floor((STANDBY_W - cardW) / 2)
+  const y0 = Math.floor((STANDBY_H - cardH) / 2)
+  for (let y = y0; y < y0 + cardH; y++) {
+    const borderY = y === y0 || y === y0 + cardH - 1
+    for (let x = x0; x < x0 + cardW; x++) {
+      const border = borderY || x === x0 || x === x0 + cardW - 1
+      const idx = (y * STANDBY_W + x) * 3
+      pixels[idx] = border ? 0x36 : 0x1e
+      pixels[idx + 1] = border ? 0x36 : 0x1e
+      pixels[idx + 2] = border ? 0x3b : 0x24
+    }
+  }
+  standbyFrame = Buffer.concat([header, pixels])
+  return standbyFrame
+}
+
+function stopStandby() {
+  if (standbyPump) {
+    clearInterval(standbyPump)
+    standbyPump = null
+  }
+  if (!standbyProc) return
+  const proc = standbyProc
+  standbyProc = null
+  try {
+    proc.stdin?.end()
+  } catch {}
+  try {
+    proc.kill()
+  } catch {}
+}
+
+function startStandby() {
+  if (standbyProc || stopping) return
+  stopFfmpeg()
+  const frame = getStandbyFrame()
+  standbyProc = Bun.spawn(
+    [
+      'ffmpeg',
+      '-hide_banner',
+      '-loglevel',
+      'warning',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'ppm',
+      '-framerate',
+      '2',
+      '-i',
+      'pipe:0',
+      '-vf',
+      LETTERBOX_VF,
+      '-pix_fmt',
+      'yuv420p',
+      '-f',
+      'v4l2',
+      device,
+    ],
+    {stdin: 'pipe', stdout: 'ignore', stderr: 'inherit'},
+  )
+  const writeFrame = () => {
+    if (!standbyProc) return
+    try {
+      standbyProc.stdin?.write(frame)
+    } catch {
+      stopStandby()
+    }
+  }
+  writeFrame()
+  standbyPump = setInterval(writeFrame, 500)
+}
+
+function checkStandby() {
+  if (stopping || !ws || ws.readyState !== WebSocket.OPEN) return
+  const ref = lastLiveFrameAt || wsConnectedAt
+  if (!ref || Date.now() - ref < STANDBY_IDLE_MS) return
+  startStandby()
+}
 
 function stopFfmpeg() {
   if (!ffmpeg) return
@@ -220,7 +323,8 @@ function stopFfmpeg() {
   } catch {}
 }
 
-function startFfmpeg(codec, width, height, fps) {
+function startFfmpeg(codec, _width, _height, fps) {
+  stopStandby()
   const wantCodec = codec === 'jpeg' ? 'jpeg' : 'h264'
   if (ffmpeg && currentCodec === wantCodec) return ffmpeg
   stopFfmpeg()
@@ -231,10 +335,7 @@ function startFfmpeg(codec, width, height, fps) {
   } else {
     args.push('-f', 'h264', '-i', 'pipe:0')
   }
-  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
-    args.push('-vf', `scale=${Math.round(width)}:${Math.round(height)}`)
-  }
-  args.push('-pix_fmt', 'yuv420p', '-f', 'v4l2', device)
+  args.push('-vf', LETTERBOX_VF, '-pix_fmt', 'yuv420p', '-f', 'v4l2', device)
 
   currentCodec = wantCodec
   ffmpeg = Bun.spawn(['ffmpeg', ...args], {
@@ -264,9 +365,13 @@ function connect() {
   ws.binaryType = 'arraybuffer'
 
   ws.addEventListener('open', () => {
+    wsConnectedAt = Date.now()
+    lastLiveFrameAt = 0
     sendStatus(true)
     if (keepalive) clearInterval(keepalive)
     keepalive = setInterval(() => sendStatus(true), 15000)
+    if (standbyWatch) clearInterval(standbyWatch)
+    standbyWatch = setInterval(checkStandby, Math.min(250, Math.max(50, Math.floor(STANDBY_IDLE_MS / 3))))
   })
 
   ws.addEventListener('message', (ev) => {
@@ -276,6 +381,7 @@ function connect() {
         if (msg.type === 'ping') {
           ws.send(JSON.stringify({type: 'pong'}))
         } else if (msg.type === 'start') {
+          lastLiveFrameAt = Date.now()
           startFfmpeg(msg.codec, Number(msg.width), Number(msg.height), Number(msg.fps))
         } else if (msg.type === 'stop') {
           stopFfmpeg()
@@ -288,6 +394,7 @@ function connect() {
     if (buf.byteLength < 5) return
     const kind = buf[0]
     const payload = buf.subarray(5)
+    lastLiveFrameAt = Date.now()
     if (!ffmpeg) {
       startFfmpeg(kind === 3 ? 'jpeg' : 'h264', 0, 0, 30)
     }
@@ -303,6 +410,11 @@ function connect() {
       clearInterval(keepalive)
       keepalive = null
     }
+    if (standbyWatch) {
+      clearInterval(standbyWatch)
+      standbyWatch = null
+    }
+    stopStandby()
     stopFfmpeg()
     if (!stopping) {
       reconnectTimer = setTimeout(connect, 2000)
@@ -319,7 +431,9 @@ function connect() {
 function shutdown() {
   stopping = true
   if (keepalive) clearInterval(keepalive)
+  if (standbyWatch) clearInterval(standbyWatch)
   if (reconnectTimer) clearTimeout(reconnectTimer)
+  stopStandby()
   stopFfmpeg()
   try {
     ws?.close()
