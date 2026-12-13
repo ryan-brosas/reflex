@@ -167,7 +167,7 @@ BarWidget {
     if (!rail || preview) return
     if (!rail.openInbox(screenName)) return
     rail.inboxSetTab("agents")
-    if (stateWord) rail.inboxSetFilter(stateWord)
+    if (stateWord) rail.inboxSetStateFilter(stateWord)
   }
 
   // A bead's click: a waiting chip opens Peek on the newest question, while

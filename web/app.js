@@ -3554,7 +3554,7 @@
 
   // Only the Profiles pane draws the plan bars, so only it asks for them.
   function profilesPaneVisible() {
-    if (!authed || activeTab !== 'settings') return false
+    if (!linuxHubHere() || !authed || activeTab !== 'settings') return false
     const rx = settingsRegistry()
     return Boolean(rx) && settingsNav.pane === 'profiles'
   }
@@ -4786,6 +4786,10 @@
     } catch {}
     document.documentElement.dataset.hubOs = os
     document.documentElement.dataset.reflexBuild = build
+    const scaleLbl = $('sScaleLabel')
+    if (scaleLbl) scaleLbl.textContent = os === 'linux' ? 'Scale desktop view' : 'Scale Mac view'
+    const focusBtn = $('sFocusMac')
+    if (focusBtn) focusBtn.textContent = os === 'linux' ? 'Show on desktop' : 'Show on Mac'
   }
 
   // Linux harness & decision provider constants (sourced from /api/settings and /api/config).
@@ -4905,7 +4909,7 @@
   }
 
   async function refreshFonts() {
-    if (!authed || fontsLoaded) return
+    if (!linuxHubHere() || !authed || fontsLoaded) return
     try {
       const res = await runAction('fontsList')
       if (res && res.ok && Array.isArray(res.data)) {
@@ -5376,12 +5380,16 @@
             .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}">${l}</button>`)
             .join('')}</div>
         </div>
-        <div class="pref-row"><div><b>Font</b><span>Monospace font family for interactive terminals.</span></div>
+        ${
+          linuxHubHere()
+            ? `<div class="pref-row"><div><b>Font</b><span>Monospace font family for interactive terminals.</span></div>
           <select data-term-font>
             <option value=""${!termFont ? ' selected' : ''}>Default (Reflex Mono)</option>
             ${fonts.map((f) => `<option value="${esc(f)}"${termFont === f ? ' selected' : ''}>${esc(f)}</option>`).join('')}
           </select>
-        </div>
+        </div>`
+            : ''
+        }
       </div></div>`
       h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
       <div class="seg term-slots">${[
@@ -8634,6 +8642,12 @@
     const shell = $('shell')
     if (!authed) {
       agentsMounted = false
+      clearInterval(desktopListTimer)
+      desktopListTimer = null
+      clearInterval(awakeTimer)
+      awakeTimer = null
+      clearInterval(remoteTimer)
+      remoteTimer = null
       gateLoop()
       setupChecksLoop()
       syncPairPoll()
@@ -8738,7 +8752,7 @@
       void refreshMachines()
       if (linuxHubHere()) void refreshNewKeyword()
       if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
-      if (settingsNav.pane === 'terminal') void refreshFonts()
+      if (linuxHubHere() && settingsNav.pane === 'terminal') void refreshFonts()
       if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
       else void refreshProfiles()
       syncProfilesLoop()
@@ -11372,7 +11386,7 @@
       if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
       setupChecksLoop()
       if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
-      if (settingsNav.pane === 'terminal') void refreshFonts()
+      if (linuxHubHere() && settingsNav.pane === 'terminal') void refreshFonts()
       if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
     }
 
@@ -12119,6 +12133,12 @@
     if (target.closest('[data-signout]')) {
       token = ''
       authed = false
+      clearInterval(desktopListTimer)
+      desktopListTimer = null
+      clearInterval(awakeTimer)
+      awakeTimer = null
+      clearInterval(remoteTimer)
+      remoteTimer = null
       gateLoop()
       setupChecksLoop()
       stopPairPoll()

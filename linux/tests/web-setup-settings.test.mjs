@@ -1367,3 +1367,37 @@ test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, 
   expect(w.shell.innerHTML).not.toContain('Tool versions')
   expect(w.shell.innerHTML).not.toContain('Open Routing')
 })
+
+test('Mac hub skips Linux-only fontsList, profiles polling, and desktop labels, and signout clears background timers', async () => {
+  const mac = await bootWebApp({
+    hubOs: '',
+    state: SAMPLE_STATE,
+  })
+  expect(mac.getEl('sScaleLabel').textContent).toBe('Scale Mac view')
+  expect(mac.getEl('sFocusMac').textContent).toBe('Show on Mac')
+
+  await mac.openPane('terminal')
+  expect(mac.actionPosts.some((p) => p.action === 'fontsList')).toBe(false)
+  expect(mac.shell.innerHTML).not.toContain('data-term-font')
+
+  const fetchesBeforeProfiles = mac.fetches.length
+  await mac.openPane('profiles')
+  await mac.fireInterval(15000)
+  const profileFetches = mac.fetches.slice(fetchesBeforeProfiles).filter((u) => u.endsWith('profiles.json'))
+  expect(profileFetches).toEqual([])
+
+  const linux = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+  })
+  expect(linux.getEl('sScaleLabel').textContent).toBe('Scale desktop view')
+  expect(linux.getEl('sFocusMac').textContent).toBe('Show on desktop')
+
+  const signoutBtn = makeEl('signoutBtn')
+  await linux.dispatchDoc('click', {target: {closest: (s) => (s === '[data-signout]' ? signoutBtn : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  const fetchesAfterSignout = linux.fetches.length
+  await linux.tickAwake()
+  await linux.fireInterval(15000)
+  expect(linux.fetches.length).toBe(fetchesAfterSignout)
+})
