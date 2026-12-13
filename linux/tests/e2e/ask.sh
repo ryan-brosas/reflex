@@ -106,6 +106,23 @@ until_ask() {
   return 1
 }
 
+# Enter on one row only: if the bar is not on it, nothing is pressed. A stray
+# Enter would move a live session (a Move row) or open the folder chooser.
+enter_on() {
+  if until_ask 2 --arg id "$1" '.ask.selected == $id'; then
+    omarchy-shell reflex.rail askKey enter 2> /dev/null
+  else
+    echo "not on $1"
+  fi
+}
+
+# After a check that failed: every token and the words off, so the next check
+# starts from an empty bar and one failure is not repeated all the way down.
+clear_bar() {
+  for tk in machine harness newFolder resume; do omarchy-shell reflex.rail askRemoveToken "$tk" > /dev/null 2>&1; done
+  if dump && [ "$(jq '.ask.chars' "$w/dump")" -gt 0 ]; then omarchy-shell reflex.rail askKey esc > /dev/null 2>&1; fi
+}
+
 # Monitors the reflex-ask layer is on, one name per line.
 ask_layers() { hyprctl layers -j | jq -r 'to_entries[] | select([.value.levels[][] | .namespace] | index("reflex-ask")) | .key'; }
 
@@ -302,22 +319,32 @@ focus_monitor "$start_monitor"
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 
-# Just opened: every live session, under "Open a session".
-until_ask 3 '(.ask.rows | length) > 0' && jq -e '.ask.mode == "search" and .ask.rows[0].header == "Open a session" and ([.ask.rows[].header] | map(select(. != "")) | length) == 1' "$w/dump" > /dev/null &&
-  ok "just opened: $(jq '.ask.rows | length' "$w/dump") sessions under one header, in search" || bad "just opened: rows wrong"
+# Just opened: every live session, under "Open a session", then up to 4
+# earlier ones under "Resume" (5515f43; CommandBar.searchRows, :808).
+until_ask 3 '(.ask.rows | length) > 0' && jq -e '.ask as $a
+  | ([$a.rows[] | select(.kind == "resume")] | length) as $nr
+  | ([$a.rows[].kind] | index("resume")) as $r1
+  | $a.mode == "search" and $a.rows[0].header == "Open a session"
+    and ([$a.rows[].kind] | unique - ["session", "resume"]) == []
+    and ([$a.rows[] | select(.header != "") | .header]) == (if $nr > 0 then ["Open a session", "Resume"] else ["Open a session"] end)
+    and ($nr == 0 or ($nr <= 4 and ([$a.rows[$r1:][].kind] | all(. == "resume"))))' "$w/dump" > /dev/null &&
+  ok "just opened: $(jq '[.ask.rows[] | select(.kind == "session")] | length' "$w/dump") sessions under Open a session, $(jq '[.ask.rows[] | select(.kind == "resume")] | length' "$w/dump") earlier ones under Resume, in search" || bad "just opened: rows wrong"
 
-# The word finds the fake agent and nothing else; Enter would open it.
+# The word finds the fake agent and nothing else; Enter would open it. A
+# lookup with words ends with "Choose folder..." under Other (2a5deba, board
+# 18.3): no match, and the only row allowed besides the agent.
 omarchy-shell reflex.rail askType "$word" > /dev/null
-if until_ask 2 --arg id "s:$agent" '[.ask.rows[].id] == [$id] and .ask.selected == $id'; then
+if until_ask 2 --arg id "s:$agent" '[.ask.rows[] | select(.kind != "chooseFolder") | .id] == [$id] and .ask.selected == $id
+  and (.ask.rows | last | [.id, .header]) == ["choose", "Other"]'; then
   jq -e '.ask.rows[0].header == "Open a session" and (.ask.rows[0].detail | endswith("idle")) and .ask.footer.enter == "Open terminal"' "$w/dump" > /dev/null &&
     ok "\"$word\" finds $agent only, selected, Enter: Open terminal" || bad "\"$word\": header, detail or Enter wrong"
 else bad "\"$word\" did not find just $agent"; fi
 
 # Every word must match: with "pi" still it; with "claude", nothing.
 omarchy-shell reflex.rail askType " pi" > /dev/null
-until_ask 2 --arg id "s:$agent" '[.ask.rows[].id] == [$id]' && ok "\"$word pi\": still only $agent" || bad "\"$word pi\" lost it"
+until_ask 2 --arg id "s:$agent" '[.ask.rows[] | select(.kind != "chooseFolder") | .id] == [$id]' && ok "\"$word pi\": still only $agent" || bad "\"$word pi\" lost it"
 omarchy-shell reflex.rail askType " claude" > /dev/null
-until_ask 2 '(.ask.rows | length) == 0 and .ask.footer.icon == "search" and (.ask.footer.status | startswith("No session matches"))' &&
+until_ask 2 '([.ask.rows[] | select(.kind != "chooseFolder")] | length) == 0 and .ask.footer.icon == "search" and (.ask.footer.status | startswith("No session matches"))' &&
   ok "\"$word pi claude\": no rows, footer says no session matches" || bad "no-match footer missing"
 
 # The rows for a common word agree with reflexd: every agent whose title,
@@ -354,8 +381,7 @@ until_ask 2 '.ask.mode == "ask" and .ask.rows[0].header == "Sessions" and (.ask.
 # the most recent, and its window is in front.
 omarchy-shell reflex.rail askKey esc > /dev/null
 omarchy-shell reflex.rail askType "$word" > /dev/null
-until_ask 2 --arg id "s:$agent" '.ask.selected == $id' > /dev/null
-r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+r=$(enter_on "s:$agent")
 i=0
 until [ -n "$(wins_of "$agent")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
 opened=$(wins_of "$agent" | head -n 1)
@@ -382,12 +408,19 @@ omarchy-shell reflex.rail askKey up > /dev/null
 omarchy-shell reflex.rail askKey up > /dev/null
 until_ask 1 '.ask.selected == .ask.rows[0].id' && ok "up stops at the first row" || bad "up did not stop at the top"
 omarchy-shell reflex.rail askType "$word" > /dev/null
-until_ask 2 --arg id "s:$agent" '[.ask.rows[].id] == [$id] and .ask.selected == $id and .ask.userPicked' &&
+until_ask 2 --arg id "s:$agent" '[.ask.rows[] | select(.kind != "chooseFolder") | .id] == [$id] and .ask.selected == $id and .ask.userPicked' &&
   ok "typing kept your choice ($agent still listed)" || bad "typing lost the choice"
 
-# ctrl+N: row N. With one row, ctrl+2 is nothing; ctrl+1 focuses the
-# terminal it already has, never a second one.
-[ "$(omarchy-shell reflex.rail askKey ctrl+2 2> /dev/null)" = "no such row" ] && until_ask 1 '.ask.open' && ok "ctrl+2 with one row: nothing, bar stays" || bad "ctrl+2 acted"
+# ctrl+N: row N, deliberately. The list is the agent and, last under Other,
+# "Choose folder..." (2a5deba), so ctrl+2 would open the folder chooser on your
+# desktop and is never pressed here: the key past the last row is nothing, and
+# ctrl+1 focuses the terminal it already has, never a second one.
+dump
+rowsNow=$(jq '.ask.rows | length' "$w/dump")
+if [ "$rowsNow" -ge 1 ] && [ "$rowsNow" -le 8 ] &&
+  [ "$(omarchy-shell reflex.rail askKey "ctrl+$((rowsNow + 1))" 2> /dev/null)" = "no such row" ] && until_ask 1 '.ask.open'; then
+  ok "ctrl+$((rowsNow + 1)) past the last of $rowsNow rows: nothing, bar stays"
+else bad "ctrl+$((rowsNow + 1)) with $rowsNow rows acted"; fi
 [ "$(omarchy-shell reflex.rail askKey ctrl+1 2> /dev/null)" = opened ] && sleep 0.5 && [ "$(wins_of "$agent" | wc -l)" = 1 ] && until_ask 1 '.ask.open == false' &&
   ok "ctrl+1 opened row 1: the same window, bar closed" || bad "ctrl+1: $(wins_of "$agent" | wc -l) windows"
 
@@ -413,7 +446,7 @@ while [ "$i" -lt 60 ]; do
   sleep 0.25
   i=$((i + 1))
 done
-if [ "$r" = closing ] && [ "$gone" = 1 ] && until_ask 3 --argjson b "$before" '.closed == $b + 1 and (.ask.rows | length) == 0 and .ask.footer.icon == "search"'; then
+if [ "$r" = closing ] && [ "$gone" = 1 ] && until_ask 3 --argjson b "$before" '.closed == $b + 1 and ([.ask.rows[] | select(.kind != "chooseFolder")] | length) == 0 and .ask.footer.icon == "search"'; then
   ok "pressed twice: reflexd closed $agent; its row is gone"
 else bad "second press said '$r', gone=$gone"; fi
 omarchy-shell reflex.rail askClose > /dev/null 2>&1
@@ -616,23 +649,29 @@ get() { printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5
 get /api/config > "$w/config"
 dump
 asked7=$(jq '.ask.asked' "$w/dump")
-# The commands, worked out here: your default first, then config's other
-# choices (a kind, or a kind's spec) whose harness is on PATH, then /new.
+# The commands, worked out here as the Mac lists them (SlashCommand.all, :76):
+# /resume, your default, then config's other choices (a kind, or a kind's spec)
+# whose harness is on PATH, then /new and /folder. With no profile spec among
+# the choices they keep Onboarding's order (e678369), not config's.
 dflt=$(jq -r .harness "$w/config")
-want="c:/$dflt"
-for k in $(jq -r '.choices[] | strings | select(test("^[a-z][a-z0-9-]{0,31}(\\[[^\\]]{1,64}\\])?$"))' "$w/config" | awk '!seen[$0]++'); do
+want="c:/resume c:/$dflt"
+for k in $(jq -r --arg order "claude codex pi pi-fabric grok opencode amp agy" '
+  ($order | split(" ")) as $o
+  | ([.choices[]? | strings | select(test("^[a-z][a-z0-9-]{0,31}(\\[[^\\]]{1,64}\\])?$"))] | reduce .[] as $k ([]; if index([$k]) then . else . + [$k] end)) as $c
+  | if ($c | any(contains("["))) or ($c | length) < 2 then $c[]
+    else ($c | to_entries | sort_by([(.value as $v | ($o | index([$v]))) // ($o | length), .key]) | .[].value) end' "$w/config"); do
   [ "$k" = "$dflt" ] && continue
   command -v "${k%%\[*}" > /dev/null 2>&1 && want="$want c:/$k"
 done
-want="$want c:/new"
-h2=$(echo "$want" | awk '{print $2}' | sed 's|^c:/||')
+want="$want c:/new c:/folder"
+h2=$(echo "$want" | awk '{print $3}' | sed 's|^c:/||')
 focus_monitor "$start_monitor"
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 omarchy-shell reflex.rail askType / > /dev/null
-if until_ask 2 --arg want "$want" --arg d "$dflt" '.ask.mode == "commands" and ([.ask.rows[].id] | join(" ")) == $want and .ask.rows[0].header == "Commands" and .ask.selected == "c:/" + $d and .ask.footer.enter == "Use /" + $d'; then
+if until_ask 2 --arg want "$want" --arg d "$dflt" '.ask.mode == "commands" and ([.ask.rows[].id] | join(" ")) == $want and .ask.rows[0].header == "Commands" and .ask.rows[1].id == "c:/" + $d and .ask.selected == "c:/resume" and .ask.footer.enter == "Use /resume"'; then
   shot ask-commands.png
-  ok "\"/\": $(jq '.ask.rows | length' "$w/dump") commands, /$dflt first and selected, then the others on PATH, then /new"
+  ok "\"/\": $(jq '.ask.rows | length' "$w/dump") commands, /resume first and selected, /$dflt the first harness, then the others on PATH, then /new and /folder"
 else bad "commands: want $want"; fi
 omarchy-shell reflex.rail askType "$(printf %s "$h2" | cut -c1-2)" > /dev/null
 prefix=$(printf %s "$h2" | cut -c1-2)
@@ -643,14 +682,14 @@ until_ask 2 --arg want "$wantp" '([.ask.rows[].id] | join(" ")) == $want' && ok 
 r=$(omarchy-shell reflex.rail askEnterOn "c:/$h2" 2> /dev/null)
 state
 if [ "$r" = applied ] && until_ask 2 --arg h "$h2" --slurpfile s "$w/state" '
-  .ask.tokens == {machine: "", harness: $h, newFolder: false} and .ask.chars == 0 and .ask.mode == "ask"
+  .ask.tokens == {machine: "", harness: $h, newFolder: false, resume: false} and .ask.chars == 0 and .ask.mode == "ask"
   and .ask.placeholder == "Ask a new \($h) session, or your agents\u2026"
   and ([.ask.rows[] | select(.kind == "session") | .id] | sort) == ([$s[0].agents[] | select(.kind == $h) | "s:" + .pane] | sort)
-  and .ask.footer.hints[1].key == "backspace"'; then
+  and (.ask.footer.hints | map(select(.key == "backspace")) | .[0].what) == "drop /\($h)"'; then
   ok "/$h2 is a token: $(jq '[.ask.rows[] | select(.kind == "session")] | length' "$w/dump") of its sessions, placeholder and hints as board 6"
 else bad "/$h2 said '$r'"; fi
 r=$(omarchy-shell reflex.rail askKey backspace 2> /dev/null)
-[ "$r" = dropped ] && until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: false} and .ask.mode == "search"' &&
+[ "$r" = dropped ] && until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: false, resume: false} and .ask.mode == "search"' &&
   ok "backspace on the empty field took /$h2 off" || bad "backspace said '$r'"
 omarchy-shell reflex.rail askType "/$h2 " > /dev/null
 until_ask 2 --arg h "$h2" '.ask.tokens.harness == $h and .ask.chars == 0' && ok "typing \"/$h2 \" makes the same token" || bad "typed /$h2 made no token"
@@ -660,17 +699,17 @@ omarchy-shell reflex.rail askKey backspace > /dev/null
 omarchy-shell reflex.rail askType "/$h2 " > /dev/null
 omarchy-shell reflex.rail askType "/new " > /dev/null
 omarchy-shell reflex.rail askType "words" > /dev/null
-if until_ask 2 --arg h "$h2" '.ask.tokens == {machine: "", harness: $h, newFolder: true} and .ask.chars == 5'; then
+if until_ask 2 --arg h "$h2" '.ask.tokens == {machine: "", harness: $h, newFolder: true, resume: false} and .ask.chars == 5'; then
   shot ask-token-x.png
   r=$(omarchy-shell reflex.rail askRemoveToken harness 2> /dev/null)
-  if [ "$r" = removed ] && until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: true} and .ask.chars == 5'; then
+  if [ "$r" = removed ] && until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: true, resume: false} and .ask.chars == 5'; then
     ok "x on /$h2 took it off; /new and the words stayed"
   else bad "x on /$h2 said '$r': $(jq -c .ask.tokens "$w/dump")"; fi
   [ "$(omarchy-shell reflex.rail askRemoveToken harness 2> /dev/null)" = none ] || bad "x on a token that is not there did something"
 else bad "/$h2 /new words: $(jq -c '[.ask.tokens, .ask.chars]' "$w/dump")"; fi
 omarchy-shell reflex.rail askRemoveToken newFolder > /dev/null
 omarchy-shell reflex.rail askKey esc > /dev/null
-until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: false} and .ask.chars == 0 and .ask.open' || bad "tokens and words did not clear: $(jq -c '[.ask.tokens, .ask.chars, .ask.open]' "$w/dump")"
+until_ask 2 '.ask.tokens == {machine: "", harness: "", newFolder: false, resume: false} and .ask.chars == 0 and .ask.open' || { bad "tokens and words did not clear: $(jq -c '[.ask.tokens, .ask.chars, .ask.open]' "$w/dump")"; clear_bar; }
 
 # @machine: its sessions and, before you type, its folders as reflexd has
 # them; no /new under it.
@@ -687,16 +726,20 @@ if [ -n "$m1" ]; then
     .ask.tokens.machine == $m and .ask.placeholder == "Search or ask on \($m)\u2026"
     and ([.ask.rows[] | select(.kind == "folder") | .id]) == ([$f[0].folders[].path | "f:" + .][:5])
     and ([.ask.rows[] | select(.kind == "session") | .id] | sort) == ([$s[0].agents[] | select(.pane | startswith($m + "/")) | "s:" + .pane] | sort)
-    and all(.ask.rows[]; .chip == $m)
+    and all(.ask.rows[] | select(.kind != "move"); .chip == $m)
+    and all(.ask.rows[] | select(.kind == "move"); (.id | ltrimstr("mv:") | rtrimstr(":" + $m)) as $pane
+      | .id == "mv:" + $pane + ":" + $m and ($pane | startswith($m + "/") | not) and ($s[0].agents | any(.pane == $pane)))
+    and ([.ask.rows[] | select(.kind == "move")] | length) <= 6
     and ([.ask.footer.hints[].what] | index("drop @" + $m)) != null'; then
     shot ask-machine.png
-    ok "@$m1: its $(jq '[.ask.rows[] | select(.kind == "session")] | length' "$w/dump") sessions and $(jq '[.ask.rows[] | select(.kind == "folder")] | length' "$w/dump") folders as reflexd has them, every row wears $m1"
+    ok "@$m1: its $(jq '[.ask.rows[] | select(.kind == "session")] | length' "$w/dump") sessions and $(jq '[.ask.rows[] | select(.kind == "folder")] | length' "$w/dump") folders as reflexd has them, every row wears $m1, and $(jq '[.ask.rows[] | select(.kind == "move")] | length' "$w/dump") Move rows offer the sessions that are not there yet"
+    [ "$(jq '.folders | length' "$w/mfolders")" = 0 ] && echo "note: reflexd lists no folders on $m1 (machines/$m1.folders is empty); its folder rows are not checked"
   else bad "@$m1 rows disagree with /api/folders?machine=$m1 or /api/state"; fi
   omarchy-shell reflex.rail askType / > /dev/null
   until_ask 2 '.ask.mode == "commands" and all(.ask.rows[]; .id != "c:/new")' && ok "under @$m1, no /new" || bad "/new offered under @$m1"
   omarchy-shell reflex.rail askKey esc > /dev/null
   omarchy-shell reflex.rail askKey backspace > /dev/null
-  until_ask 2 '.ask.tokens.machine == ""' > /dev/null || bad "@$m1 did not come off"
+  until_ask 2 '.ask.tokens.machine == ""' > /dev/null || { bad "@$m1 did not come off"; clear_bar; }
 else
   echo "note: reflexd knows no other machine; @ checks skipped"
 fi
@@ -720,7 +763,7 @@ else bad "/new rows"; fi
 sleep 1.2
 dump
 jq -e --argjson a "$asked7" '.ask.asked == $a' "$w/dump" > /dev/null && ok "/new asked TypeSafe nothing after 1.2 s" || bad "/new asked TypeSafe"
-r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+r=$(enter_on new)
 if [ "$r" = naming ] && until_ask 2 --arg n "e2e-scratch-$$" '.ask.naming and .ask.newName == $n and .ask.nameFocused and .ask.footer.enter == "Create folder and start" and .ask.footer.hints[0].key == "esc"'; then
   ok "Enter: the name in place, focused, \"Create folder and start\""
 else bad "Enter on the new folder said '$r'"; fi
@@ -729,11 +772,11 @@ until_ask 2 --arg n "e2e-scratch-$$-x" '.ask.newName == $n' && ok "typing into t
 shot ask-naming.png
 r=$(omarchy-shell reflex.rail askKey esc 2> /dev/null)
 until_ask 2 '.ask.naming == false and .ask.tokens.newFolder and .ask.chars > 0 and .ask.focused' && ok "esc leaves the name, keeps the request" || bad "esc while naming said '$r'"
-omarchy-shell reflex.rail askKey enter > /dev/null
+enter_on new > /dev/null
 omarchy-shell reflex.rail askType "-x" > /dev/null
 state
 jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
-r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+r=$(enter_on new)
 label="new folder · $dflt in e2e-scratch-$$-x"
 if [ "$r" = starting ] && until_ask 5 --arg l "Starting $label" '.ask.phase == "sent" and .ask.phaseLabel == $l'; then
   ok "Enter again: $(jq -r .ask.phaseLabel "$w/dump")"
@@ -781,10 +824,15 @@ if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null
   newdir="$parent/e2e-scratch-$$-x"
   opens=$(jq .startOpens "$w/dump")
   until_ask 2 '.ask.open' > /dev/null || omarchy-shell reflex.rail ask > /dev/null
+  until_ask 3 '.ask.revealed' > /dev/null
   omarchy-shell reflex.rail askType "/claude " > /dev/null
   omarchy-shell reflex.rail askType "/new " > /dev/null
   omarchy-shell reflex.rail askType "$nreq" > /dev/null
-  omarchy-shell reflex.rail askKey enter > /dev/null
+  # As in section 7: the new folder's row is listed and drawn before Enter asks
+  # for its name field.
+  until_ask 2 '.ask.selected == "new"' > /dev/null
+  sleep 0.5
+  enter_on new > /dev/null
   until_ask 3 '.ask.naming and .ask.nameFocused' > /dev/null || bad "claude start: naming not focused"
   omarchy-shell reflex.rail askType " x" > /dev/null
   if ! until_ask 2 --arg n "e2e-scratch-$$-x" '.ask.newName == $n'; then
@@ -793,7 +841,7 @@ if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null
   fi
   state
   jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
-  r=$(omarchy-shell reflex.rail askKey enter 2> /dev/null)
+  r=$(enter_on new)
   if [ "$r" = starting ] && until_ask 10 --arg f "e2e-scratch-$$-x" 'any(.beads[]; .starting and .kind == "claude" and .folder == $f and .mark == "working")'; then
     ok "claude starting in e2e-scratch-$$-x: a starting bead, first on the rail ($(jq -c '[.beads[0] | .key, .mark]' "$w/dump"))"
   else bad "no starting bead (Enter said '$r'): $(jq -c '[.beads[] | select(.starting)]' "$w/dump")"; fi
@@ -918,14 +966,23 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   until_ask 2 '.ask.footer.hints[0].key == "ctrl+z" and (.ask.footer.hints[0].what | startswith("bring back \u201ctell "))' &&
     ok "opened empty: \"ctrl+z $(jq -r '.ask.footer.hints[0].what' "$w/dump")\"" || bad "no ctrl+z hint: $(jq -c .ask.footer "$w/dump")"
   r=$(omarchy-shell reflex.rail askKey ctrl+z 2> /dev/null)
+  # Board 18.2: until the words change the footer reads "your request is back".
+  if [ "$r" = restored ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) and .ask.mode == "ask" and .ask.lost == ""
+    and .ask.footer.status == "your request is back \u00b7 esc lets it go"'; then
+    ok "ctrl+z brought it back: \"$(jq -r .ask.footer.status "$w/dump")\""
+  else bad "ctrl+z said '$r': $(jq -c '.ask | [.chars, .mode, .lost, .footer.status]' "$w/dump")"; fi
+  # TypeSafe asks 500 ms after a change, and a change is what ends "your request
+  # is back" before a failure lands (6a2cb7f): one space, then the no-key answer
+  # is landed, with no call, before the pause is up.
+  omarchy-shell reflex.rail askType " " > /dev/null
   r2=$(omarchy-shell reflex.rail askNoAnswer "no credential (e2e)" 2> /dev/null)
-  if [ "$r" = restored ] && [ "$r2" = ok ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) and .ask.mode == "ask" and .ask.lost == ""
+  if [ "$r2" = ok ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) + 1 and .ask.mode == "ask" and .ask.lost == ""
     and .ask.fresh and (.ask.answer.ok | not) and .ask.pick == "" and all(.ask.rows[]; .pick | not)
     and .ask.footer.tone == "urgent" and .ask.footer.status == "No TypeSafe key yet \u2014 paste one with reflex-decision-key"
     and (.ask.footer.enter | test("^(Send to|Start) "))'; then
     shot ask-nokey.png
-    ok "ctrl+z brought it back; no key: amber, no pick, \"$(jq -r .ask.footer.enter "$w/dump")\" (board 6 state 10)"
-  else bad "ctrl+z said '$r', askNoAnswer '$r2': $(jq -c '.ask | [.chars, .mode, .fresh, .pick, .footer]' "$w/dump")"; fi
+    ok "no key: amber, no pick, \"$(jq -r .ask.footer.enter "$w/dump")\" (board 6 state 10)"
+  else bad "askNoAnswer said '$r2': $(jq -c '.ask | [.chars, .mode, .fresh, .pick, .footer]' "$w/dump")"; fi
   r=$(omarchy-shell reflex.rail askEnterOn "s:$agent4" 2> /dev/null)
   if [ "$r" = sending ] && until_ask 5 '.ask.phase == "sent"'; then ok "no key: the row you chose still got it"; else bad "no-key Enter said '$r'"; fi
   i=0

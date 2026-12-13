@@ -23,6 +23,14 @@ out=${E2E_OUT:-/tmp/reflex-e2e}
 mkdir -p "$out"
 w=$(mktemp -d)
 began=$(date '+%Y-%m-%d %H:%M:%S')
+# hyprctl finds Hyprland by HYPRLAND_INSTANCE_SIGNATURE, which a shell started
+# outside the session (an agent's, a service's) lacks: use the running one's.
+if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+  for hy in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/; do
+    [ -S "$hy.socket.sock" ] && HYPRLAND_INSTANCE_SIGNATURE=$(basename "$hy")
+  done
+  export HYPRLAND_INSTANCE_SIGNATURE
+fi
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
 port=$(setting REFLEX_PORT)
@@ -64,9 +72,26 @@ trap 'exit 130' INT TERM
 # Type a word into the fake agent and press enter. hc keys, not hc send:
 # hc refuses send to an agent that is blocked on you.
 type_word() {
+  # The fake agent echoes what it is typed, so a screen that does not change
+  # means the keys never reached it: say so, and send them once more.
+  tw_was=$(hc read "$agent" 2> /dev/null | cksum)
   # shellcheck disable=SC2046 # one key per letter
   hc keys "$agent" $(printf '%s' "$1" | sed 's/./& /g') enter > /dev/null 2>&1
+  tw_i=0
+  while [ "$(hc read "$agent" 2> /dev/null | cksum)" = "$tw_was" ] && [ "$tw_i" -lt 8 ]; do
+    sleep 0.25
+    tw_i=$((tw_i + 1))
+  done
+  if [ "$tw_i" -ge 8 ]; then
+    echo "note: \"$1\" did not reach $agent's screen in 2 s; sent again"
+    # shellcheck disable=SC2046 # one key per letter
+    hc keys "$agent" $(printf '%s' "$1" | sed 's/./& /g') enter > /dev/null 2>&1
+  fi
 }
+
+# What the fake agent's screen ends with, for a failure about its state:
+# stray input (a terminal's own replies) shows here as ^[ sequences.
+screen_tail() { hc read "$agent" 2> /dev/null | grep -v '^[[:space:]]*$' | tail -n 8 | cat -v | sed 's/^/     | /'; }
 
 dump() { omarchy-shell reflex.rail dump > "$w/dump" 2> /dev/null && jq -e . "$w/dump" > /dev/null 2>&1; }
 state() { printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port/api/state" > "$w/state" 2> /dev/null; }
@@ -353,8 +378,10 @@ else
   if [ "$armpane" = "" ]; then ok "close agent: the arming ran out after 3 s"; else bad "close agent: still armed as \"$armpane\" after 3 s"; fi
   said=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
   said2=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
+  # On a full rail an idle pane has no bead of its own, so its bead being
+  # gone proves nothing: wait for reflexd's answer, which `closed` counts.
   if [ "$said" = "armed" ] && [ "$said2" = "closing" ] &&
-    until_rail 20 --arg q "$gone" 'all(.beads[]; .pane != $q) and .closeArmed == ""' &&
+    until_rail 20 --arg q "$gone" --argjson c "${closed0:-0}" 'all(.beads[]; .pane != $q) and .closeArmed == "" and .closed > $c' &&
     dump && [ "$(jq '.closed' "$w/dump")" -gt "${closed0:-0}" ]; then
     ok "close agent: the second press ended $gone, its bead left (closed $(jq '.closed' "$w/dump"))"
   else
@@ -439,6 +466,16 @@ if peek_on; then
   opened=$(win)
   if [ -n "$opened" ] && until_rail 5 '.peek == null'; then ok "enter on the card opened $agent's terminal"; else bad "enter on the card did not open the terminal"; fi
   hc keys "$agent" 1 > /dev/null 2>&1
+  # Its question stays listed while its terminal has the keys (Asks.swift
+  # clearsOnFocus, a348ebd) until reflexd sees the answer land: wait for that,
+  # so the next card opens on the next question, not on this one. reflexd
+  # holds an answer typed in the terminal for up to 10 s while the same prompt
+  # is still painted (main.ts stabilizeBlockedAgent), and this agent leaves it.
+  if ! { until_rail 15 'any(.beads[]; .pane == $pane and .mark == "working")' &&
+    until_state 15 '(.inbox // []) | map(select(.pane == $pane and .kind == "ask")) | length == 0'; }; then
+    bad "the question answered in its terminal stayed listed"
+    screen_tail
+  fi
   [ -n "$opened" ] && hyprctl dispatch "hl.dsp.window.close({ window = \"address:$opened\" })" > /dev/null 2>&1
   [ -n "$was" ] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$was\" })" > /dev/null 2>&1
 else
@@ -507,34 +544,40 @@ if [ "${E2E_PI:-1}" = 1 ] && command -v pi > /dev/null 2>&1; then
   piagent=""
 fi
 
-# 3e. Waiting signal: each wait sends one notification,
-#     "pi is waiting · <folder>" over its question, whose Answer runs
-#     omarchy-shell reflex.rail peekHere <pane>; staying blocked and
-#     reconnecting send none. The bump is drawn from the same arrival;
-#     arrivals counts them. So far the fake agent has waited 5 times (step 2,
-#     3 in step 3c, 1 in step 3c2).
-waits=5
+# 3e. Waiting signal, by the Mac's rule (Asks.swift shouldSurface, a348ebd):
+#     a new question sends one notification, "pi is waiting · <folder>" over
+#     its question, whose Answer runs omarchy-shell reflex.rail peekHere
+#     <pane>, and bumps the bead (arrivals counts them). A question within
+#     10 s of the pane's last one is not news (a redraw or an edit renumbers
+#     the same prompt); staying blocked and reconnecting send none. How many
+#     of the waits so far (step 2, 3c, 3c2) were news depends on how far apart
+#     they came, so this counts from here: each notification so far is the
+#     fake agent's question.
 until_rail 15 'any(.beads[]; .pane == $pane and .mark == "working")' || bad "fake agent did not get back to work"
-want=$(printf 'pi is waiting · %s\tAllow e2e edit to notes.txt?\npi is waiting · %s\tDo you want to proceed?' "$(basename "$repo")" "$(basename "$repo")")
-if until_notes 5 "$agent" "$waits" && [ "$(notes "$agent" | sort -u)" = "$want" ] && [ "$(notes "$agent" | grep -c .)" = "$waits" ]; then
-  ok "$waits waits, $waits notifications: \"$(notes "$agent" | tail -n 1 | tr '\t' '/')\""
+printf 'pi is waiting · %s\tAllow e2e edit to notes.txt?\npi is waiting · %s\tDo you want to proceed?\n' "$(basename "$repo")" "$(basename "$repo")" > "$w/want"
+heard=$(notes "$agent" | grep -c .)
+if [ "$heard" -ge 1 ] && ! notes "$agent" | grep -qvxF -f "$w/want"; then
+  ok "$heard notifications for the waits so far, each its question: \"$(notes "$agent" | tail -n 1 | tr '\t' '/')\""
 else
-  bad "notifications for $waits waits: $(notes "$agent" | tr '\t\n' '|;')"
+  bad "notifications for the waits so far: $(notes "$agent" | tr '\t\n' '|;')"
 fi
+# Quiet for longer than the window, then a new question: news.
+sleep 11
 dump && arrived=$(jq .arrivals "$w/dump")
 type_word blocked
-waits=$((waits + 1))
-if until_rail 20 --argjson n "${arrived:-0}" 'any(.beads[]; .pane == $pane and .mark == "waiting") and .arrivals == $n + 1' && until_notes 5 "$agent" "$waits"; then
-  ok "a new wait: the bead bumped (arrival $(jq .arrivals "$w/dump")) and one notification went"
+heard=$((heard + 1))
+if until_rail 20 --argjson n "${arrived:-0}" 'any(.beads[]; .pane == $pane and .mark == "waiting") and .arrivals == $n + 1' && until_notes 5 "$agent" "$heard"; then
+  ok "a new question after 10 s quiet: the bead bumped (arrival $(jq .arrivals "$w/dump")) and one notification went"
 else
-  bad "new wait: arrivals $(jq .arrivals "$w/dump" 2> /dev/null), notifications $(notes "$agent" | grep -c .) for $waits waits"
+  bad "new question after 10 s quiet: arrivals $(jq .arrivals "$w/dump" 2> /dev/null) (was ${arrived:-0}), $(notes "$agent" | grep -c .) notifications, want $heard"
+  screen_tail
 fi
 omarchy-shell reflex.rail reconnect > /dev/null 2>&1
 sleep 0.5
-if until_rail 10 '.connected and .settled' && sleep 2 && [ "$(notes "$agent" | grep -c .)" = "$waits" ] && dump && jq -e --argjson n "${arrived:-0}" '.arrivals == $n + 1' "$w/dump" > /dev/null; then
+if until_rail 10 '.connected and .settled' && sleep 2 && [ "$(notes "$agent" | grep -c .)" = "$heard" ] && dump && jq -e --argjson n "${arrived:-0}" '.arrivals == $n + 1' "$w/dump" > /dev/null; then
   ok "still waiting, then a reconnect: no notification again"
 else
-  bad "a reconnect announced again: $(notes "$agent" | grep -c .) notifications for $waits waits"
+  bad "a reconnect announced again: $(notes "$agent" | grep -c .) notifications, want $heard"
 fi
 # The Answer action, as the notification server got it, then run as it would.
 argv=$(awk '/string "omarchy-exec-argv"/ { getline; v = $0 } END { print v }' "$w/notify.log" | sed 's/^ *variant *string "//; s/"$//')
@@ -549,10 +592,18 @@ else
 fi
 omarchy-shell reflex.rail peekKey 1 > /dev/null 2>&1
 until_rail 10 '.peek == null and any(.beads[]; .pane == $pane and .mark == "working")' || bad "answer from the notification's Peek did not land"
-# Waiting again, for the reflexd restarts in step 5.
+# Waiting again at once, for the reflexd restarts in step 5: within 10 s of
+# the question just answered, so the bead turns waiting with no bump and no
+# notification.
+dump && arrived=$(jq .arrivals "$w/dump")
 type_word blocked
-waits=$((waits + 1))
-until_notes 10 "$agent" "$waits" || bad "wait $waits sent no notification"
+if until_rail 10 'any(.beads[]; .pane == $pane and .mark == "waiting")' && sleep 3 && dump &&
+  jq -e --argjson n "${arrived:-0}" '.arrivals == $n' "$w/dump" > /dev/null && [ "$(notes "$agent" | grep -c .)" = "$heard" ]; then
+  ok "a question within 10 s of the last one: waiting, no bump, no notification"
+else
+  bad "a question within 10 s of the last one: arrivals $(jq .arrivals "$w/dump" 2> /dev/null) (was ${arrived:-0}), $(notes "$agent" | grep -c .) notifications, want $heard"
+  screen_tail
+fi
 
 
 # 3f. Stopped (Paper board 7): the agents hc lost. Two fake agents started
@@ -876,10 +927,11 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   if agrees; then ok "rail agrees with reflexd after the quick restart"; else bad "rail and reflexd disagree after the quick restart"; fi
   sleep 2
   n=$(notes "$agent" | grep -c .)
-  if [ "$n" = "$waits" ] && dump && jq -e '.settled and any(.beads[]; .pane == $pane and .mark == "waiting")' --arg pane "$agent" "$w/dump" > /dev/null; then
-    ok "reflexd restarted twice under a waiting agent: no notification again ($n for $waits waits)"
+  if [ "$n" = "$heard" ] && dump && jq -e '.settled and any(.beads[]; .pane == $pane and .mark == "waiting")' --arg pane "$agent" "$w/dump" > /dev/null; then
+    ok "reflexd restarted twice under a waiting agent: no notification again ($n, as before)"
   else
-    bad "notifications after reflexd restarts: $n for $waits waits"
+    bad "notifications after reflexd restarts: $n, want $heard"
+    screen_tail
   fi
 fi
 
