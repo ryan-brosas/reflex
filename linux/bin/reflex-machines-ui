@@ -37,6 +37,7 @@ tab=$(printf '\t')
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/reflex-machines-ui.XXXXXX") || exit 1
 note_lock=
+note_file=$machines/.answering
 # One tick at a time: the timer and install.sh's own run can cross, and two
 # ticks past the grace would post two notes.
 cleanup() {
@@ -474,6 +475,56 @@ answering_row() { # answering_row NAME
     END { exit !found }' "$note_file"
 }
 
+# One tick at a time: 0 when this one has the lock. The other tick has it
+# otherwise; one a killed run left is taken after 5 minutes, and until then this
+# tick does nothing and the next one carries on.
+note_lock_take() {
+  lockdir=$machines/.answering.lock
+  if ! mkdir "$lockdir" 2> /dev/null; then
+    stale=$(find "$lockdir" -maxdepth 0 -mmin +5 2> /dev/null) || stale=
+    [ -n "$stale" ] || return 1
+    rmdir "$lockdir" 2> /dev/null
+    mkdir "$lockdir" 2> /dev/null || return 1
+  fi
+  note_lock=$lockdir
+  return 0
+}
+
+# A machine hc no longer lists (removed, or forgotten by hc) will never answer
+# again, so its note is dismissed and its row dropped. A dismiss reflexd could
+# not be asked for keeps the row, and the next tick asks again.
+note_gone() { # note_gone NEXT: appends the rows it keeps to NEXT
+  [ -f "$note_file" ] || return 0
+  while IFS= read -r grow; do
+    gname=$(printf '%s' "$grow" | cut -f1)
+    [ -n "$gname" ] || continue
+    if awk -F "$tab" -v n="$gname" '$1 == n { f = 1 } END { exit !f }' "$tmp/hc"; then continue; fi
+    gitem=$(printf '%s' "$grow" | cut -f4)
+    if ! note_clear "$gitem" "$gname"; then printf '%s\n' "$grow" >> "$1"; fi
+  done < "$note_file"
+  return 0
+}
+
+# --remove: the machine is gone now, so its note goes now, not in 30 s (and not
+# never). Only a row that holds a note is touched; one that does not is left
+# for the next tick to drop. A busy lock or an unreachable reflexd leaves it to
+# that tick too.
+forget_note() { # forget_note NAME
+  frow=$(answering_row "$1") || return 0
+  fitem=$(printf '%s' "$frow" | cut -f3)
+  case ${fitem:-} in '' | -) return 0 ;; esac
+  mkdir -p "$machines" 2> /dev/null || return 0
+  note_lock_take || return 0
+  fnext=$machines/.answering.$$
+  if (umask 077 && : > "$fnext") && note_clear "$fitem" "$1" &&
+    awk -F "$tab" -v n="$1" '$1 != n' "$note_file" > "$fnext"; then
+    mv "$fnext" "$note_file" || rm -f "$fnext"
+  else
+    rm -f "$fnext"
+  fi
+  return 0
+}
+
 # Boat.checkDown, on this helper's own clock: a machine already seen connected
 # that stops answering for errorGrace (600 s) gets one inbox note, and the note
 # is dismissed when it answers again. hc's ssh keepalive can take 75 s to notice
@@ -488,17 +539,7 @@ notice_down() {
   mkdir -p "$machines" 2> /dev/null || return 1
   now=$(date +%s) || return 1
   case ${now:-} in '' | *[!0-9]*) return 1 ;; esac
-  lockdir=$machines/.answering.lock
-  if ! mkdir "$lockdir" 2> /dev/null; then
-    # The other tick has it. One a killed run left is taken after 5 minutes;
-    # until then this tick does nothing and the next one carries on.
-    stale=$(find "$lockdir" -maxdepth 0 -mmin +5 2> /dev/null) || stale=
-    [ -n "$stale" ] || return 0
-    rmdir "$lockdir" 2> /dev/null
-    mkdir "$lockdir" 2> /dev/null || return 0
-  fi
-  note_lock=$lockdir
-  note_file=$machines/.answering
+  note_lock_take || return 0
   tick_file=$machines/.answering.tick
   next=$machines/.answering.$$
   gap=0
@@ -557,6 +598,7 @@ notice_down() {
       *) : ;; # never seen connected: not armed
     esac
   done < "$tmp/hc"
+  note_gone "$next"
   chmod 600 "$next" 2> /dev/null
   mv "$next" "$note_file" || { rm -f "$next"; return 1; }
   (umask 077 && printf '%s\n' "$now" > "$tick_file") || :
@@ -695,7 +737,7 @@ remove() { # remove NAME
       hcname=$(printf '%s' "$hcline" | cut -f1)
       if name_ok "$hcname"; then
         if command -v hc > /dev/null 2>&1; then
-          tmo 10 hc machine rm "$hcname" --json > /dev/null 2>&1 || :
+          if tmo 10 hc machine rm "$hcname" --json > /dev/null 2>&1; then forget_note "$hcname"; fi
         fi
         rm -f "$machines/$hcname.folders"
         reindex_machines
@@ -719,6 +761,7 @@ remove() { # remove NAME
       return 1
     }
     rm -f "$machines/$hcname.folders"
+    forget_note "$hcname"
     reindex_machines
     publish || :
     say "removed $hcname; its agents keep running there"
@@ -742,6 +785,7 @@ remove() { # remove NAME
       return 1
     }
     rm -f "$machines/$1.folders"
+    forget_note "$1"
     reindex_machines
     publish || :
     say "removed $1; its agents keep running there"

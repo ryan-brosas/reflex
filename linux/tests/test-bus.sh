@@ -136,6 +136,11 @@ case ${1:-} in
     # that asked: "." for this one), SRC where the file is. A path that is not
     # on SRC is refused, as the real one dies over it.
     dm=$2
+    # (Two that fail with words of their own, one slowly: they overlap.)
+    case "$*" in
+      *slowfail*) echo "slow-error" >&2; sleep 2; exit 1 ;;
+      *quickfail*) echo "quick-error" >&2; exit 1 ;;
+    esac
     for a in "$@"; do
       case $a in
         "~/"*)
@@ -688,6 +693,22 @@ grep -q '^reflex run-at --from \. --cwd ~ --timeout 120 -- echo aye$' "$LOG" ||
 wait_for "$HOME/.reflex/bus/in/t2.json" "fileApproval always did not serve an ls on this machine's bus"
 grep -q '^reflex list ~ --from \.$' "$LOG" || fail "an always-allowed ls was not listed here"
 [ ! -e "$REFLEX_DATA/bus-held/t2.json" ] || fail "an always-allowed ls was held for you"
+
+# Two allowed fetches that fail at once each get their own error text: they run
+# in background subshells of one process, so a file named for its pid is shared.
+beat_all u1 u2
+printf '{"op":"fetch","id":"u1","pane":"t1","paths":["~/slowfail.txt"],"origin":"vps","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/far/bus" u1
+printf '{"op":"fetch","id":"u2","pane":"t1","paths":["~/quickfail.txt"],"origin":"vps","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/far/bus" u2
+rm -f "$HOME/.reflex/machines/far/bus/.printed"
+wait_for "$HOME/.reflex/machines/far/bus/in/u1.json" "a fetch that failed slowly was never answered"
+wait_for "$HOME/.reflex/machines/far/bus/in/u2.json" "a fetch that failed quickly was never answered"
+grep -q "slow-error" "$HOME/.reflex/machines/far/bus/in/u1.json" ||
+  fail "a fetch lost its own error text to another's: $(cat "$HOME/.reflex/machines/far/bus/in/u1.json")"
+grep -q "quick-error" "$HOME/.reflex/machines/far/bus/in/u2.json" ||
+  fail "a fetch did not say its own error: $(cat "$HOME/.reflex/machines/far/bus/in/u2.json")"
+[ -z "$(find "$REFLEX_DATA" -maxdepth 1 -name 'copy.*')" ] || fail "a fetch left its error file behind"
 
 # A value from the other picker ("made" for runApproval), or one neither names
 # ("yes" for fileApproval), is no answer: both stay held.

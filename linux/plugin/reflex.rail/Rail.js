@@ -3631,6 +3631,17 @@ function slowLine(method, path, ms, gaveUp) {
   return "reflexd took " + (Math.round(took / 100) / 10).toFixed(1) + " s to accept a " + SLOW_WHAT[p]
 }
 
+// Whether a ⋯ menu row may run now: one rule for the keyboard (Service's
+// daemonMenuKey) and the mouse (Inbox's runDaemonRow). A faded row (dim) is
+// refused, and so is Restart while a restart is already under way, whose own
+// row only reads "Restarting…" and is not faded.
+function daemonRowRuns(row, phase) {
+  if (!row || typeof row !== "object") return false
+  if (row.dim === true) return false
+  if (row.id === "restart" && phase === "restarting") return false
+  return row.id === "restart" || row.id === "log" || row.id === "quit"
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
@@ -3678,6 +3689,7 @@ if (typeof module !== "undefined") {
     awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
     holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,
     holdForget: holdForget, holdForgetMachine: holdForgetMachine, withHeld: withHeld,
+    daemonRowRuns: daemonRowRuns,
     SHELLS: SHELLS, paneJson: paneJson, paneGone: paneGone,
     busRequests: busRequests, busView: busView, busNote: busNote, busWhat: busWhat, busFrom: busFrom,
     busPane: busPane, busRunNote: busRunNote,

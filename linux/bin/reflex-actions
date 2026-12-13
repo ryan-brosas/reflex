@@ -733,9 +733,12 @@ dispatch_action() {
         # The row the page saw, not the position it had then: reflex-actions
         # rewrites nothing between a list and a click, but the rail appends and
         # trims sends independently, so an index alone can name a new entry.
-        want_ms=$(awk -v n="$want_at" 'BEGIN { printf "%d", n }')
-        idx=$(jq -r --arg f "$field" --argjson idx "$idx" --argjson at "$want_ms" '
-          .[$f] as $l
+        # (`at` is a 13-digit millisecond clock: it stays a digit string here,
+        # as awk's printf "%d" stops at 2^31 on mawk. jq reads it as a number.)
+        want_ms=$(printf '%s' "$want_at" | sed 's/^0*\(.\)/\1/')
+        idx=$(jq -r --arg f "$field" --argjson idx "$idx" --arg atw "$want_ms" '
+          ($atw | tonumber) as $at
+          | .[$f] as $l
           | if ($idx >= 0 and $idx < ($l | length) and $l[$idx].at == $at) then $idx
             else ([range(0; ($l | length)) | select($l[.].at == $at)])[-1] // "" end
         ' "$norm")

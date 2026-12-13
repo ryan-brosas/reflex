@@ -80,6 +80,11 @@ KeyboardPanel {
 
   function runDaemonRow(id) {
     if (!rail) return
+    var row = null
+    for (var i = 0; i < panel.daemonRows.length; i++) {
+      if (panel.daemonRows[i].id === id) row = panel.daemonRows[i]
+    }
+    if (!Rail.daemonRowRuns(row, rail.daemonPhase)) return
     if (id === "restart") rail.restartReflexd()
     else if (id === "log") rail.openReflexdLog()
     else if (id === "quit") rail.quitReflex()

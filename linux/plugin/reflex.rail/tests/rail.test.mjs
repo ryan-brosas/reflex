@@ -3073,3 +3073,20 @@ test("slowLine: the three calls the Mac times, and the give-up", () => {
   expect(Rail.slowLine(undefined, undefined, undefined, false)).toBe("")
   expect(Rail.slowLine("POST", "/api/send", NaN, false)).toBe("")
 })
+
+test("a ⋯ menu row runs by one rule for the key and the click: faded rows and a second Restart do not", () => {
+  const row = (id, dim = false) => ({ id, dim })
+  // Idle: all three run.
+  for (const id of ["restart", "log", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
+  // Restarting fades Open log and Quit (dim), and a second Restart waits for the first.
+  expect(Rail.daemonRowRuns(row("log", true), "restarting")).toBe(false)
+  expect(Rail.daemonRowRuns(row("quit", true), "restarting")).toBe(false)
+  expect(Rail.daemonRowRuns(row("restart"), "restarting")).toBe(false)
+  // Back or failed: Restart can run again.
+  expect(Rail.daemonRowRuns(row("restart"), "back")).toBe(true)
+  expect(Rail.daemonRowRuns(row("restart"), "failed")).toBe(true)
+  // A row nobody knows, or none at all, runs nothing.
+  expect(Rail.daemonRowRuns(row("nope"), "")).toBe(false)
+  expect(Rail.daemonRowRuns(null, "")).toBe(false)
+  expect(Rail.daemonRowRuns(undefined, "restarting")).toBe(false)
+})

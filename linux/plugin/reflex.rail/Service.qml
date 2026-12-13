@@ -3293,7 +3293,7 @@ Item {
     }
     var row = i < n ? rows[i] : null
     if (!row) return "nothing"
-    if (row.dim) return "busy"
+    if (!Rail.daemonRowRuns(row, daemonPhase)) return "busy"
     if (row.id === "restart") return restartReflexd()
     if (row.id === "log") return openReflexdLog()
     if (row.id === "quit") return quitReflex()

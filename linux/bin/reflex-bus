@@ -853,7 +853,12 @@ do_fetch() { # do_fetch JSON
       # which is no answer to give the agent. It goes to the machine that
       # asked, not to this one, even when the files are here: a session this
       # machine moved to another machine asks for them from there.)
-      errf=$data/copy.$$.err
+      # (One file per request: requests run in background subshells that
+      # share $$, so a pid-named file would be shared between them.)
+      if ! errf=$(mktemp "$data/copy.XXXXXX" 2> /dev/null); then
+        reply "$id" 0 "Reflex couldn't send it: no room to work in $data"
+        return 1
+      fi
       if ! got=$("$reflex_bin" copy "$bus_machine" "$p" --from "$origin" 2> "$errf"); then
         why=$(head -n 1 "$errf" 2> /dev/null)
         rm -f "$errf"

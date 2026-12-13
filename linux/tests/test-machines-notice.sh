@@ -13,7 +13,10 @@
 # A tick hours after the last one (a suspend) restarts the clock instead of
 # posting at once, and a note already in the inbox (a lost POST reply) is reused
 # rather than posted twice. The tick file and .answering are both mode 600.
-# --json, --retry and --remove change nothing. The token rides curl's stdin
+# A machine that leaves hc's list after its note (hc forgot it, or --remove)
+# has the note dismissed and its row dropped; a dismiss reflexd could not be
+# asked for keeps the row for the next tick.
+# --json and --retry change nothing. The token rides curl's stdin
 # header, and is in neither curl's argv nor a URL.
 # Hermetic: fake herdr, hc and curl in a temp REFLEX_DATA.
 set -eu
@@ -344,5 +347,56 @@ has_row vps down "$((now - 601))" 9 || fail "the inbox note's item was not kept 
 # (r) The tick file is private.
 [ "$(stat -c %a "$d/data/machines/.answering.tick")" = 600 ] ||
   fail ".answering.tick is $(stat -c %a "$d/data/machines/.answering.tick"), not 600 (r)"
+
+# (s) The machine hc listed is gone after its note was posted: the note is
+# dismissed and the row dropped, not left in the inbox for good.
+mini_only() {
+  jq -cn '{machines: [{name: "mini", target: "me@mini", state: "connected", why: "", version: "0.4.2"}]}' > "$HC_FILE"
+}
+down_row "$((now - 601))" 7
+state '[{"id": 7, "kind": "note", "title": "vps stopped answering"}]'
+mini_only
+clear_log
+run
+[ "$(dismisses)" = 1 ] || fail "the note of a machine hc dropped was not dismissed (s)"
+grep -qF '{"item":7}' "$LOG" || fail "the dismiss did not name item 7 (s)"
+! grep -q "^vps$tab" "$answering" || fail "a dropped machine kept its row (s)"
+has_row mini up 0 '' || fail "the machine hc still lists lost its row (s)"
+
+# (t) reflexd cannot be asked when the machine drops: the row (and item) stay,
+# and the next tick that reaches reflexd dismisses it.
+down_row "$((now - 601))" 7
+: > "$API/down"
+clear_log
+run
+[ "$(dismisses)" = 0 ] || fail "a dismiss was sent with reflexd down (t)"
+has_row vps down "$((now - 601))" 7 || fail "the row of a dropped machine was lost with reflexd down (t)"
+rm -f "$API/down"
+clear_log
+run
+[ "$(dismisses)" = 1 ] || fail "the kept note was not dismissed once reflexd answered (t)"
+! grep -q "^vps$tab" "$answering" || fail "the dropped machine kept its row after the dismiss (t)"
+
+# (u) hc failing is not hc forgetting: nothing is dismissed.
+down_row "$((now - 601))" 7
+hc connected
+: > "$HC_DOWN"
+clear_log
+run
+[ "$(dismisses)" = 0 ] || fail "a dismiss was sent while hc did not answer (u)"
+has_row vps down "$((now - 601))" 7 || fail "hc failing dropped a row (u)"
+rm -f "$HC_DOWN"
+
+# (v) --remove NAME clears the note now, not on a later tick.
+down_row "$((now - 601))" 7
+state '[{"id": 7, "kind": "note", "title": "vps stopped answering"}]'
+hc unreachable
+clear_log
+"$subject" --remove vps > /dev/null 2>&1 || fail "--remove vps exited $? (v)"
+grep -q '^hc machine rm vps --json' "$LOG" || fail "--remove did not forget vps (v)"
+[ "$(dismisses)" = 1 ] || fail "--remove left the machine's note in the inbox (v)"
+grep -qF '{"item":7}' "$LOG" || fail "--remove's dismiss did not name item 7 (v)"
+! grep -q "^vps$tab" "$answering" || fail "--remove kept the machine's row (v)"
+[ ! -d "$d/data/machines/.answering.lock" ] || fail "--remove left the lock behind (v)"
 
 echo "ok: machines notice"

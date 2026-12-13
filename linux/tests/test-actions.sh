@@ -446,16 +446,35 @@ assert_ok 0000000000000023 '.data.synced == false and (.text | contains("Skipped
 
 # 2d. Memory removal by id and timestamp: a × on a Routing memory row sends
 # `send|corr:<i>:<at>`, which deletes the entry the page listed even after the
-# rail has appended and trimmed sends (the Mac's lastIndex(of:)).
+# rail has appended and trimmed sends (the Mac's lastIndex(of:)). The `at` values
+# are real: 13-digit millisecond clocks, which a mawk-style awk cannot print with
+# %d (its cap is 2^31), so an `awk` that caps like it stands first on PATH here.
+cat > "$tmp/bin/awk" <<'SHIM'
+#!/bin/sh
+for a in "$@"; do
+  case $a in
+    *'%d'*) big=1 ;;
+  esac
+done
+if [ "${big:-0}" = 1 ]; then
+  for a in "$@"; do
+    case $a in
+      n=[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) echo 2147483647; exit 0 ;;
+    esac
+  done
+fi
+exec /usr/bin/awk "$@"
+SHIM
+chmod +x "$tmp/bin/awk"
 cat > "$REFLEX_DATA/memory.json" <<'MEM'
-{"sends":[{"at":5000,"text":"hi","target":"proj"},{"at":6000,"text":"run tests","target":"api"}],"corrections":[{"at":7000,"text":"fix","jev":"no","chose":"yes"},{"at":8000,"text":"ship","jev":"ask","chose":"approve"}]}
+{"sends":[{"at":1765584000000,"text":"hi","target":"proj"},{"at":1765584001000,"text":"run tests","target":"api"}],"corrections":[{"at":1765584002000,"text":"fix","jev":"no","chose":"yes"},{"at":1765584003000,"text":"ship","jev":"ask","chose":"approve"}]}
 MEM
 chmod 600 "$REFLEX_DATA/memory.json"
-enqueue 0000000000000030 '{"id":"0000000000000030","action":"memoryRemove","args":["corr:1:8000"],"at":50,"local":true}'
+enqueue 0000000000000030 '{"id":"0000000000000030","action":"memoryRemove","args":["corr:1:1765584003000"],"at":50,"local":true}'
 run_runner
-assert_ok 0000000000000030 '(.data.corrections | length) == 1 and (.data.corrections[0].text == "fix") and (.text | contains("Removed memory entry corr:1:8000"))'
+assert_ok 0000000000000030 '(.data.corrections | length) == 1 and (.data.corrections[0].text == "fix") and (.text | contains("Removed memory entry corr:1:1765584003000"))'
 
-enqueue 0000000000000031 '{"id":"0000000000000031","action":"memoryRemove","args":["send:0:6000"],"at":51,"local":true}'
+enqueue 0000000000000031 '{"id":"0000000000000031","action":"memoryRemove","args":["send:0:1765584001000"],"at":51,"local":true}'
 run_runner
 assert_ok 0000000000000031 '(.data.sends | length) == 1 and (.data.sends[0].text == "hi")'
 assert_mode_0600 "$REFLEX_DATA/memory.json"
@@ -463,7 +482,7 @@ jq -e '[(.sends // []), (.corrections // [])] | map(map(has("id")) | any) | any 
   || fail "memory.json kept an id field"
 
 cp "$REFLEX_DATA/memory.json" "$tmp/mem.keep.json"
-enqueue 0000000000000032 '{"id":"0000000000000032","action":"memoryRemove","args":["send:0:999"],"at":52,"local":true}'
+enqueue 0000000000000032 '{"id":"0000000000000032","action":"memoryRemove","args":["send:0:1765584009999"],"at":52,"local":true}'
 run_runner
 assert_fail 0000000000000032
 jq -e '.text | contains("Memory entry not found")' "$REFLEX_DATA/actions/done/0000000000000032.json" >/dev/null \
