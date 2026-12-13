@@ -9,8 +9,10 @@
 #
 #   linux/tests/e2e/rail.sh           all steps
 #   E2E_DOWN=0 linux/tests/e2e/rail.sh   skip stopping reflexd
+#   E2E_MONITOR=DP-1 linux/tests/e2e/rail.sh   only DP-1 (default: the monitor
+#                                       focused at the start; all: every one)
 #
-# Screenshots of each monitor's bar, and of the Paper board 2 states drawn by
+# Screenshots of the bar it ran on, and of the Paper board 2 states drawn by
 # the plugin itself, go to $E2E_OUT (/tmp/reflex-e2e); with the approved
 # board's export at $E2E_BOARD, a side-by-side for review too.
 # shellcheck disable=SC2016 # single-quoted jq filters bind $pane in jq, not sh
@@ -31,6 +33,23 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
   done
   export HYPRLAND_INSTANCE_SIGNATURE
 fi
+# The run keeps to one monitor: its terminals, Peek, Find, the drawing check
+# and the screenshots are there, and the other monitors are left alone.
+# E2E_MONITOR names it; unset, the one focused at the start; all, every one.
+start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
+e2e_mon=${E2E_MONITOR:-$start_monitor}
+if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
+  echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
+  rm -rf "$w"
+  exit 2
+fi
+focus_monitor() {
+  hyprctl dispatch "hl.dsp.focus({ monitor = \"$1\" })" > /dev/null 2>&1 ||
+    hyprctl dispatch focusmonitor "$1" > /dev/null 2>&1
+}
+# What has the keyboard, for a failed focus step: a window on another
+# monitor there is most likely someone using it during the run.
+holder() { hyprctl activewindow -j 2> /dev/null | jq -r '"\(.class // "nothing") on workspace \(.workspace.name // "-")"'; }
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
 port=$(setting REFLEX_PORT)
@@ -64,10 +83,13 @@ cleanup() {
     hc rm "$a" > /dev/null 2>&1
   done
   [ "$stopped" = 1 ] && systemctl --user start reflexd
+  # Back to the monitor you were on, if the run moved off it.
+  [ "$e2e_mon" != all ] && [ "$e2e_mon" != "$start_monitor" ] && focus_monitor "$start_monitor"
   rm -rf "$w"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+[ "$e2e_mon" = all ] || focus_monitor "$e2e_mon"
 
 # Type a word into the fake agent and press enter. hc keys, not hc send:
 # hc refuses send to an agent that is blocked on you.
@@ -272,7 +294,7 @@ if [ -n "$opened" ]; then
   omarchy-shell reflex.rail open "$agent" > /dev/null 2>&1
   i=0
   until [ "$(active)" = "$opened" ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
-  if [ "$(active)" = "$opened" ] && [ "$(wins)" = 1 ]; then ok "second click focused that window, no second one"; else bad "second click: active $(active), $(wins) windows"; fi
+  if [ "$(active)" = "$opened" ] && [ "$(wins)" = 1 ]; then ok "second click focused that window, no second one"; else bad "second click: active $(active), $(holder), $(wins) windows"; fi
 
   # 3b2. Opening it is reading it, and staying in it keeps reading: the
   #      ready item it reported as done went on the open, and a note that
@@ -280,7 +302,7 @@ if [ -n "$opened" ]; then
   #      state, as the Mac's `if let pane = watching() { seen(pane) }` has
   #      it (Client.swift:511). reflexd's inbox then lists none for it, so
   #      the rail stops counting them.
-  if until_rail 10 '.frontPane == $pane'; then ok "the rail sees $agent's terminal as the focused pane"; else bad "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"))"; fi
+  if until_rail 10 '.frontPane == $pane'; then ok "the rail sees $agent's terminal as the focused pane"; else bad "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"); keyboard: $(holder))"; fi
   if until_rail 10 '.dismissed > 0' &&
     until_state 10 '(.inbox // []) | map(select(.pane == $pane and .kind != "route" and ((.kind == "ask" and ((.options // []) | length) > 0) | not))) | length == 0'; then
     ok "opening $agent's terminal dismissed its inbox items ($(jq .dismissed "$w/dump") out, none left in reflexd's)"
@@ -941,26 +963,28 @@ hc rm "$agent" > /dev/null 2>&1
 if until_rail 20 'all(.beads[]; .pane != $pane)'; then ok "bead left with its agent"; else bad "bead stayed after its agent went"; fi
 agent=""
 
-# 6. Drawn as approved: on the 1x monitor, beads 18 px apart, 12-13 px clear
+# 6. Drawn as approved, on the run's monitor in logical px (a 1.5x monitor's
+#    pixels divided by 1.5; with all, the 1x one): beads 18 px apart, 12-13 px clear
 #    of the Ask glyph, centred on its line, none wider than its 12 px box
 #    (Paper board 2, measured: 17.5-18 apart, 12.5 clear). The lost agents'
 #    ring is the last bead, so it measures as one; from two lost its count
 #    draws just after it and takes the Ask glyph's place in the last check.
 #    No state row may be drawn: a glyph and its count are not an 18 px bead.
 sleep 1
-one=$(hyprctl monitors -j | jq -r '[.[] | select(.scale == 1)][0] | "\(.x) \(.y) \(.width)"')
+one=$(hyprctl monitors -j | jq -r --arg m "$e2e_mon" '(map(select(if $m == "all" then .scale == 1 else .name == $m end)) | first) // empty | "\(.x) \(.y) \((.width / .scale) | floor) \(.scale)"')
 if [ -n "$one" ] && [ "$one" != null ] && dump && [ "$(jq '[.beads[] | select(.state == true)] | length' "$w/dump")" = 0 ]; then
-  read -r ox oy ow <<EOF
+  read -r ox oy ow osc <<EOF
 $one
 EOF
   grim -g "$((ox + ow - 640)),$oy 640x26" "$w/one.png" 2> /dev/null
-  if python3 - "$w/one.png" "$(jq '.beads | length' "$w/dump")" > "$w/geom" 2>&1 <<'PY'
+  if python3 - "$w/one.png" "$(jq '.beads | length' "$w/dump")" "$osc" > "$w/geom" 2>&1 <<'PY'
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("RGB")
 n = int(sys.argv[2])
+sc = float(sys.argv[3])  # the monitor's pixels per logical px
 ink = lambda x, y: max(im.getpixel((x, y))) > 60
-cols = [x for x in range(im.width) if any(ink(x, y) for y in range(2, 24))]
+cols = [x for x in range(im.width) if any(ink(x, y) for y in range(round(2 * sc), round(24 * sc)))]
 runs, s, p = [], None, None
 for x in cols:
     if s is None: s = x
@@ -974,15 +998,15 @@ label, ask = runs[n:-1], runs[-1]
 def rows(a, b):
     ys = [y for y in range(im.height) if any(ink(x, y) for x in range(a, b + 1))]
     return (ys[0] + ys[-1]) / 2
-centres = [(a + b) / 2 for a, b in beads]
+centres = [(a + b) / 2 / sc for a, b in beads]
 pitch = [round(b - a, 1) for a, b in zip(centres, centres[1:])]
 # From the last bead's 12 px box, not its ink: an idle dot is 4 px in the
 # middle of its box, a ring fills it. With a count the bar puts it 3 px after
 # the ring's box; without one, the next thing is the Ask glyph, 12 px clear.
-gap = (label[0][0] if label else ask[0]) - (centres[-1] + 6)
-widths = [b - a + 1 for a, b in beads]
-drift = [abs(rows(a, b) - rows(*ask)) for a, b in beads]
-print(f"pitch {sorted(set(pitch))} gap {gap} widest {max(widths)} drift {max(drift)}")
+gap = (label[0][0] if label else ask[0]) / sc - (centres[-1] + 6)
+widths = [(b - a + 1) / sc for a, b in beads]
+drift = [abs(rows(a, b) - rows(*ask)) / sc for a, b in beads]
+print(f"pitch {sorted(set(pitch))} gap {round(gap, 1)} widest {round(max(widths), 1)} drift {round(max(drift), 1)} at {sc:g}x")
 assert len(label) <= 2, "count"
 assert all(17 <= d <= 19 for d in pitch), "pitch"
 if label:
@@ -1034,8 +1058,8 @@ sheet.save(f"{out}/board-2-side-by-side.png")
 PY
 then echo "side by side: $out/board-2-side-by-side.png"; fi
 
-# 8. What it looks like: the right end of the bar on each monitor.
-hyprctl monitors -j | jq -r '.[] | "\(.name) \(.x) \(.y) \((.width / .scale) | floor)"' | while read -r name x y lw; do
+# 8. What it looks like: the right end of the bar on the run's monitor(s).
+hyprctl monitors -j | jq -r --arg m "$e2e_mon" '.[] | select($m == "all" or .name == $m) | "\(.name) \(.x) \(.y) \((.width / .scale) | floor)"' | while read -r name x y lw; do
   grim -g "$((x + lw - 640)),$y 640x26" "$out/rail-$name.png" 2> /dev/null && echo "shot $out/rail-$name.png"
 done
 

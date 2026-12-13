@@ -1,7 +1,7 @@
 #!/bin/sh
 # End to end for the Ask bar on this machine, against the live shell: the
-# reflex.rail plugin as installed by reflex-rail-sync. Opens the bar on every
-# monitor in turn over IPC (what SUPER+R runs), checks where it is, that it
+# reflex.rail plugin as installed by reflex-rail-sync. Opens the bar on the
+# run's monitor over IPC (what SUPER+R runs), checks where it is, that it
 # has the keyboard, and that closing gives focus back. Then search, with a
 # fake agent started in a folder named for the run: that word finds it and
 # only it, the rows agree with reflexd, Enter opens its terminal, and
@@ -14,8 +14,10 @@
 #
 #   linux/tests/e2e/ask.sh
 #   E2E_DOWN=0 linux/tests/e2e/ask.sh   skip stopping reflexd (section 8)
+#   E2E_MONITOR=DP-1 linux/tests/e2e/ask.sh   only DP-1 (default: the monitor
+#                                       focused at the start; all: each in turn)
 #
-# Screenshots of the bar on each monitor go to $E2E_OUT (/tmp/reflex-e2e).
+# Screenshots of the bar go to $E2E_OUT (/tmp/reflex-e2e).
 # shellcheck disable=SC2016 # single-quoted jq filters bind $vars in jq, not sh
 # shellcheck disable=SC2015 # `check && ok || bad`: ok only echoes and never fails
 set -u
@@ -51,6 +53,17 @@ focus_window() {
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$1\" })" > /dev/null 2>&1 ||
     hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
 }
+# The run keeps to one monitor (E2E_MONITOR; unset, the one focused at the
+# start): the bar opens there and nowhere else. all: each monitor in turn.
+e2e_mon=${E2E_MONITOR:-$start_monitor}
+if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
+  echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
+  rm -rf "$w"
+  exit 2
+fi
+# Where the steps after section 3 open the bar.
+home_mon=$e2e_mon
+[ "$home_mon" = all ] && home_mon=$start_monitor
 
 agent=""
 agent2=""
@@ -86,6 +99,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+focus_monitor "$home_mon"
 
 dump() { omarchy-shell reflex.rail dump > "$w/dump" 2> /dev/null && jq -e .ask "$w/dump" > /dev/null 2>&1; }
 state() { printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port/api/state" > "$w/state" 2> /dev/null; }
@@ -140,11 +154,11 @@ if until_ask 2 '.ask.open == false and .ask.visible == false' && [ -z "$(ask_lay
 else bad "closed: still mapped on $(ask_layers | tr '\n' ' ')"; fi
 [ "$(omarchy-shell reflex.rail askType x 2> /dev/null)" = closed ] && ok "closed: typing goes nowhere" || bad "closed: askType took text"
 
-# 3. Each monitor: opens there, in the board's place, with the keyboard;
+# 3. The run's monitor(s): opens there, in the board's place, with the keyboard;
 #    SUPER+R again closes it and focus goes back to the window you were in.
 #    The place is written out here on its own: centred, 680 wide, the field's
 #    top 22% down below the bar's reserved strip, plus 20.
-hyprctl monitors -j | jq -c '.[] | {name, x, y, w: (.width / .scale), h: (.height / .scale), r: .reserved[1]}' > "$w/monitors"
+hyprctl monitors -j | jq -c --arg m "$e2e_mon" '.[] | select($m == "all" or .name == $m) | {name, x, y, w: (.width / .scale), h: (.height / .scale), r: .reserved[1]}' > "$w/monitors"
 while read -r m; do
   name=$(printf '%s' "$m" | jq -r .name)
   focus_monitor "$name"
@@ -278,14 +292,14 @@ if have_pointer; then
       i=$((i + 1))
     done
   fi
-  focus_monitor "$start_monitor"
+  focus_monitor "$home_mon"
   focus_window "$start_window"
 else
   echo "skip: a click outside the bar (Panels-1.2): no virtual pointer to press with (wlrctl or ydotool)"
 fi
 
 # 4. Esc clears what you typed, then closes.
-focus_monitor "$start_monitor"
+focus_monitor "$home_mon"
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 omarchy-shell reflex.rail askType 'fix the flaky e2e test in the rail' > /dev/null
@@ -315,7 +329,7 @@ if [ -n "$agent" ]; then
 fi
 if [ "$seen" = 1 ]; then ok "fake agent $agent in $word is in reflexd's state"; else bad "fake agent never reached reflexd (address '$agent')"; fi
 
-focus_monitor "$start_monitor"
+focus_monitor "$home_mon"
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 
@@ -470,7 +484,7 @@ if [ -n "$agent2" ]; then
 fi
 [ "$seen" = 1 ] && ok "second fake agent $agent2 in $word2 is in reflexd's state" || bad "second fake agent never reached reflexd"
 
-focus_monitor "$start_monitor"
+focus_monitor "$home_mon"
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 asked0=$(jq '.ask.asked' "$w/dump")
@@ -665,7 +679,7 @@ for k in $(jq -r --arg order "claude codex pi pi-fabric grok opencode amp agy" '
 done
 want="$want c:/new c:/folder"
 h2=$(echo "$want" | awk '{print $3}' | sed 's|^c:/||')
-focus_monitor "$start_monitor"
+focus_monitor "$home_mon"
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 omarchy-shell reflex.rail askType / > /dev/null
@@ -901,7 +915,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   [ "$seen" = 1 ] && ok "third fake agent $agent4 in $word4 is in reflexd's state" || bad "third fake agent never reached reflexd"
   nbefore=$(jq '.agents | length' "$w/state")
   # The sessions the bar lists while reflexd is up.
-  focus_monitor "$start_monitor"
+  focus_monitor "$home_mon"
   omarchy-shell reflex.rail ask > /dev/null 2>&1
   until_ask 3 '.ask.revealed' > /dev/null
   jq -c '[.ask.rows[] | select(.kind == "session") | .id]' "$w/dump" > "$w/known"
@@ -928,7 +942,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
 
   # A request while it is down: no call; Enter shakes and keeps it; nothing
   # reaches the agent.
-  focus_monitor "$start_monitor"
+  focus_monitor "$home_mon"
   omarchy-shell reflex.rail ask > /dev/null 2>&1
   until_ask 3 '.ask.revealed' > /dev/null
   req4="tell $word4 to say down-$$ now"
@@ -960,7 +974,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
 
   # ctrl+z brings it back; TypeSafe can't answer it (askNoAnswer, no
   # call): amber, no pick, and the row you choose still gets it.
-  focus_monitor "$start_monitor"
+  focus_monitor "$home_mon"
   omarchy-shell reflex.rail ask > /dev/null 2>&1
   until_ask 3 '.ask.revealed' > /dev/null
   until_ask 2 '.ask.footer.hints[0].key == "ctrl+z" and (.ask.footer.hints[0].what | startswith("bring back \u201ctell "))' &&
