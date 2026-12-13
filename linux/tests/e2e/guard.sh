@@ -8,12 +8,11 @@
 #   g_read g_get g_hcr g_hypr   reads, change nothing
 #   g_act VERB TARGET [ARG...]   fixed verb table; TARGET must be a pane (or
 #       session id) the run created (g_own, at creation). Keys on "row N" or "the
-#       selected row" are the plugin's *KeyOn verbs, which take the pane too and
-#       refuse, in the same call, when that row is another.
-#   g_nav LIST KEY               keys that act on no agent
-#   g_ui VERB [ARG]              verbs that act on no agent
-# Nothing moves your pointer: focus moves by dispatch, cursor no_warps on and
-# read back first. A refusal is logged and fails the run.
+#       selected row" are the plugin's *KeyOn verbs, which refuse in the same call
+#       when that row is another's; the refusal is logged and fails the run.
+#   g_nav LIST KEY, g_ui VERB [ARG]   keys and verbs that act on no agent
+# Nothing moves your pointer (no_warps on, read back first), and no focus move
+# lands on another agent's terminal (the plugin dismisses what that window holds).
 # shellcheck disable=SC2016 # single-quoted jq filters bind $vars in jq, not sh
 
 g_init() {
@@ -50,7 +49,7 @@ g_init() {
     echo "cursor no_warps did not turn on; a focus move could warp your pointer, so none is made" >&2
     return 2
   fi
-  g_focus_monitor "$G_MON"
+  g_focus_monitor "$G_MON" || return 2
 }
 
 g_env() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "${G_DATA:-$HOME/.local/share/reflex}/reflexd.env" 2> /dev/null | tail -n 1; }
@@ -131,21 +130,10 @@ g_act() {
     askKeyOn | askEnterOn | askEnterOpenOn) g_row_ok "$ga_t" || { g_refuse "$ga_v on '$ga_t'"; return 1; } ;;
     *) g_owns "$ga_t" || { g_refuse "$ga_v on '$ga_t': the run did not create it"; return 1; } ;;
   esac
+  ga_o="" ga_e=0
   case $ga_v in
-    open) omarchy-shell reflex.rail open "$ga_t" 2> /dev/null ;;
-    peek) omarchy-shell reflex.rail peek "$ga_t" "${1:-}" 2> /dev/null ;;
-    peekHere) omarchy-shell reflex.rail peekHere "$ga_t" 2> /dev/null ;;
-    closeArm) omarchy-shell reflex.rail closeArm "$ga_t" 2> /dev/null ;;
-    removeBg) omarchy-shell reflex.rail removeBg "$ga_t" 2> /dev/null ;;
-    askFor) omarchy-shell reflex.rail askFor "$ga_t" 2> /dev/null ;;
-    stoppedResume) omarchy-shell reflex.rail stoppedResume "$ga_t" 2> /dev/null ;;
-    stoppedDismiss) omarchy-shell reflex.rail stoppedDismiss "$ga_t" 2> /dev/null ;;
-    peekKeyOn) omarchy-shell reflex.rail peekKeyOn "$ga_t" "${1:-}" 2> /dev/null ;;
-    stoppedKeyOn) omarchy-shell reflex.rail stoppedKeyOn "$ga_t" "${1:-}" 2> /dev/null ;;
-    inboxKeyOn) omarchy-shell reflex.rail inboxKeyOn "$ga_t" "${1:-}" 2> /dev/null ;;
-    askKeyOn) omarchy-shell reflex.rail askKeyOn "$ga_t" "${1:-}" 2> /dev/null ;;
-    askEnterOn) omarchy-shell reflex.rail askEnterOn "$ga_t" 2> /dev/null ;;
-    askEnterOpenOn) omarchy-shell reflex.rail askEnterOpenOn "$ga_t" 2> /dev/null ;;
+    peek | peekKeyOn | stoppedKeyOn | inboxKeyOn | askKeyOn) ga_o=$(omarchy-shell reflex.rail "$ga_v" "$ga_t" "${1:-}" 2> /dev/null) || ga_e=1 ;;
+    open | peekHere | closeArm | removeBg | askFor | stoppedResume | stoppedDismiss | askEnterOn | askEnterOpenOn) ga_o=$(omarchy-shell reflex.rail "$ga_v" "$ga_t" 2> /dev/null) || ga_e=1 ;;
     keys) hc keys "$ga_t" "$@" > /dev/null 2>&1 ;;
     send) hc send "$ga_t" "$@" > /dev/null 2>&1 ;;
     kill) hc kill "$ga_t" > /dev/null 2>&1 ;;
@@ -157,13 +145,15 @@ g_act() {
         "http://127.0.0.1:$G_PORT/api/note" > /dev/null 2>&1 ;;
     *) g_refuse "verb $ga_v" ;;
   esac
+  ga_s=$?
+  [ -n "$ga_o" ] && printf '%s\n' "$ga_o"
+  # The plugin's own refusal (the row was another's) fails the run too.
+  case $ga_o in refused:*) printf '%s\n' "$ga_o" >> "$G_DIR/refused" ;; esac
+  return $((ga_s | ga_e))
 }
 # The plugin's answer to an id that cannot be a pane (refused before any command).
 g_hostile() {
-  if printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$'; then
-    g_refuse "hostile open of '$1': it is shaped like a pane"
-    return 1
-  fi
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$' && { g_refuse "hostile open of '$1': it is shaped like a pane"; return 1; }
   omarchy-shell reflex.rail open "$1" 2> /dev/null
 }
 # Keys that act on no agent: moving, closing, going back a step.
@@ -179,8 +169,7 @@ g_nav() {
 }
 # Verbs that act on no agent: the bars, their field, the pin, Find, a listing.
 g_ui() {
-  gu_v=$1
-  shift
+  gu_v=$1; shift
   case $gu_v in
     ask | askClose | askPill | askNoAnswer | askRemoveToken | askType | beadsRelease | beadsType | find | peekAway | peekPin | peekTakeKeys | stoppedHere | openRefresh | reconnect) omarchy-shell reflex.rail "$gu_v" "$@" 2> /dev/null ;;
     *) g_refuse "ui $gu_v" ;;
@@ -204,9 +193,18 @@ g_reflexd() {
     *) g_refuse "reflexd $1" ;;
   esac
 }
-# Focus moves by dispatch, never by the pointer.
+# Focus moves by dispatch, never by the pointer; none lands on a reflex.<pane> window of another agent.
+g_front() { # the class of the window a move to monitor $1 lands on; "" when it has the focus already
+  g_hypr clients | jq -r --argjson mons "$(g_hypr monitors)" --arg m "$1" '($mons[] | select(.name == $m)) as $mon
+    | if $mon.focused then "" else [.[] | select(.workspace.id == $mon.activeWorkspace.id and .focusHistoryID >= 0)] | sort_by(.focusHistoryID) | (.[0].class // "") end'
+}
+g_foreign() { # another agent's terminal: say so, succeed
+  case $1 in reflex.*) g_owns "${1#reflex.}" || { echo "not focusing $1: another agent's terminal (put another window in front there, or set E2E_MONITOR)" >&2; return 0; } ;; esac; return 1
+}
 g_focus_monitor() {
   case $1 in "" | *[!A-Za-z0-9._:-]*) return 1 ;; esac
+  gf_c=$(g_front "$1") || return 1
+  g_foreign "$gf_c" && return 1
   hyprctl dispatch "hl.dsp.focus({ monitor = \"$1\" })" > /dev/null 2>&1 || hyprctl dispatch focusmonitor "$1" > /dev/null 2>&1
 }
 g_stay() {
@@ -214,9 +212,11 @@ g_stay() {
   g_focus_monitor "$G_MON"
   sleep 0.3
 }
-# A window on the run's monitor, or the one you started in.
+# A window on the run's monitor, or the one you started in; not another agent's terminal.
 g_focus_window() {
   case $1 in 0x*[!0-9a-f]* | "") return 1 ;; esac
+  gf_c=$(g_hypr clients | jq -r --arg a "$1" '.[] | select(.address == $a) | .class') || return 1
+  g_foreign "$gf_c" && return 1
   if [ "$1" != "$G_START_WIN" ] && ! g_hypr clients | jq -e --arg a "$1" --argjson m "$G_MONID" 'any(.[]; .address == $a and .monitor == $m)' > /dev/null; then
     g_refuse "focus window '$1': not on monitor $G_MON"
     return 1
@@ -244,6 +244,6 @@ g_cleanup() {
   done
   [ "$G_STOPPED" = 1 ] && systemctl --user start reflexd
   [ -n "$G_START_MON" ] && g_focus_monitor "$G_START_MON"
-  [ -n "$G_START_WIN" ] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$G_START_WIN\" })" > /dev/null 2>&1
+  [ -n "$G_START_WIN" ] && g_focus_window "$G_START_WIN"
   hyprctl eval "hl.config({ cursor = { no_warps = $G_WARPS } })" > /dev/null 2>&1
 }

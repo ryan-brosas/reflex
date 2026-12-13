@@ -2966,9 +2966,9 @@ function bgSession(pane) {
 // typing). What is not a pane or a row comes back as "bus:7", "route:7",
 // "item:7", "!daemon" or "!wait" (the Ask bar's pick is not made yet, so Enter
 // would go where TypeSafe says), which no caller names, so the *KeyOn verbs in
-// Service.qml refuse them. The key handlers take their row from here too, and
-// tests/rail.test.mjs runs them side by side, so this cannot drift from what
-// a key does.
+// Service.qml refuse them. The key handlers (peekKey, stoppedKey, inboxKey,
+// act) work out their own row; tests/rail.test.mjs runs the real handlers
+// against this, so the two cannot drift.
 //   peek:    { phase, pane, shown: { via, pane, itemId, options }, yielding }
 //   stopped: { open, sel, rows: [pane, ...] }
 //   inbox:   { open, menu, connected, tab, cursor, rows: [{ type, pane, itemId }], question: { pane } | null }

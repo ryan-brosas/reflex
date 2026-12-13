@@ -28,6 +28,7 @@ cat > "$t/bin/omarchy-shell" << 'EOF'
 echo "shell $*" >> "$STUB_LOG"
 [ "$1" = reflex.rail ] || exit 0
 shift
+[ "${STUB_FAIL:-}" = "$1" ] && { echo no; exit 1; }
 case $1 in
   dump) cat "$STUB_DUMP" ;;
   stoppedKey) sel=$(cat "$STUB_SEL"); [ "$2" = down ] && sel=$((sel + 1)); [ "$2" = up ] && [ "$sel" -gt 0 ] && sel=$((sel - 1)); echo "$sel" > "$STUB_SEL"; echo moved ;;
@@ -54,8 +55,8 @@ echo "hyprctl $*" >> "$STUB_LOG"
 case $1 in
   getoption) echo "{\"bool\": $(cat "$STUB_WARPS")}" ;;
   eval) case $2 in *"no_warps = true"*) [ -n "${STUB_EVAL_FAILS:-}" ] || echo true > "$STUB_WARPS" ;; *) echo false > "$STUB_WARPS" ;; esac ;;
-  monitors) echo '[{"id":0,"name":"DP-1","focused":false},{"id":1,"name":"DP-2","focused":true}]' ;;
-  clients) echo '[{"address":"0xa1","class":"reflex.t9","monitor":0},{"address":"0xb2","class":"Firefox","monitor":1},{"address":"0xc3","class":"foot","monitor":0},{"address":"0xd4","class":"Slack","monitor":1}]' ;;
+  monitors) echo '[{"id":0,"name":"DP-1","focused":false,"activeWorkspace":{"id":1}},{"id":1,"name":"DP-2","focused":true,"activeWorkspace":{"id":2}}]' ;;
+  clients) cat "${STUB_CLIENTS:-$STUB_CLIENTS_DEFAULT}" ;;
   activewindow) echo '{"address":"0xb2"}' ;;
   layers) echo '{}' ;;
 esac
@@ -71,7 +72,16 @@ cat > "$t/bin/systemctl" << 'EOF'
 echo "systemctl $*" >> "$STUB_LOG"
 EOF
 chmod +x "$t/bin/"*
-export PATH="$t/bin:$PATH" STUB_LOG=$t/log STUB_DUMP=$t/dump STUB_SEL=$t/sel STUB_ROWS=$t/rows STUB_WARPS=$t/warps STUB_PID=999999999
+# Windows, front first (focusHistoryID 0): on monitor 1 (DP-1, workspace 1) foot, then the
+# run's own terminal t9 and another agent's f1; on DP-2 (workspace 2) Firefox, Slack; and, a
+# window ahead of all of them on a workspace nobody is looking at (another agent's f3).
+# clients.own has t9 in front on monitor 1 (it is owned only after g_init, as in the run);
+# clients.foreign has another agent's terminal in front on both monitors.
+win() { printf '{"address":"%s","class":"%s","monitor":%s,"workspace":{"id":%s},"focusHistoryID":%s}' "$1" "$2" "$3" "${5:-$(($3 + 1))}" "$4"; }
+printf '[%s,%s,%s,%s,%s,%s]\n' "$(win 0x77 reflex.f3 0 0 7)" "$(win 0xc3 foot 0 1)" "$(win 0xb2 Firefox 1 2)" "$(win 0xa1 reflex.t9 0 3)" "$(win 0xd4 Slack 1 4)" "$(win 0xe5 reflex.f1 0 5)" > "$t/clients"
+printf '[%s,%s,%s,%s]\n' "$(win 0xa1 reflex.t9 0 0)" "$(win 0xb2 Firefox 1 1)" "$(win 0xc3 foot 0 2)" "$(win 0xe5 reflex.f1 0 3)" > "$t/clients.own"
+printf '[%s,%s,%s,%s]\n' "$(win 0xe5 reflex.f1 0 0)" "$(win 0xf6 reflex.f2 1 1)" "$(win 0xa1 reflex.t9 0 2)" "$(win 0xc3 foot 0 3)" > "$t/clients.foreign"
+export PATH="$t/bin:$PATH" STUB_LOG=$t/log STUB_DUMP=$t/dump STUB_SEL=$t/sel STUB_ROWS=$t/rows STUB_WARPS=$t/warps STUB_PID=999999999 STUB_CLIENTS_DEFAULT=$t/clients
 export REFLEX_DATA=$t/data HYPRLAND_INSTANCE_SIGNATURE=x
 printf 'REFLEX_PORT=1\nREFLEX_TOKEN=secret\n' > "$t/data/reflexd.env"
 echo '{"ask":{}}' > "$t/dump"
@@ -94,7 +104,10 @@ done
 for verb in open peek peekHere closeArm removeBg askFor stoppedResume stoppedDismiss peekKeyOn stoppedKeyOn inboxKeyOn askEnterOn kill rm keys send note; do
   tgt=t1
   [ "$verb" = askEnterOn ] && tgt=s:t1
-  with "g_act $verb $tgt key"
+  # The stub's Stopped list has the run's t1 sixth: the selection is there, as the run puts it.
+  pre=true
+  [ "$verb" = stoppedKeyOn ] && pre='echo 5 > "$STUB_SEL"'
+  with "$pre; g_act $verb $tgt key"
   check "g_act $verb on the run's own pane goes through" test ! -s "$t/w/refused"
   check "g_act $verb on the run's own pane reaches its tool" logged "^\(shell reflex.rail\|hc\|curl\)"
 done
@@ -141,6 +154,28 @@ with 'g_focus_window 0xa1; g_focus_window 0xc3'; check "windows on the run's mon
 with 'g_focus_window 0xd4; g_focus_window "0xc3; id"; g_focus_window ""'; check "a window on monitor 2, or no window, does not" refused
 check "and no dispatch names it" nope logged 'address:0xd4\|id"'
 with 'g_focus_window 0xb2'; check "the window you started in is the one cleanup hands focus back to" logged 'address:0xb2' 
+# A focus move never lands on another agent's terminal: the plugin dismisses what that window holds.
+with 'g_focus_window 0xe5; echo rc=$?'; check "a window of another agent's terminal (reflex.f1) takes no focus" said rc=1
+check "and no dispatch names it" nope logged 'address:0xe5'
+check "and it says why" grep -q "not focusing reflex.f1" "$t/err"
+with 'g_focus_window 0xa1; echo rc=$?'; check "the run's own terminal (reflex.t9) does" logged 'address:0xa1'
+with 'G_START_WIN=0xe5; g_cleanup'; check "cleanup does not hand focus back to another agent's terminal you started in" nope logged 'address:0xe5'
+with 'G_START_WIN=0xb2; g_cleanup'; check "cleanup hands it back to any other window you started in" logged 'address:0xb2'
+with 'STUB_CLIENTS="$t/clients.foreign"; export STUB_CLIENTS; g_focus_monitor DP-1; echo rc=$?'
+check "a move to a monitor whose front window is another agent's terminal is not made" said rc=1
+check "and only the move at the start was" test "$(grep -c 'focus({ monitor' "$STUB_LOG")" = 1
+with 'g_focus_monitor DP-1; echo rc=$?'; check "a move to a monitor whose front window is an ordinary one is made" said rc=0
+with 'STUB_CLIENTS="$t/clients.own"; export STUB_CLIENTS; g_focus_monitor DP-1; echo rc=$?'; check "and so is one whose front window is the run's own terminal" said rc=0
+check "(that one was made, after the start's)" test "$(grep -c 'focus({ monitor' "$STUB_LOG")" = 2
+with 'STUB_CLIENTS="$t/clients.foreign"; export STUB_CLIENTS; g_stay; echo rc=$?'; check "g_stay does not move there either" test "$(grep -c 'focus({ monitor' "$STUB_LOG")" = 1
+reset
+( STUB_CLIENTS=$t/clients.foreign; export STUB_CLIENTS; . "$e2e/guard.sh"; g_init "$t/w" > /dev/null 2> "$t/err"; echo $? > "$t/rc" )
+check "g_init stops (exit 2) when monitor 1's front window is another agent's terminal" test "$(cat "$t/rc")" = 2
+check "and moved no focus" nope logged 'focus({ monitor'
+check "and says whose terminal" grep -q "not focusing reflex.f1" "$t/err"
+reset
+( STUB_CLIENTS=$t/clients.foreign E2E_MONITOR=DP-2; export STUB_CLIENTS E2E_MONITOR; . "$e2e/guard.sh"; g_init "$t/w" > /dev/null 2>&1; echo $? > "$t/rc" )
+check "a monitor that has the focus already needs no move, whatever is in front" test "$(cat "$t/rc")" = 0
 with 'g_close_windows f1'; check "g_close_windows refuses a foreign pane" refused
 with 'g_close_windows t9'; check "g_close_windows closes the own pane's window" logged "window.close.*0xa1"
 check "g_close_windows leaves other windows" nope logged "window.close.*0x[bc]"
@@ -153,7 +188,7 @@ with 'g_spawn exec x; g_spawn "sh -c id" x'; check "g_spawn refuses an unlisted 
 
 # ---- 3. no generic helper, no pass-through
 fns=$(sed -n 's/^\(g_[a-z_]*\)() {.*/\1/p' "$e2e/guard.sh" | sort | tr '\n' ' ')
-want="g_act g_attached g_bad g_cleanup g_close_windows g_done g_env g_focus_monitor g_focus_window g_get g_hcr g_hostile g_hypr g_init g_nav g_ok g_own g_owns g_read g_reflexd g_refuse g_reindex g_row_ok g_skip g_spawn g_stay g_ui g_watch "
+want="g_act g_attached g_bad g_cleanup g_close_windows g_done g_env g_focus_monitor g_focus_window g_foreign g_front g_get g_hcr g_hostile g_hypr g_init g_nav g_ok g_own g_owns g_read g_reflexd g_refuse g_reindex g_row_ok g_skip g_spawn g_stay g_ui g_watch "
 check "guard.sh defines exactly the helpers listed here (no g_api, g_hc, g_rail, g_curl or g_run)" test "$fns" = "$want"
 check "guard.sh never runs its own arguments as a command" nope grep -nE '(^|[;&|(]|\$\()[[:space:]]*(eval|"\$@"|\$@|\$\*)([[:space:]]|$)|\bsh -c "\$' "$e2e/guard.sh"
 check "guard.sh stays small (250 lines)" test "$(wc -l < "$e2e/guard.sh")" -le 250
@@ -170,6 +205,14 @@ with 'g_act stoppedKeyOn t1 1; g_act stoppedKeyOn t1 del; g_act stoppedKeyOn t2 
 check "a digit or del aimed at the run's row while a foreign one is there is refused by the plugin" nope logged "ACT f"
 check "the plugin's refusal names the row it would have pressed" grep -qx "refused: f1" "$t/out"
 check "and the key that does reach the run's row (digit 7) goes" logged "ACT t2 7"
+check "the plugin's two refusals are in the run's refused list, so the run fails and counts them" test "$(grep -c '^refused: f1$' "$t/w/refused")" = 2
+with 'g_act stoppedKeyOn t1 1; G_PASS=3; g_done x; echo rc=$?'
+check "the count line says 1 refused, and the exit is non-zero" grep -qx 'e2e x: 3 passed, 0 failed, 0 skipped, 1 refused' "$t/out"
+check "a plugin refusal alone fails the run" said rc=1
+with 'g_act stoppedKeyOn t2 7; G_PASS=3; g_done x; echo rc=$?'; check "a key that reached the run's own row is not a refusal" said rc=0
+with 'g_act askKeyOn s:t1 ctrl+1 > /dev/null; g_act peekKeyOn t1 2 >/dev/null'; check "a plugin answer that is not a refusal is not counted" test ! -s "$t/w/refused"
+STUB_FAIL=peekHere with 'g_act peekHere t1; echo rc=$?'; check "g_act passes the tool's failure on" said rc=1
+with 'g_act peekHere t1; echo rc=$?'; check "and its success" said rc=0
 with 'g_act stoppedKeyOn f1 1; g_act stoppedKeyOn f3 3; g_act stoppedResume f2; g_act stoppedDismiss f4'
 check "the foreign rows are refused before the plugin hears of them" nope logged "stopped"
 check "that is four refusals, logged" test "$(wc -l < "$t/w/refused" | tr -d ' ')" = 4
@@ -202,6 +245,14 @@ check "a skip does not turn a failure green" test "$(done_with 3 1 'g_skip s w';
 
 # ---- 7. the scripts: the project index wait, the static rule
 check "ask.sh waits for the project index before the project steps" test "$(grep -c 'need_index' "$e2e/ask.sh")" -ge 2
+# Steps that E2E_DOWN=0 drops are skipped by name, so the last line never says "skipped: none" for them.
+for s in rail.sh ask.sh; do
+  check "$s names a skip for every step E2E_DOWN=0 drops" test "$(grep -c 'E2E_DOWN:-1' "$e2e/$s")" -ge 1 -a "$(grep -c 'E2E_DOWN:-1' "$e2e/$s")" = "$(grep -c 'skip .*"E2E_DOWN=0"' "$e2e/$s")"
+done
+# The bar reads folders when its text changes, so the wait is before the word is typed.
+wait_at=$(grep -n "need_index 'lookup" "$e2e/ask.sh" | head -n 1 | cut -d: -f1)
+type_at=$(grep -n 'g_ui askType reflex >' "$e2e/ask.sh" | head -n 1 | cut -d: -f1)
+check "ask.sh waits for the index before it types the lookup word" test "${wait_at:-0}" -gt 0 -a "${wait_at:-0}" -lt "${type_at:-0}"
 fn=$(sed -n '/^need_index() {/,/^}/p' "$e2e/ask.sh")
 idx() { # FOLDERS: need_index with /api/state listing that many folders
   printf '{"folders":%s}\n' "$1" > "$t/folders"
@@ -246,19 +297,22 @@ scan() {
       txt = txt c; i++
     }
     if (!inhd && match(line, /<<-?[ \t]*["\047]?[A-Za-z_]+/)) { hd = line; sub(/.*<<-?[ \t]*["\047]?/, "", hd); sub(/[^A-Za-z_].*/, "", hd) }
-    gsub(/\$\{[^}]*\}/, "V", sk); gsub(/\$\(\([^)]*\)\)/, "V", sk)
+    # ${x} and $(( stay $-words, and a backtick opens a $( : whatever stands where the command word does is a command word.
+    gsub(/\$\{[^}]*\}/, "$V", sk); gsub(/\$\(\(/, "$A", sk); gsub(/`/, "$(", sk)
     sub(/^[ \t]*[^ \t=()]+([ \t]*\|[ \t]*[^ \t=()]+)*[ \t]*\)/, "", sk)
     flat = txt; gsub(/["\047\\]/, "", flat)
     for (b = 1; b in B; b++) if (txt ~ word(txt, B[b]) || flat ~ word(flat, B[b])) say("names " B[b])
     for (b = 1; b in K; b++) if (txt ~ word(txt, K[b]) || flat ~ word(flat, K[b])) say("a positional key verb: " K[b])
     if (txt ~ /(^|[;&|({`"\047!]|then|do|else|exec|command|env|xargs|-c)[ \t]*kill([ \t]|$)/ || flat ~ /(^|[;&|({`!]|then|do|else|exec|command|env|xargs|-c)[ \t]*kill([ \t]|$)/) say("names kill")
     if (!inhd && start == "") {
-      n = split(sk, seg, /&&|\|\||[;|`({]|\$\(/)
+      n = split(sk, seg, /&&|\|\||[;|({]/)
       for (s = 1; s <= n; s++) {
         p = seg[s]
         for (;;) { sub(/^[ \t]+/, "", p); if (!sub(/^(!|then|do|else|elif|if|while|until|time)[ \t]+/, "", p) && !sub(/^[A-Za-z_][A-Za-z0-9_]*=[^ \t]*([ \t]+|$)/, "", p)) break }
         split(p, ws, /[ \t]+/)
-        if (ws[1] ~ /^\$/ || ws[1] == "Q") say("a command word from a quote or variable: " ws[1])
+        if (ws[1] ~ /^\$/ || ws[1] == "Q") say("a command word from a quote, variable or substitution: " ws[1])
+        if ((ws[1] == "." || ws[1] == "source") && line !~ /^[ \t]*\.[ \t]+linux\/tests\/e2e\/guard\.sh[ \t]*$/) say("sources a file: " ws[2])
+        if (ws[1] ~ /^omarchy(-|$)/ && !(ws[1] == "omarchy" && ws[2] == "agent" && ws[3] == "look")) say("omarchy reaches the shell and Hyprland; only omarchy agent look is allowed: " ws[1] " " ws[2])
         for (b = 1; b in W; b++) if (ws[1] == W[b] && !(ws[1] == "command" && ws[2] == "-v")) say("a wrapper: " ws[1])
         if (ws[1] ~ /\// && ws[1] != "linux/bin/reflex-rail-sync") say("a command by path: " ws[1])
       }
@@ -275,6 +329,8 @@ plant() { # LINE: a clean script plus that line must be found
 }
 clean() { printf '#!/bin/sh\nset -u\necho clean\nr=$(g_act open "$agent")\ng_nav ask esc\n' > "$t/clean.sh"; scan "$t/clean.sh"; }
 check "the rule passes a script that only calls the guard" clean
+clean2() { printf '#!/bin/sh\nset -u\n. linux/tests/e2e/guard.sh\nx=${y:-1}\nn=$(($(jq . f) - x))\nif omarchy agent look plugin d --set "a=$x" --out o > l 2>&1; then echo ${x} "$(date)" $(date); fi\nfor k in $(seq 3); do echo $k; done\n' > "$t/clean2.sh"; scan "$t/clean2.sh"; }
+check "and one with the guard sourced, omarchy agent look, assignments and substitutions in arguments" clean2
 for b in omarchy-shell qs quickshell hc herdr curl hyprctl wtype ydotool wlrctl systemctl pkill reflex-attach reflex-daemon; do
   check "planted: bare $b" plant "$b one two"
   check "planted: quoted \"$b\"" plant "\"$b\" one two"
@@ -303,6 +359,26 @@ check "planted: sh -c with a variable" plant 'sh -c "$x"'
 check "planted: a command by path" plant '/usr/bin/whatever one'
 check "planted: after a pipe" plant 'true | $x one'
 check "planted: in a command substitution" plant 'y=$("$x" one)'
+check "planted: a braced variable as the command word" plant '${x} kill t1'
+check "planted: a braced variable with a default as the command word" plant '${x:-ls} one'
+check "planted: a command substitution as the command word" plant '$(printf h; printf c) kill t1'
+check "planted: a backtick substitution as the command word" plant '`printf hc` kill t1'
+check "planted: a backtick substitution as the command word, any arguments" plant '`echo x` one two'
+check "planted: a command word built from octal escapes" plant "x=\$(printf '\\150\\143'); \${x} kill t1"
+check "planted: after an assignment" plant 'y=1 ${x} one'
+check "planted: omarchy shell reflex.rail stoppedResume" plant 'omarchy shell reflex.rail stoppedResume f1'
+check "planted: omarchy shell reflex.rail quitReflex" plant 'omarchy shell reflex.rail quitReflex'
+check "planted: omarchy hyprland" plant 'omarchy hyprland monitor scaling 1'
+check "planted: omarchy with a quoted subcommand" plant 'omarchy "shell" reflex.rail x'
+check "planted: omarchy with no subcommand" plant 'omarchy'
+check "planted: omarchy agent without look" plant 'omarchy agent screenshot'
+check "planted: another omarchy binary" plant 'omarchy-theme-set x'
+check "planted: omarchy after a pipe" plant 'true | omarchy shell x y'
+check "planted: sourcing a file" plant '. ./other.sh'
+check "planted: source" plant 'source other.sh'
+check "planted: sourcing a variable" plant '. "$f"'
+check "planted: sourcing the guard with arguments" plant '. linux/tests/e2e/guard.sh 1 2'
+check "planted: sourcing another file named like it" plant '. linux/tests/e2e/guard.sh.evil'
 check "planted: inside a multi-line quote it is still named" plant "echo 'one
 hc kill t1
 two'"

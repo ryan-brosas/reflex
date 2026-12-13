@@ -73,7 +73,7 @@ Live Omarchy stack E2E (requires running `reflexd`, `hc`, and Omarchy shell):
 ./linux/tests/e2e/rail.sh
 ```
 
-It runs on monitor 1 (Hyprland id 0; `E2E_MONITOR` picks another) and never moves your pointer. Keys that act on a row go through the plugin's `peekKeyOn`, `stoppedKeyOn`, `inboxKeyOn` and `askKeyOn`, which refuse in the same call when the row is not the pane or id named; the run names only panes it created.
+It runs on monitor 1 (Hyprland id 0; `E2E_MONITOR` picks another) and never moves your pointer or puts focus on another agent's terminal (the plugin marks what a focused `reflex.<pane>` window holds as read). Keys that act on a row go through the plugin's `peekKeyOn`, `stoppedKeyOn`, `inboxKeyOn` and `askKeyOn`, which refuse in the same call when the row is not the pane or id named; the run names only panes it created.
 
 CI runs `.github/workflows/ci.yml` on every PR and on pushes to `main`: `linux` (`check.sh --linux-only` with a pinned `omarchy-plugin-validate`), `qml` (rail QML parse in an `archlinux` container, the Qt Omarchy runs), and `daemon`.
 

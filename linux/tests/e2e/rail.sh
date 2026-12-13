@@ -941,6 +941,8 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
     bad "notifications after reflexd restarts: $n, want $heard"
     screen_tail
   fi
+else
+  skip "reflexd down and restarts (step 5)" "E2E_DOWN=0"
 fi
 
 # 4. The agent goes, and so does its bead.

@@ -390,10 +390,13 @@ reads0=$(jq '.ask.reads' "$w/dump")
 
 # A lookup is never sent to TypeSafe, however long you pause on it. Its
 # folders are the index's that have every word (5 at most), as reflexd
-# lists them for that word, worked out here on its own.
+# lists them for that word, worked out here on its own. The bar reads the
+# folders when its text changes, so the index is waited for before the word
+# is typed, not after.
+if need_index 'lookup "reflex" folders'; then have_index=1; else have_index=0; fi
 g_ui askType reflex > /dev/null
 sleep 1.5
-if ! need_index 'lookup "reflex" folders'; then
+if [ "$have_index" = 0 ]; then
   :
 elif dump && g_get "/api/folders?q=reflex" "$w/folders" &&
   jq -e -n --slurpfile d "$w/dump" --slurpfile f "$w/folders" --argjson a "$asked0" '
