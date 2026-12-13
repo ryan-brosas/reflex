@@ -114,6 +114,7 @@ const localGuardHeld = () => {
 const boolEq = (a: Bool, b: Bool) => a.implies(b).and(b.implies(a))
 
 const DESKTOP_ACTION_SAMPLES: readonly [ActionName, string[]][] = [
+  ['pair', []],
   ['rotateToken', []],
   ['tailscaleOn', []],
   ['tailscaleOff', []],

@@ -255,7 +255,7 @@ BarWidget {
     : ""
 
   function openMenu(bead) {
-    if (!rail || preview || !bead || bead.starting) return
+    if (!rail || preview || !bead || bead.starting || bead.bg || !bead.pane) return
     if (menuOpen && menuPane === bead.pane) {
       closeMenu()
       return
@@ -1877,7 +1877,7 @@ BarWidget {
                 onClicked: function (mouse) {
                   if (!cell.bead) return
                   if (mouse.button === Qt.RightButton) {
-                    if (!cell.isState) root.openMenu(cell.bead)
+                    if (!cell.isState && !cell.bead.bg && cell.bead.pane) root.openMenu(cell.bead)
                   } else root.clicked(cell.bead)
                 }
                 onEntered: {

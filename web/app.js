@@ -3041,7 +3041,7 @@
       return `<div class="desk-setup-row"><span class="desk-setup-state"><i class="desk-setup-dot ${cls}"></i><b>${esc(label)}</b></span><span>${esc(detail)}${extra}</span></div>`
     }
     const tsBtn =
-      linuxHubHere() && !tsOn
+      desktopHere() && !tsOn
         ? ` <button type="button" class="btn sm" data-tailscale-action="on"${tailscaleBusy ? ' disabled' : ''}>${tailscaleBusy ? 'Enabling…' : 'Enable HTTPS'}</button>`
         : ''
     return `<div class="section" data-desktops-setup><div class="desk-setup-card">
@@ -3063,7 +3063,7 @@
     let h = renderTopBar()
 
     if (!isSecure) {
-      h += linuxHubHere()
+      h += desktopHere()
         ? `<div class="callout">
         <div>
           <b>Enable Tailscale HTTPS for desktop streaming</b>
@@ -4558,7 +4558,7 @@
     const pairUrl = pairResult && typeof pairResult.url === 'string' ? pairResult.url : ''
     h += `<div class="pref-row">
         <div><b>Pair a phone</b><span>Generates a one-time pairing link and QR code, good for ten minutes.${r.pairing ? ' A pairing code is live now.' : ''}</span></div>
-        <button type="button" class="btn sm primary" data-pair-now${pairBusy ? ' disabled' : ''}>${pairBusy ? 'Pairing…' : 'Pair'}</button>
+        <button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>${pairBusy ? 'Pairing…' : 'Pair'}</button>
       </div>`
     if (pairActionError) {
       h += `<div class="pref-row"><div><span style="color:var(--red)">${esc(pairActionError)}</span></div></div>`

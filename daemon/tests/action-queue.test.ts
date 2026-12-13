@@ -208,6 +208,7 @@ test('unknown actions and bad args are refused without writing any queue files',
 test('desktopOnly actions are refused when !local and allowed when local', () =>
   withTempDir((dir) => {
     const desktopCases: [ActionName, string[] | undefined][] = [
+      ['pair', undefined],
       ['rotateToken', undefined],
       ['tailscaleOn', undefined],
       ['tailscaleOff', undefined],

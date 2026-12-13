@@ -109,7 +109,7 @@ export const ACTIONS = Object.freeze({
   hooksStatus: {desktopOnly: false, validate: noArgs},
   hooksInstall: {desktopOnly: false, validate: checkHooks},
   hooksRemove: {desktopOnly: false, validate: checkHooks},
-  pair: {desktopOnly: false, validate: noArgs},
+  pair: {desktopOnly: true, validate: noArgs},
   rotateToken: {desktopOnly: true, validate: noArgs},
   tailscaleOn: {desktopOnly: true, validate: noArgs},
   tailscaleOff: {desktopOnly: true, validate: noArgs},
