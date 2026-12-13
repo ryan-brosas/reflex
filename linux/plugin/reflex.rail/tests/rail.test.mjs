@@ -233,8 +233,8 @@ test("a state row's tooltip has two lines with count, mark, and hint", () => {
 
 test("view: down or empty state draws nothing, and no count", () => {
   // herdr true is "not known to be down": reflexd never said, so no warning.
-  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true })
-  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true })
+  expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } })
+  expect(plain(Rail.view(null, [], true))).toEqual({ beads: [], more: 0, down: false, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } })
 })
 
 test("herdr: a core that stopped answering reaches the rail, a healthy or older one does not", () => {
@@ -658,6 +658,105 @@ test("dots: one per waiting question, at most five, the one on screen wide", () 
   expect(Rail.dots(9, 7)).toEqual([false, false, false, false, false])
   expect(Rail.dots(3, -1)).toEqual([true, false, false])
   expect(Rail.dots(4, Rail.questionIndex([], "t7"))).toEqual([true, false, false, false])
+})
+
+test("pin: the stored choice, read strictly and written plainly", () => {
+  expect(plain(Rail.peekPrefs('{"pinned":true}'))).toEqual({ pinned: true })
+  expect(plain(Rail.peekPrefs('{"pinned":false}'))).toEqual({ pinned: false })
+  for (const t of ["", "null", "[1]", '"pinned"', '{"pinned":"yes"}', '{"pinned":1}', "garbage", undefined, null, '{"other":true}']) {
+    expect(plain(Rail.peekPrefs(t))).toEqual({ pinned: false })
+  }
+  expect(Rail.peekPrefsText(true)).toBe('{"pinned":true}\n')
+  expect(Rail.peekPrefsText(false)).toBe('{"pinned":false}\n')
+  expect(Rail.peekPrefsText("yes")).toBe('{"pinned":false}\n')
+})
+
+test("pin: the question after the one answered, and where the card stops", () => {
+  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 5 })]
+  expect(Rail.pinNext(inbox, "t1")).toBe("t7")
+  expect(Rail.pinNext(inbox, "t7")).toBe("t2")
+  expect(Rail.pinNext(inbox, "t2")).toBe("t1")
+  expect(Rail.pinNext(inbox, "t9")).toBe("t2")
+  expect(Rail.pinNext(inbox, "")).toBe("t2")
+  expect(Rail.pinNext([ask()], "t7")).toBe("")
+  expect(Rail.pinNext([], "t7")).toBe("")
+  expect(Rail.pinNext(null, "t7")).toBe("")
+  expect(Rail.pinNext([{ ...ask({ id: 4 }), kind: "route", pane: "" }, ask({ id: 6, pane: "-x" })], "t7")).toBe("")
+  expect(plain(Rail.pinStep(false, inbox, "t1"))).toEqual({ act: "close" })
+  expect(plain(Rail.pinStep(true, inbox, "t1"))).toEqual({ act: "open", pane: "t7" })
+  expect(plain(Rail.pinStep(true, [ask()], "t7"))).toEqual({ act: "empty" })
+  expect(plain(Rail.pinStep(true, [], "t7"))).toEqual({ act: "empty" })
+  expect(Rail.pinFill("empty", inbox)).toBe("t2")
+  expect(Rail.pinFill("ask", inbox)).toBe("")
+  expect(Rail.pinFill("empty", [])).toBe("")
+  expect(Rail.pinFill("empty", null)).toBe("")
+  expect(Rail.pinFill("empty", [{ ...ask({ id: 4 }), kind: "route", pane: "" }])).toBe("")
+})
+
+test("pin: a click away yields only for a pinned card that may stay", () => {
+  expect(Rail.peekAway({ pinned: false, phase: "ask" })).toBe("close")
+  expect(Rail.peekAway({ pinned: true, phase: "" })).toBe("close")
+  for (const phase of ["ask", "sending", "sent", "failed", "move", "empty"]) {
+    expect(Rail.peekAway({ pinned: true, phase })).toBe("yield")
+  }
+  expect(Rail.peekAway({ pinned: true, phase: "ask", stopping: true })).toBe("close")
+  expect(Rail.peekAway({ pinned: true, phase: "ask", switching: true })).toBe("close")
+  expect(Rail.peekAway({})).toBe("close")
+  expect(Rail.peekAway(null)).toBe("close")
+  expect(Rail.peekAway({ pinned: true, phase: "nonsense" })).toBe("close")
+})
+
+test("pin: only a card you opened takes the keys back", () => {
+  for (const from of ["", undefined, null]) expect(Rail.peekTakesKeys(from)).toBe(false)
+  for (const from of ["click", "notice", "ipc", "keys", " step "]) expect(Rail.peekTakesKeys(from)).toBe(true)
+})
+
+test("pin: the item just answered is not a question waiting until reflexd drops it", () => {
+  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" })]
+  expect(plain(Rail.withoutItem(inbox, 9)).map((i) => i.id)).toEqual([8])
+  expect(plain(Rail.withoutItem(inbox, -1)).map((i) => i.id)).toEqual([9, 8])
+  expect(plain(Rail.withoutItem(inbox, 0)).map((i) => i.id)).toEqual([9, 8])
+  expect(plain(Rail.withoutItem(inbox, "x")).map((i) => i.id)).toEqual([9, 8])
+  expect(Rail.withoutItem(null, 9)).toEqual([])
+  expect(plain(Rail.pinStep(true, Rail.withoutItem(inbox, 9), "t2"))).toEqual({ act: "open", pane: "t1" })
+  expect(plain(Rail.pinStep(true, Rail.withoutItem([ask({ id: 9, pane: "t2" })], 9), "t2"))).toEqual({ act: "empty" })
+  expect(Rail.pinFill("empty", Rail.withoutItem([ask({ id: 9 })], 9))).toBe("")
+})
+
+test("pin: the IPC word is read as text, never as a bool", () => {
+  expect(Rail.pinWord("true")).toBe(true)
+  expect(Rail.pinWord("false")).toBe(false)
+  expect(Rail.pinWord(true)).toBe(true)
+  expect(Rail.pinWord(false)).toBe(false)
+  for (const w of ["off", "on", "0", "1", "yes", "no", "", " true", "false ", "TRUE", "False", "null", undefined, null, 0, 1, {}, []]) {
+    expect(Rail.pinWord(w)).toBe(null)
+  }
+})
+
+test("pin: several answered items are all held back until the inbox drops them", () => {
+  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 7, pane: "t3" })]
+  let done = Rail.doneAdd([], 9)
+  done = Rail.doneAdd(done, 8)
+  expect(plain(done)).toEqual([9, 8])
+  expect(plain(Rail.withoutItem(inbox, done)).map((i) => i.id)).toEqual([7])
+  expect(plain(Rail.pinStep(true, Rail.withoutItem(inbox, done), "t1"))).toEqual({ act: "open", pane: "t3" })
+  expect(plain(Rail.doneAdd(done, 9))).toEqual([8, 9])
+  expect(plain(Rail.doneAdd([], "1712345678-4242"))).toEqual([])
+  expect(plain(Rail.doneAdd([], true))).toEqual([])
+  expect(plain(Rail.doneAdd([], -3))).toEqual([])
+  expect(plain(Rail.doneAdd(null, undefined))).toEqual([])
+  expect(plain(Rail.doneAdd([], "12"))).toEqual([12])
+  let many = []
+  for (let i = 1; i <= Rail.MAX_DONE + 4; i++) many = Rail.doneAdd(many, i)
+  expect(many).toHaveLength(Rail.MAX_DONE)
+  expect(many[0]).toBe(5)
+  expect(many[many.length - 1]).toBe(Rail.MAX_DONE + 4)
+  expect(plain(Rail.doneKeep(done, [ask({ id: 8, pane: "t1" })]))).toEqual([8])
+  expect(plain(Rail.doneKeep(done, []))).toEqual([])
+  expect(plain(Rail.doneKeep(done, null))).toEqual([])
+  expect(plain(Rail.doneDrop(done, 9))).toEqual([8])
+  expect(plain(Rail.doneDrop(done, undefined))).toEqual([9, 8])
+  expect(plain(Rail.doneDrop(null, 9))).toEqual([])
 })
 
 // A request from another machine is keyed by its bus id, which is text: scripts/reflex.sh
@@ -1290,6 +1389,80 @@ test("postNotice: posted · For You, its own words, Open and Inbox", () => {
   for (const bad of [null, undefined, { id: "" }, { id: 7 }, "post"]) expect(Rail.postNotice(bad, words)).toBe(null)
 })
 
+test("gate: verdict badges, the Shadow prefix, and their colours", () => {
+  expect(["approve", "defer", "reject_hard", "ask", "nonsense", undefined].map((v) => Rail.gateBadge({ verdict: v })))
+    .toEqual(["Approved", "Deferred", "Blocked", "Escalated", "Escalated", "Escalated"])
+  expect(Rail.gateBadge({ verdict: "approve", shadow: true })).toBe("Shadow \u00b7 Approved")
+  expect(Rail.gateBadge({ verdict: "ask", rawVerdict: "approve", shadow: true })).toBe("Shadow \u00b7 Approved")
+  expect(Rail.gateBadge(null)).toBe("")
+  expect(["approve", "defer", "reject_hard", "ask"].map((v) => Rail.gateColour({ verdict: v })))
+    .toEqual(["#40D187", "#9E7AFF", "#FFB021", "#9A9A9A"])
+  expect(Rail.gateColour({ verdict: "x" })).toBe("#9A9A9A")
+  expect(Rail.gateColour(null)).toBe("")
+  expect(Rail.gateModeName("intent")).toBe("Intent-aligned")
+  expect(Rail.gateModeName("harmless")).toBe("Harmless")
+  expect(Rail.gateModeName("")).toBe("Off")
+})
+
+test("gate: the verdict line in the board's words", () => {
+  expect(Rail.gateLine({ verdict: "defer" })).toBe("Deferred by Permission Guard: runs once the turn settles, then asks.")
+  expect(Rail.gateLine({ verdict: "defer", reason: "runs once the turn settles, then asks" }))
+    .toBe("Deferred by Permission Guard: runs once the turn settles, then asks.")
+  expect(Rail.gateLine({ verdict: "approve", shadow: true, reason: "read-only command" }))
+    .toBe("Shadow \u00b7 would approve: read-only command. Nothing was answered.")
+  expect(Rail.gateLine({ verdict: "ask", rawVerdict: "reject_hard", reason: "drops a database table" }))
+    .toBe("Permission Guard blocked: drops a database table.")
+  expect(Rail.gateLine({ verdict: "approve", command: "ls -la" })).toBe("Permission Guard approved: ls -la.")
+  expect(Rail.gateLine({ verdict: "ask" })).toBe("Permission Guard escalated: a question only you can answer.")
+  expect(Rail.gateLine({ verdict: "approve", reason: "ls\n  -la" })).toBe("Permission Guard approved: ls -la.")
+  expect(Rail.gateLine({ verdict: "defer" }, { defer: "Deferred by Permission Guard", "tail.defer": "asks later." }))
+    .toBe("Deferred by Permission Guard: asks later.")
+  expect(Rail.gateLine(null)).toBe("")
+})
+
+test("gate: hook chips say Hook or TUI for codex, and list the Mac's harnesses", () => {
+  expect(plain(Rail.gateHooks({ agy: false, claude: true, pi: true, opencode: false, codex: "tui" }))).toEqual([
+    { kind: "claude", installed: true, note: "" },
+    { kind: "pi", installed: true, note: "" },
+    { kind: "opencode", installed: false, note: "" },
+    { kind: "agy", installed: false, note: "" },
+    { kind: "codex", installed: false, note: "TUI" }
+  ])
+  expect(plain(Rail.gateHooks({ codex: "hook" })).pop()).toEqual({ kind: "codex", installed: true, note: "Hook" })
+  expect(Rail.gateHooks(null).length).toBe(5)
+  expect(plain(Rail.gateHooks({ claude: "yes", pi: 1 })).filter((r) => r.installed)).toEqual([])
+  expect(Rail.gateHarness("codex")).toBe(true)
+  for (const bad of ["", "claude; rm -rf ~", "Claude", "pi-fabric", null, 7]) expect(Rail.gateHarness(bad)).toBe(false)
+})
+
+test("gate: a chip's PATH check asks the harness's own name, profile or not", () => {
+  expect(Rail.gateKinds()).toEqual(["claude", "pi", "opencode", "agy", "codex"])
+  expect(Rail.gateKinds()).not.toBe(Rail.gateKinds())
+  expect(["claude[tom]", "pi"].map((h) => Rail.gateOnPath(["claude[tom]", "pi"], h))).toEqual([true, true])
+  expect(Rail.gateOnPath(["claude[tom]"], "claude")).toBe(true)
+  expect(Rail.gateOnPath(["codex"], "codex")).toBe(true)
+  expect(Rail.gateOnPath(["claude[tom]", "pi"], "codex")).toBe(false)
+  expect(Rail.gateOnPath([], "claude")).toBe(false)
+  expect(Rail.gateOnPath(null, "claude")).toBe(false)
+  expect(Rail.gateOnPath("claude", "claude")).toBe(false)
+  expect(Rail.gateOnPath(["claude-code"], "claude")).toBe(false)
+  expect(Rail.gateOnPath(["pi-fabric"], "pi")).toBe(false)
+  expect(Rail.gateOnPath(["pi[fabric]"], "pi-fabric")).toBe(false)
+  expect(Rail.gateOnPath(["claude"], "")).toBe(false)
+  expect(Rail.gateOnPath(["claude"], null)).toBe(false)
+  expect(Rail.gateOnPath(["claude"], 7)).toBe(false)
+})
+
+test("gate: `reflex gate status --json` is read only when it is the object", () => {
+  expect(plain(Rail.parseGateStatus('{"codex":"hook"}'))).toEqual({ codex: "hook" })
+  expect(Rail.parseGateStatus(" ")).toBe(null)
+  expect(Rail.parseGateStatus("not json")).toBe(null)
+  expect(Rail.parseGateStatus("[1]")).toBe(null)
+  expect(Rail.parseGateStatus('{"a":1}'.repeat(1000))).toBe(null)
+  expect(Rail.parseGateStatus(42)).toBe(null)
+  expect(Rail.parseGateStatus(null)).toBe(null)
+})
+
 test("gate: parseGate and gateConfigBody read Overnight Mode knobs cleanly", () => {
   expect(plain(Rail.parseGate(""))).toEqual({ mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false })
   const env = Rail.parseGate("# c\nREFLEX_GATE_MODE=harmless\nREFLEX_GATE_AWAY=on\nREFLEX_GATE_AWAY_IDLE_SEC=120\nREFLEX_UNDO_MS=2000\nREFLEX_GATE_SHADOW=1\n")
@@ -1303,6 +1476,132 @@ test("gate: parseGate and gateConfigBody read Overnight Mode knobs cleanly", () 
   // An idle time it could not read is 0: an unknown idle never reads as away.
   expect(Rail.gateConfigBody(null, null).idleSec).toBe(0)
   expect(Rail.gateConfigBody(null, 1e9).idleSec).toBe(86400)
+})
+
+test("gate: the knobs another surface changed, in reflexd.env's own keys", () => {
+  const env = plain(Rail.parseGate(""))
+  expect(Rail.gateAdopt(env, { mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false })).toEqual([])
+  expect(Rail.gateAdopt(env, null)).toEqual([])
+  expect(Rail.gateAdopt(null, {})).toEqual([])
+  expect(Rail.gateAdopt(env, { mode: "intent", away: "off", awayIdleSec: 120, undoMs: 500, shadow: true })).toEqual([
+    { key: "mode", value: "intent" },
+    { key: "away", value: "off" },
+    { key: "away-idle", value: "120" },
+    { key: "undo", value: "500" },
+    { key: "shadow", value: "on" }
+  ])
+  expect(Rail.gateAdopt(plain(Rail.parseGate("REFLEX_GATE_MODE=harmless\nREFLEX_GATE_SHADOW=1\n")), { mode: "off", shadow: false }))
+    .toEqual([{ key: "mode", value: "off" }, { key: "shadow", value: "off" }])
+  expect(Rail.gateAdopt(env, { mode: "nonsense", away: "sometimes", awayIdleSec: 5, undoMs: 99999, shadow: "yes" })).toEqual([])
+  expect(Rail.gateAdopt(env, { awayIdleSec: 100000 })).toEqual([])
+  expect(Rail.gateAdopt(env, ["mode"])).toEqual([])
+})
+
+test("gate: an event is clipped, and the newest is the one Peek shows", () => {
+  const log = {
+    events: [
+      { id: "e2", at: 1700000000000, verdict: "ask", rawVerdict: "approve", shadow: true, command: "ls " + "x".repeat(600), reason: "", harness: "claude", profile: "tom", source: "hook", pane: "t7", cwd: "/mnt/hdd2/projects/reflex", session: "s1", away: false },
+      { id: "e1", at: 1, verdict: "defer" }
+    ]
+  }
+  const e = plain(Rail.gateLatest(log))
+  expect(e.verdict).toBe("approve")
+  expect(e.rawVerdict).toBe("approve")
+  expect(e.shadow).toBe(true)
+  expect(e.harness).toBe("claude")
+  expect(e.profile).toBe("tom")
+  expect(e.source).toBe("hook")
+  expect(e.command.length).toBe(400)
+  expect(plain(Rail.gateLatest(log)).verdict).toBe("approve")
+  expect(plain(Rail.gateEvent({ verdict: "defer" })).rawVerdict).toBe("defer")
+  expect(plain(Rail.gateEvent({ verdict: "defer" })).source).toBe("tui")
+  expect(Rail.gateLatest({ events: [] })).toBe(null)
+  expect(Rail.gateLatest({ events: [null, "x", 7] })).toBe(null)
+  expect(Rail.gateLatest(null)).toBe(null)
+  expect(Rail.gateEvent(undefined)).toBe(null)
+  expect(Rail.gateEvent("x")).toBe(null)
+})
+
+test("gate: decisions are the card's own pane, deferred-only, and how many", () => {
+  const log = {
+    events: [
+      { id: "a", at: 5, pane: "t7", verdict: "approve", rawVerdict: "approve", jevMs: 210, command: "ls" },
+      { id: "b", at: 4, pane: "vps/t1", verdict: "defer", rawVerdict: "defer", command: "gh pr merge 212" },
+      { id: "c", at: 3, pane: "t7", verdict: "ask", rawVerdict: "reject_hard", shadow: true, reason: "rm -rf ~" },
+      { id: "d", at: 2, pane: "t7", verdict: "ask", rawVerdict: "ask" }
+    ]
+  }
+  expect(Rail.gateDecisions(log, "t7").map((e) => e.id)).toEqual(["a", "c", "d"])
+  expect(Rail.gateDecisions(log, "vps/t1").map((e) => e.id)).toEqual(["b"])
+  expect(Rail.gateDecisions(log, "other")).toEqual([])
+  expect(Rail.gateDecisions(log, "").length).toBe(4)
+  expect(Rail.gateDecisions(log, "t7", true).map((e) => e.id)).toEqual(["c"])
+  expect(Rail.gateIsDeferred(Rail.gateDecisions(log, "t7")[1])).toBe(true)
+  expect(Rail.gateDeferredCount(Rail.gateDecisions(log, "t7"))).toBe(1)
+  expect(Rail.gateDeferredCount(Rail.gateDecisions(log, ""))).toBe(2)
+  expect(Rail.gateDeferredCount(null)).toBe(0)
+  const many = { events: Array.from({ length: 9 }, (_, i) => ({ id: "e" + i, at: 9 - i, pane: "t7", verdict: "approve" })) }
+  expect(Rail.gateDecisions(many, "t7").map((e) => e.id)).toEqual(["e0", "e1", "e2", "e3", "e4"])
+  expect(Rail.gateDecisions(many, "t7", false, 2).map((e) => e.id)).toEqual(["e0", "e1"])
+  expect(Rail.gateDecisions(null, "t7")).toEqual([])
+  expect(Rail.gateIsDeferred(null)).toBe(false)
+  expect(Rail.gateLatest(log, "t7").id).toBe("a")
+  expect(Rail.gateLatest(log, "vps/t1").id).toBe("b")
+  expect(Rail.gateLatest(log, "other")).toBe(null)
+  expect(Rail.gateVetoPane({ pane: "t7" }, "t1")).toBe("t7")
+  expect(Rail.gateVetoPane({ pane: "vps/t7" }, "")).toBe("vps/t7")
+  expect(Rail.gateVetoPane({ pane: "" }, "t1")).toBe("t1")
+  expect(Rail.gateVetoPane(null, "vps/t1")).toBe("vps/t1")
+  expect(Rail.gateVetoPane({ pane: "../etc" }, "t1")).toBe("t1")
+  expect(Rail.gateVetoPane({ pane: "t7" }, "")).toBe("t7")
+  expect(Rail.gateVetoPane({ pane: "--help" }, "-x")).toBe("")
+  expect(Rail.gateVetoPane(null, null)).toBe("")
+  expect(Rail.gateVetoPane({ pane: "t7; rm -rf ~" }, "")).toBe("")
+  expect(Rail.gateLatest(log).id).toBe("a")
+})
+
+test("gate: Jev latency, the relative age, and the header's pills", () => {
+  expect(Rail.gateEvent({ verdict: "approve", jevMs: 212 }).jevMs).toBe(212)
+  expect(Rail.gateEvent({ verdict: "approve", jevMs: "nonsense" }).jevMs).toBe(0)
+  expect(Rail.gateEvent({ verdict: "approve", jevMs: -5 }).jevMs).toBe(0)
+  expect(Rail.gateEvent({ verdict: "approve" }).jevMs).toBe(0)
+  const e = Rail.gateEvent({ verdict: "approve", at: 1700000000000 })
+  expect(Rail.gateAgo(e, 1700000000000 + 9000)).toBe("9s")
+  expect(Rail.gateAgo(e, 1700000000000 + 3 * 60000)).toBe("3m")
+  expect(Rail.gateAgo(Rail.gateEvent({ verdict: "approve" }), 1700000000000)).toBe("")
+  expect(Rail.gatePill({ shadow: false }, "harmless", true)).toBe("Active")
+  expect(Rail.gatePill({ shadow: true }, "intent", true)).toBe("Shadow")
+  expect(Rail.gatePill({ shadow: false }, "off", true)).toBe("Off")
+  expect(Rail.gatePill({}, "harmless", false)).toBe("Offline")
+  expect(Rail.gatePill(null, "harmless", true)).toBe("Active")
+  expect(Rail.gatePresence({ isAway: false }, "harmless")).toBe("Present")
+  expect(Rail.gatePresence({ isAway: true }, "intent")).toBe("Away")
+  expect(Rail.gatePresence({ isAway: true }, "off")).toBe("")
+  expect(Rail.gatePresence(null, "harmless")).toBe("")
+})
+
+test("gate: the mode tiles, When away and the TUI undo delay in the Mac's words", () => {
+  expect(Rail.gateModes().map((m) => m.mode)).toEqual(["off", "harmless", "intent"])
+  expect(plain(Rail.gateModes()[2])).toEqual({
+    mode: "intent",
+    name: "Intent-aligned",
+    detail: "Approves safe progress & workflow actions; overrides cautious harness blocks."
+  })
+  expect(Rail.gateModes({ "mode.off": "Frei" })[0].name).toBe("Frei")
+  expect(Rail.gateModes({ "modeDetail.off": "Nichts laeuft von selbst." })[0].detail).toBe("Nichts laeuft von selbst.")
+  expect(Rail.gateAwayName("auto", 600)).toBe("Auto (after 10m idle)")
+  expect(Rail.gateAwayName("auto", 120)).toBe("Auto (after 2m idle)")
+  expect(Rail.gateAwayName("auto", 1)).toBe("Auto (after 10m idle)")
+  expect(Rail.gateAwayName("on", 600)).toBe("Overnight (Away now)")
+  expect(Rail.gateAwayName("off", 600)).toBe("Always active")
+  expect(Rail.gateAwayName("auto", 600, { awayAuto: "Auto (nach {min}m)" })).toBe("Auto (nach 10m)")
+  expect([0, 500, 1000, 5000, 99999, -1].map((ms) => Rail.gateUndoName(ms)))
+    .toEqual(["Instant (0 s)", "0.5 s", "1 s", "5 s", "10 s", "Instant (0 s)"])
+  expect(Rail.gateNextUndo(0)).toBe(500)
+  expect(Rail.gateNextUndo(2000)).toBe(3000)
+  expect(Rail.gateNextUndo(5000)).toBe(0)
+  expect(Rail.gateNextUndo(99999)).toBe(0)
+  expect(["auto", "on", "off", "", null].map(Rail.gateNextAway)).toEqual(["on", "off", "auto", "auto", "auto"])
 })
 
 // Stopped (agents hc lost): GET /api/stopped's rows, the ring on the rail, the
@@ -1384,6 +1683,29 @@ test("the ring's tooltip: how many, why, and what a click does", () => {
   expect(Rail.stoppedBead(null)).toBe(null)
 })
 
+test("the stopped card: rows, keys, and what each row is doing", () => {
+  const now = 1700000000000
+  const rows = Rail.stoppedRows([
+    stoppedRow({ at: String(now - 2 * 3600 * 1000) }),
+    stoppedRow({ pane: "vps/t8", kind: "claude", cwd: "/home/u/api", title: "Fix the login redirect", why: "signaled", at: String(now - 14 * 60 * 1000), profile: "work" }),
+  ])
+  const card = plain(Rail.stoppedCard(rows, now, {}, {}, {}))
+  expect(card.count).toBe(2)
+  expect(card.rows.map((r) => [r.key, r.pane, r.machine])).toEqual([["1", "t9", ""], ["2", "vps/t8", "vps"]])
+  expect(card.rows[0]).toMatchObject({ title: "Ask bar designs on Paper", state: "", sub: "pi \u00b7 reflex \u00b7 lost in a restart \u00b7 2 h ago" })
+  expect(card.rows[1]).toMatchObject({ title: "Fix the login redirect", profile: "work", sub: "claude[work] \u00b7 api \u00b7 crashed \u00b7 14 min ago" })
+  const busy = plain(Rail.stoppedCard(rows, now, { resuming: "resuming\u2026" }, { t9: true }, {}))
+  expect(busy.rows[0]).toMatchObject({ state: "busy", sub: "pi \u00b7 reflex \u00b7 resuming\u2026" })
+  const failed = plain(Rail.stoppedCard(rows, now, { couldNotResume: "couldn't resume it" }, {}, { t9: true }))
+  expect(failed.rows[0]).toMatchObject({ state: "failed", sub: "pi \u00b7 reflex \u00b7 couldn't resume it" })
+  const many = Rail.stoppedRows(Array.from({ length: 12 }, (_, i) => stoppedRow({ pane: "t" + (100 + i) })))
+  const capped = plain(Rail.stoppedCard(many, now, {}, {}, {}))
+  expect(capped.rows.map((r) => r.key)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+  expect(capped.count).toBe(12)
+  expect(capped.more).toBe(3)
+  expect(plain(Rail.stoppedCard([], now, {}, {}, {}))).toEqual({ count: 0, rows: [], more: 0 })
+})
+
 test("resume: the body /api/resume takes, and where it resumes", () => {
   const local = Rail.stoppedRows([stoppedRow({ session: "abc" })])[0]
   expect(plain(Rail.resumeBody(local))).toEqual({
@@ -1399,6 +1721,26 @@ test("resume: the body /api/resume takes, and where it resumes", () => {
   expect(Rail.resumeBody(Rail.stoppedRows([stoppedRow({ session: "a\nb" })])[0]).session).toBe("ab")
   expect(Rail.stopPlace(Rail.stoppedRows([stoppedRow({ pane: "vps/t8", cwd: "vps:/x" })])[0])).toBe("vps:/x")
   expect(Rail.stopPlace(Rail.stoppedRows([stoppedRow({})])[0])).toBe("/mnt/hdd2/projects/reflex")
+})
+
+test("the card's footer keys: one per drawn row, nine at most", () => {
+  expect(Rail.keyList(0)).toBe("")
+  expect(Rail.keyList(1)).toBe("1")
+  expect(Rail.keyList(3)).toBe("1 2 3")
+  expect(Rail.keyList(12)).toBe("1 2 3 4 5 6 7 8 9")
+  expect(Rail.keyList(-2)).toBe("")
+  expect(Rail.keyList(undefined)).toBe("")
+})
+
+test("the stopped card's selection moves a row and stops at the ends", () => {
+  expect(Rail.stepIndex(0, 1, 3)).toBe(1)
+  expect(Rail.stepIndex(1, -1, 3)).toBe(0)
+  expect(Rail.stepIndex(0, -1, 3)).toBe(0)
+  expect(Rail.stepIndex(2, 1, 3)).toBe(2)
+  expect(Rail.stepIndex(0, 1, 1)).toBe(0)
+  expect(Rail.stepIndex(0, 1, 0)).toBe(0)
+  expect(Rail.stepIndex(4, -1, 2)).toBe(1)
+  expect(Rail.stepIndex(-3, 1, 2)).toBe(1)
 })
 
 test("a stopped mark is its own, and takes the bar's own colour", () => {
@@ -1704,6 +2046,259 @@ test("probe: what `hc get --json` says about a held pane", () => {
     { address: "t9x" },
     null,
   ]) expect(Rail.paneGone(kept)).toBe(false)
+})
+
+test("filter: filterAdd appends allowed characters, queryOf caps length, filterTrim drops the last", () => {
+  expect(Rail.filterAdd("", "a")).toBe("a")
+  expect(Rail.filterAdd("a", "b")).toBe("ab")
+  expect(Rail.filterAdd("a b", "-")).toBe("a b-")
+  expect(Rail.filterAdd("x", ".")).toBe("x.")
+  expect(Rail.filterAdd("x", "_")).toBe("x_")
+  expect(Rail.filterAdd("x", "5")).toBe("x5")
+  expect(Rail.filterAdd("x", " ")).toBe("x ")
+  for (const bad of ["/", ";", "$(", "\n", "'", "\"", "&&", "\u00e9", "$(id)"]) expect(Rail.filterAdd("x", bad)).toBe("x")
+  for (const notText of ["", null, undefined, {}, true, "ab"]) expect(Rail.filterAdd("x", notText)).toBe("x")
+  expect(Rail.filterAdd("a".repeat(40), "b")).toBe("a".repeat(40))
+  expect(Rail.queryOf("abcdefghij".repeat(5))).toBe("abcdefghij".repeat(4))
+  expect(Rail.filterTrim("api")).toBe("ap")
+  expect(Rail.filterTrim("")).toBe("")
+  expect(Rail.filterTrim(null)).toBe("")
+})
+
+test("filter: matches splits on whitespace across title, folder, kind, spec, machine and state, dropping pane", () => {
+  const bead = { pane: "vps/t7", machine: "vps", kind: "claude", spec: "claude[tom]", folder: "reflex", mark: "waiting", title: "Wire the rail" }
+  expect(Rail.matches(bead, "")).toBe(true)
+  expect(Rail.matches(bead, "   ")).toBe(true)
+  for (const kept of ["wire", "WIRE", "refl", "claude[tom]", "vps", "wait", "wire reflex", "vps wait"]) {
+    expect(Rail.matches(bead, kept)).toBe(true)
+  }
+  expect(Rail.matches(bead, "t7")).toBe(false)
+  expect(Rail.matches(bead, "wire t7")).toBe(false)
+  expect(Rail.matches(bead, "wire hermes")).toBe(false)
+  expect(Rail.matches({ kind: "pi", folder: "reflex", mark: "working" }, "pi reflex")).toBe(true)
+  expect(Rail.matches({ kind: "pi", folder: "jev", mark: "working" }, "pi reflex")).toBe(false)
+  expect(Rail.matches({ state: true, mark: "done", count: 3 }, "done")).toBe(true)
+  expect(Rail.matches(Rail.stoppedRows([stoppedRow({})])[0], "stopped")).toBe(true)
+  expect(Rail.matches(Rail.stoppedRows([stoppedRow({})])[0], "done")).toBe(false)
+  expect(Rail.matches({ starting: true, mark: "working", kind: "claude", folder: "fresh" }, "starting")).toBe(true)
+  expect(Rail.matches(null, "x")).toBe(false)
+  const list = [{ pane: "t2", mark: "idle" }, { pane: "t1", mark: "working", folder: "app" }]
+  expect(Rail.filtered(list, "").map((b) => b.pane)).toEqual(["t2", "t1"])
+  expect(Rail.filtered(list, "app").map((b) => b.pane)).toEqual(["t1"])
+  expect(Rail.filtered(list, "zzz")).toEqual([])
+  expect(Rail.filtered(null, "x")).toEqual([])
+})
+
+test("filter: the rail's view dims non-matches instead of removing them and tracks found counts", () => {
+  const agents = [
+    agent("t1", "working", { title: "boat work" }),
+    agent("t2", "blocked", { kind: "hermes", cwd: "/p/jev" }),
+    agent("vps/t3", "idle", { cwd: "/p/reflex" }),
+  ]
+  const ord = Rail.order([], agents)
+  const all = plain(Rail.view({ agents, inbox: [] }, ord, true))
+  expect(all.beads.map((b) => b.pane)).toEqual(["t2", "t1", "vps/t3"])
+  expect(all.found).toEqual({ n: 3, of: 3 })
+  const boat = plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "boat"))
+  expect(boat.beads.map((b) => [b.pane, !!b.dim])).toEqual([["t2", true], ["t1", false], ["vps/t3", true]])
+  expect(boat.found).toEqual({ n: 1, of: 3 })
+  expect(boat.beads[1].title).toBe("boat work")
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "reflex")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["vps/t3"])
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "hermes")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["t2"])
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "waiting")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["t2"])
+  expect(plain(Rail.view({ agents, inbox: [] }, ord, true, null, null, null, null, null, null, "vps idle")).beads.filter((b) => !b.dim).map((b) => b.pane)).toEqual(["vps/t3"])
+  const none = plain(Rail.view({ agents, inbox: [] }, ord, true, { beads: all.beads, more: 0 }, null, null, null, null, null, "zzz"))
+  expect(none.beads.map((b) => [b.pane, !!b.dim])).toEqual([["t2", true], ["t1", true], ["vps/t3", true]])
+  expect(none.found).toEqual({ n: 0, of: 3 })
+  expect(none.stale).toBe(false)
+  const starting = [{ id: "5", at: 1, kind: "claude", folder: "fresh", machine: "" }]
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "fresh")).beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", false]])
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "starting")).beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", false]])
+  const startMiss = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, starting, null, null, null, null, "pi"))
+  expect(startMiss.beads.map((b) => [b.key, !!b.dim])).toEqual([["start:5", true]])
+  expect(startMiss.found).toEqual({ n: 0, of: 1 })
+  const many = []
+  for (let i = 1; i <= 14; i++) many.push(agent("t" + i, i <= 12 ? "idle" : "working", {
+    cwd: i === 1 || i >= 10 ? "/p/alpha" : "/p/beta",
+  }))
+  const foldedAll = plain(Rail.view({ agents: many }, Rail.order([], many), true))
+  expect(foldedAll.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["working:2", "idle:12"])
+  expect(foldedAll.found).toEqual({ n: 14, of: 14 })
+  const narrowed = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "alpha"))
+  expect(narrowed.beads.map((b) => b.state ? b.mark + ":" + b.matches + "/" + b.count + ":" + !!b.dim : b.pane + ":" + !!b.dim))
+    .toEqual(["working:2/2:false", "idle:4/12:false"])
+  expect(narrowed.found).toEqual({ n: 6, of: 14 })
+  const workingOnly = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "working"))
+  expect(workingOnly.beads.map((b) => b.state ? b.matches + ":" + !!b.dim : b.pane + ":" + !!b.dim))
+    .toEqual(["2:false", "0:true"])
+  expect(workingOnly.found).toEqual({ n: 2, of: 14 })
+  const lost = Rail.stoppedRows([
+    { pane: "t8", kind: "claude", cwd: "/p/reflex", why: "signaled" },
+    { pane: "t9", kind: "hermes", cwd: "/p/jev", why: "signaled" },
+  ])
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost)).beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 2, false]])
+  expect(plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "stopped")).beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 2, false]])
+  const lostMiss = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "working"))
+  expect(lostMiss.beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 0, true]])
+  expect(lostMiss.found).toEqual({ n: 0, of: 2 })
+  const lostJev = plain(Rail.view({ agents: [], inbox: [] }, [], true, null, null, lost, null, null, null, "jev"))
+  expect(lostJev.beads.map((b) => [b.count, b.matches, !!b.dim])).toEqual([[2, 1, false]])
+  expect(lostJev.found).toEqual({ n: 1, of: 2 })
+})
+
+test("keys: the selection stays on a bead that is drawn", () => {
+  expect([Rail.clampIndex(0, 3), Rail.clampIndex(2, 3), Rail.clampIndex(9, 3), Rail.clampIndex(-1, 3), Rail.clampIndex(NaN, 3), Rail.clampIndex(2, 0)])
+    .toEqual([0, 2, 2, 0, 0, 0])
+  expect(Rail.stepIndex(Rail.clampIndex(9, 3), -1, 3)).toBe(1)
+  expect(Rail.stepIndex(Rail.clampIndex(0, 3), 1, 3)).toBe(1)
+  expect(Rail.snapMatch(2, [1, 3])).toBe(1)
+  expect(Rail.snapMatch(3, [1, 3])).toBe(3)
+  expect(Rail.snapMatch(0, [])).toBe(-1)
+})
+
+test("keys: beadKeyStep wraps over matching indices, keeps card shown, and double-esc closes", () => {
+  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: false }, "enter", 3)).toEqual({
+    result: "idle", query: "", sel: 0, shown: false, close: false, open: false,
+  })
+  const typed1 = Rail.beadKeyStep({ query: "", sel: 2, shown: true }, "a", [1, 2])
+  expect(typed1).toEqual({ result: "ok", query: "a", sel: 1, shown: true, close: false, open: false })
+  expect(Rail.beadKeyStep(typed1, "/", [1, 2])).toEqual({
+    result: "no such key", query: "a", sel: 1, shown: true, close: false, open: false,
+  })
+  const typedSp = Rail.beadKeyStep(typed1, " ", [1, 2])
+  expect(typedSp.query).toBe("a ")
+  const typed2 = Rail.beadKeyStep(typedSp, "p", [2])
+  expect(typed2).toEqual({ result: "ok", query: "a p", sel: 2, shown: true, close: false, open: false })
+  expect(Rail.beadKeyStep(typed2, "enter", [2])).toEqual({
+    result: "open", query: "a p", sel: 2, shown: true, close: false, open: true,
+  })
+  expect(Rail.beadKeyStep(typed2, "enter", [])).toEqual({
+    result: "empty", query: "a p", sel: -1, shown: true, close: false, open: false,
+  })
+  expect(Rail.beadKeyStep(typed2, "back", [1, 2]).query).toBe("a ")
+  expect(Rail.beadKeyStep({ query: "", sel: 0, shown: true }, "back", 3).result).toBe("empty")
+  const esc1 = Rail.beadKeyStep(typed2, "esc", [0, 1, 2])
+  expect(esc1).toEqual({ result: "cleared", query: "", sel: 2, shown: true, close: false, open: false })
+  const esc2 = Rail.beadKeyStep(esc1, "esc", [0, 1, 2])
+  expect(esc2).toEqual({ result: "closed", query: "", sel: 0, shown: false, close: true, open: false })
+  const step1 = Rail.beadKeyStep({ query: "r", sel: 1, shown: true }, "right", [1, 3])
+  expect(step1).toEqual({ result: "moved", query: "r", sel: 3, shown: true, close: false, open: false })
+  const wrapFwd = Rail.beadKeyStep(step1, "down", [1, 3])
+  expect(wrapFwd).toEqual({ result: "moved", query: "r", sel: 1, shown: true, close: false, open: false })
+  const wrapBack = Rail.beadKeyStep(wrapFwd, "left", [1, 3])
+  expect(wrapBack).toEqual({ result: "moved", query: "r", sel: 3, shown: true, close: false, open: false })
+  expect(Rail.beadKeyStep({ query: "z", sel: 0, shown: true }, "right", [])).toEqual({
+    result: "empty", query: "z", sel: -1, shown: true, close: false, open: false,
+  })
+  expect(Rail.beadKeyStep(wrapBack, "enter", [1, 3])).toEqual({
+    result: "open", query: "r", sel: 3, shown: true, close: false, open: true,
+  })
+})
+
+test("findCard builds Board 17.4 header, body variants, and verb footer", () => {
+  const words = {
+    of: "{n} of {of}", agentOne: "1 agent", agents: "{n} agents",
+    noMatch: "Nothing on the rail matches “{q}”",
+    noMatchHint: "backspace trims · esc clears",
+    noAgents: "No agents on the rail", noAgentsHint: "esc closes",
+    chipWaitingHint: "enter answers the newest question",
+    chipHint: "enter shows them all, filtered",
+    stoppedCount: "{n} stopped",
+    clear: "clear", close: "close",
+    waiting: "waiting", working: "working", done: "done", idle: "idle", starting: "starting",
+    away: "{machine} isn’t connected", startedBy: "started by {title}",
+    answer: "answer", moveStatus: "show move status", openTerminal: "open terminal", openIn: "open {folder} in {place}",
+    openInBare: "open in {place}", resumeOrDismiss: "resume or dismiss", showAll: "show all",
+  }
+  const beads = [
+    {
+      pane: "vps/t1", mark: "waiting", machine: "vps", kind: "claude", profile: "work",
+      spec: "claude[work]", folder: "reflex", title: "Wire card", waitedMs: 45000,
+      away: true, dim: false,
+    },
+    {
+      pane: "t2", mark: "working", machine: "", kind: "pi", profile: "",
+      spec: "pi", folder: "jev", title: "Background work", startedBy: "claude · root", dim: false,
+    },
+    { state: true, mark: "waiting", count: 5, matches: 2, dim: false },
+    { state: true, mark: "done", count: 4, matches: 0, dim: true },
+    { stopped: true, count: 3, matches: 1, why: "signaled", dim: false },
+  ]
+  const waitingCard = Rail.findCard(beads, 0, "", words, {
+    placeName: "Terminal", question: "Approve migration?\n1. Yes", sinceMs: 20000,
+  })
+  expect(waitingCard.countLabel).toBe("14 agents")
+  expect(waitingCard.meta).toBe("vps · 1m")
+  expect(waitingCard.title).toBe("claude[work] · reflex")
+  expect(waitingCard.line2).toBe("Approve migration?")
+  expect(waitingCard.line2Accent).toBe(true)
+  expect(waitingCard.line3).toBe("vps isn’t connected")
+  expect(waitingCard.verb).toBe("answer")
+  expect(waitingCard.escAction).toBe("close")
+
+  const localWaiting = Rail.findCard([{
+    pane: "t5", mark: "waiting", machine: "", kind: "claude", folder: "reflex",
+    waitedMs: 120000, askId: "q5", dim: false,
+  }], 0, "", words)
+  expect(localWaiting.meta).toBe("waiting 2m")
+
+  const remoteWorking = Rail.findCard([{
+    pane: "vps/t6", mark: "working", machine: "vps", kind: "pi", folder: "api", dim: false,
+  }], 0, "", words)
+  expect(remoteWorking.meta).toBe("vps · working")
+
+  const remoteNoAge = Rail.findCard([{
+    pane: "vps/t7", mark: "waiting", machine: "vps", kind: "pi", folder: "api", waitedMs: null, dim: false,
+  }], 0, "", words)
+  expect(remoteNoAge.meta).toBe("vps · waiting")
+
+  const childCard = Rail.findCard(beads, 1, "work", words, { placeName: "Kitty" })
+  expect(childCard.countLabel).toBe("5 of 14")
+  expect(childCard.line2).toBe("Background work")
+  expect(childCard.line2Accent).toBe(false)
+  expect(childCard.line3).toBe("↳ started by claude · root")
+  expect(childCard.verb).toBe("open jev in Kitty")
+  expect(childCard.escAction).toBe("clear")
+
+  const moveCard = Rail.findCard(beads, 1, "work", words, { placeName: "Zed", hasMoveNote: true })
+  expect(moveCard.verb).toBe("show move status")
+
+  const chipCard = Rail.findCard(beads, 2, "work", words)
+  expect(chipCard.title).toBe("2 waiting")
+  expect(chipCard.line2).toBe("enter answers the newest question")
+  expect(chipCard.verb).toBe("answer")
+
+  const stoppedCard = Rail.findCard(beads, 4, "work", words)
+  expect(stoppedCard.title).toBe("1 stopped")
+  expect(stoppedCard.line2).toBe("crashed")
+  expect(stoppedCard.verb).toBe("resume or dismiss")
+
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1" }, "", words)).toBe("answer")
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1" }, "Zed", words, { hasMoveNote: true })).toBe("answer")
+  expect(Rail.findVerb({ mark: "waiting", askId: null }, "", words, { hasMoveNote: true })).toBe("show move status")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words, { hasMoveNote: true })).toBe("show move status")
+  expect(Rail.findVerb({ stopped: true }, "", words)).toBe("resume or dismiss")
+  expect(Rail.findVerb({ state: true, mark: "idle" }, "", words)).toBe("show all")
+  expect(Rail.findVerb({ state: true, mark: "waiting" }, "", words)).toBe("answer")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "", words)).toBe("open terminal")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Terminal", words)).toBe("open terminal")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words)).toBe("open reflex in Zed")
+  expect(Rail.findVerb({ starting: true }, "", words)).toBe("")
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1", folder: "reflex" }, "", words, { stale: true })).toBe("open terminal")
+  expect(Rail.findVerb({ mark: "waiting", askId: "q1", folder: "reflex" }, "Zed", words, { stale: true })).toBe("open reflex in Zed")
+  expect(Rail.findVerb({ mark: "working", folder: "reflex" }, "Zed", words, { hasMoveNote: true, stale: true })).toBe("open reflex in Zed")
+  expect(Rail.findVerb({ state: true, mark: "waiting" }, "", words, { stale: true })).toBe("")
+  expect(Rail.findVerb({ state: true, mark: "idle" }, "", words, { stale: true })).toBe("show all")
+  expect(Rail.findCard(beads, 0, "", words, { placeName: "Zed", stale: true }).verb).toBe("open reflex in Zed")
+  expect(Rail.findCard(beads, 2, "", words, { stale: true }).verb).toBe("")
+
+  const missCard = Rail.findCard([{ pane: "t9", dim: true }], 0, "nope", words)
+  expect(missCard.noMatch).toBe(true)
+  expect(missCard.countLabel).toBe("0 of 1")
+  expect(missCard.title).toBe("Nothing on the rail matches “nope”")
+  expect(missCard.line2).toBe("backspace trims · esc clears")
+  expect(missCard.verb).toBe("")
+  expect(Rail.findCard([], 0, "", words).title).toBe("No agents on the rail")
 })
 
 test("unknown status stays on the bead while drawing as idle, and tooltip explains reporting agents", () => {
@@ -2045,7 +2640,7 @@ test("freeze: keeps snapshot order, drops gone beads, and adds new keys before t
   expect(unfrozen.beads.map((b) => Rail.beadKey(b))).toEqual(["t1", "t4", "t3", "stopped"])
 
   // Frozen keeps snapshot order (t3 then t1), drops t2, inserts t4 before stopped ring.
-  const frozen = plain(Rail.view({ agents: changed, inbox: [] }, Rail.order([], changed), true, null, [], stopped, [], [], null, snapshot))
+  const frozen = plain(Rail.view({ agents: changed, inbox: [] }, Rail.order([], changed), true, null, [], stopped, [], [], null, "", snapshot))
   expect(frozen.beads.map((b) => Rail.beadKey(b))).toEqual(["t3", "t1", "t4", "stopped"])
 
   // Fresh ring appended if stopped was empty when snapshot was taken, plus start/chip keys.
@@ -2269,8 +2864,8 @@ test("slowLine: the three calls the Mac times, and the give-up", () => {
 
 test("a ⋯ menu row runs by one rule for the key and the click: faded rows and a second Restart do not", () => {
   const row = (id, dim = false) => ({ id, dim })
-  // Idle: all three run.
-  for (const id of ["restart", "log", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
+  // Idle: all rows run (including overnight and pair).
+  for (const id of ["overnight", "restart", "log", "pair", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
   // Restarting fades Open log and Quit (dim), and a second Restart waits for the first.
   expect(Rail.daemonRowRuns(row("log", true), "restarting")).toBe(false)
   expect(Rail.daemonRowRuns(row("quit", true), "restarting")).toBe(false)
@@ -2305,14 +2900,14 @@ test("active claude --bg sessions draw as working beads in the rail and fold at 
     { id: "bg2", agent: "claude", profile: "", spec: "claude", folder: "old", cwd: "/p/old", machine: "", title: "Stopped bg", state: "background" },
     { id: "../bad", agent: "claude", spec: "claude", folder: "bad", cwd: "/p/bad", machine: "", state: "running" },
   ]
-  const v = plain(Rail.view({ agents: [agent("t1", "idle")], inbox: [] }, ["t1"], true, null, null, null, null, null, null, null, pasts))
+  const v = plain(Rail.view({ agents: [agent("t1", "idle")], inbox: [] }, ["t1"], true, null, null, null, null, null, null, "", null, pasts))
   expect(v.beads.map((b) => [b.key || b.pane, b.mark, !!b.bg, b.sessionId || ""])).toEqual([
     ["t1", "idle", false, ""],
     ["bg:bg1", "working", true, "bg1"],
   ])
   // When live + bg exceeds 8, bg beads fold into working count.
   const eight = Array.from({ length: 8 }, (_, i) => agent("t" + (i + 1), "idle"))
-  const v9 = plain(Rail.view({ agents: eight, inbox: [] }, Rail.order([], eight), true, null, null, null, null, null, null, null, pasts))
+  const v9 = plain(Rail.view({ agents: eight, inbox: [] }, Rail.order([], eight), true, null, null, null, null, null, null, "", null, pasts))
   expect(v9.beads.map((b) => b.mark + ":" + b.count)).toEqual(["working:1", "idle:8"])
 })
 
@@ -2338,23 +2933,57 @@ test("optimistic close hides bead immediately and restores only when API fails",
   expect(Object.keys(Rail.closingPrune(c, [agent("t1", "working")], 17000))).toEqual([])
 })
 
-test("QML parity wiring: hover labels, single badge, cut surfaces absent, and zero bare animation durations", () => {
+test("QML parity wiring: hover labels, single badge, restored Paper boards, cut surfaces absent, and zero bare animation durations", () => {
   const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
   expect([en["hover.waiting"], en["hover.working"], en["hover.done"]]).toEqual(["Needs you", "Working", "Done"])
   expect(en["rail.empty"]).toBeUndefined()
+  expect(en["daemon.pair"]).toBe("Pair phone")
   const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
   const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
   const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const inboxQml = fs.readFileSync(new URL("../Inbox.qml", import.meta.url), "utf8")
+  const askQml = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
   expect(barQml).toContain('strings.t("hover.waiting")')
   expect(barQml).toContain("Rail.badgeTip")
   expect(barQml).not.toContain("emptyRailBox")
-  expect(barQml).not.toContain("busWaiting")
-  expect(barQml).not.toContain("keysPanel")
-  expect(peekQml).not.toContain("pinButton")
-  expect(peekQml).not.toContain("emptyBox")
-  expect(peekQml).not.toContain("stoppedColumn")
-  expect(peekQml).not.toContain("gateBox")
-  expect(svcQml).not.toContain("busListen")
+  expect(barQml).not.toContain("badgeSplit")
+  expect(askQml).not.toContain("machineSetup")
+  expect(barQml).toContain("busWaiting")
+  expect(barQml).toContain("waitSlot")
+  expect(barQml).toContain("keysPanel")
+  expect(barQml).toContain("railFindArea")
+  expect(barQml).toContain("rail.openStopped(screenName)")
+  expect(barQml).toContain("root.vertical")
+  expect(peekQml).toContain("pinCap")
+  expect(peekQml).toContain("pinTip")
+  expect(peekQml).toContain("emptyBox")
+  expect(peekQml).toContain("yieldHit")
+  expect(peekQml).toContain("stoppedColumn")
+  expect(peekQml).toContain("gateRule")
+  expect(peekQml).toContain("gateSettings")
+  expect(peekQml).toContain("decVeto")
+  expect(peekQml).toContain("PanelSeparator")
+  expect(peekQml).toContain("PanelToolTip")
+  expect(peekQml).toContain("readonly property bool isLong:")
+  expect(peekQml).not.toContain("readonly property bool long:")
+  // yieldHit must live outside Column { id: column } so Column never warns on anchors.
+  const colEnd = peekQml.indexOf("id: yieldHit")
+  const colStart = peekQml.indexOf("id: column")
+  expect(colEnd).toBeGreaterThan(colStart)
+  expect(svcQml).toContain("busListen")
+  expect(svcQml).toContain("gatePathProbe")
+  expect(svcQml).toContain("moveTell")
+  expect(svcQml).toContain("startFind")
+  expect(svcQml).toContain("pairPhone")
+  expect(inboxQml).toContain('id === "pair"')
+  expect(inboxQml).toContain("rail.pairPhone()")
+  expect(inboxQml).toContain("PanelSeparator")
+  expect(inboxQml).toContain("rowItem.rowData")
+  expect(askQml).toContain("dryRoute")
+  expect(askQml).toContain("dryRetryTimer")
+  expect(askQml).toContain("hasRemoteMove")
+  expect(askQml).toContain("service.moveTell")
+  expect(askQml).toContain("!Style.reduceMotion")
   for (const f of ["AskBar.qml", "BarWidget.qml", "Bead.qml", "Peek.qml"]) {
     const qml = fs.readFileSync(new URL("../" + f, import.meta.url), "utf8")
     expect(qml).not.toMatch(/^\s*duration:\s*[0-9]+\s*$/m)

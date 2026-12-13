@@ -779,7 +779,7 @@ function newestWait(beads) {
 // still reads while every other entry waits. The Mac times its own restart
 // (Daemon.restart), so the three phases here are its three states: restarting,
 // back, and did not come back.
-var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", quit: "\uf011", check: "\uf00c", warn: "\uf071", moon: "\uf186" }
+var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", quit: "\uf011", check: "\uf00c", warn: "\uf071", moon: "\uf186", phone: "\uf10b" }
 
 function daemonMenu(connected, agents, phase, w, overnight) {
   var words = w || {}
@@ -819,6 +819,15 @@ function daemonMenu(connected, agents, phase, w, overnight) {
     { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "" },
     { id: "quit", glyph: DAEMON_GLYPH.quit, label: text(words.quit || "Quit Reflex", MAX_TITLE), dim: held, tone: "" }
   ]
+  if (overnight && overnight.pair) {
+    menuRows.splice(2, 0, {
+      id: "pair",
+      glyph: DAEMON_GLYPH.phone,
+      label: text(words.pair || "Pair phone", MAX_TITLE),
+      dim: held,
+      tone: ""
+    })
+  }
   if (overnight && overnight.show) {
     menuRows.unshift({
       id: "overnight",

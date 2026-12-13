@@ -93,6 +93,7 @@ KeyboardPanel {
     if (id === "overnight") rail.toggleOvernight()
     else if (id === "restart") rail.restartReflexd()
     else if (id === "log") rail.openReflexdLog()
+    else if (id === "pair") rail.pairPhone()
     else if (id === "quit") rail.quitReflex()
   }
 
@@ -113,7 +114,7 @@ KeyboardPanel {
       anchors.fill: parent
       radius: Style.cornerRadius > 0 ? 5 : 0
       color: daemonRow.picked || daemonRowHit.containsMouse
-        ? panel.tint(panel.foreground, daemonRow.picked ? 0.08 : 0.05)
+        ? Style.hoverFillFor(panel.foreground)
         : "transparent"
     }
 
@@ -606,8 +607,8 @@ KeyboardPanel {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                lineHeightMode: Text.FixedHeight
-                lineHeight: 18
+                lineHeightMode: Text.ProportionalHeight
+                lineHeight: 1.3
                 text: panel.question
                   ? (panel.question.question !== "" ? panel.question.question : panel.t("peek.noQuestion"))
                   : ""
@@ -996,10 +997,9 @@ KeyboardPanel {
         width: parent.width
         height: 25
 
-        Rectangle {
+        PanelSeparator {
           width: parent.width
-          height: 1
-          color: panel.tint(panel.foreground, 0.12)
+          foreground: panel.foreground
         }
 
         Row {
@@ -1298,11 +1298,10 @@ KeyboardPanel {
               onActivated: panel.runDaemonRow(modelData.id)
             }
 
-            Rectangle {
-              visible: modelData.id === "overnight" || modelData.id === "log"
+            PanelSeparator {
+              visible: modelData.id === "overnight" || (index === panel.daemonRows.length - 2 && panel.daemonRows[panel.daemonRows.length - 1].id === "quit")
               width: parent.width
-              height: 1
-              color: panel.tint(panel.foreground, 0.12)
+              foreground: panel.foreground
             }
           }
         }

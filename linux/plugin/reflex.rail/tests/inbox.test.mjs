@@ -380,9 +380,11 @@ test("Mac AgentList parity: state chips (>8), 6s SteadyRows grace, stopped rows,
   expect(sr).toMatchObject({ pane: "s1", mark: "stopped", actionLabel: "Resume", armed: true })
   expect(Inbox.counts(s2, [], [], stopped).agents).toBe(2)
 
-  // Overnight Mode row appears in daemonMenu when gate is active.
+  // Overnight Mode row appears in daemonMenu when gate is active, and Pair phone when pair is true.
   const m = plain(Inbox.daemonMenu(true, 1, "", {}, { show: true, on: true }))
   expect(m.rows[0]).toMatchObject({ id: "overnight", label: "Overnight Mode: On", tone: "waiting" })
   const mOff = plain(Inbox.daemonMenu(true, 1, "", {}, { show: false, on: true }))
   expect(mOff.rows.some((r) => r.id === "overnight")).toBe(false)
+  const mPair = plain(Inbox.daemonMenu(true, 1, "", {}, { show: false, on: false, pair: true }))
+  expect(mPair.rows.map((r) => r.id)).toEqual(["restart", "log", "pair", "quit"])
 })

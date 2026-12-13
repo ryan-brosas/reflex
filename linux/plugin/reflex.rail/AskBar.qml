@@ -76,9 +76,13 @@ Item {
       "ask.bringBack", "ask.placeholderImage", "ask.placeholderImages", "ask.imageHint", "ask.removeImage",
       "ask.textPastes", "ask.copyingImage", "ask.copyingImages", "ask.imageNotConnected", "ask.imageNotCopied",
       "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack",
+      "ask.move", "ask.moveRow", "ask.moveRowDetail", "ask.moveSelf", "ask.moveHereWhat", "ask.moveMachineWhat",
+      "move.here",
       "ask.placeholderResume", "ask.cmdResume", "ask.resumeGroup", "ask.resume", "ask.fork", "ask.forkInstead", "ask.attach",
       "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
       "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel",
+      "ask.tryRouting", "ask.dryRoute", "ask.dryAsk", "ask.dryNew", "ask.dryNone", "ask.dryNoMs",
+      "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest",
       "ask.setupRouting"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
@@ -132,6 +136,8 @@ Item {
   readonly property var agentsNow: service ? (service.connected ? service.agentState : service.knownState) : null
   readonly property var allSessions: opened && service ? Ask.without(Ask.sessions(agentsNow, service.order, service.recents, home), dropped) : []
   readonly property var listed: Ask.scoped(allSessions, tokens)
+  readonly property var moveListed: Ask.moveCandidates(allSessions, tokens)
+  readonly property bool hasRemoteMove: Ask.moveCandidates(allSessions, { machine: "." }).length > 0
   // The index's folders for these words (this machine's for a request,
   // every machine's for a lookup), and TypeSafe's answer for answerText.
   property var localFolders: []
@@ -144,11 +150,11 @@ Item {
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
-    mode: mode, request: request, sessions: listed, pasts: service ? service.pasts : [],
+    mode: mode, request: request, sessions: listed, moveSessions: moveListed, pasts: service ? service.pasts : [],
     resumeOnly: tokResume, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
-    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent,
+    machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
     keyword: service ? service.newKeyword : ""
   }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })
@@ -178,6 +184,15 @@ Item {
   property string armed: ""
   property string armedLabel: ""
   property string problem: ""
+  // A dry run's line (RoutingPane's Try routing, on DRY_KEY): where Enter
+  // would send the words, how long TypeSafe took, and why.
+  property var dryData: null
+  readonly property string dry: dryData ? dryData.line : ""
+  readonly property string dryReason: dryData ? Ask.dryReason({
+    mode: mode, request: request, answer: answer, answerText: answerText
+  }) : ""
+  property int dryRetries: 0
+  readonly property int dryMaxRetries: 3
   readonly property bool showSetupRouting: Ask.needsRoutingSetup({
     phase: phase, failure: failure, answer: answer, text: request,
     problem: problem, imagesBlocked: imageProblem, armed: armedLabel, offline: offline
@@ -232,6 +247,7 @@ Item {
   property int reads: 0
   // Enter before TypeSafe read these words: send when it has, if it is sure.
   property bool sendWhenReady: false
+  property bool dryWhenReady: false
   property bool waitOpen: false
   property int nudges: 0
 
@@ -256,7 +272,7 @@ Item {
     lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
     machinesReading: !!(service && service.machinesReading),
     offline: offline, images: images.length, imagesBlocked: imageProblem,
-    restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
+    dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
   // The list scrolled past TypeSafe's pick: a button at its top says so.
@@ -396,6 +412,7 @@ Item {
   function stopAll() {
     listPause.stop()
     askPause.stop()
+    dryRetryTimer.stop()
     receiptWait.stop()
     sentClose.stop()
     generation++
@@ -403,6 +420,8 @@ Item {
     queued = false
     thinking = false
     sendWhenReady = false
+    dryWhenReady = false
+    dryRetries = 0
     pendingId = -1
     copyPlan = null
     copyLine = ""
@@ -531,6 +550,10 @@ Item {
     images = []
     imageProblem = ""
     restoredNow = false
+    dryData = null
+    dryWhenReady = false
+    dryRetries = 0
+    dryRetryTimer.stop()
     hoverImage = -1
     field.text = ""
   }
@@ -609,8 +632,12 @@ Item {
   function schedule() {
     listPause.stop()
     askPause.stop()
+    dryRetryTimer.stop()
     queued = false
     thinking = false
+    dryData = null
+    dryWhenReady = false
+    dryRetries = 0
     generation++
     held = null
     answer = null
@@ -677,15 +704,90 @@ Item {
     })
   }
 
+  // The dry run's result, for the words as they are and the answer they have.
+  function dryResult() {
+    return Ask.dryOf({
+      mode: mode, request: request, pick: rawPick, rows: rows,
+      answer: answer, answerText: answerText, newFolder: tokNew, machine: tokMachine
+    }, words)
+  }
+
+  // ctrl+shift+enter: rank the words and say where Enter would send them,
+  // with nothing sent (RoutingPane's Try routing).
+  function dryRoute() {
+    if (!opened) return "closed"
+    if (busy) return "busy"
+    if (naming) return "naming"
+    sendWhenReady = false
+    problem = ""
+    disarm()
+    imageProblem = ""
+    restoredNow = false
+    dryRetries = 0
+    dryRetryTimer.stop()
+    if (phase === "failed") {
+      phase = "typing"
+      failure = ""
+    }
+    if (!service || offline) {
+      dryWhenReady = false
+      problem = t("ask.offline")
+      nudge()
+      return "offline"
+    }
+    if (mode !== "ask" || request === "") {
+      dryWhenReady = false
+      problem = t("ask.dryRequest")
+      nudge()
+      return "nothing"
+    }
+    catchUp()
+    if (tokNew && !tokMachine) {
+      dryWhenReady = false
+      askPause.stop()
+      dryData = dryResult()
+      return dry !== "" ? "dry" : "nothing"
+    }
+    if (!fresh) {
+      dryData = null
+      dryWhenReady = true
+      askPause.stop()
+      askNow()
+      return dryWhenReady ? "asking" : (dry !== "" ? "dry" : "nothing")
+    }
+    dryWhenReady = false
+    dryData = dryResult()
+    return dry !== "" ? "dry" : "nothing"
+  }
+
+  Timer {
+    id: dryRetryTimer
+    interval: 350
+    repeat: false
+    onTriggered: {
+      if (root.opened && root.dryWhenReady && !root.busy) root.askNow()
+    }
+  }
+
   function land(r, words) {
+    if (dryWhenReady && dryRetries < dryMaxRetries && Ask.isWarmingError(r)) {
+      dryRetries++
+      thinking = true
+      dryRetryTimer.restart()
+      return
+    }
     thinking = false
     answer = r
     answerText = words
     settle()
     if (sendWhenReady) {
       sendWhenReady = false
+      dryWhenReady = false
       if (sure) submit(waitOpen)
       else nudge()
+    } else if (dryWhenReady) {
+      dryWhenReady = false
+      dryData = dryResult()
     }
   }
 
@@ -745,7 +847,13 @@ Item {
       close()
       return "opened"
     }
+    if (plan.act === "move") {
+      if (!service || !service.moveTell(plan.pane, plan.machine, plan.prompt)) return "refused"
+      close()
+      return "moving"
+    }
     if (plan.act === "wait") {
+      dryWhenReady = false
       sendWhenReady = true
       waitOpen = !!openAfter
       if (askPause.running) {
@@ -1380,6 +1488,7 @@ Item {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
     if (name === "enter") return submit(false)
+    if (name === Ask.DRY_KEY) return dryRoute()
     // Send, then open the terminal (in a lookup Enter already opens it); on
     // an earlier session in a lookup, a fork instead (CommandBar.forkSelected).
     if (name === "ctrl+enter") return mode === "search" ? submit(true, true) : submit(true)
@@ -1636,7 +1745,7 @@ Item {
             opacity: 1
 
             SequentialAnimation on opacity {
-              running: root.thinking && root.opened
+              running: root.thinking && root.opened && !Style.reduceMotion
               loops: Animation.Infinite
               onRunningChanged: if (!running) glyph.opacity = 1
               NumberAnimation { to: 0.35; duration: Style.duration(500); easing.type: Easing.InOutQuad }
@@ -1789,8 +1898,8 @@ Item {
                   var out = []
                   if (root.tokMachine !== "") {
                     var mText = "@" + root.tokMachine
-                    if (root.machineAway) mText += " \u00b7 " + root.t("ask.away")
-                    out.push({ text: mText, tone: Rail.colour("machine"), which: "machine", dim: root.machineAway })
+                    if (root.tokMachine !== "here" && root.machineAway) mText += " \u00b7 " + root.t("ask.away")
+                    out.push({ text: mText, tone: Rail.colour("machine"), which: "machine", dim: root.tokMachine !== "here" && root.machineAway })
                   }
                   if (root.tokHarness !== "") out.push({ text: "/" + Ask.tokenLabel(root.tokHarness), tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
@@ -1804,6 +1913,7 @@ Item {
                   required property var modelData
                   width: tokenText.implicitWidth + removeText.implicitWidth + 20
                   height: 20
+                  radius: Style.cornerRadius > 0 ? 4 : 0
                   opacity: modelData.dim ? 0.5 : 1
                   color: root.fade(modelData.tone, pillHover.containsMouse ? 0.34 : 0.24)
 
@@ -1872,7 +1982,7 @@ Item {
               // "/claude ", "/new ", or a leading "@vps ": a token.
               var tk = root.service ? Ask.tokenOf(text, {
                 tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness,
-                machines: root.service.machineList
+                machines: root.service.machineList, hasHere: root.hasRemoteMove
               }) : null
               if (tk) {
                 if (tk.choose) {
@@ -1890,6 +2000,8 @@ Item {
               root.arrowAt = ""
               root.disarm()
               root.problem = ""
+              root.dryData = null
+              root.dryWhenReady = false
               root.imageProblem = ""
               root.restoredNow = false
               if (root.phase === "failed") root.phase = "typing"
@@ -1920,6 +2032,9 @@ Item {
               }
               // Alt and Super chords are shortcuts, never text.
               if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
+                event.accepted = true
+              } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                root.act(Ask.DRY_KEY)
                 event.accepted = true
               } else if (k === Qt.Key_Escape) {
                 root.act("esc")
@@ -2096,7 +2211,13 @@ Item {
           boundsBehavior: Flickable.StopAtBounds
           model: root.rows
           add: Transition {
-            OpacityAnimator { from: 0; to: 1; duration: Style.duration(160) }
+            OpacityAnimator {
+              from: 0
+              to: 1
+              duration: Style.duration(180)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
           }
 
           delegate: Item {
@@ -2115,7 +2236,9 @@ Item {
               target: entry
               from: 0
               to: 1
-              duration: Style.duration(160)
+              duration: Style.duration(120)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
             }
 
             Component.onCompleted: {
@@ -2296,6 +2419,17 @@ Item {
                   font.family: root.fontFamily
                   font.pixelSize: 14
                 }
+
+                // A move row (D7-move, Boat-1.1): teal, matching the machine accent.
+                Text {
+                  anchors.centerIn: parent
+                  visible: entry.modelData.kind === "move"
+                  textFormat: Text.PlainText
+                  text: "\uf187"
+                  color: Rail.colour("machine")
+                  font.family: root.fontFamily
+                  font.pixelSize: 14
+                }
               }
 
               Column {
@@ -2370,6 +2504,9 @@ Item {
                         var k = event.key
                         if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
                           event.accepted = true
+                        } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
+                          root.act(Ask.DRY_KEY)
+                          event.accepted = true
                         } else if (k === Qt.Key_Escape) {
                           root.act("esc")
                           event.accepted = true
@@ -2424,8 +2561,7 @@ Item {
                   text: entry.isNaming ? root.t("ask.namingDetail") : entry.modelData.detail
                   color: root.secondary
                   font.family: root.fontFamily
-                  // 11.5 px; pixelSize takes whole pixels only.
-                  font.pointSize: 11.5 * 0.75
+                  font.pixelSize: 12
                 }
               }
 
@@ -2440,11 +2576,12 @@ Item {
                 spacing: 10
 
                 Rectangle {
-                  id: pill
+                  id: pickPill
                   visible: entry.modelData.pick
                   anchors.verticalCenter: parent.verticalCenter
                   width: pillRow.implicitWidth + 14
                   height: 18
+                  radius: Style.cornerRadius > 0 ? 4 : 0
                   color: root.fade(root.unsure ? root.amber : root.violet, 0.14)
 
                   Row {
@@ -2470,7 +2607,7 @@ Item {
                       text: root.unsure ? root.t("ask.pillGuess") : root.t("ask.pillPick")
                       color: root.unsure ? root.amber : root.violet
                       font.family: root.fontFamily
-                      font.pointSize: 10.5 * 0.75
+                      font.pixelSize: 11
                       font.bold: true
                     }
                   }
@@ -2497,7 +2634,7 @@ Item {
                   opacity: entry.chosen || hover.containsMouse ? 1 : 0
                   color: root.muted
                   font.family: root.fontFamily
-                  font.pointSize: 10.5 * 0.75
+                  font.pixelSize: 11
                   font.bold: true
                 }
               }
@@ -2717,11 +2854,10 @@ Item {
           height: 38
           color: root.fade(root.foreground, 0.03)
 
-          Rectangle {
+          PanelSeparator {
             width: parent.width
-            height: 1
             visible: list.height + phaseRow.height > 0
-            color: root.fade(root.foreground, 0.12)
+            foreground: root.foreground
           }
 
           Row {
@@ -2790,7 +2926,7 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                text: root.foot.status
+                text: root.dry !== "" && root.dryReason !== "" ? root.foot.status + " \u00b7 " + root.dryReason : root.foot.status
                 color: root.foot.tone === "urgent" ? root.amber : root.secondary
                 font.family: root.fontFamily
                 font.pixelSize: 12
