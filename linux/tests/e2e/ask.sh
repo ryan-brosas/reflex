@@ -12,10 +12,21 @@
 # would land in your windows if focus moved. Puts monitor and window focus
 # back as it found them.
 #
+# It acts only on agents it created (guard.sh): each pane it starts is
+# recorded, and sending, ending, opening and killing refuse any other pane,
+# including a row the bar happens to have selected. The steps that need the
+# project index (a folder lookup, TypeSafe's pick footer, the no-key footer)
+# wait for reflexd to have one, as the bar's "Indexing your projects…" does,
+# and skip with one failure if it has none after 120 s. A step your own
+# state would change is skipped with a "skip:" line, counted in the last line.
+#
 #   linux/tests/e2e/ask.sh
 #   E2E_DOWN=0 linux/tests/e2e/ask.sh   skip stopping reflexd (section 8)
-#   E2E_MONITOR=DP-2 linux/tests/e2e/ask.sh   only DP-2 (default: monitor 1,
-#                                       Hyprland's id 0; all: each in turn)
+#   E2E_MONITOR=DP-2 linux/tests/e2e/ask.sh   only DP-2 (default: the monitor
+#                                       your pointer is on, as focus follows it
+#                                       and the bar opens there; no pointer
+#                                       reading, monitor 1, Hyprland's id 0;
+#                                       all: each in turn)
 #   E2E_POINTER=1 linux/tests/e2e/ask.sh   run the click outside the bar,
 #                                       which moves your pointer
 # Your pointer stays where you leave it: no cursor warps while it runs.
@@ -24,6 +35,7 @@
 # shellcheck disable=SC2016 # single-quoted jq filters bind $vars in jq, not sh
 # shellcheck disable=SC2015 # `check && ok || bad`: ok only echoes and never fails
 set -u
+e2e=$(cd "$(dirname "$0")" && pwd)
 cd "$(dirname "$0")/../../.." || exit 1
 repo=$PWD
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
@@ -33,6 +45,9 @@ port=${port:-47823}
 out=${E2E_OUT:-/tmp/reflex-e2e}
 mkdir -p "$out"
 w=$(mktemp -d)
+# shellcheck source=/dev/null
+. "$e2e/guard.sh"
+guard_init "$w/own"
 # hyprctl finds Hyprland by HYPRLAND_INSTANCE_SIGNATURE, which a shell started
 # outside the session (an agent's, a service's) lacks: use the running one's.
 if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
@@ -70,9 +85,14 @@ focus_window() {
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$1\" })" > /dev/null 2>&1 ||
     hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
 }
-# The run keeps to one monitor (E2E_MONITOR; unset, monitor 1, Hyprland's
-# id 0): the bar opens there and nowhere else. all: each monitor in turn.
-e2e_mon=${E2E_MONITOR:-$(hyprctl monitors -j | jq -r '.[] | select(.id == 0) | .name')}
+# The run keeps to one monitor (E2E_MONITOR; unset, the one the pointer is on,
+# else monitor 1, Hyprland's id 0): the bar opens there and nowhere else.
+# all: each monitor in turn. Focus follows the pointer and the compositor puts
+# a new overlay on the focused monitor, so the one the pointer is on is the
+# only one the run can keep focus on without moving your pointer.
+pointer_mon=$(pointer_monitor)
+e2e_mon=${E2E_MONITOR:-$pointer_mon}
+[ -n "$e2e_mon" ] || e2e_mon=$(hyprctl monitors -j | jq -r '.[] | select(.id == 0) | .name')
 if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
   echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
   rm -rf "$w"
@@ -99,11 +119,11 @@ rm_newdir() {
 cleanup() {
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
   [ "$stopped" = 1 ] && systemctl --user start reflexd
-  for p in $agent $agent2 $agent3 $agent4 $agent5; do
-    hc kill "$p" > /dev/null 2>&1
-    hc rm "$p" > /dev/null 2>&1
-    for a in $(wins_of "$p"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
-  done
+  # Every pane the run made and has not ended, and no other.
+  if [ -f "$w/own" ]; then
+    own_list=$(cat "$w/own")
+    for p in $own_list; do g_end "$p" > /dev/null 2>&1; done
+  fi
   rm_newdir
   if [ -n "$draft" ]; then
     mkdir -p "$(dirname "$draft")"
@@ -147,7 +167,7 @@ until_ask() {
 # Enter would move a live session (a Move row) or open the folder chooser.
 enter_on() {
   if until_ask 2 --arg id "$1" '.ask.selected == $id'; then
-    omarchy-shell reflex.rail askKey enter 2> /dev/null
+    g_ask_key enter 2> /dev/null
   else
     echo "not on $1"
   fi
@@ -162,6 +182,36 @@ clear_bar() {
 
 # Monitors the reflex-ask layer is on, one name per line.
 ask_layers() { hyprctl layers -j | jq -r 'to_entries[] | select([.value.levels[][] | .namespace] | index("reflex-ask")) | .key'; }
+
+# The bar says "Indexing your projects…" while reflexd's state lists no folders
+# (AskBar.qml `indexing`: agentState.folders === 0), and a lookup, TypeSafe's
+# pick footer and the no-key footer all depend on it: it outranks them. This
+# reads the same number, /api/state's folders, until it is above 0.
+# index_ready <seconds>: 0 as soon as it is, 1 if it is not in time.
+index_ready() {
+  ir_i=0
+  while [ "$ir_i" -lt $(($1 * 4)) ]; do
+    state && jq -e '(.folders // 0) > 0' "$w/state" > /dev/null 2>&1 && return 0
+    sleep 0.25
+    ir_i=$((ir_i + 1))
+  done
+  return 1
+}
+index_failed=0
+# need_index <what>: 0 when the steps that need projects can run. When the
+# index is not ready after E2E_INDEX_WAIT seconds (120), it is one failure,
+# said once, and every step that needs it says it was skipped.
+need_index() {
+  if [ "$index_failed" = 1 ]; then
+    skip "$1: project index not ready"
+    return 1
+  fi
+  index_ready "${E2E_INDEX_WAIT:-120}" && return 0
+  index_failed=1
+  bad "project index not ready: reflexd's state lists 0 folders after ${E2E_INDEX_WAIT:-120} s, so the bar says \"Indexing your projects…\""
+  skip "$1: project index not ready"
+  return 1
+}
 
 # 1. The plugin in the shell is this checkout.
 if linux/bin/reflex-rail-sync > "$w/sync" 2>&1; then ok "plugin in the shell is this checkout ($(tail -n 1 "$w/sync" | awk '{print $NF}'))"; else bad "sync: $(cat "$w/sync")"; exit 1; fi
@@ -191,6 +241,18 @@ while read -r m; do
   r=$(omarchy-shell reflex.rail ask 2> /dev/null)
   if [ "$r" = open ] && until_ask 3 '.ask.revealed'; then ok "$name: SUPER+R's call opens it"; else bad "$name: ask said '$r', not revealed"; fi
   layers=$(ask_layers | tr '\n' ' ')
+  # Focus follows the pointer, and Omarchy's OverlayWindow maps the bar on the
+  # output the compositor has focused, which the pointer's monitor takes back
+  # (the run does not move your pointer). So a bar on the pointer's monitor,
+  # not this one, is the machine's state, not the bar's; on any other monitor
+  # it is still a failure. Measured, not assumed: the pointer is read now.
+  pmon=$(pointer_monitor)
+  if [ "$layers" != "$name " ] && [ -n "$pmon" ] && [ "$pmon" != "$name" ] && [ "$layers" = "$pmon " ]; then
+    skip "$name: the bar opened on $pmon, where your pointer is (focus follows it); placement, focus and close checks for $name need the pointer there: E2E_MONITOR=$pmon, or park the pointer on $name"
+    omarchy-shell reflex.rail askClose > /dev/null 2>&1
+    until_ask 2 '.ask.open == false' > /dev/null
+    continue
+  fi
   [ "$layers" = "$name " ] && ok "$name: on this monitor only" || bad "$name: layer on '$layers'"
   if jq -e --argjson m "$m" '.ask as $a
       | ($m.w - 680) / 2 | round as $x
@@ -217,7 +279,13 @@ while read -r m; do
   if [ "$r" = closed ] && until_ask 2 '.ask.visible == false' && [ -z "$(ask_layers)" ]; then ok "$name: pressed again, it closes"; else bad "$name: toggle said '$r'"; fi
   sleep 0.2
   after=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
-  [ "$after" = "$before" ] && ok "$name: focus back on the window you were in" || bad "$name: focus went from '$before' to '$after'"
+  if [ "$after" = "$before" ]; then
+    ok "$name: focus back on the window you were in"
+  elif [ -n "$pmon" ] && [ "$pmon" != "$name" ]; then
+    skip "$name: focus went from '$before' to '$after': your pointer is on $pmon and focus follows it, so closing the bar hands focus to the window under it"
+  else
+    bad "$name: focus went from '$before' to '$after'"
+  fi
 done < "$w/monitors"
 
 # 3b. A click outside the bar reaches the window beneath and closes the bar
@@ -288,6 +356,7 @@ if have_pointer; then
   fold3="$w/reflex-ask-click-$$"
   mkdir -p "$fold3"
   agent5=$(cd "$fold3" && hc run --bg --json --name reflex-ask-click --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+  own "$agent5"
   seen=0
   if [ -n "$agent5" ]; then
     i=0
@@ -306,9 +375,7 @@ if have_pointer; then
   clickpane=$agent5
   agent5=""
   if [ -n "$clickpane" ]; then
-    for a in $(wins_of "$clickpane"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
-    hc kill "$clickpane" > /dev/null 2>&1
-    hc rm "$clickpane" > /dev/null 2>&1
+    g_end "$clickpane"
     i=0
     while [ "$i" -lt 40 ]; do
       if state && ! jq -e --arg p "$clickpane" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null 2>&1; then break; fi
@@ -320,9 +387,9 @@ if have_pointer; then
   focus_window "$start_window"
 else
   if [ "${E2E_POINTER:-0}" = 1 ]; then
-    echo "skip: a click outside the bar (Panels-1.2): no virtual pointer to press with (wlrctl or ydotool)"
+    skip "a click outside the bar (Panels-1.2): no virtual pointer to press with (wlrctl or ydotool)"
   else
-    echo "skip: a click outside the bar (Panels-1.2): it moves your pointer; E2E_POINTER=1 runs it"
+    skip "a click outside the bar (Panels-1.2): it moves your pointer; E2E_POINTER=1 runs it"
   fi
 fi
 
@@ -346,6 +413,7 @@ fold="$w/reflex-ask-e2e-$$"
 word=$(basename "$fold")
 mkdir -p "$fold"
 agent=$(cd "$fold" && hc run --bg --json --name reflex-ask-e2e --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+own "$agent"
 seen=0
 if [ -n "$agent" ]; then
   i=0
@@ -460,10 +528,10 @@ until_ask 2 --arg id "s:$agent" '[.ask.rows[] | select(.kind != "chooseFolder") 
 dump
 rowsNow=$(jq '.ask.rows | length' "$w/dump")
 if [ "$rowsNow" -ge 1 ] && [ "$rowsNow" -le 8 ] &&
-  [ "$(omarchy-shell reflex.rail askKey "ctrl+$((rowsNow + 1))" 2> /dev/null)" = "no such row" ] && until_ask 1 '.ask.open'; then
+  [ "$(g_ask_key "ctrl+$((rowsNow + 1))" 2> /dev/null)" = "no such row" ] && until_ask 1 '.ask.open'; then
   ok "ctrl+$((rowsNow + 1)) past the last of $rowsNow rows: nothing, bar stays"
 else bad "ctrl+$((rowsNow + 1)) with $rowsNow rows acted"; fi
-[ "$(omarchy-shell reflex.rail askKey ctrl+1 2> /dev/null)" = opened ] && sleep 0.5 && [ "$(wins_of "$agent" | wc -l)" = 1 ] && until_ask 1 '.ask.open == false' &&
+[ "$(g_ask_key ctrl+1 2> /dev/null)" = opened ] && sleep 0.5 && [ "$(wins_of "$agent" | wc -l)" = 1 ] && until_ask 1 '.ask.open == false' &&
   ok "ctrl+1 opened row 1: the same window, bar closed" || bad "ctrl+1: $(wins_of "$agent" | wc -l) windows"
 
 # Closing it: one press arms (and runs out after 3 s), two end the agent.
@@ -471,7 +539,7 @@ omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 omarchy-shell reflex.rail askType "$word" > /dev/null
 until_ask 2 --arg id "s:$agent" '.ask.selected == $id' > /dev/null
-r=$(omarchy-shell reflex.rail askKey ctrl+shift+backspace 2> /dev/null)
+r=$(g_ask_key ctrl+shift+backspace 2> /dev/null)
 if [ "$r" = armed ] && until_ask 1 --arg p "$agent" '.ask.armed == $p and .ask.footer.tone == "urgent" and (.ask.footer.status | contains("again to close"))'; then
   ok "one press arms: footer warns it ends the agent"
 else bad "first press said '$r'"; fi
@@ -479,8 +547,8 @@ sleep 3.3
 until_ask 1 '.ask.armed == ""' && state && jq -e --arg p "$agent" 'any(.agents[]; .pane == $p)' "$w/state" > /dev/null &&
   ok "after 3 s it disarms; the agent still runs" || bad "did not disarm"
 before=$(jq '.closed' "$w/dump")
-omarchy-shell reflex.rail askKey ctrl+shift+backspace > /dev/null
-r=$(omarchy-shell reflex.rail askKey ctrl+shift+backspace 2> /dev/null)
+g_ask_key ctrl+shift+backspace > /dev/null
+r=$(g_ask_key ctrl+shift+backspace 2> /dev/null)
 gone=0
 i=0
 while [ "$i" -lt 60 ]; do
@@ -501,6 +569,7 @@ fold2="$w/reflex-ask-send-$$"
 word2=$(basename "$fold2")
 mkdir -p "$fold2"
 agent2=$(cd "$fold2" && hc run --bg --json --name reflex-ask-send --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+own "$agent2"
 seen=0
 if [ -n "$agent2" ]; then
   i=0
@@ -521,9 +590,12 @@ reads0=$(jq '.ask.reads' "$w/dump")
 # A lookup is never sent to TypeSafe, however long you pause on it. Its
 # folders are the index's that have every word (5 at most), as reflexd
 # lists them for that word, worked out here on its own.
+if need_index "lookup \"reflex\" (folder rows)"; then index_ok=1; else index_ok=0; fi
 omarchy-shell reflex.rail askType reflex > /dev/null
 sleep 1.5
-if dump && printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port/api/folders?q=reflex" > "$w/folders" 2> /dev/null &&
+if [ "$index_ok" != 1 ]; then
+  : # skipped above, with its reason
+elif dump && printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port/api/folders?q=reflex" > "$w/folders" 2> /dev/null &&
   jq -e -n --slurpfile d "$w/dump" --slurpfile f "$w/folders" --argjson a "$asked0" '
     ([$f[0].folders[] | select([.name, .short, .desc] | join(" ") | ascii_downcase | contains("reflex")) | "f:" + .path][:5]) as $want
     | [$d[0].ask.rows[] | select(.kind == "folder") | .id] == $want and ($want | length) > 0
@@ -559,20 +631,26 @@ if jq -e '.ask.answer.ok' "$w/dump" > /dev/null; then
   # The pick, worked out here from the answer (the Mac's rule): sure, its
   # decision; else the best row that is not an earlier conversation, or a
   # new folder below 25%. Listed, it is on top, selected, and labelled.
-  jq -e '.ask as $a | $a.answer as $r
-    | (if $r.decision.decision == "go" and $r.decision.action != null then
-         (if $r.decision.action.pane then "s:" + $r.decision.action.pane elif $r.decision.action.cwd then "f:" + $r.decision.action.cwd else "" end)
-       else ([$r.ranked[] | select(.type != "resume")][0]) as $t
-         | if $t == null then "new" elif $t.bp < 2500 then "new" elif $t.type == "prompt" then "s:" + $t.pane else "f:" + $t.cwd end end) as $want
-    | ([$a.rows[].id] | index($want)) as $at
-    | $a.rawPick == $want
-      and (if $at == null then $a.pick == "" and ($a.rows | all(.pick | not)) and $a.rows[0].header == "Sessions"
-           else $a.pick == $want and $a.rows[0].id == $want and $a.rows[0].pick and $a.selected == $want
-             and $a.rows[0].header == (if $a.sure then "TypeSafe\u2019s pick" else "TypeSafe\u2019s best guess" end) end)
-      and ($a.footer.status == (if $a.unsure then "TypeSafe isn\u2019t sure \u2014 \u2191\u2193 to choose" else "TypeSafe" end))
-      and ($a.footer.meta | test("^[0-9]+ ms$"))' "$w/dump" > /dev/null &&
-    ok "pick $(jq -r '.ask.rawPick' "$w/dump") ($(jq -r 'if .ask.sure then "sure" else "a guess" end' "$w/dump")): on top and selected when listed, footer $(jq -r '.ask.footer.status + " " + .ask.footer.meta' "$w/dump")" ||
-    bad "pick: $(jq -c '.ask | [.rawPick, .pick, .selected, .rows[0].id, .rows[0].header, .footer.status]' "$w/dump")"
+  # TypeSafe's footer gives way to "Indexing your projects…" while the index
+  # is empty, so the pick is checked only with an index.
+  if [ "$index_ok" != 1 ]; then
+    skip "pick $(jq -r '.ask.rawPick' "$w/dump") on top, selected, footer TypeSafe: project index not ready"
+  else
+    jq -e '.ask as $a | $a.answer as $r
+      | (if $r.decision.decision == "go" and $r.decision.action != null then
+           (if $r.decision.action.pane then "s:" + $r.decision.action.pane elif $r.decision.action.cwd then "f:" + $r.decision.action.cwd else "" end)
+         else ([$r.ranked[] | select(.type != "resume")][0]) as $t
+           | if $t == null then "new" elif $t.bp < 2500 then "new" elif $t.type == "prompt" then "s:" + $t.pane else "f:" + $t.cwd end end) as $want
+      | ([$a.rows[].id] | index($want)) as $at
+      | $a.rawPick == $want
+        and (if $at == null then $a.pick == "" and ($a.rows | all(.pick | not)) and $a.rows[0].header == "Sessions"
+             else $a.pick == $want and $a.rows[0].id == $want and $a.rows[0].pick and $a.selected == $want
+               and $a.rows[0].header == (if $a.sure then "TypeSafe\u2019s pick" else "TypeSafe\u2019s best guess" end) end)
+        and ($a.footer.status == (if $a.unsure then "TypeSafe isn\u2019t sure \u2014 \u2191\u2193 to choose" else "TypeSafe" end))
+        and ($a.footer.meta | test("^[0-9]+ ms$"))' "$w/dump" > /dev/null &&
+      ok "pick $(jq -r '.ask.rawPick' "$w/dump") ($(jq -r 'if .ask.sure then "sure" else "a guess" end' "$w/dump")): on top and selected when listed, footer $(jq -r '.ask.footer.status + " " + .ask.footer.meta' "$w/dump")" ||
+      bad "pick: $(jq -c '.ask | [.rawPick, .pick, .selected, .rows[0].id, .rows[0].header, .footer.status]' "$w/dump")"
+  fi
   # Every listed row TypeSafe weighed carries its weight.
   jq -e '.ask as $a | [$a.answer.ranked[] | select(.type == "prompt" or .type == "spawn") | {id: (if .type == "prompt" then "s:" + .pane else "f:" + .cwd end), bp}] as $w
     | all($w[]; . as $x | ([$a.rows[] | select(.id == $x.id)] | if length == 0 then true else .[0].bp == $x.bp end))
@@ -580,9 +658,13 @@ if jq -e '.ask.answer.ok' "$w/dump" > /dev/null; then
     ok "weights: $(jq '[.ask.rows[] | select(.bp != null)] | length' "$w/dump") rows carry TypeSafe's weight" || bad "weights do not match the answer"
 else
   echo "note: TypeSafe did not answer ($(jq -r '.ask.answer.error' "$w/dump")); pick checks skipped"
-  jq -e '.ask.footer.tone == "urgent"
-    and (.ask.footer.status | test("No TypeSafe key yet|isn\u2019t answering|took too long"))' "$w/dump" > /dev/null &&
-    ok "no answer: the footer says what to do, you choose" || bad "no answer, and the footer does not say what to do"
+  if [ "$index_ok" != 1 ]; then
+    skip "no answer: the footer says what to do: project index not ready"
+  else
+    jq -e '.ask.footer.tone == "urgent"
+      and (.ask.footer.status | test("No TypeSafe key yet|isn\u2019t answering|took too long"))' "$w/dump" > /dev/null &&
+      ok "no answer: the footer says what to do, you choose" || bad "no answer, and the footer does not say what to do"
+  fi
 fi
 
 # The same words again within a minute: from memory, no call, no line.
@@ -648,7 +730,7 @@ fi
 # the request is on its screen, it went to work, its bead bumped, and it is
 # the most recent.
 sentBefore=$(jq '.ask.sent' "$w/dump")
-r=$(omarchy-shell reflex.rail askEnterOn "s:$agent2" 2> /dev/null)
+r=$(g_ask_enter "s:$agent2" 2> /dev/null)
 if [ "$r" = sending ] && until_ask 5 --arg w "$word2" '.ask.phase == "sent" and (.ask.phaseLabel | contains($w))'; then
   shot ask-sent.png
   ok "Enter on $agent2: $(jq -r '"" + .ask.phase + " · " + .ask.phaseLabel' "$w/dump")"
@@ -667,21 +749,20 @@ until { state && jq -e --arg p "$agent2" 'any(.agents[]; .pane == $p and .status
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 omarchy-shell reflex.rail askType "and then tell me when $word2 is idle" > /dev/null
-r=$(omarchy-shell reflex.rail askEnterOpenOn "s:$agent2" 2> /dev/null)
+r=$(g_ask_enter "s:$agent2" open 2> /dev/null)
 i=0
 until [ -n "$(wins_of "$agent2")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
 if [ "$r" = sending ] && [ -n "$(wins_of "$agent2")" ] && until_ask 3 '.ask.open == false'; then
   ok "ctrl+enter: sent, and $agent2's terminal opened"
 else bad "ctrl+enter said '$r', windows '$(wins_of "$agent2" | tr '\n' ' ')'"; fi
-for a in $(wins_of "$agent2"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+g_close_windows "$agent2"
 dump
 jq -e --argjson a "$((asked0 + 2))" '.ask.asked <= $a' "$w/dump" > /dev/null && ok "TypeSafe calls this section: $(($(jq '.ask.asked' "$w/dump") - asked0)) (each is paid)" || bad "too many TypeSafe calls: $(($(jq '.ask.asked' "$w/dump") - asked0))"
 
 # The whole run: at most five paid calls.
 runCalls=$(($(jq '.ask.asked' "$w/dump") - askedStart))
 [ "$runCalls" -le 5 ] && ok "TypeSafe calls this run: $runCalls of 5 at most" || bad "run made $runCalls TypeSafe calls"
-hc kill "$agent2" > /dev/null 2>&1
-hc rm "$agent2" > /dev/null 2>&1
+g_end "$agent2"
 agent2=""
 
 # 7. Tokens (board 6, states 5-7). None of this asks TypeSafe. Starting
@@ -721,7 +802,7 @@ wantp=$(for c in $want; do case "$c" in "c:/$prefix"*) printf '%s ' "$c" ;; esac
 until_ask 2 --arg want "$wantp" '([.ask.rows[].id] | join(" ")) == $want' && ok "\"/$prefix\": $wantp" || bad "\"/$prefix\" should list $wantp"
 
 # Taking /h2: a token; ask mode; only h2's sessions, as reflexd has them.
-r=$(omarchy-shell reflex.rail askEnterOn "c:/$h2" 2> /dev/null)
+r=$(g_ask_enter "c:/$h2" 2> /dev/null)
 state
 if [ "$r" = applied ] && until_ask 2 --arg h "$h2" --slurpfile s "$w/state" '
   .ask.tokens == {machine: "", harness: $h, newFolder: false, resume: false} and .ask.chars == 0 and .ask.mode == "ask"
@@ -835,7 +916,9 @@ while [ "$i" -lt 80 ]; do
   sleep 0.25
   i=$((i + 1))
 done
+# Its folder is one this run named and made, so an agent in it is the run's.
 if [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before"; then
+  own "$agent3"
   ok "$dflt started there: $agent3 ($(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .kind' "$w/state"))"
 else bad "no agent in $newdir"; fi
 if [ -n "$agent3" ]; then
@@ -843,8 +926,7 @@ if [ -n "$agent3" ]; then
   until hc read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" || [ "$i" -ge 60 ]; do sleep 0.25; i=$((i + 1)); done
   hc read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" && ok "the request is on $agent3's screen" || bad "request not on $agent3's screen"
   [ -z "$(wins_of "$agent3")" ] && ok "Enter (not ctrl+enter): no terminal opened" || bad "a terminal opened for $agent3"
-  hc kill "$agent3" > /dev/null 2>&1
-  hc rm "$agent3" > /dev/null 2>&1
+  g_end "$agent3"
   agent3=""
 fi
 until_ask 2 '.ask.open == false' > /dev/null
@@ -896,6 +978,7 @@ if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null
     sleep 0.25
     i=$((i + 1))
   done
+  [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before" && own "$agent3"
   if [ -n "$agent3" ] && until_ask 20 --argjson o "${opens:-0}" '.startOpens == $o + 1 and ([.beads[] | select(.starting)] | length) == 0' &&
     {
       i=0
@@ -906,10 +989,8 @@ if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null
   else
     bad "claude start: agent '$agent3', $(jq -c '{startOpens, starting}' "$w/dump"), windows $(wins_of "$agent3" | wc -l), status $(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .status' "$w/state" 2> /dev/null)"
   fi
-  for a in $(wins_of "$agent3"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
   if [ -n "$agent3" ]; then
-    hc kill "$agent3" > /dev/null 2>&1
-    hc rm "$agent3" > /dev/null 2>&1
+    g_end "$agent3"
     agent3=""
   fi
   until_ask 2 '.ask.open == false' > /dev/null || omarchy-shell reflex.rail askClose > /dev/null
@@ -931,6 +1012,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   word4=$(basename "$fold4")
   mkdir -p "$fold4"
   agent4=$(cd "$fold4" && hc run --bg --json --name reflex-ask-down --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
+  own "$agent4"
   seen=0
   if [ -n "$agent4" ]; then
     i=0
@@ -962,11 +1044,11 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   else bad "offline: rows or footer $(jq -c '.ask | [.offline, (.rows | length), .footer]' "$w/dump")"; fi
   omarchy-shell reflex.rail askType "$word4" > /dev/null
   until_ask 2 --arg p "s:$agent4" '[.ask.rows[].id] == [$p] and .ask.footer.enter == "Open terminal"' > /dev/null
-  r=$(omarchy-shell reflex.rail askEnterOn "s:$agent4" 2> /dev/null)
+  r=$(g_ask_enter "s:$agent4" 2> /dev/null)
   i=0
   until [ -n "$(wins_of "$agent4")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
   [ "$r" = opened ] && [ -n "$(wins_of "$agent4")" ] && ok "reflexd down: Enter opened $agent4's terminal (hc, not reflexd)" || bad "offline Enter said '$r', no window"
-  for a in $(wins_of "$agent4"); do hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" > /dev/null 2>&1; done
+  g_close_windows "$agent4"
 
   # A request while it is down: no call; Enter shakes and keeps it; nothing
   # reaches the agent.
@@ -980,7 +1062,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   jq -e --argjson a "$askedD" '.ask.mode == "ask" and .ask.asked == $a and (.ask.thinking | not) and .ask.footer.status == "reflexd offline" and .ask.footer.enter == ""' "$w/dump" > /dev/null &&
     ok "a request while down: no TypeSafe call after 1.2 s, nothing on the right" || bad "down request: $(jq -c '.ask | [.mode, .asked, .thinking, .footer.status, .footer.enter]' "$w/dump")"
   nud=$(jq '.ask.nudges' "$w/dump")
-  r=$(omarchy-shell reflex.rail askEnterOn "s:$agent4" 2> /dev/null)
+  r=$(g_ask_enter "s:$agent4" 2> /dev/null)
   if [ "$r" = offline ] && until_ask 1 --argjson n "$nud" --arg t "$req4" '.ask.nudges == $n + 1 and .ask.phase == "typing" and .ask.chars == ($t | length)'; then
     ok "Enter while down: a shake, your words stay"
   else bad "Enter while down said '$r'"; fi
@@ -1016,24 +1098,27 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   # TypeSafe asks 500 ms after a change, and a change is what ends "your request
   # is back" before a failure lands (6a2cb7f): one space, then the no-key answer
   # is landed, with no call, before the pause is up.
-  omarchy-shell reflex.rail askType " " > /dev/null
-  r2=$(omarchy-shell reflex.rail askNoAnswer "no credential (e2e)" 2> /dev/null)
-  if [ "$r2" = ok ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) + 1 and .ask.mode == "ask" and .ask.lost == ""
-    and .ask.fresh and (.ask.answer.ok | not) and .ask.pick == "" and all(.ask.rows[]; .pick | not)
-    and .ask.footer.tone == "urgent" and .ask.footer.status == "No TypeSafe key yet \u2014 paste one with reflex-decision-key"
-    and (.ask.footer.enter | test("^(Send to|Start) "))'; then
-    shot ask-nokey.png
-    ok "no key: amber, no pick, \"$(jq -r .ask.footer.enter "$w/dump")\" (board 6 state 10)"
-  else bad "askNoAnswer said '$r2': $(jq -c '.ask | [.chars, .mode, .fresh, .pick, .footer]' "$w/dump")"; fi
-  r=$(omarchy-shell reflex.rail askEnterOn "s:$agent4" 2> /dev/null)
+  # The footer is "Indexing your projects…" until reflexd has an index, and that
+  # outranks the failure: reflexd was just restarted, so it may have none yet.
+  if need_index "no key (askNoAnswer) footer"; then
+    omarchy-shell reflex.rail askType " " > /dev/null
+    r2=$(omarchy-shell reflex.rail askNoAnswer "no credential (e2e)" 2> /dev/null)
+    if [ "$r2" = ok ] && until_ask 2 --arg t "$req4" '.ask.chars == ($t | length) + 1 and .ask.mode == "ask" and .ask.lost == ""
+      and .ask.fresh and (.ask.answer.ok | not) and .ask.pick == "" and all(.ask.rows[]; .pick | not)
+      and .ask.footer.tone == "urgent" and .ask.footer.status == "No TypeSafe key yet \u2014 paste one with reflex-decision-key"
+      and (.ask.footer.enter | test("^(Send to|Start) "))'; then
+      shot ask-nokey.png
+      ok "no key: amber, no pick, \"$(jq -r .ask.footer.enter "$w/dump")\" (board 6 state 10)"
+    else bad "askNoAnswer said '$r2': $(jq -c '.ask | [.chars, .mode, .fresh, .pick, .footer]' "$w/dump")"; fi
+  fi
+  r=$(g_ask_enter "s:$agent4" 2> /dev/null)
   if [ "$r" = sending ] && until_ask 5 '.ask.phase == "sent"'; then ok "no key: the row you chose still got it"; else bad "no-key Enter said '$r'"; fi
   i=0
   until hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
   hc read "$agent4" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "down-$$" && ok "the request is on $agent4's screen" || bad "request not on $agent4's screen"
   dump
   jq -e --argjson a "$askedD" '.ask.asked == $a and .ask.lost == ""' "$w/dump" > /dev/null && ok "section 8: no TypeSafe call; sent, so nothing kept" || bad "section 8 asked TypeSafe or kept a draft: $(jq -c '.ask | [.asked, .lost]' "$w/dump")"
-  hc kill "$agent4" > /dev/null 2>&1
-  hc rm "$agent4" > /dev/null 2>&1
+  g_end "$agent4"
   agent4=""
 else
   echo "note: E2E_DOWN=0; reflexd offline, no key and ctrl+z skipped"
@@ -1046,5 +1131,8 @@ dump && jq -e '.connected and (.beads | length) > 0' "$w/dump" > /dev/null && ok
 loops=$(journalctl --user --since "$since" --no-pager -o cat 2> /dev/null | grep 'reflex\.rail/' | grep 'Binding loop' | grep -vc 'property "scaleReady"')
 [ "$loops" = 0 ] && ok "no binding loop in the plugin this run" || bad "$loops binding loop warnings in the plugin; journalctl --user --since '$since' | grep 'Binding loop'"
 
-echo "e2e ask: $passed passed, $failed failed"
-[ "$failed" = 0 ]
+# A refusal means a step reached for a pane the run did not create: the run
+# is wrong, not your agent, and the line says which.
+[ "$(tally refused)" != 0 ] && sed 's/^/     /' "$w/own.refused"
+echo "e2e ask: $passed passed, $failed failed$(summary)"
+[ "$failed" = 0 ] && [ "$(tally refused)" = 0 ]
