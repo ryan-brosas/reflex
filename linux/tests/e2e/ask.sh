@@ -30,6 +30,14 @@ port=${port:-47823}
 out=${E2E_OUT:-/tmp/reflex-e2e}
 mkdir -p "$out"
 w=$(mktemp -d)
+# hyprctl finds Hyprland by HYPRLAND_INSTANCE_SIGNATURE, which a shell started
+# outside the session (an agent's, a service's) lacks: use the running one's.
+if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+  for hy in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/; do
+    [ -S "$hy.socket.sock" ] && HYPRLAND_INSTANCE_SIGNATURE=$(basename "$hy")
+  done
+  export HYPRLAND_INSTANCE_SIGNATURE
+fi
 
 passed=0
 failed=0

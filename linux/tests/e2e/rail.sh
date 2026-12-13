@@ -50,6 +50,18 @@ focus_monitor() {
 # What has the keyboard, for a failed focus step: a window on another
 # monitor there is most likely someone using it during the run.
 holder() { hyprctl activewindow -j 2> /dev/null | jq -r '"\(.class // "nothing") on workspace \(.workspace.name // "-")"'; }
+# Peek and the stopped card name their monitor; the Ask bar, Find, a
+# notification's Answer and a new terminal open on the focused one, so focus
+# goes back to the run's monitor first if it left (focus follows the mouse).
+here=$e2e_mon
+[ "$here" = all ] && here=""
+stay() {
+  [ -n "$here" ] || return 0
+  [ "$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')" = "$here" ] && return 0
+  echo "note: focus was on $(holder), not $here; moved back"
+  focus_monitor "$here"
+  sleep 0.3
+}
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
 port=$(setting REFLEX_PORT)
@@ -273,6 +285,7 @@ else bad "the rail is not ordered by state"; fi
 win() { hyprctl clients -j | jq -r --arg c "reflex.$agent" '[.[] | select(.class == $c) | .address] | first // empty'; }
 active() { hyprctl activewindow -j | jq -r '.address // empty'; }
 wins() { hyprctl clients -j | jq --arg c "reflex.$agent" '[.[] | select(.class == $c)] | length'; }
+stay
 was=$(active)
 start=$(date +%s%N)
 if [ "$(omarchy-shell reflex.rail open "$agent" 2> /dev/null)" = ok ]; then
@@ -414,6 +427,7 @@ fi
 # AskBar.openFor, board 8's "Ask this agent…"), and the pin belongs to that
 # bar only: a plain open afterwards starts from nothing picked, not from the
 # pane a bead asked for.
+stay
 said=$(omarchy-shell reflex.rail askFor "$agent" 2> /dev/null)
 i=0
 while [ "$i" -lt 40 ]; do
@@ -427,6 +441,7 @@ else
   bad "ask this agent: said \"$said\", ask $(jq -c '.ask | {open, selected}' "$w/dump" 2> /dev/null)"
 fi
 omarchy-shell reflex.rail askClose > /dev/null 2>&1
+stay
 omarchy-shell reflex.rail askFor tzzz9 > /dev/null 2>&1
 omarchy-shell reflex.rail askClose > /dev/null 2>&1
 omarchy-shell reflex.rail ask > /dev/null 2>&1
@@ -450,7 +465,7 @@ until_rail 5 '.ask.open == false' || bad "the Ask bar did not close"
 peek_on() {
   type_word blocked
   until_rail 20 'any(.beads[]; .pane == $pane and .mark == "waiting" and .askId != null)' &&
-    [ "$(omarchy-shell reflex.rail peek "$agent" "" 2> /dev/null)" = ok ] &&
+    [ "$(omarchy-shell reflex.rail peek "$agent" "$here" 2> /dev/null)" = ok ] &&
     until_rail 5 '.peek.phase == "ask"'
 }
 if peek_on && jq -e '.peek.view.via == "reflexd" and .peek.view.question == "Allow e2e edit to notes.txt?" and .peek.view.options == ["1 Yes", "2 No"]' "$w/dump" > /dev/null; then
@@ -509,7 +524,7 @@ fi
 #      "don't ask again" choice in two parts; 3 reaches the agent.
 type_word permission
 if until_rail 20 'any(.beads[]; .pane == $pane and .mark == "waiting" and .askId != null)' &&
-  [ "$(omarchy-shell reflex.rail peek "$agent" "" 2> /dev/null)" = ok ] &&
+  [ "$(omarchy-shell reflex.rail peek "$agent" "$here" 2> /dev/null)" = ok ] &&
   until_rail 5 '.peek.phase == "ask" and .peek.view.code != ""' &&
   jq -e '.peek.view.header == "Command" and (.peek.view.code | startswith("rm -rf /tmp/reflex-e2e-scratch")) and .peek.view.question == "Do you want to proceed?"
     and .peek.view.options == ["1 Yes", "2 Yes, don'"'"'t ask again", "3 No, tell Claude what to do instead"]
@@ -541,7 +556,7 @@ if [ "${E2E_PI:-1}" = 1 ] && command -v pi > /dev/null 2>&1; then
   sleep 0.5
   hc keys "$piagent" enter > /dev/null 2>&1
   if until_rail 30 --arg p "$piagent" 'any(.beads[]; .pane == $p and .mark == "waiting" and .askId != null)' &&
-    [ "$(omarchy-shell reflex.rail peek "$piagent" "" 2> /dev/null)" = ok ] &&
+    [ "$(omarchy-shell reflex.rail peek "$piagent" "$here" 2> /dev/null)" = ok ] &&
     until_rail 5 '.peek.phase == "ask" and .peek.view.via == "keys" and .peek.view.question == "Allow edit to daemon/src/main.ts?" and (.peek.view.options | length) == 3'; then
     ok "real pi ($piagent) blocked; the card shows its question and its 3 choices"
   else
@@ -604,6 +619,7 @@ fi
 # The Answer action, as the notification server got it, then run as it would.
 argv=$(awk '/string "omarchy-exec-argv"/ { getline; v = $0 } END { print v }' "$w/notify.log" | sed 's/^ *variant *string "//; s/"$//')
 expect="[\"omarchy-shell\",\"reflex.rail\",\"peekHere\",\"$agent\"]"
+stay
 focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 said=""
 if [ "$argv" = "$expect" ] && said=$(omarchy-shell reflex.rail peekHere "$agent" 2> /dev/null) && [ "$said" = ok ] &&
@@ -706,7 +722,7 @@ if [ -n "$lost" ] && [ -n "$lost2" ]; then
   fi
   # The card: the ring's click (stoppedHere), both rows, and their keys.
   count=$(dump && jq '.stopped | length' "$w/dump")
-  said=$(omarchy-shell reflex.rail stoppedHere "" 2> /dev/null)
+  said=$(omarchy-shell reflex.rail stoppedHere "$here" 2> /dev/null)
   if [ "$said" = ok ] && until_rail 5 --argjson n "${count:-0}" '.stoppedOpen and .stoppedCard.count == $n and (.stoppedCard.rows | length) == $n'; then
     ok "the ring opened the stopped card on $(jq -r .stoppedScreen "$w/dump"): $count rows, Resume and ×"
   else
@@ -787,6 +803,7 @@ fi
 if dump; then
   drawn_before=$(jq '.beads | length' "$w/dump")
   total_before=$(jq '.railKeys.found.of' "$w/dump")
+  stay
   if [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
     until_rail 5 --argjson n "${total_before:-0}" '.railKeys.held and .railKeys.shown and .railKeys.query == "" and .railKeys.found.of == $n and .railKeys.found.n == $n'; then
     ok "find holds rail keys ($total_before agents)"
@@ -829,6 +846,7 @@ if dump; then
   fi
 
   # Click-away / focus loss releases Find on the same monitor.
+  stay
   prev_win=$(active)
   if [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
     until_rail 5 '.railKeys.held and .railKeys.shown and .railKeys.focused'; then
