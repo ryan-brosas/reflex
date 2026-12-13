@@ -13,15 +13,13 @@ export type AwakeBattery = 0 | 10 | 15 | 20 | 30 | 50
 export type JevProvider = 'typesafe' | 'gemini' | 'openai' | 'subq' | 'openrouter' | 'vercel'
 export type MadeApproval = 'ask' | 'made' | 'always'
 export type MacsApproval = 'ask' | 'macs' | 'always'
+export type BoatType = '' | 'small' | 'large' | 'xlarge'
 
 export type Settings = {
   startCore: boolean
   awakeMode: AwakeMode
   awakeBattery: AwakeBattery
   awakeDisplay: boolean
-  notifyWaiting: boolean
-  notifyDone: boolean
-  notifyPosts: boolean
   openIn: string
   jevProvider: JevProvider
   jevLongContext: boolean
@@ -30,6 +28,8 @@ export type Settings = {
   roots: 'auto' | string[]
   newRoot: string
   newKeyword: string
+  boatType: BoatType
+  instaboxSize: string
   remote: boolean
   remoteLAN: boolean
   moveApproval: MadeApproval
@@ -42,9 +42,6 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   awakeMode: 'agents',
   awakeBattery: 20,
   awakeDisplay: false,
-  notifyWaiting: true,
-  notifyDone: true,
-  notifyPosts: true,
   openIn: '',
   jevProvider: 'typesafe',
   jevLongContext: false,
@@ -53,6 +50,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   roots: 'auto',
   newRoot: '',
   newKeyword: 'new project',
+  boatType: '',
+  instaboxSize: '',
   remote: false,
   remoteLAN: false,
   moveApproval: 'ask',
@@ -83,6 +82,8 @@ const AWAKE_BATTERIES = new Set<number>([0, 10, 15, 20, 30, 50])
 const JEV_PROVIDERS = new Set<string>(['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel'])
 const MADE_APPROVALS = new Set<string>(['ask', 'made', 'always'])
 const MACS_APPROVALS = new Set<string>(['ask', 'macs', 'always'])
+const BOAT_TYPES = new Set<string>(['', 'small', 'large', 'xlarge'])
+const INSTABOX_SIZE_RE = /^[1-9]\d{0,2}x[1-9]\d{0,2}$/
 const SHORT_ID_RE = /^[A-Za-z0-9._-]{0,64}$/
 const HARNESS_SPEC_RE = /^([a-z-]+)(?:\[([A-Za-z0-9._-]{1,64})\])?$/
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
@@ -121,9 +122,6 @@ const VALIDATORS = new Map<keyof Settings, Validator>([
   ['awakeMode', (v) => (typeof v === 'string' && AWAKE_MODES.has(v) ? null : 'expected off, agents, or always')],
   ['awakeBattery', (v) => (typeof v === 'number' && Number.isInteger(v) && AWAKE_BATTERIES.has(v) ? null : 'expected 0, 10, 15, 20, 30, or 50')],
   ['awakeDisplay', checkBool],
-  ['notifyWaiting', checkBool],
-  ['notifyDone', checkBool],
-  ['notifyPosts', checkBool],
   ['openIn', (v) => (typeof v === 'string' && SHORT_ID_RE.test(v) ? null : 'invalid openIn target')],
   ['jevProvider', (v) => (typeof v === 'string' && JEV_PROVIDERS.has(v) ? null : 'unknown decision provider')],
   ['jevLongContext', checkBool],
@@ -135,6 +133,8 @@ const VALIDATORS = new Map<keyof Settings, Validator>([
     typeof v === 'string' && v.length <= 64 && !CONTROL_CHAR_RE.test(v)
       ? null
       : 'expected a phrase of 64 characters or fewer, with no control characters'],
+  ['boatType', (v) => (typeof v === 'string' && BOAT_TYPES.has(v) ? null : 'expected "", small, large, or xlarge')],
+  ['instaboxSize', (v) => (typeof v === 'string' && (v === '' || INSTABOX_SIZE_RE.test(v)) ? null : 'expected "" or VCPUSxGB (e.g. 8x16)')],
   ['remote', checkBool],
   ['remoteLAN', checkBool],
   ['moveApproval', (v) => (typeof v === 'string' && MADE_APPROVALS.has(v) ? null : 'expected ask, made, or always')],

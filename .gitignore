@@ -3,5 +3,7 @@ app/.build/
 .jev-fabric-native/
 .env
 *.c.tmp
+.scratch/
+.probe-mode-check
 !integrations/opencode/
 !integrations/opencode/**

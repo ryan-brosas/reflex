@@ -104,9 +104,6 @@ test('writeSettings validates every allowlisted key and refuses bad values witho
       awakeMode: 'always',
       awakeBattery: 50,
       awakeDisplay: true,
-      notifyWaiting: false,
-      notifyDone: false,
-      notifyPosts: false,
       openIn: 'zed',
       jevProvider: 'gemini',
       jevLongContext: true,
@@ -115,6 +112,8 @@ test('writeSettings validates every allowlisted key and refuses bad values witho
       roots: ['/home/u/code', '/mnt/work/repo'],
       newRoot: '/home/u/code',
       newKeyword: 'start fresh',
+      boatType: 'large',
+      instaboxSize: '8x16',
       remote: true,
       remoteLAN: true,
       moveApproval: 'made',
@@ -128,9 +127,6 @@ test('writeSettings validates every allowlisted key and refuses bad values witho
     const badPatches: [string, unknown][] = [
       ['startCore', 'true'],
       ['awakeDisplay', 1],
-      ['notifyWaiting', null],
-      ['notifyDone', 'no'],
-      ['notifyPosts', []],
       ['jevLongContext', 'on'],
       ['remote', 1],
       ['remoteLAN', 'yes'],
@@ -153,6 +149,12 @@ test('writeSettings validates every allowlisted key and refuses bad values witho
       ['newKeyword', 42],
       ['newKeyword', 'x'.repeat(65)],
       ['newKeyword', 'a\nb'],
+      ['boatType', 'huge'],
+      ['boatType', 4],
+      ['instaboxSize', '0x16'],
+      ['instaboxSize', '8x0'],
+      ['instaboxSize', '1000x16'],
+      ['instaboxSize', 'large'],
       ['moveApproval', 'macs'],
       ['fileApproval', 'macs'],
       ['runApproval', 'made'],
@@ -200,6 +202,9 @@ test('writeSettings refuses secrets, tokens, credential commands, shell lines, a
       'jevCredentialCommand',
       'JEV_CREDENTIAL_COMMAND',
       'DECISION_CREDENTIAL_COMMAND',
+      'notifyWaiting',
+      'notifyDone',
+      'notifyPosts',
       'shell',
       'command',
       'choices',
@@ -235,8 +240,9 @@ test('writeSettings reports restart flag and enforces desktop-only keys when !lo
     const defaultLocal = writeSettings(dir, {remote: true})
     expect(defaultLocal).toEqual({ok: false, error: DESKTOP_ONLY_ERROR, key: 'remote', forbidden: true})
 
-    const allowedRemote = writeSettings(dir, {awakeMode: 'always', harness: 'codex'}, false)
+    const allowedRemote = writeSettings(dir, {awakeMode: 'always', harness: 'codex', boatType: 'small', instaboxSize: '16x32'}, false)
     expect(allowedRemote.ok).toBe(true)
+    expect(writeSettings(dir, {boatType: '', instaboxSize: ''}, false).ok).toBe(true)
   }))
 
 test('isLocalRequest requires loopback peer, loopback Host, and zero proxy headers', () => {

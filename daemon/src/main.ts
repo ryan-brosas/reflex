@@ -85,7 +85,10 @@ export function load(): Cfg {
   // or XDG_RUNTIME_DIR do: the app works that out and passes REFLEX_CORE_SOCKET).
   const core = env('REFLEX_CORE_SOCKET', home + '/.local/state/herdr-core/' + hcSession + '/' + hcSession + '.sock')
   const given = env('REFLEX_TOKEN', '')
-  const data = env('REFLEX_DATA', home + '/Library/Application Support/Reflex')
+  const data = env(
+    'REFLEX_DATA',
+    process.platform === 'darwin' ? home + '/Library/Application Support/Reflex' : home + '/.local/share/reflex',
+  )
   return {
     sock,
     core,
@@ -1540,8 +1543,10 @@ export class Daemon {
     const gzB64 = gzipSync(Buffer.from(payloadJson, 'utf8')).toString('base64')
     const py = [
       'import base64,gzip,os,socket,sys',
-      'p=os.path.join(os.path.expanduser("~"),"Library","Application Support","Reflex","feed.sock")',
-      'if not os.path.exists(p): sys.exit(2)',
+      'h=os.path.expanduser("~")',
+      'cands=[os.environ.get("REFLEX_FEED_SOCKET",""),os.path.join(os.environ.get("REFLEX_DATA",""),"feed.sock") if os.environ.get("REFLEX_DATA") else "",os.path.join(h,"Library","Application Support","Reflex","feed.sock"),os.path.join(h,".local","share","reflex","feed.sock")]',
+      'p=next((x for x in cands if x and os.path.exists(x)),"")',
+      'if not p: sys.exit(2)',
       'd=gzip.decompress(base64.b64decode(sys.argv[1]))',
       's=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.settimeout(8);s.connect(p)',
       's.sendall(d+b"\\n");s.shutdown(socket.SHUT_WR)',

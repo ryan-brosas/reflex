@@ -1,4 +1,4 @@
-// Read-only, token-authenticated view of three files in $REFLEX_DATA
+// Read-only, token-authenticated view of two files in $REFLEX_DATA
 // (GET /api/data/<name>): the helpers that write them keep them out of web/,
 // which reflexd serves without a token. Only the names below, only straight
 // from the data folder, only regular files. O_NONBLOCK keeps a file swapped
@@ -7,7 +7,7 @@
 import {closeSync, constants, fstatSync, lstatSync, openSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
 
-export const DATA_FILES: ReadonlySet<string> = new Set(['machines.json', 'setup.json', 'profile-usage.json'])
+export const DATA_FILES: ReadonlySet<string> = new Set(['machines.json', 'profile-usage.json'])
 export const MAX_DATA_BYTES = 1024 * 1024
 export const DATA_PREFIX = '/api/data/'
 

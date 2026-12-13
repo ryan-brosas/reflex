@@ -21,7 +21,7 @@ export type ActionSpec = {
 
 const HARNESS_SET = new Set(HARNESSES)
 const HOOK_HARNESSES = new Set(['agy', 'claude', 'codex', 'pi', 'opencode'])
-const UPDATE_TOOLS = new Set(['herdr-core', 'herdr', 'jev-fabric', 'jev', 'reflex', 'all'])
+const UPDATE_TOOLS = new Set(['herdr-core', 'herdr', 'jev-fabric', 'jev', 'reflex', 'instabox', 'boat', 'all'])
 const MACHINE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const MOVE_MACHINE_RE = /^(?:\.|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/
 const HOST_RE = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/
@@ -96,9 +96,6 @@ function checkThemeImport(args: readonly string[]): string | null {
 export const ACTIONS = Object.freeze({
   restart: {desktopOnly: false, validate: noArgs},
   log: {desktopOnly: false, validate: noArgs},
-  railStatus: {desktopOnly: false, validate: noArgs},
-  railEnable: {desktopOnly: false, validate: noArgs},
-  doctor: {desktopOnly: false, validate: noArgs},
   updatesCheck: {desktopOnly: false, validate: noArgs},
   update: {desktopOnly: false, validate: oneArg((s) => UPDATE_TOOLS.has(s), 'tool')},
   machineRetry: {desktopOnly: false, validate: oneArg((s) => MACHINE_RE.test(s), 'machine')},
@@ -120,6 +117,7 @@ export const ACTIONS = Object.freeze({
   memoryList: {desktopOnly: false, validate: noArgs},
   memoryRemove: {desktopOnly: false, validate: oneArg((s) => MEMORY_ID_RE.test(s), 'memory id')},
   memoryForget: {desktopOnly: false, validate: noArgs},
+  foldersList: {desktopOnly: false, validate: noArgs},
   folderRemove: {desktopOnly: false, validate: oneArg(checkAbsPath, 'folder path')},
   openInList: {desktopOnly: false, validate: noArgs},
   fontsList: {desktopOnly: false, validate: noArgs},

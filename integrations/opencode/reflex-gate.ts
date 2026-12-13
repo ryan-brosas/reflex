@@ -12,6 +12,15 @@ function realHome() {
   return os.homedir().replace(/\/\.reflex\/profiles\/[^/]+\/[^/]+\/home$/, "");
 }
 
+function reflexDataDir() {
+  return (
+    process.env.REFLEX_DATA ||
+    (process.platform === "darwin"
+      ? path.join(realHome(), "Library", "Application Support", "Reflex")
+      : path.join(realHome(), ".local", "share", "reflex"))
+  );
+}
+
 function normalizeProfile(raw) {
   const s = typeof raw === "string" ? raw.trim() : "";
   const m = /^[^[\]]+\[([^\]]*)\]$/.exec(s);
@@ -20,8 +29,7 @@ function normalizeProfile(raw) {
 
 function gateSocket() {
   if (process.env.REFLEX_GATE_SOCKET) return process.env.REFLEX_GATE_SOCKET;
-  const data = process.env.REFLEX_DATA || path.join(realHome(), "Library", "Application Support", "Reflex");
-  return path.join(data, "gate.sock");
+  return path.join(reflexDataDir(), "gate.sock");
 }
 
 function queryGate(sock, payload) {
