@@ -1450,7 +1450,8 @@ test('Phone, Rail, Setup, and About panes wire live actions, inline QR pairing, 
   await clickTarget(w, 'data-pair-now')
   expect(w.actionPosts.at(-1)).toEqual({action: 'pair', args: []})
   expect(w.shell.innerHTML).toContain('https://box.ts.net/?p=1234')
-  expect(w.shell.innerHTML).toContain('<svg viewBox="0 0 10 10">')
+  expect(w.shell.innerHTML).toContain('data:image/svg+xml;charset=utf-8,')
+  expect(decodeURIComponent(w.shell.innerHTML)).toContain('<svg viewBox="0 0 10 10">')
 
   const tsEl = makeEl('')
   tsEl.dataset = {tailscaleAction: 'on'}

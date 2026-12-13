@@ -629,7 +629,7 @@ export const entries: Entry[] = [
     ],
     held: [
       {against: 'isLocalRequest + writeSettings + enqueueAction (exhaustive)', run: localGuardHeld, exhaustive: true},
-      {against: 'all 5 DESKTOP_ONLY_KEYS and all 9 desktopOnly actions across proxy/loopback vectors', run: allDesktopOnlyRefusedHeld},
+      {against: 'all 5 DESKTOP_ONLY_KEYS and all 10 desktopOnly actions across proxy/loopback vectors', run: allDesktopOnlyRefusedHeld},
     ],
   },
   {

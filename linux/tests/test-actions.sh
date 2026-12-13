@@ -9,6 +9,8 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-actions.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
 
 export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$tmp/home/.config"
+export XDG_DATA_HOME="$tmp/home/.local/share"
 export REFLEX_DATA="$tmp/data"
 export REFLEX_WEB="$tmp/data/web"
 mkdir -p "$HOME/.local/share" "$REFLEX_DATA/actions/queue" "$REFLEX_DATA/actions/running" "$REFLEX_DATA/actions/done" "$REFLEX_WEB"

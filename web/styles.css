@@ -1772,7 +1772,8 @@ button:disabled {
   background: #fff;
 }
 
-.pair-qr-svg svg {
+.pair-qr-svg svg,
+.pair-qr-svg img {
   width: 100%;
   height: 100%;
   display: block;

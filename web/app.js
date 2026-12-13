@@ -4552,7 +4552,7 @@
       </div>`
     }
     const safeSvg =
-      pairResult && typeof pairResult.svg === 'string' && /^\s*<svg[\s\S]*<\/svg>\s*$/i.test(pairResult.svg) && !/<script|on[a-z]+\s*=/i.test(pairResult.svg)
+      pairResult && typeof pairResult.svg === 'string' && /^\s*<svg[\s\S]*<\/svg>\s*$/i.test(pairResult.svg) && !/<script|<foreignObject|javascript:|on[a-z]+\s*=/i.test(pairResult.svg)
         ? pairResult.svg
         : ''
     const pairUrl = pairResult && typeof pairResult.url === 'string' ? pairResult.url : ''
@@ -4565,7 +4565,7 @@
     }
     if (pairUrl || safeSvg) {
       h += `<div class="pair-qr-box" data-pair-result>`
-      if (safeSvg) h += `<div class="pair-qr-svg">${safeSvg}</div>`
+      if (safeSvg) h += `<div class="pair-qr-svg"><img alt="Pairing QR" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeSvg)}"></div>`
       if (pairUrl) {
         h += `<div class="pair-qr-url">${esc(pairUrl)}</div><div><button type="button" class="btn sm" data-copy-cmd="${esc(pairUrl)}">Copy link</button></div>`
       }
