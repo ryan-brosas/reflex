@@ -142,9 +142,22 @@ test("identity: a pane an agent started sits under it and says so", () => {
   expect(deep.map((b) => b.pane + ":" + b.depth)).toEqual(["t1:0", "t2:1", "t3:2", "t4:3", "t5:3"])
   expect(deep.map((b) => b.group)).toEqual(["t1", "t1", "t1", "t1", "t1"])
   expect(Rail.MAX_DEPTH).toBe(3)
-  // Past MAX_BEADS, folding done/idle happens before nesting: a waiting child
-  // of a folded idle starter stays before working beads with depth 0 (still
-  // naming its live starter), while its own working grandchild nests under it.
+  // Unlisted/closed starter: child stays depth 0, while its own working grandchild nests under it.
+  const orphanChain = [
+    agent("t2", "working"),
+    agent("t3", "blocked", { parent: "t1" }),
+    agent("t4", "working", { parent: "t3", title: "grandchild" }),
+  ]
+  const nested = plain(Rail.view({ agents: orphanChain, inbox: [] }, Rail.order([], orphanChain), true)).beads
+  expect(nested.map((b) => b.pane + ":" + b.mark + ":d" + b.depth)).toEqual([
+    "t3:waiting:d0", "t4:working:d1", "t2:working:d0",
+  ])
+  expect(nested[0].startedBy).toBe("")
+  expect(nested[0].group).toBe("t3")
+  expect(nested[1].startedBy).toBe("pi \u00b7 herdr")
+  expect(nested[1].group).toBe("t3")
+  expect(nested[2].group).toBeUndefined()
+  // Past MAX_BEADS (dotLimit 8), all live beads fold into state rows.
   const many = [
     agent("t1", "idle", { title: "idle starter" }),
     agent("t2", "working"),
@@ -154,13 +167,8 @@ test("identity: a pane an agent started sits under it and says so", () => {
   for (let i = 5; i <= 14; i++) many.push(agent("t" + i, i % 2 ? "idle" : "done"))
   const folded = plain(Rail.view({ agents: many, inbox: [] }, Rail.order([], many), true)).beads
   expect(folded.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark + ":d" + b.depth)).toEqual([
-    "t3:waiting:d0", "t4:working:d1", "t2:working:d0", "done:5", "idle:6",
+    "waiting:1", "working:2", "done:5", "idle:6",
   ])
-  expect(folded[0].startedBy).toBe("pi \u00b7 herdr")
-  expect(folded[0].group).toBe("t3")
-  expect(folded[1].startedBy).toBe("pi \u00b7 herdr")
-  expect(folded[1].group).toBe("t3")
-  expect(folded[2].group).toBeUndefined()
 })
 
 test("identity: Peek carries the profile it runs in", () => {
@@ -180,21 +188,27 @@ test("identity: Peek carries the profile it runs in", () => {
     .toMatchObject({ listed: false, folder: "", head: "custom \u00b7 box" })
 })
 
-test("view: past 12, working and waiting keep a bead, done and idle fold into a row per state", () => {
+test("view: past 8 (EdgeStrip dotLimit), all agents fold into a row per state", () => {
+  expect(Rail.MAX_BEADS).toBe(8)
   const agents = []
   for (let i = 1; i <= 15; i++) agents.push(agent("t" + i, i <= 3 ? "working" : i === 4 ? "blocked" : i % 2 ? "idle" : "done"))
-  const v = plain(Rail.view({ agents, inbox: [] }, Rail.order([], agents), true))
-  // Waiting first, then working; the folded ones are one row per state with
-  // their count, and no "+N" number is left.
-  expect(v.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
-    "t4:waiting", "t1:working", "t2:working", "t3:working", "done:5", "idle:6",
-  ])
-  expect(v.more).toBe(0)
-  const twelve = agents.slice(0, 12)
-  const w = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true))
-  expect(w.beads.length).toBe(12)
+  const eight = agents.slice(0, 8)
+  const w = plain(Rail.view({ agents: eight }, Rail.order([], eight), true))
+  expect(w.beads.length).toBe(8)
   expect(w.beads.every((b) => !b.state)).toBe(true)
   expect(w.more).toBe(0)
+  // 9 agents fold into one row per state (waiting, working, done, idle).
+  const nine = agents.slice(0, 9)
+  const v9 = plain(Rail.view({ agents: nine, inbox: [] }, Rail.order([], nine), true))
+  expect(v9.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
+    "waiting:1", "working:3", "done:2", "idle:3",
+  ])
+  // 12 and 15 agents also fold into one row per state.
+  const v = plain(Rail.view({ agents, inbox: [] }, Rail.order([], agents), true))
+  expect(v.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
+    "waiting:1", "working:3", "done:5", "idle:6",
+  ])
+  expect(v.more).toBe(0)
 })
 
 test("a state row's tooltip has two lines with count, mark, and hint", () => {
@@ -257,12 +271,11 @@ test("starting sessions draw first, as working beads with no pane; past the cap 
   const words = { working: "working", starting: "starting" }
   expect(Rail.tooltip(v.beads[0], words, 0)).toBe("claude \u00b7 fresh \u00b7 starting")
   expect(Rail.tooltip(v.beads[1], {}, 0)).toBe("pi \u00b7 app \u00b7 vps \u00b7 starting")
-  // Past MAX_BEADS a start is a working bead like any other, and the idle
-  // agents fold into their own row.
+  // Past MAX_BEADS (8), starts count toward the working state row alongside agents.
   const twelve = Array.from({ length: 12 }, (_, i) => agent("t" + (i + 1), "idle"))
   const capped = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true, null, starting))
   expect(capped.beads.map((b) => b.state ? b.mark + ":" + b.count : (b.key || b.pane) + ":" + b.mark))
-    .toEqual(["start:5:working", "start:6:working", "idle:12"])
+    .toEqual(["working:2", "idle:12"])
   // Down: no starts drawn, as no agents are.
   expect(plain(Rail.view({ agents: [] }, [], false, null, starting)).beads).toEqual([])
 })
@@ -1297,6 +1310,24 @@ test("arrivals: a queued Codex question is news at once, even on the first listi
   const menu = { agents: [codex], inbox: [ask({ id: 12, pane: "t3" })] }
   expect(plain(Rail.arrivals(menu, { t3: 11 }, false, {}, 50500).fresh)).toEqual(["t3"])
 })
+
+test("arrivals: Codex folder trust prompt surfaces immediately even on unknown status or quiet listing", () => {
+  const folderAsk = (over = {}) => ({
+    id: 21,
+    kind: "ask",
+    pane: "t3",
+    body: "Trust this folder?\n/mnt/hdd2/projects/reflex\nOnly trust folders you own.",
+    options: [opt("1", "Trust and continue"), opt("2", "Back to Agent Command Center")],
+    ...over
+  })
+  expect(Rail.isCodexFolderAccess(folderAsk())).toBe(true)
+  expect(Rail.isCodexFolderAccess(ask())).toBe(false)
+  expect(Rail.isCodexFolderAccess(folderAsk({ body: "Trust this folder?\nrelative" }))).toBe(false)
+  const codex = agent("t3", "unknown", { kind: "codex" })
+  const s = { agents: [codex], inbox: [folderAsk()] }
+  expect(plain(Rail.arrivals(s, {}, true, {}, 50000))).toEqual({ known: { t3: 21 }, fresh: ["t3"] })
+  expect(plain(Rail.arrivals(s, {}, false, { t3: 49000 }, 50000).fresh)).toEqual(["t3"])
+})
 // Route items are announced like a wait, one per item id (Rail.notice), since
 // they have no pane for Rail.arrivals to find.
 test("routeArrivals: one notice per route item, quiet on the first listing", () => {
@@ -2315,15 +2346,15 @@ test("filter: the rail's view dims non-matches instead of removing them and trac
     cwd: i === 1 || i >= 10 ? "/p/alpha" : "/p/beta",
   }))
   const foldedAll = plain(Rail.view({ agents: many }, Rail.order([], many), true))
-  expect(foldedAll.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["t13", "t14", "idle:12"])
+  expect(foldedAll.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["working:2", "idle:12"])
   expect(foldedAll.found).toEqual({ n: 14, of: 14 })
   const narrowed = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "alpha"))
   expect(narrowed.beads.map((b) => b.state ? b.mark + ":" + b.matches + "/" + b.count + ":" + !!b.dim : b.pane + ":" + !!b.dim))
-    .toEqual(["t13:false", "t14:false", "idle:4/12:false"])
+    .toEqual(["working:2/2:false", "idle:4/12:false"])
   expect(narrowed.found).toEqual({ n: 6, of: 14 })
   const workingOnly = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "working"))
   expect(workingOnly.beads.map((b) => b.state ? b.matches + ":" + !!b.dim : b.pane + ":" + !!b.dim))
-    .toEqual(["t13:false", "t14:false", "0:true"])
+    .toEqual(["2:false", "0:true"])
   expect(workingOnly.found).toEqual({ n: 2, of: 14 })
   // The ring of stopped agents stays on the bar, tracking matching rows and found count.
   const lost = Rail.stoppedRows([
@@ -2857,8 +2888,30 @@ test("freeze: keeps snapshot order, drops gone beads, and adds new keys before t
   expect(noRing.map((b) => Rail.beadKey(b))).toEqual(["t1", "state:done", "t4", "start:1", "stopped"])
 })
 
-test("folding: three-step folding past 12 (done/idle first, then working, then waiting)", () => {
-  // 14 agents (2 waiting, 4 working, 3 done, 5 idle) -> 6 beads + done:3 + idle:5
+test("folding: EdgeStrip dotLimit 8 folds all 9-12+ live beads into state rows", () => {
+  // 8 agents -> individual beads
+  const eight = [
+    agent("w1", "blocked"),
+    agent("r1", "working"),
+    agent("r2", "working"),
+    agent("d1", "done"),
+    agent("i1", "idle"),
+    agent("i2", "idle"),
+    agent("i3", "idle"),
+    agent("i4", "idle"),
+  ]
+  const v0 = plain(Rail.view({ agents: eight, inbox: [] }, Rail.order([], eight), true))
+  expect(v0.beads.every((b) => !b.state)).toBe(true)
+  expect(v0.beads.length).toBe(8)
+
+  // 9 agents -> folded into waiting/working/done/idle state rows
+  const nine = eight.concat([agent("i5", "idle")])
+  const v9 = plain(Rail.view({ agents: nine, inbox: [] }, Rail.order([], nine), true))
+  expect(v9.beads.map((b) => b.mark + ":" + b.count)).toEqual([
+    "waiting:1", "working:2", "done:1", "idle:5",
+  ])
+
+  // 14 agents (2 waiting, 4 working, 3 done, 5 idle) -> folded state rows
   const fourteen = []
   for (let i = 1; i <= 2; i++) fourteen.push(agent("w" + i, "blocked"))
   for (let i = 1; i <= 4; i++) fourteen.push(agent("r" + i, "working"))
@@ -2866,29 +2919,16 @@ test("folding: three-step folding past 12 (done/idle first, then working, then w
   for (let i = 1; i <= 5; i++) fourteen.push(agent("i" + i, "idle"))
   const v1 = plain(Rail.view({ agents: fourteen, inbox: [] }, Rail.order([], fourteen), true))
   expect(v1.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
-    "w1:waiting", "w2:waiting", "r1:working", "r2:working", "r3:working", "r4:working", "done:3", "idle:5",
+    "waiting:2", "working:4", "done:3", "idle:5",
   ])
 
-  // 20 agents (1 waiting, 15 working, 4 idle) -> 1 waiting bead + working:15 + idle:4
-  const twenty = [agent("w1", "blocked")]
-  for (let i = 1; i <= 15; i++) twenty.push(agent("r" + i, "working"))
-  for (let i = 1; i <= 4; i++) twenty.push(agent("i" + i, "idle"))
-  const v2 = plain(Rail.view({ agents: twenty, inbox: [] }, Rail.order([], twenty), true))
-  expect(v2.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
-    "w1:waiting", "working:15", "idle:4",
-  ])
-
-  // 14 waiting agents -> waiting:14 chip only
+  // 14 waiting + mixed + start -> start bead counted into working chip
   const waits = Array.from({ length: 14 }, (_, i) => agent("w" + (i + 1), "blocked"))
-  const v3 = plain(Rail.view({ agents: waits, inbox: [] }, Rail.order([], waits), true))
-  expect(v3.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["waiting:14"])
-
-  // 14 waiting + mixed + start -> start bead stays first, chips ordered waiting/working/done/idle
   const mixed = waits.concat([agent("r1", "working"), agent("d1", "done"), agent("i1", "idle")])
   const starting = [{ id: "9", at: 1, kind: "claude", folder: "app", machine: "" }]
   const v4 = plain(Rail.view({ agents: mixed, inbox: [] }, Rail.order([], mixed), true, null, starting))
   expect(v4.beads.map((b) => b.state ? b.mark + ":" + b.count : (b.key || b.pane))).toEqual([
-    "start:9", "waiting:14", "working:1", "done:1", "idle:1",
+    "waiting:14", "working:2", "done:1", "idle:1",
   ])
 })
 
@@ -2941,17 +2981,17 @@ test("identity: startedBy uses starter spec and folder, and group runs follow dr
   ])
   expect(plain(Rail.groupRuns(v.beads))).toEqual([{ group: "p1", start: 0, end: 1 }])
 
-  // Two children of a folded idle starter draw as separate working beads with no link.
-  const foldedSibs = [agent("s1", "idle", { kind: "pi", cwd: "/home/u/reflex" })]
-  foldedSibs.push(agent("w1", "working", { parent: "s1", kind: "claude", cwd: "/home/u/api" }))
-  foldedSibs.push(agent("w2", "working", { parent: "s1", kind: "claude", cwd: "/home/u/web" }))
-  for (let i = 1; i <= 11; i++) foldedSibs.push(agent("d" + i, "idle"))
-  const fv = plain(Rail.view({ agents: foldedSibs, inbox: [] }, Rail.order([], foldedSibs), true))
+  // Siblings whose starter is not drawn draw as separate beads with no link.
+  const sibs = [
+    agent("w1", "working", { parent: "s1", kind: "claude", cwd: "/home/u/api" }),
+    agent("w2", "working", { parent: "s1", kind: "claude", cwd: "/home/u/web" }),
+  ]
+  const fv = plain(Rail.view({ agents: sibs, inbox: [] }, Rail.order([], sibs), true))
   expect(fv.beads[0].pane).toBe("w1")
   expect(fv.beads[1].pane).toBe("w2")
   expect(fv.beads[0].group).toBeUndefined()
   expect(fv.beads[1].group).toBeUndefined()
-  expect(fv.beads[0].startedBy).toBe("pi \u00b7 reflex")
+  expect(fv.beads[0].startedBy).toBe("")
   expect(plain(Rail.groupRuns(fv.beads))).toEqual([])
   // Disconnected frozen group runs only link contiguous same-group segments.
   expect(plain(Rail.groupRuns([
@@ -3089,4 +3129,84 @@ test("a ⋯ menu row runs by one rule for the key and the click: faded rows and 
   expect(Rail.daemonRowRuns(row("nope"), "")).toBe(false)
   expect(Rail.daemonRowRuns(null, "")).toBe(false)
   expect(Rail.daemonRowRuns(undefined, "restarting")).toBe(false)
+})
+
+test("badgeSplit separates urgent questions/posts from passive feed unread count", () => {
+  expect(plain(Rail.badgeSplit(1, 3, 0))).toEqual({
+    urgentCount: 1, unreadCount: 3, asks: 1, urgentPosts: 0, total: 4
+  })
+  expect(plain(Rail.badgeSplit(1, 3, 1))).toEqual({
+    urgentCount: 2, unreadCount: 2, asks: 1, urgentPosts: 1, total: 4
+  })
+  expect(plain(Rail.badgeSplit(0, 2, 0))).toEqual({
+    urgentCount: 0, unreadCount: 2, asks: 0, urgentPosts: 0, total: 2
+  })
+  const words = {
+    both: "{n} for you: {questions}, {posts} \u00b7 click the {n} for the inbox",
+    questions: "{n} for you: {questions} \u00b7 click the {n} for the inbox",
+    urgentUnread: "{urgent}, {unread} \u00b7 click for the inbox",
+    urgentOnly: "{urgent} \u00b7 click the {n} for the inbox",
+    unreadOnly: "{unread} in feed \u00b7 click the {n} for the inbox",
+    questionOne: "1 question", questionMany: "{n} questions",
+    urgentOne: "1 urgent", urgentMany: "{n} urgent",
+    unreadOne: "1 unread", unreadMany: "{n} unread",
+  }
+  expect(Rail.badgeSplitTip(Rail.badgeSplit(1, 2, 0), words)).toBe("3 for you: 1 question, 2 unread \u00b7 click the 3 for the inbox")
+  expect(Rail.badgeSplitTip(Rail.badgeSplit(1, 3, 1), words)).toBe("2 urgent, 2 unread \u00b7 click for the inbox")
+  expect(Rail.badgeSplitTip(Rail.badgeSplit(0, 2, 0), words)).toBe("2 unread in feed \u00b7 click the 2 for the inbox")
+  expect(Rail.badgeSplitTip(Rail.badgeSplit(1, 0, 0), words)).toBe("1 for you: 1 question \u00b7 click the 1 for the inbox")
+  expect(Rail.badgeSplitTip(Rail.badgeSplit(0, 0, 0), words)).toBe("")
+})
+
+test("active claude --bg sessions draw as working beads in the rail and fold at MAX_BEADS", () => {
+  const pasts = [
+    { id: "bg1", agent: "claude", profile: "work", spec: "claude[work]", folder: "app", cwd: "/p/app", machine: "", title: "Background build", state: "running" },
+    { id: "bg2", agent: "claude", profile: "", spec: "claude", folder: "old", cwd: "/p/old", machine: "", title: "Stopped bg", state: "background" },
+    { id: "../bad", agent: "claude", spec: "claude", folder: "bad", cwd: "/p/bad", machine: "", state: "running" },
+  ]
+  const v = plain(Rail.view({ agents: [agent("t1", "idle")], inbox: [] }, ["t1"], true, null, null, null, null, null, null, "", null, pasts))
+  expect(v.beads.map((b) => [b.key || b.pane, b.mark, !!b.bg, b.sessionId || ""])).toEqual([
+    ["t1", "idle", false, ""],
+    ["bg:bg1", "working", true, "bg1"],
+  ])
+  // When live + bg exceeds 8, bg beads fold into working count.
+  const eight = Array.from({ length: 8 }, (_, i) => agent("t" + (i + 1), "idle"))
+  const v9 = plain(Rail.view({ agents: eight, inbox: [] }, Rail.order([], eight), true, null, null, null, null, null, null, "", null, pasts))
+  expect(v9.beads.map((b) => b.mark + ":" + b.count)).toEqual(["working:1", "idle:8"])
+})
+
+test("optimistic close hides bead immediately and restores only when API fails", () => {
+  const s = {
+    agents: [agent("t1", "working"), agent("t2", "idle")],
+    inbox: [
+      { id: 1, kind: "ask", pane: "t1", options: [{ key: "1", label: "Yes" }] },
+      { id: 2, kind: "route", pane: "t1", options: [{ key: "1", label: "Yes" }] },
+    ],
+  }
+  let c = Rail.closingStart({}, "t1", 1000)
+  const hidden = plain(Rail.withoutClosing(s, c))
+  expect(hidden.agents.map((a) => a.pane)).toEqual(["t2"])
+  expect(hidden.inbox.map((i) => i.id)).toEqual([2])
+  // API failed -> drop from closing map restores t1.
+  c = Rail.closingDrop(c, "t1")
+  expect(plain(Rail.withoutClosing(s, c)).agents.map((a) => a.pane)).toEqual(["t1", "t2"])
+  // API confirmed -> expires once reflexd drops t1 or after 15s cap.
+  c = Rail.closingConfirm(Rail.closingStart({}, "t1", 1000), "t1")
+  expect(Object.keys(Rail.closingPrune(c, [agent("t1", "working")], 5000))).toEqual(["t1"])
+  expect(Object.keys(Rail.closingPrune(c, [agent("t2", "idle")], 5000))).toEqual([])
+  expect(Object.keys(Rail.closingPrune(c, [agent("t1", "working")], 17000))).toEqual([])
+})
+
+test("QML parity wiring: hover labels, empty label, urgent/unread badge, and zero bare animation durations", () => {
+  const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
+  expect([en["hover.waiting"], en["hover.working"], en["hover.done"]]).toEqual(["Needs you", "Working", "Done"])
+  expect(en["rail.empty"]).toBe("No agents")
+  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  expect(barQml).toContain('strings.t("hover.waiting")')
+  expect(barQml).toContain('strings.t("rail.empty")')
+  expect(barQml).toContain("Rail.badgeSplit")
+  for (const f of ["AskBar.qml", "BarWidget.qml", "Bead.qml", "Peek.qml"]) {
+    const qml = fs.readFileSync(new URL("../" + f, import.meta.url), "utf8")
+    expect(qml).not.toMatch(/^\s*duration:\s*[0-9]+\s*$/m)
+  }
 })

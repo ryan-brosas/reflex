@@ -79,6 +79,8 @@ Item {
   function coreSocket() { return Rail.socketPath(envSocket) }
 
   property var agentState: null
+  property var rawAgentState: null
+  property var closingPanes: ({})
   // The last state reflexd sent, kept while it is down: the Ask bar still
   // lists those sessions, and their terminals open through hc.
   property var knownState: null
@@ -230,7 +232,7 @@ Item {
     beadMenuOpen = open === true
   }
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, agentQuery, frozenKeys)
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, agentQuery, frozenKeys, pasts)
 
   // Newest waiting pane across the live beads or directly from agentState when
   // waiting agents are folded into the waiting chip.
@@ -1516,6 +1518,7 @@ Item {
       if (code === 0) {
         root.bgRemoved += 1
         root.clearPaneNotes(bgProc.pane)
+        root.refreshPasts()
         return
       }
       // On the card, where an answer that did not land is shown; the dump
@@ -1829,8 +1832,23 @@ Item {
     bumps = next
   }
 
-  // Ends an agent: reflexd closes its pane. done(ok, error) with the error
-  // in plain words, the token redacted.
+  // Attach an active `claude --bg` session from a rail bead or All agents row.
+  function resumeBg(entry) {
+    if (!entry || !entry.sessionId || !Ask.validPath(entry.cwd)) return false
+    return resume({
+      cwd: entry.cwd,
+      kind: "claude",
+      session: entry.sessionId,
+      mode: "attach",
+      text: "",
+      label: entry.title || entry.folder || entry.sessionId,
+      profile: entry.profile || "",
+      background: true
+    }, true, function () {})
+  }
+
+  // Ends an agent: reflexd closes its pane. Optimistic: drops the bead
+  // immediately and restores only if reflexd refuses (Client.swift:849).
   property int closed: 0
 
   function closeAgent(pane, done) {
@@ -1838,11 +1856,13 @@ Item {
       done(false, "refused")
       return
     }
+    if (!rawAgentState && agentState) rawAgentState = agentState
+    closingPanes = Rail.closingStart(closingPanes, pane, Date.now())
+    dropPane(pane)
     post("/api/close", { pane: pane }, function (status, v) {
       if (status === 200 && v && v.ok === true) {
         closed++
-        // Closed on purpose: it leaves the hold at once, so a machine that
-        // now lists no agents never resurrects it (MissingHold-1.3).
+        closingPanes = Rail.closingConfirm(closingPanes, pane)
         dropPane(pane)
         done(true, "")
         return
@@ -1852,9 +1872,18 @@ Item {
       // Client.swift:187): the click did what it asked.
       if (Rail.alreadyGone(err)) {
         closed++
+        closingPanes = Rail.closingConfirm(closingPanes, pane)
         dropPane(pane)
         done(true, "")
         return
+      }
+      closingPanes = Rail.closingDrop(closingPanes, pane)
+      if (rawAgentState) {
+        var restored = Rail.withoutClosing(rawAgentState, closingPanes)
+        listedAgents = Array.isArray(rawAgentState.agents) ? rawAgentState.agents.slice() : []
+        order = Rail.order(order, restored.agents)
+        agentState = restored
+        knownState = restored
       }
       done(false, Rail.clip(Rail.redact(err, token), 120))
     })
@@ -2568,6 +2597,19 @@ Item {
     if (!v || v.pane === "" || (peekText.pane === v.pane && peekText.item === v.itemId)) return
     var pane = v.pane
     var item = v.itemId
+    var inboxList = agentState ? agentState.inbox : null
+    if (Array.isArray(inboxList)) {
+      for (var i = 0; i < inboxList.length; i++) {
+        var it = inboxList[i]
+        if (it && it.id === item && (Rail.isQueuedCodexQuestion(it) || Rail.isCodexFolderAccess(it))) {
+          var body = Question.bodyOf(inboxList, item)
+          if (body !== "") {
+            peekText = { pane: pane, item: item, text: body.slice(-20000) }
+            return
+          }
+        }
+      }
+    }
     if (peekReading === pane + "#" + item) return
     peekReading = pane + "#" + item
     peekReads++
@@ -3143,12 +3185,13 @@ Item {
     working: strings.t("working"),
     done: strings.t("done"),
     idle: strings.t("idle"),
-    startedBy: strings.t("startedBy")
+    startedBy: strings.t("startedBy"),
+    bgRunning: strings.t("bg.running")
   })
 
   readonly property var inboxQuestions: InboxModel.questions(agentState)
-  readonly property var inboxCounts: InboxModel.counts(agentState, feedPosts)
-  readonly property var inboxRows: InboxModel.rows({ tab: inboxTab, state: agentState, posts: feedPosts, filter: inboxFilter, ord: order, words: inboxWords })
+  readonly property var inboxCounts: InboxModel.counts(agentState, feedPosts, pasts)
+  readonly property var inboxRows: InboxModel.rows({ tab: inboxTab, state: agentState, posts: feedPosts, filter: inboxFilter, ord: order, words: inboxWords, pasts: pasts })
   // The question the card shows: the index is clamped, so a question answered
   // or gone never leaves the card pointing past the list.
   readonly property int inboxQuestionAt: inboxQuestions.length ? Math.min(inboxQuestion, inboxQuestions.length - 1) : -1
@@ -3420,9 +3463,13 @@ Item {
       inboxWeb()
       return "web"
     }
-    // A Claude background session has no terminal of its own here (its pane is
-    // "bg:<id>", which hc knows nothing about): the web app resumes and
-    // attaches it, and Remove on the row deletes it.
+    if (r.type === "bg") {
+      closeInbox()
+      return resumeBg(r) ? "ok" : "refused"
+    }
+    // A Claude background session note has no terminal of its own here (its
+    // pane is "bg:<id>", which hc knows nothing about): the web app resumes
+    // and attaches it, and Remove on the row deletes it.
     if (Rail.bgSession(r.pane) !== "") {
       inboxWeb()
       return "web"
@@ -4374,20 +4421,25 @@ Item {
     // is fed the machines /api/config calls connected, and a hold that just
     // started is probed, so a pane that really ended leaves at once
     // (MissingHold-1.1).
-    var keep = Rail.holdApply(missingHold, s.agents, Rail.connectedOf(machineList), Date.now())
+    var now = Date.now()
+    closingPanes = Rail.closingPrune(closingPanes, s.agents, now)
+    for (var cp in closingPanes) missingHold = Rail.holdForget(missingHold, cp, now)
+    var keep = Rail.holdApply(missingHold, s.agents, Rail.connectedOf(machineList), now)
     missingHold = keep.hold
     listedAgents = keep.listed
     // What the rail draws is the merged list: a held agent keeps its bead, its
     // place in the order, and its tooltip like any other.
     s.agents = keep.agents
     for (var m in keep.started) probeHeld(Rail.heldPanes(keep.hold, m))
+    rawAgentState = s
+    var visible = Rail.withoutClosing(s, closingPanes)
     held = null
     hold.stop()
-    order = Rail.order(order, s.agents)
-    agentState = s
-    knownState = s
+    order = Rail.order(order, visible.agents)
+    agentState = visible
+    knownState = visible
     noteAwake()
-    arrive(s)
+    arrive(visible)
   }
 
   function connect() {
@@ -4407,7 +4459,7 @@ Item {
     // Hold from the first failure only: every retry fails again while
     // reflexd is down, and must not push the 15 s out. Snapshot without any
     // bar filter so the rail holds the full bead list while reconnecting.
-    var snap = Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, "")
+    var snap = Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, "", null, pasts)
     if (!held && !snap.stale && snap.beads.length + snap.more > 0) {
       held = { beads: snap.beads, more: snap.more }
       hold.restart()
@@ -4416,6 +4468,8 @@ Item {
     connected = false
     settled = false
     agentState = null
+    rawAgentState = null
+    closingPanes = ({})
     missingHold = Rail.emptyHold()
     listedAgents = []
     probes = []

@@ -1468,6 +1468,47 @@ function dryOf(o, words) {
   }
 }
 
+// TypeSafe's reason line for a dry run (CommandBar / RoutingPane).
+function dryReason(o) {
+  if (!o || o.mode !== "ask") return ""
+  var request = String(o.request === undefined || o.request === null ? "" : o.request).trim()
+  if (request === "") return ""
+  var r = o.answer
+  if (!r || r.ok !== true || o.answerText !== request) return ""
+  var d = r.decision
+  if (!d || typeof d !== "object") return ""
+  var why = typeof d.why === "string" ? d.why : (typeof d.reason === "string" ? d.reason : "")
+  return Rail.clip(String(why).replace(/\s+/g, " ").trim(), 120)
+}
+
+// Transient reflexd startup / indexing responses worth retrying briefly on dry run.
+function isWarmingError(r) {
+  if (!r || r.ok === true) return false
+  if (r.warming === true) return true
+  var e = String(r.error || "").toLowerCase()
+  return e.indexOf("warming") >= 0 || e.indexOf("starting") >= 0 || e.indexOf("not ready") >= 0 ||
+    e.indexOf("indexing") >= 0 || e.indexOf("not answering") >= 0 || e.indexOf("econnrefused") >= 0 ||
+    e.indexOf("http 502") >= 0 || e.indexOf("http 503") >= 0
+}
+
+// Whether a send or routing failure is due to a missing provider key/credential
+// and should offer the one-click "Set up Routing" button (CommandBar.swift:1666).
+function needsRoutingSetup(o) {
+  if (!o || o.armed || o.problem || o.imagesBlocked || o.offline) return false
+  if (o.phase === "failed") {
+    var f = String(o.failure || "").toLowerCase()
+    return f.indexOf("credential") >= 0 || f.indexOf("provider key") >= 0 || f.indexOf("api key") >= 0 ||
+      f.indexOf("api_key") >= 0 || f.indexOf("no key") >= 0 || f.indexOf("no typesafe key") >= 0 ||
+      f.indexOf("401") >= 0 || f.indexOf("403") >= 0 || f.indexOf("unauthorized") >= 0
+  }
+  if ((!o.phase || o.phase === "typing") && o.answer && o.answer.ok === false && o.text) {
+    var e = String(o.answer.error || "").toLowerCase()
+    return e.indexOf("missing provider key") >= 0 || e.indexOf("credential") >= 0 || e.indexOf("api key") >= 0 ||
+      e.indexOf("api_key") >= 0 || e.indexOf("401") >= 0 || e.indexOf("403") >= 0 || e.indexOf("unauthorized") >= 0
+  }
+  return false
+}
+
 // Sessions whose title, agent, folder, place, name or machine contain every
 // word, in the order given.
 function matches(list, text) {
@@ -2282,7 +2323,7 @@ if (typeof module !== "undefined") {
     closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
     found: found, folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
-    DRY_KEY: DRY_KEY, dryOf: dryOf, pickName: pickName, bareLabel: bareLabel,
+    DRY_KEY: DRY_KEY, dryOf: dryOf, dryReason: dryReason, isWarmingError: isWarmingError, needsRoutingSetup: needsRoutingSetup, pickName: pickName, bareLabel: bareLabel,
     pastsOf: pastsOf, pastMatches: pastMatches, resumeRow: resumeRow, pastMode: pastMode, pastAgo: pastAgo,
     pastById: pastById, pastOfAction: pastOfAction, MAX_PASTS: MAX_PASTS, MAX_RESUME_ROWS: MAX_RESUME_ROWS,
     MAX_ASK_RESUME: MAX_ASK_RESUME,

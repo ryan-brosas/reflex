@@ -28,12 +28,43 @@
 #   reflex-updates --stamp REPO      one line for About: this checkout's
 #                                    version, commit count and short commit
 set -u
+self=$0
+case $self in
+  */*) here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd) ;;
+  *) here=$(pwd) ;;
+esac
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 state=$data/updates.tsv
 notified=$data/updates.notified
 limit=${REFLEX_UPDATE_TIMEOUT:-180}
 tools="herdr-core herdr jev"
 esc=$(printf '\033')
+
+# Configured Reflex checkout path (explicit REFLEX_REPO or install.sh's repo-path).
+repo_dir() {
+  if [ -n "${REFLEX_REPO:-}" ] && [ -d "$REFLEX_REPO" ]; then
+    printf '%s\n' "$REFLEX_REPO"
+    return 0
+  fi
+  if [ -f "$data/repo-path" ]; then
+    r_p=$(sed -n '1p' "$data/repo-path" 2> /dev/null || :)
+    if [ -n "$r_p" ] && [ -d "$r_p" ]; then
+      printf '%s\n' "$r_p"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+repo_dir_for_update() {
+  if repo_dir; then return 0; fi
+  r_cand=$(CDPATH='' cd -- "$here/../.." 2> /dev/null && pwd) || r_cand=
+  if [ -n "$r_cand" ] && [ -f "$r_cand/linux/install.sh" ]; then
+    printf '%s\n' "$r_cand"
+    return 0
+  fi
+  return 1
+}
 
 # The tool as it is written out: jev is jev-fabric.
 name_of() {
@@ -78,6 +109,19 @@ with_deadline() {
 
 # The number in what a tool printed (CLIUpdates.parseSemver), or nothing.
 read_version() {
+  if [ "$1" = reflex ]; then
+    r_repo=$(repo_dir_for_update 2> /dev/null || :)
+    if [ -n "$r_repo" ] && [ -f "$r_repo/VERSION" ]; then
+      sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '1q' "$r_repo/VERSION" 2> /dev/null |
+        grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+      return 0
+    fi
+    if [ -f "$data/web/linux-hub.json" ] && command -v jq > /dev/null 2>&1; then
+      jq -r '.version // empty' "$data/web/linux-hub.json" 2> /dev/null |
+        grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
+    fi
+    return 0
+  fi
   v_bin=$(bin_of "$1")
   case $1 in
     # jev-fabric needs the `--` pass-through, as readVersion's default pair does.
@@ -114,12 +158,21 @@ release_jev() {
   printf '%s\n' "${r_tag#v}"
 }
 
+release_reflex() {
+  r_url=${REFLEX_RELEASE_URL:-https://raw.githubusercontent.com/monotykamary/reflex/main/VERSION}
+  r_out=$(curl -fsS -m 10 "$r_url" 2> /dev/null) || return 0
+  r_v=$(printf '%s\n' "$r_out" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '1q')
+  printf '%s\n' "$r_v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || return 0
+  printf '%s\n' "$r_v"
+}
+
 # The newest release, or nothing when the vendor did not answer.
 latest_of() {
   case $1 in
     herdr-core) release_json https://releases.herdr.dev/core/latest.json ;;
     herdr) release_json https://herdr.dev/latest.json ;;
     jev) release_jev ;;
+    reflex) release_reflex ;;
   esac
 }
 
@@ -200,11 +253,23 @@ print_versions() {
       printf '%s installed (no version)\n' "$(name_of "$p_tool")"
     fi
   done
+  if repo_dir > /dev/null 2>&1; then
+    p_rv=$(read_version reflex)
+    if [ -n "$p_rv" ]; then
+      printf 'reflex %s\n' "$p_rv"
+    fi
+  fi
+}
+
+restart_reflexd() {
+  command -v systemctl > /dev/null 2>&1 || return 0
+  systemctl --user is-active --quiet reflexd 2> /dev/null || return 0
+  systemctl --user restart reflexd > /dev/null 2>&1 || :
 }
 
 # A tool's own updater, as Onboarding.Tool.command runs it: hc update keeps the
-# running core and its agents, herdr update replaces the binary, and jev-fabric
-# updates through its installer.
+# running core and its agents, herdr update replaces the binary, jev-fabric
+# updates through its installer, and reflex pulls & reinstalls.
 run_update() {
   case $1 in
     herdr-core) with_deadline "$limit" hc update ;;
@@ -212,6 +277,16 @@ run_update() {
     jev)
       with_deadline "$limit" sh -c \
         'curl -fsSL https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh | sh'
+      ;;
+    reflex)
+      r_repo=$(repo_dir_for_update) || {
+        echo "reflex repository not found (set REFLEX_REPO or run linux/install.sh)" >&2
+        return 1
+      }
+      if [ -d "$r_repo/.git" ]; then
+        with_deadline "$limit" git -C "$r_repo" pull --ff-only || return $?
+      fi
+      with_deadline "$limit" sh "$r_repo/linux/install.sh"
       ;;
   esac > "$update_out" 2> "$update_err"
 }
@@ -224,6 +299,9 @@ update_one() {
   run_update "$1"
   u_status=$?
   if [ "$u_status" = 0 ]; then
+    case $1 in
+      herdr-core | jev | reflex) restart_reflexd ;;
+    esac
     u_now=$(read_version "$1")
     rm -f "$update_out" "$update_err"
     printf '%s is %s\n' "$u_name" "${u_now:-up to date}"
@@ -242,7 +320,7 @@ update_one() {
 tool_of() {
   case ${1:-} in
     jev-fabric | jev) printf 'jev\n' ;;
-    herdr-core | herdr) printf '%s\n' "$1" ;;
+    herdr-core | herdr | reflex) printf '%s\n' "$1" ;;
   esac
 }
 
@@ -280,7 +358,7 @@ update() {
       # click goes through the same map update_all uses.
       u_tool=$(tool_of "${1:-}")
       [ -n "$u_tool" ] || {
-        echo "reflex-updates: update what? herdr-core, herdr, jev-fabric, jev or all" >&2
+        echo "reflex-updates: update what? herdr-core, herdr, jev-fabric, jev, reflex or all" >&2
         return 2
       }
       update_one "$u_tool"
@@ -291,9 +369,13 @@ update() {
 check() {
   mkdir -p "$data"
   : > "$state.new"
-  for c_tool in $tools; do
-    c_bin=$(bin_of "$c_tool")
-    command -v "$c_bin" > /dev/null 2>&1 || continue
+  c_tools=$tools
+  if repo_dir > /dev/null 2>&1; then c_tools="$tools reflex"; fi
+  for c_tool in $c_tools; do
+    if [ "$c_tool" != reflex ]; then
+      c_bin=$(bin_of "$c_tool")
+      command -v "$c_bin" > /dev/null 2>&1 || continue
+    fi
     c_name=$(name_of "$c_tool")
     c_have=$(read_version "$c_tool")
     c_latest=$(latest_of "$c_tool")
@@ -305,6 +387,16 @@ check() {
       if older "$c_have" "$c_latest"; then c_row=behind; else c_row=current; fi
     fi
     printf '%s\t%s\t%s\t%s\n' "$c_name" "$c_have" "$c_latest" "$c_row" >> "$state.new"
+    if [ "$c_tool" = herdr ] && [ "$c_row" = current ] && [ -n "$c_have" ]; then
+      c_srv=$(with_deadline 5 herdr status server 2> /dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || :)
+      if [ -n "$c_srv" ] && older "$c_srv" "$c_have"; then
+        c_skey=$(printf 'herdr-restart\t%s' "$c_have")
+        if [ ! -f "$notified" ] || ! grep -Fxq "$c_skey" "$notified"; then
+          say "herdr $c_have is installed" "herdr server is still running $c_srv until it restarts." &&
+            printf '%s\n' "$c_skey" >> "$notified"
+        fi
+      fi
+    fi
     [ "$c_row" = behind ] || continue
     # One notification per newly seen version; a version already announced
     # stays quiet on the next run.
@@ -331,7 +423,7 @@ case ${1:-} in
   --reason) reason "${2:-}" ;;
   --stamp) stamp "${2:-}" ;;
   -h | --help)
-    echo "usage: reflex-updates [--versions | --update herdr-core|herdr|jev-fabric|jev|all | --failure STATUS FILE | --reason FILE | --stamp REPO]"
+    echo "usage: reflex-updates [--versions | --update herdr-core|herdr|jev-fabric|jev|reflex|all | --failure STATUS FILE | --reason FILE | --stamp REPO]"
     ;;
   *)
     echo "reflex-updates: $1: not a thing it does (try --help)" >&2

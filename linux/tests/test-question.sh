@@ -79,4 +79,17 @@ $out"
 [ -z "$(run 'a"b')" ] || fail "printed something for an id with a quote"
 [ -z "$(run 'a b')" ] || fail "printed something for an id with a space"
 
+# Write tool_use lines report whether the target file exists (#exists / #missing).
+existing="$d/existing.txt"
+missing="$d/missing.txt"
+printf 'hello\n' > "$existing"
+write_existing='{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_w1","name":"Write","input":{"file_path":"'"$existing"'","content":"updated"}}]}}'
+write_missing='{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_w2","name":"Write","input":{"file_path":"'"$missing"'","content":"new"}}]}}'
+printf '%s\n%s\n' "$write_existing" "$write_missing" > "$own/zw1.jsonl"
+out=$(run zw1)
+printf '%s\n' "$out" | grep -qF "#exists $existing" || fail "missing #exists line for existing Write target:
+$out"
+printf '%s\n' "$out" | grep -qF "#missing $missing" || fail "missing #missing line for absent Write target:
+$out"
+
 echo "ok: reflex-question"

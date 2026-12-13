@@ -30,10 +30,12 @@ Before changing architecture or terminology, read:
   - `reflex-profiles` — writes `$REFLEX_WEB/profiles.json`, the web Settings Profiles page: this desktop's profiles and default, the machines hc reaches, and which logins work. `reflex profiles usage` saves `reflex-keys usage --json` to `$REFLEX_DATA/profile-usage.json`, the Accounts cards' plan bars (named profiles only; web Settings reads it through the token-authenticated `GET /api/data/profile-usage.json`, never from `web/`), and writes nothing when reflex-keys is absent.
   - `reflex-bus` — answers other machines' bus requests (`reflex home ...`, `reflex on MACHINE ...`, `reflex move self --to M`): `reflex bus listen`/`claim`/`reply` for the verbs it can answer, and `pending`/`approve`/`decline` for the ones that are yours unless Settings allows them (`fileApproval`/`runApproval` in settings.json): Run / Show / Send / Move, or Not Now, in Peek. It keeps one `bus listen` per machine (this one and every machine reflexd lists as connected) and answers where the request was found. Run by `reflex-bus.service` and by the rail while the shell is up.
   - `reflex-daemon` — Reflex's own controls, run by the rail's ⋯ menu as an argv inside Omarchy shell so they work while reflexd is down: `restart` (`systemctl --user reset-failed reflexd.service`, then restart, then reopen an enabled `reflex-machines-tunnel.service`), `log` (Omarchy's terminal on `journalctl --user -u reflexd.service -n 200 -f`, focused on a second click), and `quit` (stop `reflexd.service` and `reflex-machines-tunnel.service`).
+  - `reflex-cam` — bridges `reflexd`'s `/ws/cam?role=sink` relay (`47823`, Bearer header auth) into a `v4l2loopback` virtual camera via `ffmpeg`.
   - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match; a build that fails to load is replaced by the previous one, so the rail stays on the bar.
-- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`, `reflex-machines-tunnel.service`, `reflex-machines-ui.service`, `reflex-machines-ui.timer`, `reflex-profile-usage.service`, `reflex-profile-usage.timer` (the Profiles cards' plan usage every 3 min), `reflex-sessions.service`, `reflex-sessions.timer`, `reflex-bus.service` (the bus responder, for when the shell is down), `reflex-mesh.service`, `reflex-mesh.timer` (`reflex mesh sync` every 60 s).
+- `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`, `reflex-machines-tunnel.service`, `reflex-machines-ui.service`, `reflex-machines-ui.timer`, `reflex-profile-usage.service`, `reflex-profile-usage.timer` (the Profiles cards' plan usage every 3 min), `reflex-sessions.service`, `reflex-sessions.timer`, `reflex-bus.service` (the bus responder, for when the shell is down), `reflex-mesh.service`, `reflex-mesh.timer` (`reflex mesh sync` every 60 s), `reflex-cam.service` (opt-in virtual camera).
 - `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
-- `linux/tests/` — hermetic shell tests (`test-*.sh`, including `test-bus.sh` for the responder) and live stack E2E (`e2e/rail.sh`).
+- `linux/tests/` — hermetic shell tests (`test-*.sh`, including `test-bus.sh`), static QML lint (`qml-lint.sh`), disposable & live web E2E (`e2e/web.sh --disposable` / `--live`), and live rail E2E (`e2e/rail.sh`).
+- `.agents/skills/verify-reflex*` — project verification skill (`verify-reflex` + `scripts/doctor.sh` + feature maps) and ADR 0004 formal law guide (`verify-reflex-formal`).
 - `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal: an upstream bug fix, or an allowlisted endpoint under ADR 0004.
 - `web/` — shared browser UI served by `reflexd` (inbox, feed, settings, New Session folder picker).
 - `scripts/` — shared POSIX scripts (`reflex-scan.sh`, `reflex.sh`, `reflex-feed.sh`, `reflex-gate.sh`).
@@ -57,14 +59,14 @@ Run the full check suite before committing or pushing:
 ./linux/check.sh
 ```
 
-Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify`, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse with Qt 6 `qmlformat` when installed, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, `scripts/test-session-folders.sh`, and rail `bun test`):
+Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify` across all units, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse + `qml-lint.sh`, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, hermetic `scripts/test-*`, rail `bun test`, `web-*.test.mjs`, and `term-resize.test.mjs`):
 ```sh
 ./linux/check.sh --linux-only
 ```
 
-Daemon-only checks:
+Daemon-only checks & formal laws:
 ```sh
-cd daemon && bun run check && bun run build:linux
+cd daemon && bun run check && bun run laws && bun run build:linux
 ```
 
 Live Omarchy stack E2E (requires running `reflexd`, `hc`, and Omarchy shell):

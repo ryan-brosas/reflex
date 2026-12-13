@@ -1,0 +1,342 @@
+#!/bin/sh
+# reflex-cam: bridge Reflex's authenticated camera WebSocket (/ws/cam?role=sink)
+# to a Linux v4l2loopback virtual webcam device via ffmpeg.
+#
+# Protocol parity with daemon/src/cam-relay.ts & app/Sources/Reflex/CameraExtension.swift:
+#   - Connects to ws://127.0.0.1:${REFLEX_PORT:-47823}/ws/cam?role=sink
+#   - Authenticates with Authorization: Bearer <token> header (NEVER URL query or argv)
+#   - Sends {"type":"status","ready":true} and replies to ping with pong
+#   - Decodes start/stop JSON control messages and binary frames:
+#       byte 0:    1 = H.264 Annex-B keyframe, 2 = H.264 delta, 3 = JPEG
+#       bytes 1-4: uint32 big-endian timestamp (ms)
+#       bytes 5..: encoded frame payload -> ffmpeg -> v4l2loopback (/dev/videoX)
+#
+#   reflex-cam                   connect to reflexd and feed virtual webcam
+#   reflex-cam --check           verify v4l2loopback, ffmpeg, bun, and token
+#   reflex-cam --dry-run         validate config & print planned pipeline
+#   reflex-cam --device /dev/videoX
+set -eu
+
+data=${REFLEX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/reflex}
+envfile=$data/reflexd.env
+sys_v4l2=${REFLEX_CAM_SYSFS:-/sys/class/video4linux}
+sys_mod=${REFLEX_CAM_MODULE:-/sys/module/v4l2loopback}
+
+mode=run
+device=${REFLEX_CAM_DEVICE:-}
+
+usage() {
+  cat <<'EOF'
+usage: reflex-cam [--check] [--dry-run] [--device /dev/videoX]
+
+Bridges /ws/cam?role=sink from reflexd to a v4l2loopback virtual camera via ffmpeg.
+  --check              Check v4l2loopback, ffmpeg, bun, and reflexd token
+  --dry-run            Validate settings and print the planned sink pipeline
+  --device PATH        Target v4l2loopback device (default: auto-detect)
+EOF
+}
+
+die() {
+  printf 'reflex-cam: %s\n' "$1" >&2
+  exit "${2:-1}"
+}
+
+v4l2_guidance() {
+  cat >&2 <<'EOF'
+reflex-cam: v4l2loopback is not loaded or no virtual camera device was found.
+
+Arch / Omarchy setup:
+  sudo pacman -S v4l2loopback-dkms linux-headers v4l-utils ffmpeg
+  sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Reflex Camera" exclusive_caps=1
+
+Persist across reboots:
+  echo 'v4l2loopback' | sudo tee /etc/modules-load.d/v4l2loopback.conf
+  echo 'options v4l2loopback devices=1 video_nr=10 card_label="Reflex Camera" exclusive_caps=1' | sudo tee /etc/modprobe.d/v4l2loopback.conf
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check) mode=check ;;
+    --dry-run) mode=dry-run ;;
+    --device)
+      shift
+      [ $# -gt 0 ] || die "--device needs a path" 2
+      device=$1
+      ;;
+    --device=*)
+      device=${1#--device=}
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      die "unknown option: $1" 2
+      ;;
+  esac
+  shift
+done
+
+valid_device_path() {
+  case ${1:-} in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in
+    *..* | *';'* | *'|'* | *'&'* | *'$'*) return 1 ;;
+  esac
+  [ "$(printf '%s' "$1" | tr -d '[:cntrl:]')" = "$1" ]
+}
+
+if [ -n "$device" ] && ! valid_device_path "$device"; then
+  die "invalid device path: $device" 2
+fi
+
+setting() {
+  [ -r "$envfile" ] || return 0
+  sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2> /dev/null | tail -n 1
+}
+
+port=${REFLEX_PORT:-$(setting REFLEX_PORT)}
+case ${port:-} in
+  '' | *[!0-9]*) port=47823 ;;
+esac
+
+token=${REFLEX_TOKEN:-$(setting REFLEX_TOKEN)}
+unset REFLEX_TOKEN
+
+discover_device() {
+  if [ -d "$sys_v4l2" ]; then
+    for d in "$sys_v4l2"/video*; do
+      [ -e "$d" ] || continue
+      name=
+      [ -r "$d/name" ] && name=$(cat "$d/name" 2> /dev/null || :)
+      case $name in
+        *Reflex* | *reflex* | *v4l2loopback* | *Loopback* | *loopback*)
+          cand="/dev/${d##*/}"
+          if [ -e "$cand" ]; then
+            printf '%s\n' "$cand"
+            return 0
+          fi
+          ;;
+      esac
+      if [ -L "$d/device" ]; then
+        target=$(readlink -f "$d/device" 2> /dev/null || :)
+        case $target in
+          */virtual/*)
+            cand="/dev/${d##*/}"
+            if [ -e "$cand" ]; then
+              printf '%s\n' "$cand"
+              return 0
+            fi
+            ;;
+        esac
+      fi
+    done
+  fi
+  return 1
+}
+
+have_loopback=0
+if [ -n "$device" ]; then
+  if [ -e "$device" ]; then
+    have_loopback=1
+  fi
+else
+  if discovered=$(discover_device); then
+    device=$discovered
+    have_loopback=1
+  elif [ -d "$sys_mod" ] && [ -e /dev/video10 ]; then
+    device=/dev/video10
+    have_loopback=1
+  fi
+fi
+
+if [ "$have_loopback" -ne 1 ]; then
+  v4l2_guidance
+  exit 1
+fi
+
+if ! command -v ffmpeg > /dev/null 2>&1; then
+  die "ffmpeg is missing (Arch/Omarchy: sudo pacman -S ffmpeg)" 1
+fi
+
+if ! command -v bun > /dev/null 2>&1; then
+  die "bun is missing (required for WebSocket camera sink)" 1
+fi
+
+if [ -z "$token" ]; then
+  die "REFLEX_TOKEN is missing in environment or $envfile" 1
+fi
+
+if [ "$mode" = check ]; then
+  printf 'ok: device=%s port=%s ffmpeg=%s bun=%s auth=header\n' \
+    "$device" "$port" "$(command -v ffmpeg)" "$(command -v bun)"
+  exit 0
+fi
+
+if [ "$mode" = dry-run ]; then
+  printf 'dry-run: ws://127.0.0.1:%s/ws/cam?role=sink -> ffmpeg -> %s (auth: Authorization Bearer header)\n' \
+    "$port" "$device"
+  exit 0
+fi
+
+if [ ! -w "$device" ]; then
+  die "$device is not writable (add user to video group or check permissions)" 1
+fi
+
+# Pass token on stdin line 1 (never in URL query or argv).
+cam_js=$(cat <<'EOF'
+const port = process.argv[1]
+const device = process.argv[2]
+const stdinBuf = await Bun.stdin.text()
+const token = (stdinBuf.split(/\r?\n/)[0] || '').trim()
+
+if (!token) {
+  console.error('reflex-cam: empty token')
+  process.exit(1)
+}
+
+const url = `ws://127.0.0.1:${port}/ws/cam?role=sink`
+let ffmpeg = null
+let currentCodec = null
+let stopping = false
+let ws = null
+let keepalive = null
+let reconnectTimer = null
+
+function stopFfmpeg() {
+  if (!ffmpeg) return
+  const proc = ffmpeg
+  ffmpeg = null
+  currentCodec = null
+  try {
+    proc.stdin?.end()
+  } catch {}
+  try {
+    proc.kill()
+  } catch {}
+}
+
+function startFfmpeg(codec, width, height, fps) {
+  const wantCodec = codec === 'jpeg' ? 'jpeg' : 'h264'
+  if (ffmpeg && currentCodec === wantCodec) return ffmpeg
+  stopFfmpeg()
+  const rate = Number.isFinite(fps) && fps > 0 && fps <= 120 ? String(Math.round(fps)) : '30'
+  const args = ['-hide_banner', '-loglevel', 'warning']
+  if (wantCodec === 'jpeg') {
+    args.push('-f', 'image2pipe', '-vcodec', 'mjpeg', '-framerate', rate, '-i', 'pipe:0')
+  } else {
+    args.push('-f', 'h264', '-i', 'pipe:0')
+  }
+  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+    args.push('-vf', `scale=${Math.round(width)}:${Math.round(height)}`)
+  }
+  args.push('-pix_fmt', 'yuv420p', '-f', 'v4l2', device)
+
+  currentCodec = wantCodec
+  ffmpeg = Bun.spawn(['ffmpeg', ...args], {
+    stdin: 'pipe',
+    stdout: 'ignore',
+    stderr: 'inherit',
+  })
+  return ffmpeg
+}
+
+function sendStatus(ready) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return
+  try {
+    ws.send(JSON.stringify({type: 'status', ready}))
+  } catch {}
+}
+
+function connect() {
+  if (stopping) return
+  const WsCtor = WebSocket
+  ws = new WsCtor(url, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Host: `127.0.0.1:${port}`,
+    },
+  })
+  ws.binaryType = 'arraybuffer'
+
+  ws.addEventListener('open', () => {
+    sendStatus(true)
+    if (keepalive) clearInterval(keepalive)
+    keepalive = setInterval(() => sendStatus(true), 15000)
+  })
+
+  ws.addEventListener('message', (ev) => {
+    if (typeof ev.data === 'string') {
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'ping') {
+          ws.send(JSON.stringify({type: 'pong'}))
+        } else if (msg.type === 'start') {
+          startFfmpeg(msg.codec, Number(msg.width), Number(msg.height), Number(msg.fps))
+        } else if (msg.type === 'stop') {
+          stopFfmpeg()
+        }
+      } catch {}
+      return
+    }
+
+    const buf = new Uint8Array(ev.data)
+    if (buf.byteLength < 5) return
+    const kind = buf[0]
+    const payload = buf.subarray(5)
+    if (!ffmpeg) {
+      startFfmpeg(kind === 3 ? 'jpeg' : 'h264', 0, 0, 30)
+    }
+    try {
+      ffmpeg.stdin?.write(payload)
+    } catch {
+      stopFfmpeg()
+    }
+  })
+
+  ws.addEventListener('close', () => {
+    if (keepalive) {
+      clearInterval(keepalive)
+      keepalive = null
+    }
+    stopFfmpeg()
+    if (!stopping) {
+      reconnectTimer = setTimeout(connect, 2000)
+    }
+  })
+
+  ws.addEventListener('error', () => {
+    try {
+      ws?.close()
+    } catch {}
+  })
+}
+
+function shutdown() {
+  stopping = true
+  if (keepalive) clearInterval(keepalive)
+  if (reconnectTimer) clearTimeout(reconnectTimer)
+  stopFfmpeg()
+  try {
+    ws?.close()
+  } catch {}
+  process.exit(0)
+}
+
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)
+process.on('SIGHUP', shutdown)
+
+connect()
+EOF
+)
+
+# Pass token via FD 3 heredoc (never in URL query or argv) and exec bun directly.
+exec 3<<EOF
+$token
+EOF
+exec bun -e "$cam_js" "$port" "$device" <&3 3<&-

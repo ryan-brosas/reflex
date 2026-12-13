@@ -28,6 +28,7 @@ const HOST_RE = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._:
 const MEMORY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const THEME_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}$/
 const THEME_COLORS_RE = /^#[0-9A-Fa-f]{6}( #[0-9A-Fa-f]{6}){19}$/
+const ROUTE_KEY_PROVIDER_RE = /^(?:typesafe|gemini|openai|subq|openrouter|vercel)$/
 const PATH_RE = /^\/[^\x00-\x1f\x7f]{0,4095}$/
 const PROFILE_SPEC_EMPTY_OK_RE = /^([a-z-]+)\[([A-Za-z0-9_][A-Za-z0-9._-]{0,63})?\]$/
 const PROFILE_SPEC_REQ_RE = /^([a-z-]+)\[([A-Za-z0-9_][A-Za-z0-9._-]{0,63})\]$/
@@ -108,7 +109,7 @@ export const ACTIONS = Object.freeze({
   hooksStatus: {desktopOnly: false, validate: noArgs},
   hooksInstall: {desktopOnly: false, validate: checkHooks},
   hooksRemove: {desktopOnly: false, validate: checkHooks},
-  pair: {desktopOnly: false, validate: noArgs},
+  pair: {desktopOnly: true, validate: noArgs},
   rotateToken: {desktopOnly: true, validate: noArgs},
   tailscaleOn: {desktopOnly: true, validate: noArgs},
   tailscaleOff: {desktopOnly: true, validate: noArgs},
@@ -126,6 +127,10 @@ export const ACTIONS = Object.freeze({
   themesList: {desktopOnly: false, validate: noArgs},
   themeImport: {desktopOnly: false, validate: checkThemeImport},
   themesFolder: {desktopOnly: true, validate: noArgs},
+  routeKeyRemove: {desktopOnly: true, validate: oneArg((s) => ROUTE_KEY_PROVIDER_RE.test(s), 'route key provider')},
+  routeKeyOpen: {desktopOnly: true, validate: oneArg((s) => ROUTE_KEY_PROVIDER_RE.test(s), 'route key provider')},
+  pickFolder: {desktopOnly: true, validate: noArgs},
+  hotkeyInstall: {desktopOnly: true, validate: noArgs},
 } satisfies Record<string, ActionSpec>)
 
 export type ActionName = keyof typeof ACTIONS

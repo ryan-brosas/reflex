@@ -937,7 +937,7 @@ KeyboardPanel {
             RotationAnimator on rotation {
               from: 0
               to: 360
-              duration: 900
+              duration: Style.duration(900)
               loops: Animation.Infinite
               running: moveSpin.visible && !Style.reduceMotion
             }

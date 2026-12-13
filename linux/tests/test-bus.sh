@@ -734,6 +734,25 @@ wait_for "$REFLEX_DATA/bus-held/t5.json" "a run was served while hc could not an
 [ "$(count 'echo unchecked')" = 0 ] || fail "a run was served while hc could not answer"
 rm -f "$HOME/.hc-fail"
 
+# moveApproval: "ask" holds in bus-held/, "made" auto-approves sandboxes Reflex
+# made (boat/machines/<to>) and holds others, and "always" auto-approves all.
+printf '{"moveApproval":"made"}\n' > "$REFLEX_DATA/settings.json"
+printf '{"agents":[{"pane":"vps/t1","kind":"pi","cwd":"~/w","session":"sess-1","profile":"","status":"idle"}]}\n' > "$HOME/state.json"
+printf '{"op":"move","id":"m1","pane":"t1","to":"far","paths":[],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/vps/bus" m1
+wait_for "$HOME/.reflex/machines/vps/bus/in/m1.json" "moveApproval made did not auto-approve move to far"
+[ ! -e "$REFLEX_DATA/bus-held/m1.json" ] || fail "auto-approved move to far was held"
+
+printf '{"op":"move","id":"m2","pane":"t1","to":"vps","paths":[],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/vps/bus" m2
+wait_for "$REFLEX_DATA/bus-held/m2.json" "moveApproval made did not hold move to non-made machine vps"
+
+printf '{"moveApproval":"always"}\n' > "$REFLEX_DATA/settings.json"
+printf '{"op":"move","id":"m3","pane":"t1","to":"vps","paths":[],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/vps/bus" m3
+wait_for "$HOME/.reflex/machines/vps/bus/in/m3.json" "moveApproval always did not auto-approve move to vps"
+[ ! -e "$REFLEX_DATA/bus-held/m3.json" ] || fail "moveApproval always held m3"
+
 # The token: to curl on stdin, never in argv, a URL, the reply or the log.
 grep '^curl' "$LOG" | cut -d'|' -f1 | grep -q sekrit && fail "the token was in curl's argv"
 grep '^curl' "$LOG" | grep -qE 'https?://[^ ]*sekrit' && fail "the token was in a URL"

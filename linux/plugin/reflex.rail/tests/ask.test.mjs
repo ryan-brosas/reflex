@@ -2222,7 +2222,7 @@ test("ask bar remembers: default hint, away warning, machine reading spinner, an
   expect(bar).toContain('if (plan.act === "away")')
   expect(bar).toContain("id: footerSpinner")
   expect(bar).toContain("add: Transition")
-  expect(bar).toContain("duration: 160")
+  expect(bar).toContain("duration: Style.duration(160)")
   expect(bar).toContain("opacity: modelData.dim ? 0.5 : 1")
   expect(bar).toContain("opacity: entry.modelData.dim ? 0.5 : 1")
 })
@@ -2398,4 +2398,37 @@ test("New project keyword: the full ask list stays, new folder on top, best gues
   expect(rows.filter((r) => r.pick)).toHaveLength(1)
   // The inline name field starts with the name cut after the phrase.
   expect(rows[0].name).toBe(Ask.suggestedName(o.request, o.keyword))
+})
+
+test("AskBar parity: Set up Routing button, dry-run warming retry, and TypeSafe reason line", () => {
+  expect(Ask.needsRoutingSetup({ phase: "failed", failure: "No credential found" })).toBe(true)
+  expect(Ask.needsRoutingSetup({ phase: "failed", failure: "Missing provider key" })).toBe(true)
+  expect(Ask.needsRoutingSetup({ phase: "typing", text: "fix bug", answer: { ok: false, error: "missing provider key" } })).toBe(true)
+  expect(Ask.needsRoutingSetup({ phase: "failed", failure: "pane t7 is gone" })).toBe(false)
+  expect(Ask.needsRoutingSetup({ phase: "failed", failure: "No credential", offline: true })).toBe(false)
+
+  expect(Ask.isWarmingError({ ok: false, error: "reflexd is warming up" })).toBe(true)
+  expect(Ask.isWarmingError({ ok: false, error: "HTTP 503" })).toBe(true)
+  expect(Ask.isWarmingError({ ok: false, error: "missing provider key" })).toBe(false)
+  expect(Ask.isWarmingError({ ok: true })).toBe(false)
+
+  expect(Ask.dryReason({
+    mode: "ask",
+    request: "fix tests",
+    answerText: "fix tests",
+    answer: { ok: true, decision: { decision: "go", why: "active session in reflex" } }
+  })).toBe("active session in reflex")
+  expect(Ask.dryReason({
+    mode: "search",
+    request: "fix tests",
+    answerText: "fix tests",
+    answer: { ok: true, decision: { decision: "go", why: "active session in reflex" } }
+  })).toBe("")
+
+  const bar = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+  expect(bar).toContain('id: setupRoutingBtn')
+  expect(bar).toContain('root.t("ask.setupRouting")')
+  expect(bar).toContain('id: dryRetryTimer')
+  expect(bar).toContain('Ask.isWarmingError(r)')
+  expect(bar).toContain('root.dryReason')
 })

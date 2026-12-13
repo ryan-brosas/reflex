@@ -164,19 +164,116 @@ esac
 
 if command -v systemd-analyze > /dev/null 2>&1; then
   u=$d/unit
-  mkdir -p "$u/run" "$u/.local/share/reflex/bin" "$u/.local/bin"
-  printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-core-up"
-  printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-link"
-  printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-profiles"
-  printf '#!/bin/sh\n' > "$u/.local/bin/reflex-keys"
-  chmod +x "$u/.local/share/reflex/bin/reflex-core-up" "$u/.local/share/reflex/bin/reflex-link" "$u/.local/share/reflex/bin/reflex-profiles" "$u/.local/bin/reflex-keys"
+  mkdir -p "$u/run"
+  set --
+  for uf in linux/systemd/*.service linux/systemd/*.timer linux/systemd/*.path; do
+    [ -e "$uf" ] || continue
+    set -- "$@" "$uf"
+  done
+  for uf in "$@"; do
+    sed -n 's/^Exec[A-Za-z]*=[-@!+]*\(%h\/\.local\/[^[:space:]]*\).*/\1/p' "$uf"
+  done | sort -u | while IFS= read -r exec_path; do
+    rel=${exec_path#%h/}
+    mkdir -p "$u/$(dirname "$rel")"
+    printf '#!/bin/sh\n' > "$u/$rel"
+    chmod +x "$u/$rel"
+  done
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$u/run" HOME="$u" \
-    systemd-analyze --user verify \
-    linux/systemd/reflex-core.service linux/systemd/reflex-core.timer \
-    linux/systemd/reflex-link.service \
-    linux/systemd/reflex-keys.service \
-    linux/systemd/reflex-profile-usage.service linux/systemd/reflex-profile-usage.timer > /dev/null
+    systemd-analyze --user verify "$@" > /dev/null
 fi
+
+# reflex-bg-watch.{service,timer}: watches Claude's background sessions every 30 s.
+bg_s=linux/systemd/reflex-bg-watch.service
+bg_t=linux/systemd/reflex-bg-watch.timer
+[ -f "$bg_s" ] || fail "no $bg_s"
+[ -f "$bg_t" ] || fail "no $bg_t"
+grep -qx 'Type=oneshot' "$bg_s" || fail "$bg_s is not oneshot"
+grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-bg-watch' "$bg_s" || fail "$bg_s does not run reflex-bg-watch"
+grep -q '^ExecCondition=.*claude' "$bg_s" || fail "$bg_s does not guard on claude"
+grep -q '^TimeoutStartSec=' "$bg_s" || fail "$bg_s has no TimeoutStartSec"
+grep -qx 'OnStartupSec=30s' "$bg_t" || fail "$bg_t OnStartupSec is not 30s"
+grep -qx 'OnUnitInactiveSec=30s' "$bg_t" || fail "$bg_t OnUnitInactiveSec is not 30s"
+grep -qx 'AccuracySec=1s' "$bg_t" || fail "$bg_t AccuracySec is not 1s"
+grep -qx 'WantedBy=timers.target' "$bg_t" || fail "$bg_t is not wanted by timers.target"
+for dir in %h/.local/bin %h/.bun/bin %h/.cargo/bin %h/.npm-global/bin /usr/local/bin /usr/bin /bin; do
+  case ":$(sed -n 's/^Environment=PATH=//p' "$bg_s"):" in
+    *":$dir:"*) ;;
+    *) fail "$bg_s PATH lacks $dir" ;;
+  esac
+done
+case "$unit_list" in
+  *reflex-bg-watch.service*reflex-bg-watch.timer* | *reflex-bg-watch.timer*reflex-bg-watch.service*) ;;
+  *) fail "install.sh missing reflex-bg-watch.{service,timer}" ;;
+esac
+
+# reflex-bus.service: answers remote bus requests when the shell is down.
+bus_s=linux/systemd/reflex-bus.service
+[ -f "$bus_s" ] || fail "no $bus_s"
+grep -qx 'Type=simple' "$bus_s" || fail "$bus_s is not simple"
+grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-bus' "$bus_s" || fail "$bus_s does not run reflex-bus"
+grep -qx 'Restart=always' "$bus_s" || fail "$bus_s does not set Restart=always"
+grep -q '^RestartSec=' "$bus_s" || fail "$bus_s has no RestartSec"
+grep -qx 'WantedBy=default.target' "$bus_s" || fail "$bus_s is not wanted by default.target"
+for dir in %h/.local/bin %h/.bun/bin %h/.cargo/bin /usr/local/bin /usr/bin /bin; do
+  case ":$(sed -n 's/^Environment=PATH=//p' "$bus_s"):" in
+    *":$dir:"*) ;;
+    *) fail "$bus_s PATH lacks $dir" ;;
+  esac
+done
+case "$unit_list" in
+  *reflex-bus.service*) ;;
+  *) fail "install.sh missing reflex-bus.service" ;;
+esac
+
+# reflex-mesh.{service,timer}: syncs herdr-core mesh machines every 60 s.
+mesh_s=linux/systemd/reflex-mesh.service
+mesh_t=linux/systemd/reflex-mesh.timer
+[ -f "$mesh_s" ] || fail "no $mesh_s"
+[ -f "$mesh_t" ] || fail "no $mesh_t"
+grep -qx 'Type=oneshot' "$mesh_s" || fail "$mesh_s is not oneshot"
+grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex mesh sync' "$mesh_s" || fail "$mesh_s does not run reflex mesh sync"
+grep -qx 'Environment=REFLEX_DATA=%h/.local/share/reflex' "$mesh_s" || fail "$mesh_s does not set REFLEX_DATA"
+grep -qx 'OnStartupSec=2min' "$mesh_t" || fail "$mesh_t OnStartupSec is not 2min"
+grep -qx 'OnUnitActiveSec=60s' "$mesh_t" || fail "$mesh_t OnUnitActiveSec is not 60s"
+grep -qx 'WantedBy=timers.target' "$mesh_t" || fail "$mesh_t is not wanted by timers.target"
+case "$unit_list" in
+  *reflex-mesh.service*reflex-mesh.timer* | *reflex-mesh.timer*reflex-mesh.service*) ;;
+  *) fail "install.sh missing reflex-mesh.{service,timer}" ;;
+esac
+
+# reflex-updates.timer: hourly CLI update check.
+upd_t=linux/systemd/reflex-updates.timer
+[ -f "$upd_t" ] || fail "no $upd_t"
+grep -qx 'OnStartupSec=15min' "$upd_t" || fail "$upd_t OnStartupSec is not 15min"
+grep -qx 'OnUnitActiveSec=1h' "$upd_t" || fail "$upd_t OnUnitActiveSec is not 1h"
+grep -qx 'RandomizedDelaySec=5m' "$upd_t" || fail "$upd_t RandomizedDelaySec is not 5m"
+grep -qx 'WantedBy=timers.target' "$upd_t" || fail "$upd_t is not wanted by timers.target"
+case "$unit_list" in
+  *reflex-updates.timer*) ;;
+  *) fail "install.sh missing reflex-updates.timer" ;;
+esac
+
+# Dynamic invariants across every systemd unit (including future additions like reflex-cam.service).
+for uf in linux/systemd/*.service linux/systemd/*.timer linux/systemd/*.path; do
+  [ -e "$uf" ] || continue
+  grep -qx '\[Unit\]' "$uf" || fail "$uf missing [Unit]"
+  ! grep -q '^Environment=REFLEX_TOKEN=' "$uf" || fail "$uf must never embed REFLEX_TOKEN"
+  case $uf in
+    *.service)
+      grep -qx '\[Service\]' "$uf" || fail "$uf missing [Service]"
+      grep -q '^ExecStart=' "$uf" || fail "$uf missing ExecStart="
+      ;;
+    *.timer)
+      grep -qx '\[Timer\]' "$uf" || fail "$uf missing [Timer]"
+      grep -qx '\[Install\]' "$uf" || fail "$uf missing [Install]"
+      grep -qx 'WantedBy=timers\.target' "$uf" || fail "$uf missing WantedBy=timers.target"
+      ;;
+    *.path)
+      grep -qx '\[Path\]' "$uf" || fail "$uf missing [Path]"
+      grep -qx '\[Install\]' "$uf" || fail "$uf missing [Install]"
+      ;;
+  esac
+done
 
 # The daily update check is its own unit, with its own PATH: a hc or jev-fabric
 # it cannot find gets no row and no notice, while the same tool is fine for

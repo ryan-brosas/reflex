@@ -702,7 +702,7 @@ KeyboardPanel {
 
                 // An agent's own title comes first, its state under it.
                 Text {
-                  visible: rowItem.modelData.type === "agent" && rowItem.modelData.title !== ""
+                  visible: (rowItem.modelData.type === "agent" || rowItem.modelData.type === "bg") && rowItem.modelData.title !== ""
                   width: parent.width
                   textFormat: Text.PlainText
                   wrapMode: Text.Wrap
@@ -775,7 +775,7 @@ KeyboardPanel {
 
                 // A post's or note's title, under its head.
                 Text {
-                  visible: rowItem.modelData.type !== "agent" && rowItem.modelData.title !== ""
+                  visible: rowItem.modelData.type !== "agent" && rowItem.modelData.type !== "bg" && rowItem.modelData.title !== ""
                   width: parent.width
                   textFormat: Text.PlainText
                   wrapMode: Text.Wrap

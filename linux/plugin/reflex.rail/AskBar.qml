@@ -85,7 +85,7 @@ Item {
       "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
       "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel",
       "ask.tryRouting", "ask.dryRoute", "ask.dryAsk", "ask.dryNew", "ask.dryNone", "ask.dryNoMs",
-      "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest"]
+      "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest", "ask.setupRouting"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -188,10 +188,23 @@ Item {
   property string armedLabel: ""
   property string problem: ""
   // A dry run's line (RoutingPane's Try routing, on DRY_KEY): where Enter
-  // would send the words, how long TypeSafe took, and that nothing went.
+  // would send the words, how long TypeSafe took, and why.
   // Cleared when you type again.
   property var dryData: null
   readonly property string dry: dryData ? dryData.line : ""
+  readonly property string dryReason: dryData ? Ask.dryReason({
+    mode: mode, request: request, answer: answer, answerText: answerText
+  }) : ""
+  property int dryRetries: 0
+  readonly property int dryMaxRetries: 3
+  readonly property bool showSetupRouting: Ask.needsRoutingSetup({
+    phase: phase, failure: failure, answer: answer, text: request,
+    problem: problem, imagesBlocked: imageProblem, armed: armedLabel, offline: offline
+  })
+  function openRoutingSetup() {
+    close()
+    if (service) service.openWeb()
+  }
   property int closing: 0
   // Sessions whose close is in flight: gone from the list at once, back only
   // if reflexd refuses (the Mac's optimistic Store.close).
@@ -340,6 +353,8 @@ Item {
     userPicked = false
     dryData = null
     dryWhenReady = false
+    dryRetries = 0
+    dryRetryTimer.stop()
     schedule()
     settle()
     field.forceActiveFocus()
@@ -406,6 +421,7 @@ Item {
   function stopAll() {
     listPause.stop()
     askPause.stop()
+    dryRetryTimer.stop()
     receiptWait.stop()
     sentClose.stop()
     generation++
@@ -414,6 +430,7 @@ Item {
     thinking = false
     sendWhenReady = false
     dryWhenReady = false
+    dryRetries = 0
     pendingId = -1
     copyPlan = null
     copyLine = ""
@@ -634,6 +651,8 @@ Item {
     answerText = ""
     dryData = null
     dryWhenReady = false
+    dryRetries = 0
+    dryRetryTimer.stop()
     if (!opened || !service) return
     var gen = generation
     var words = request
@@ -717,6 +736,8 @@ Item {
     disarm()
     imageProblem = ""
     restoredNow = false
+    dryRetries = 0
+    dryRetryTimer.stop()
     if (phase === "failed") {
       phase = "typing"
       failure = ""
@@ -754,7 +775,22 @@ Item {
     return dry !== "" ? "dry" : "nothing"
   }
 
+  Timer {
+    id: dryRetryTimer
+    interval: 350
+    repeat: false
+    onTriggered: {
+      if (root.opened && root.dryWhenReady && !root.busy) root.askNow()
+    }
+  }
+
   function land(r, words) {
+    if (dryWhenReady && dryRetries < dryMaxRetries && Ask.isWarmingError(r)) {
+      dryRetries++
+      thinking = true
+      dryRetryTimer.restart()
+      return
+    }
     thinking = false
     answer = r
     answerText = words
@@ -1691,11 +1727,11 @@ Item {
         // A request it can't act on yet: a short shake (the Mac's nudge).
         SequentialAnimation {
           id: shake
-          NumberAnimation { target: shakeBy; property: "x"; to: -7; duration: 60 }
-          NumberAnimation { target: shakeBy; property: "x"; to: 7; duration: 90 }
-          NumberAnimation { target: shakeBy; property: "x"; to: -5; duration: 80 }
-          NumberAnimation { target: shakeBy; property: "x"; to: 4; duration: 70 }
-          NumberAnimation { target: shakeBy; property: "x"; to: 0; duration: 60 }
+          NumberAnimation { target: shakeBy; property: "x"; to: -7; duration: Style.duration(60) }
+          NumberAnimation { target: shakeBy; property: "x"; to: 7; duration: Style.duration(90) }
+          NumberAnimation { target: shakeBy; property: "x"; to: -5; duration: Style.duration(80) }
+          NumberAnimation { target: shakeBy; property: "x"; to: 4; duration: Style.duration(70) }
+          NumberAnimation { target: shakeBy; property: "x"; to: 0; duration: Style.duration(60) }
         }
 
         // A click on the bar stays in it.
@@ -1748,8 +1784,8 @@ Item {
               running: root.thinking && root.opened
               loops: Animation.Infinite
               onRunningChanged: if (!running) glyph.opacity = 1
-              NumberAnimation { to: 0.35; duration: 500; easing.type: Easing.InOutQuad }
-              NumberAnimation { to: 1; duration: 500; easing.type: Easing.InOutQuad }
+              NumberAnimation { to: 0.35; duration: Style.duration(500); easing.type: Easing.InOutQuad }
+              NumberAnimation { to: 1; duration: Style.duration(500); easing.type: Easing.InOutQuad }
             }
 
             Text {
@@ -2137,9 +2173,9 @@ Item {
               RotationAnimator on rotation {
                 from: 0
                 to: 360
-                duration: 900
+                duration: Style.duration(900)
                 loops: Animation.Infinite
-                running: spinner.visible && root.opened
+                running: spinner.visible && root.opened && !Style.reduceMotion
               }
             }
 
@@ -2175,10 +2211,10 @@ Item {
             NumberAnimation on x {
               from: -thinkingLine.width * 0.4
               to: thinkingLine.width
-              duration: 900
+              duration: Style.duration(900)
               easing.type: Easing.InOutQuad
               loops: Animation.Infinite
-              running: thinkingLine.visible && root.opened
+              running: thinkingLine.visible && root.opened && !Style.reduceMotion
             }
           }
         }
@@ -2214,7 +2250,7 @@ Item {
           boundsBehavior: Flickable.StopAtBounds
           model: root.rows
           add: Transition {
-            OpacityAnimator { from: 0; to: 1; duration: 160 }
+            OpacityAnimator { from: 0; to: 1; duration: Style.duration(160) }
           }
 
           delegate: Item {
@@ -2233,7 +2269,7 @@ Item {
               target: entry
               from: 0
               to: 1
-              duration: 160
+              duration: Style.duration(160)
             }
 
             Component.onCompleted: {
@@ -2950,22 +2986,54 @@ Item {
                 RotationAnimator on rotation {
                   from: 0
                   to: 360
-                  duration: 900
+                  duration: Style.duration(900)
                   loops: Animation.Infinite
-                  running: footerSpinner.visible && root.opened
+                  running: footerSpinner.visible && root.opened && !Style.reduceMotion
                 }
               }
 
               Text {
-                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (statusIcon.visible ? statusIcon.width + 6 : footerSpinner.visible ? footerSpinner.width + 6 : 0)))
+                width: Math.min(implicitWidth, Math.max(0, left.statusMax - (setupRoutingBtn.visible ? setupRoutingBtn.width + left.spacing : 0) - (statusIcon.visible ? statusIcon.width + 6 : footerSpinner.visible ? footerSpinner.width + 6 : 0)))
                 height: 16
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                text: root.foot.status
+                text: root.dry !== "" && root.dryReason !== "" ? root.foot.status + " \u00b7 " + root.dryReason : root.foot.status
                 color: root.foot.tone === "urgent" ? root.amber : root.secondary
                 font.family: root.fontFamily
                 font.pixelSize: 12
+              }
+            }
+
+            // One-click "Set up Routing" when send/route fails due to missing key/provider.
+            Rectangle {
+              id: setupRoutingBtn
+              visible: root.showSetupRouting
+              anchors.verticalCenter: parent.verticalCenter
+              width: setupRoutingLabel.implicitWidth + 14
+              height: 22
+              radius: Style.cornerRadius > 0 ? 5 : 0
+              color: setupRoutingHit.containsMouse ? root.fade(root.amber, 0.28) : root.fade(root.amber, 0.16)
+              border.width: 1
+              border.color: root.fade(root.amber, 0.5)
+
+              Text {
+                id: setupRoutingLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: root.t("ask.setupRouting")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: 11
+                font.bold: true
+              }
+
+              MouseArea {
+                id: setupRoutingHit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openRoutingSetup()
               }
             }
 

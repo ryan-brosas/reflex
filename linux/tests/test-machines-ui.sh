@@ -117,6 +117,11 @@ case "\$*" in
 esac
 while :; do sleep 1; done
 EOF
+cat > "$d/bin/reflex-machines.sh" <<EOF
+#!/bin/sh
+printf 'reflex-machines.sh\n' >> "\$LOG"
+: > "$d/machines-refreshed"
+EOF
 chmod +x "$d"/bin/*
 
 fail() {
@@ -423,5 +428,25 @@ grep -qx 'OnUnitActiveSec=30s' linux/systemd/reflex-machines-ui.timer || fail "t
 grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-machines-ui' linux/systemd/reflex-machines-ui.service ||
   fail "the units do not run reflex-machines-ui"
 grep -q 'reflex-machines-ui' linux/install.sh || fail "install.sh does not ship reflex-machines-ui"
+
+# --- --retry and connected transition trigger reflex-machines.sh in background ---
+rm -f "$d/machines-refreshed"
+printf '{"machines":[{"name":"vps","target":"me@vps","state":"disconnected","why":"","version":"0.4.2"}]}\n' > "$d/hc.json"
+printf '[]\n' > "$d/machines.json"
+"$subject" || fail "disconnected publish exited $?"
+sleep 0.2
+[ ! -f "$d/machines-refreshed" ] || fail "refreshed when nothing connected"
+
+printf '{"machines":[{"name":"vps","target":"me@vps","state":"connected","why":"","version":"0.4.2"}]}\n' > "$d/hc.json"
+"$subject" || fail "connected transition publish exited $?"
+i=0
+while [ "$i" -lt 30 ] && [ ! -f "$d/machines-refreshed" ]; do sleep 0.05; i=$((i + 1)); done
+[ -f "$d/machines-refreshed" ] || fail "machine transition to connected did not trigger reflex-machines.sh"
+
+rm -f "$d/machines-refreshed"
+"$subject" --retry vps 2> /dev/null || fail "--retry vps exited $?"
+i=0
+while [ "$i" -lt 30 ] && [ ! -f "$d/machines-refreshed" ]; do sleep 0.05; i=$((i + 1)); done
+[ -f "$d/machines-refreshed" ] || fail "--retry success did not trigger reflex-machines.sh"
 
 echo "ok: reflex-machines-ui"

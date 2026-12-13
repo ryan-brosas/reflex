@@ -872,6 +872,23 @@
         lastPhysicalKeyAt = performance.now()
       }
 
+      // Clean Esc / shortcut exit from overlay panels and fullscreen mode
+      if (e.type === 'keydown' && (e.code === 'Escape' || e.key === 'Escape')) {
+        if ((e.ctrlKey && e.shiftKey) || (e.ctrlKey && e.altKey) || (isFullscreen && e.repeat)) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          exitFullscreenCleanly()
+          return
+        }
+        if (holdBarOpen || uiOpen) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          setHoldBar(false)
+          setUiOpen(false)
+          return
+        }
+      }
+
       // Suppress modifier key auto-repeat while held (matches native macOS hardware for Homerow hold triggers)
       if (e.type === 'keydown' && e.repeat && MOD_CODES.has(e.code)) {
         e.preventDefault()
@@ -1212,7 +1229,7 @@
         ? 'Starting camera…'
         : camState.active
           ? `Camera live${camState.label ? ` (${camState.label})` : ''} — click to stop`
-          : 'Stream your camera to Reflex Camera on this Mac'
+          : 'Stream your camera to Reflex Camera'
     }
     const showSelect = camState.active && !isTouchPosture() && camState.devices.length > 1
     if (toolEls.camFlipBtn) {
@@ -1296,6 +1313,28 @@
       keysLocked = false
     }
     syncTopBarState()
+  }
+
+  function exitFullscreenCleanly() {
+    setHoldBar(false)
+    setUiOpen(false)
+    releaseAllHeld()
+    try {
+      navigator.keyboard?.unlock?.()
+    } catch {}
+    keysLocked = false
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      try {
+        const res = document.exitFullscreen()
+        if (res && typeof res.catch === 'function') res.catch(() => {})
+      } catch {}
+    }
+    if (inIframe) {
+      try {
+        window.parent.postMessage({type: 'reflex:exit-fullscreen'}, location.origin)
+      } catch {}
+    }
+    applyFullscreenState(false)
   }
 
   // ---------- Camera Passthrough Publisher (Phone / Mac -> Reflex Camera CMIOExtension) ----------
@@ -1692,6 +1731,24 @@
     })
   }
 
+  function formatCamError(err) {
+    const name = String(err?.name || '')
+    const msg = String(err?.message || '')
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /permission|denied|not allowed/i.test(msg)) {
+      return 'Camera permission denied — allow camera access in browser site settings and retry.'
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || /not found|no camera/i.test(msg)) {
+      return 'No camera found — connect a camera or check device permissions.'
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'Camera is in use by another app or unavailable.'
+    }
+    if (name === 'SecurityError') {
+      return 'Camera requires HTTPS (open via Tailscale HTTPS) or localhost.'
+    }
+    return msg || 'Could not start camera'
+  }
+
   async function startCamera(opts) {
     if (!camAvailable) {
       showCamToast('Camera requires HTTPS (open via Tailscale HTTPS)')
@@ -1807,7 +1864,7 @@
               const prevReady = camState.sinkReady
               camState.sinkReady = Boolean(msg.ready)
               if (camState.active && !msg.ready && prevReady) {
-                showCamToast('Enable Reflex Camera in Reflex Settings on this Mac', 4500)
+                showCamToast('Enable Reflex Camera in Reflex Settings', 4500)
               } else if (camState.active && msg.ready && !prevReady) {
                 showCamToast('Reflex Camera live', 2200)
               }
@@ -1834,7 +1891,7 @@
       stopCamera(true)
       syncTopBarState()
       notifyCamCaps()
-      showCamToast(err?.message || 'Could not start camera')
+      showCamToast(formatCamError(err))
     }
   }
 
@@ -1892,7 +1949,7 @@
     camBtn.className = 'ib rx-ib-cam'
     camBtn.dataset.rx = 'cam'
     camBtn.setAttribute('aria-label', 'Camera')
-    camBtn.title = 'Stream your camera to Reflex Camera on this Mac'
+    camBtn.title = 'Stream your camera to Reflex Camera'
     camBtn.innerHTML = `<svg class="i" viewBox="0 0 24 24" fill="none"><path d="M15 8.5V7C15 5.89543 14.1046 5 13 5H5C3.89543 5 3 5.89543 3 7V17C3 18.1046 3.89543 19 5 19H13C14.1046 19 15 18.1046 15 17V15.5L21 18.5V5.5L15 8.5Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
     camBtn.addEventListener('click', (e) => {
       e.stopPropagation()

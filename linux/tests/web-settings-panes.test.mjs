@@ -350,3 +350,24 @@ test('queueAction says why it was not queued, and lets a thrown fetch through un
     text: 'reflexd did not queue that action.',
   })
 })
+
+test('sortHarnesses keeps agy last and deduplicates', () => {
+  expect(S.sortHarnesses(['agy', 'pi', 'claude', 'claude', 'codex'])).toEqual(['claude', 'codex', 'pi', 'agy'])
+  expect(S.sortHarnesses(['agy[work]', 'grok', 'custom', 'claude'])).toEqual(['claude', 'grok', 'custom', 'agy[work]'])
+})
+
+test('JEV_PROVIDERS lists the 6 canonical providers and parseHooksStatus / parseToolUpdatesData validate payloads', () => {
+  expect(S.JEV_PROVIDERS.map((p) => p.id)).toEqual(['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel'])
+  expect(S.parseHooksStatus({claude: true, codex: 'hook', pi: false, bad: true})).toEqual({claude: true, codex: 'hook', pi: false})
+  expect(S.parseHooksStatus([])).toBe(null)
+  expect(
+    S.parseToolUpdatesData([
+      {tool: 'herdr-core', installed: '1.0.0', latest: '1.1.0', state: 'behind'},
+      {tool: '', state: 'current'},
+      {tool: 'jev-fabric', installed: '0.10.0', latest: '0.10.0', state: 'weird'},
+    ]),
+  ).toEqual([
+    {tool: 'herdr-core', installed: '1.0.0', latest: '1.1.0', state: 'behind'},
+    {tool: 'jev-fabric', installed: '0.10.0', latest: '0.10.0', state: 'unknown'},
+  ])
+})

@@ -54,6 +54,7 @@ printf '%s\n' "hc $*" >> "$LOG"
 # with text; hc get never carries it.
 if [ "$1" = read ]; then
   case $2 in
+    t5) printf 't5 live screen content\n' ;;
     t9) printf 'the last screen: it said bye\n' ;;
   esac
   exit 0
@@ -254,18 +255,23 @@ grep -qx "notify Reflex herdr-core isn't running or isn't installed" "$LOG" || f
 $(cat "$LOG")"
 [ "$(count '^term')" = 0 ] || fail "opened a terminal without hc"
 
-# A pane another client holds: the window stays, says so, and offers the
-# takeover; it does not close with hc's error (AgentPopout.swift:411).
+# A pane another client holds: the window stays, shows the live screen above
+# the status banner without clearing to 1 line, and offers the takeover.
 reset
 : > "$RUNLOG"
 STUB_RUN=1 "$subject" t5 || fail "held exited $?"
 opened t5 || fail "held: no terminal"
 grep -qx 'notify Reflex t5 is open in another window' "$LOG" || fail "held notification:
 $(cat "$LOG")"
+grep -q 't5 live screen content' "$RUNLOG" || fail "held view did not show screen:
+$(cat "$RUNLOG")"
 grep -q 'Reflex: t5 is open in another window' "$RUNLOG" || fail "held message in the window:
 $(cat "$RUNLOG")"
 grep -qx 'Close this window to leave it where it is.' "$RUNLOG" || fail "held window did not stay:
 $(cat "$RUNLOG")"
+if grep -qF "$(printf '\033[2J')" "$RUNLOG"; then
+  fail "held view cleared the screen: $(cat "$RUNLOG")"
+fi
 
 # herdr refuses an attach while reflexd reads the screen, and a client that
 # just ended may still hold the pane for a moment: the shim asks twice more

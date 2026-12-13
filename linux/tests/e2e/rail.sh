@@ -7,6 +7,12 @@
 # nothing behind: the fake agents are removed and reflexd is running again at
 # the end.
 #
+# It acts only on agents it created (guard.sh): every pane it starts is
+# recorded, and answering, sending keys, killing, removing, dismissing,
+# resuming and closing all refuse any other pane. A step whose result your own
+# agents would change (lost agents on the Stopped card, agents waiting) is
+# skipped with a "skip:" line, counted in the last line.
+#
 #   linux/tests/e2e/rail.sh           all steps
 #   E2E_DOWN=0 linux/tests/e2e/rail.sh   skip stopping reflexd
 #   E2E_MONITOR=DP-2 linux/tests/e2e/rail.sh   only DP-2 (default: monitor 1,
@@ -14,13 +20,18 @@
 #   E2E_POINTER=1 linux/tests/e2e/rail.sh   let Find's click-away move your
 #                                       pointer (wlrctl or ydotool); off, it
 #                                       moves focus instead
-# Your pointer stays where you leave it: no cursor warps while it runs.
+# Your pointer stays where you leave it: no cursor warps while it runs, and
+# focus goes to the run's monitor by dispatch, never by moving the pointer.
+# Focus follows your pointer, so if you move it onto another monitor during
+# the run, every step that reports while focus is there is a "skip:" line
+# naming that monitor (never a pass); focus anywhere else is a failure.
 #
 # Screenshots of the bar it ran on, and of the Paper board 2 states drawn by
 # the plugin itself, go to $E2E_OUT (/tmp/reflex-e2e); with the approved
 # board's export at $E2E_BOARD, a side-by-side for review too.
 # shellcheck disable=SC2016 # single-quoted jq filters bind $pane in jq, not sh
 set -u
+e2e=$(cd "$(dirname "$0")" && pwd)
 cd "$(dirname "$0")/../../.." || exit 1
 repo=$PWD
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
@@ -28,6 +39,9 @@ envfile=$data/reflexd.env
 out=${E2E_OUT:-/tmp/reflex-e2e}
 mkdir -p "$out"
 w=$(mktemp -d)
+# shellcheck source=/dev/null
+. "$e2e/guard.sh"
+guard_init "$w/own"
 began=$(date '+%Y-%m-%d %H:%M:%S')
 # hyprctl finds Hyprland by HYPRLAND_INSTANCE_SIGNATURE, which a shell started
 # outside the session (an agent's, a service's) lacks: use the running one's.
@@ -39,9 +53,10 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 fi
 # The run keeps to one monitor: its terminals, Peek, Find, the drawing check
 # and the screenshots are there, and the other monitors are left alone.
-# E2E_MONITOR names it; unset, monitor 1 (Hyprland's id 0); all, every one.
+# E2E_MONITOR names it; unset: monitor 1 (Hyprland id 0), wherever your
+# pointer is; all: every one.
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
-e2e_mon=${E2E_MONITOR:-$(hyprctl monitors -j | jq -r '.[] | select(.id == 0) | .name')}
+e2e_mon=$(run_monitor)
 if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
   echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
   rm -rf "$w"
@@ -59,6 +74,8 @@ holder() { hyprctl activewindow -j 2> /dev/null | jq -r '"\(.class // "nothing")
 # goes back to the run's monitor first if it left (focus follows the mouse).
 here=$e2e_mon
 [ "$here" = all ] && here=""
+# The monitor a step reports against (guard.sh pointer_holds).
+focus_want=$here
 stay() {
   [ -n "$here" ] || return 0
   [ "$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')" = "$here" ] && return 0
@@ -73,14 +90,41 @@ port=${port:-47823}
 
 passed=0
 failed=0
-ok() { passed=$((passed + 1)); echo "ok   $1"; }
-bad() { failed=$((failed + 1)); echo "FAIL $1"; [ -s "$w/dump" ] && echo "     rail: $(jq -c '{connected, down, stale, retrying, holding, more, beads: [.beads[] | .pane + ":" + .mark], screens, peek}' "$w/dump" 2>/dev/null)"; }
+focus_unverified=0
+# Non-focus checks are always judged as found; only focus/placement checks
+# (ok_focus / bad_focus) skip when your pointer holds focus on another monitor
+# (focus follows the pointer). A failed focus check turned into a skip marks
+# the run NOT VERIFIED.
+ok() {
+  passed=$((passed + 1))
+  echo "ok   $1"
+}
+bad() {
+  failed=$((failed + 1))
+  echo "FAIL $1"
+  [ -s "$w/dump" ] && echo "     rail: $(jq -c '{connected, down, stale, retrying, holding, more, beads: [.beads[] | .pane + ":" + .mark], screens, peek}' "$w/dump" 2>/dev/null)"
+}
+ok_focus() {
+  if ph=$(pointer_holds "$focus_want"); then
+    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  ok "$1"
+}
+bad_focus() {
+  if ph=$(pointer_holds "$focus_want"); then
+    focus_unverified=$((focus_unverified + 1))
+    skip "$1 [NOT VERIFIED: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  bad "$1"
+}
 
 agent=""
 piagent=""
-# Panes step 3f starts (and one it resumes): killed and removed at the end.
-extra=""
-# The throw-away pane the close-agent step ends, killed and removed there too.
+# Every pane the run starts (and the one step 3f resumes) is recorded by own
+# (guard.sh) and killed and removed at the end; no other pane is ever touched.
+# The throw-away pane the close-agent step ends is one of them.
 gone=""
 stopped=0
 mon=""
@@ -96,14 +140,18 @@ cleanup() {
   omarchy-shell reflex.rail stoppedKey esc > /dev/null 2>&1
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
   omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
-  # shellcheck disable=SC2086 # extra is a list of panes, split on purpose
-  for a in "$agent" "$piagent" ${extra:-} "$gone"; do
-    [ -n "$a" ] || continue
-    addr=$(hyprctl clients -j 2> /dev/null | jq -r --arg c "reflex.$a" '[.[] | select(.class == $c) | .address] | first // empty' 2> /dev/null)
-    [ -n "$addr" ] && hyprctl dispatch "hl.dsp.window.close({ window = \"address:$addr\" })" > /dev/null 2>&1
-    hc kill "$a" > /dev/null 2>&1
-    hc rm "$a" > /dev/null 2>&1
-  done
+  # The run's own lost panes leave the Stopped card (dismissed by pane, which
+  # also closes the kept terminal) and are then removed with everything else
+  # it made. A lost pane of yours is not in the list and is not touched.
+  if [ -f "$w/own" ]; then
+    own_list=$(cat "$w/own")
+    for a in $own_list; do
+      g_rail stoppedDismiss "$a" > /dev/null 2>&1
+      g_close_windows "$a" > /dev/null 2>&1
+      g_hc kill "$a" > /dev/null 2>&1
+      g_hc rm "$a" > /dev/null 2>&1
+    done
+  fi
   [ "$stopped" = 1 ] && systemctl --user start reflexd
   # Back to the monitor you were on, if the run moved off it.
   [ "$e2e_mon" != all ] && [ "$e2e_mon" != "$start_monitor" ] && focus_monitor "$start_monitor"
@@ -126,7 +174,7 @@ type_word() {
   # means the keys never reached it: say so, and send them once more.
   tw_was=$(hc read "$agent" 2> /dev/null | cksum)
   # shellcheck disable=SC2046 # one key per letter
-  hc keys "$agent" $(printf '%s' "$1" | sed 's/./& /g') enter > /dev/null 2>&1
+  g_hc keys "$agent" $(printf '%s' "$1" | sed 's/./& /g') enter > /dev/null 2>&1
   tw_i=0
   while [ "$(hc read "$agent" 2> /dev/null | cksum)" = "$tw_was" ] && [ "$tw_i" -lt 8 ]; do
     sleep 0.25
@@ -135,7 +183,7 @@ type_word() {
   if [ "$tw_i" -ge 8 ]; then
     echo "note: \"$1\" did not reach $agent's screen in 2 s; sent again"
     # shellcheck disable=SC2046 # one key per letter
-    hc keys "$agent" $(printf '%s' "$1" | sed 's/./& /g') enter > /dev/null 2>&1
+    g_hc keys "$agent" $(printf '%s' "$1" | sed 's/./& /g') enter > /dev/null 2>&1
   fi
 }
 
@@ -241,6 +289,11 @@ if agrees; then ok "rail agrees with reflexd on $(jq '.beads | length' "$w/dump"
 # 2. A new agent appears, and each state it reports reaches the bead.
 agent=$(hc run --bg --json --name reflex-e2e --no-parent --no-notify --label reflex.e2e=1 sh "$repo/linux/tests/e2e/fake-agent.sh" 2> /dev/null | jq -r '.address // empty')
 if [ -z "$agent" ]; then bad "could not start the fake agent"; exit 1; fi
+own "$agent"
+if state; then
+  others=$(jq -r --arg a "$agent" '[.agents[] | select(.pane != $a)] | length' "$w/state")
+  [ "${others:-0}" -gt 0 ] && echo "note: reflexd has $others other agents; this run acts on $agent and the panes it starts, and on no other"
+fi
 # A full rail (more than 12 agents) keeps a bead for working and waiting and
 # folds done and idle into one row per state with its count, so there the fake
 # agent's idle and done are checked in that row; agrees still counts every
@@ -275,7 +328,7 @@ for step in working:working blocked:waiting done:done; do
   fi
   agrees || bad "rail and reflexd disagree after $word"
   # Blocked, it waits for one key (its question's answer) before more words.
-  [ "$word" = blocked ] && hc keys "$agent" 1 > /dev/null 2>&1 && until_rail 10 'any(.beads[]; .pane == $pane and .mark == "working")'
+  [ "$word" = blocked ] && g_hc keys "$agent" 1 > /dev/null 2>&1 && until_rail 10 'any(.beads[]; .pane == $pane and .mark == "working")'
 done
 
 # 3. The rail is ordered by state: waiting, then working, done, idle (the Mac's
@@ -304,7 +357,7 @@ wins() { hyprctl clients -j | jq --arg c "reflex.$agent" '[.[] | select(.class =
 stay
 was=$(active)
 start=$(date +%s%N)
-if [ "$(omarchy-shell reflex.rail open "$agent" 2> /dev/null)" = ok ]; then
+if [ "$(g_rail open "$agent" 2> /dev/null)" = ok ]; then
   i=0
   # The window opens first, and hc attach starts inside it a moment later.
   until { [ -n "$(win)" ] && pgrep -fx "hc attach $agent" > /dev/null; } || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
@@ -319,11 +372,11 @@ if [ -n "$opened" ]; then
   # Focus goes elsewhere first, or the focus check proves nothing.
   [ -n "$was" ] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$was\" })" > /dev/null 2>&1
   sleep 0.3
-  [ -n "$was" ] && [ "$(active)" = "$was" ] || bad "could not move focus off $agent's window first"
-  omarchy-shell reflex.rail open "$agent" > /dev/null 2>&1
+  [ -n "$was" ] && [ "$(active)" = "$was" ] || bad_focus "could not move focus off $agent's window first"
+  g_rail open "$agent" > /dev/null 2>&1
   i=0
   until [ "$(active)" = "$opened" ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
-  if [ "$(active)" = "$opened" ] && [ "$(wins)" = 1 ]; then ok "second click focused that window, no second one"; else bad "second click: active $(active), $(holder), $(wins) windows"; fi
+  if [ "$(active)" = "$opened" ] && [ "$(wins)" = 1 ]; then ok_focus "second click focused that window, no second one"; else bad_focus "second click: active $(active), $(holder), $(wins) windows"; fi
 
   # 3b2. Opening it is reading it, and staying in it keeps reading: the
   #      ready item it reported as done went on the open, and a note that
@@ -331,12 +384,12 @@ if [ -n "$opened" ]; then
   #      state, as the Mac's `if let pane = watching() { seen(pane) }` has
   #      it (Client.swift:511). reflexd's inbox then lists none for it, so
   #      the rail stops counting them.
-  if until_rail 10 '.frontPane == $pane'; then ok "the rail sees $agent's terminal as the focused pane"; else bad "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"); keyboard: $(holder))"; fi
+  if until_rail 10 '.frontPane == $pane'; then ok_focus "the rail sees $agent's terminal as the focused pane"; else bad_focus "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"); keyboard: $(holder))"; fi
   if until_rail 10 '.dismissed > 0' &&
     until_state 10 '(.inbox // []) | map(select(.pane == $pane and .kind != "route" and ((.kind == "ask" and ((.options // []) | length) > 0) | not))) | length == 0'; then
-    ok "opening $agent's terminal dismissed its inbox items ($(jq .dismissed "$w/dump") out, none left in reflexd's)"
+    ok_focus "opening $agent's terminal dismissed its inbox items ($(jq .dismissed "$w/dump") out, none left in reflexd's)"
   else
-    bad "opening $agent's terminal left inbox items for it"
+    bad_focus "opening $agent's terminal left inbox items for it"
   fi
   before=$(jq '.dismissed' "$w/dump")
   printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
@@ -345,12 +398,12 @@ if [ -n "$opened" ]; then
       "http://127.0.0.1:$port/api/note" > /dev/null
   if until_rail 10 --argjson n "$before" '.dismissed > $n' &&
     until_state 10 '(.inbox // []) | map(select(.pane == $pane)) | length == 0'; then
-    ok "a note that landed while its terminal had the keys was read at once (dismissed $before -> $(jq .dismissed "$w/dump"))"
+    ok_focus "a note that landed while its terminal had the keys was read at once (dismissed $before -> $(jq .dismissed "$w/dump"))"
   else
-    bad "a note for the pane whose terminal has the keys stayed in the inbox"
+    bad_focus "a note for the pane whose terminal has the keys stayed in the inbox"
   fi
 
-  hyprctl dispatch "hl.dsp.window.close({ window = \"address:$opened\" })" > /dev/null 2>&1
+  g_close_windows "$agent"
   i=0
   until [ "$(wins)" = 0 ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
   sleep 0.5
@@ -361,11 +414,16 @@ if [ -n "$opened" ]; then
   fi
   [ -n "$was" ] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$was\" })" > /dev/null 2>&1
 fi
+# The windows with an odd reflex.* class, counted before and after: yours (a
+# window another tool names reflex.something) are in both counts, so only a
+# window the hostile ids opened changes it.
+odd_wins() { hyprctl clients -j | jq '[.[] | select(.class | startswith("reflex.") and (test("^reflex\\.t[0-9a-z]+$") | not) and (test("^reflex\\.[a-z]+/t[0-9a-z]+$") | not))] | length'; }
+odd_before=$(odd_wins)
 refused=0
 for hostile in '-x' 't1;id' '../t1' 'a/b/c'; do
   [ "$(omarchy-shell reflex.rail open "$hostile" 2> /dev/null)" = refused ] && refused=$((refused + 1))
 done
-if [ "$refused" = 4 ] && [ "$(hyprctl clients -j | jq '[.[] | select(.class | startswith("reflex.") and (test("^reflex\\.t[0-9a-z]+$") | not) and (test("^reflex\\.[a-z]+/t[0-9a-z]+$") | not))] | length')" = 0 ]; then
+if [ "$refused" = 4 ] && [ "$(odd_wins)" = "$odd_before" ]; then
   ok "hostile ids refused before any command"
 else
   bad "hostile ids: $refused of 4 refused"
@@ -414,8 +472,9 @@ gone=$(hc run --bg --json --name reflex-e2e-close --no-parent --no-notify --labe
 if [ -z "$gone" ]; then
   bad "could not start a pane to close"
 else
+  own "$gone"
   dump && arms0=$(jq '.arms' "$w/dump") && closed0=$(jq '.closed' "$w/dump")
-  said=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
+  said=$(g_rail closeArm "$gone" 2> /dev/null)
   dump && armpane=$(jq -r '.closeArmed' "$w/dump") && arms1=$(jq '.arms' "$w/dump")
   if [ "$said" = "armed" ] && [ "$armpane" = "$gone" ] && [ "$arms1" = "$(( ${arms0:-0} + 1 ))" ] &&
     hc get "$gone" --json > /dev/null 2>&1; then
@@ -427,8 +486,8 @@ else
   sleep 3.4
   dump && armpane=$(jq -r '.closeArmed' "$w/dump")
   if [ "$armpane" = "" ]; then ok "close agent: the arming ran out after 3 s"; else bad "close agent: still armed as \"$armpane\" after 3 s"; fi
-  said=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
-  said2=$(omarchy-shell reflex.rail closeArm "$gone" 2> /dev/null)
+  said=$(g_rail closeArm "$gone" 2> /dev/null)
+  said2=$(g_rail closeArm "$gone" 2> /dev/null)
   # On a full rail an idle pane has no bead of its own, so its bead being
   # gone proves nothing: wait for reflexd's answer, which `closed` counts.
   if [ "$said" = "armed" ] && [ "$said2" = "closing" ] &&
@@ -444,7 +503,7 @@ fi
 # bar only: a plain open afterwards starts from nothing picked, not from the
 # pane a bead asked for.
 stay
-said=$(omarchy-shell reflex.rail askFor "$agent" 2> /dev/null)
+said=$(g_rail askFor "$agent" 2> /dev/null)
 i=0
 while [ "$i" -lt 40 ]; do
   dump && jq -e --arg s "s:$agent" '.ask.open and .ask.selected == $s' "$w/dump" > /dev/null 2>&1 && break
@@ -487,7 +546,7 @@ omarchy-shell reflex.rail peekPin false > /dev/null 2>&1
 peek_on() {
   type_word blocked
   until_rail 20 'any(.beads[]; .pane == $pane and .mark == "waiting" and .askId != null)' &&
-    [ "$(omarchy-shell reflex.rail peek "$agent" "$here" 2> /dev/null)" = ok ] &&
+    [ "$(g_rail peek "$agent" "$here" 2> /dev/null)" = ok ] &&
     until_rail 5 '.peek.phase == "ask"'
 }
 if peek_on && jq -e '.peek.view.via == "reflexd" and .peek.view.question == "Allow e2e edit to notes.txt?" and .peek.view.options == ["1 Yes", "2 No"]' "$w/dump" > /dev/null; then
@@ -502,7 +561,7 @@ else
 fi
 answered=$(jq '.answered' "$w/dump")
 start=$(date +%s%N)
-omarchy-shell reflex.rail peekKey 2 > /dev/null 2>&1
+g_answer 2 > /dev/null 2>&1
 if until_rail 10 --argjson n "$answered" '.answered == $n + 1' && until_rail 5 '.peek == null' &&
   hc read "$agent" 2> /dev/null | grep -q 'answered 2'; then
   ok "2 sent from the card in $((($(date +%s%N) - start) / 1000000)) ms; it said sent and closed; the agent got 2"
@@ -511,7 +570,7 @@ else
 fi
 until_rail 10 'any(.beads[]; .pane == $pane and .mark == "working")' || bad "bead did not turn blue after the answer"
 if peek_on; then
-  hc keys "$agent" 1 > /dev/null 2>&1
+  g_hc keys "$agent" 1 > /dev/null 2>&1
   if until_rail 10 '.peek.phase == "failed" and .peek.failure == "moved"'; then ok "answered in its terminal first: the card says it moved on"; else bad "card did not notice the agent moved on"; fi
   omarchy-shell reflex.rail peekKey esc > /dev/null 2>&1
   until_rail 5 '.peek == null' || bad "esc did not close the card"
@@ -519,12 +578,12 @@ else
   bad "second question did not open"
 fi
 if peek_on; then
-  omarchy-shell reflex.rail peekKey enter > /dev/null 2>&1
+  g_peek_key enter > /dev/null 2>&1
   i=0
   until [ -n "$(win)" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
   opened=$(win)
   if [ -n "$opened" ] && until_rail 5 '.peek == null'; then ok "enter on the card opened $agent's terminal"; else bad "enter on the card did not open the terminal"; fi
-  hc keys "$agent" 1 > /dev/null 2>&1
+  g_hc keys "$agent" 1 > /dev/null 2>&1
   # Its question stays listed while its terminal has the keys (Asks.swift
   # clearsOnFocus, a348ebd) until reflexd sees the answer land: wait for that,
   # so the next card opens on the next question, not on this one. reflexd
@@ -535,7 +594,7 @@ if peek_on; then
     bad "the question answered in its terminal stayed listed"
     screen_tail
   fi
-  [ -n "$opened" ] && hyprctl dispatch "hl.dsp.window.close({ window = \"address:$opened\" })" > /dev/null 2>&1
+  [ -n "$opened" ] && g_close_windows "$agent"
   [ -n "$was" ] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$was\" })" > /dev/null 2>&1
 else
   bad "third question did not open"
@@ -546,7 +605,7 @@ fi
 #      "don't ask again" choice in two parts; 3 reaches the agent.
 type_word permission
 if until_rail 20 'any(.beads[]; .pane == $pane and .mark == "waiting" and .askId != null)' &&
-  [ "$(omarchy-shell reflex.rail peek "$agent" "$here" 2> /dev/null)" = ok ] &&
+  [ "$(g_rail peek "$agent" "$here" 2> /dev/null)" = ok ] &&
   until_rail 5 '.peek.phase == "ask" and .peek.view.code != ""' &&
   jq -e '.peek.view.header == "Command" and (.peek.view.code | startswith("rm -rf /tmp/reflex-e2e-scratch")) and .peek.view.question == "Do you want to proceed?"
     and .peek.view.options == ["1 Yes", "2 Yes, don'"'"'t ask again", "3 No, tell Claude what to do instead"]
@@ -560,7 +619,7 @@ if until_rail 20 'any(.beads[]; .pane == $pane and .mark == "waiting" and .askId
 else
   bad "permission card: $(jq -c '.peek.view | {header, code, question, options, details}' "$w/dump" 2> /dev/null)"
 fi
-omarchy-shell reflex.rail peekKey 3 > /dev/null 2>&1
+g_answer 3 > /dev/null 2>&1
 if until_rail 10 '.peek == null' && sleep 0.3 && hc read "$agent" 2> /dev/null | grep -q 'answered 3'; then ok "3 from the permission card reached the agent"; else bad "3 did not reach the agent"; fi
 until_rail 10 'any(.beads[]; .pane == $pane and .mark == "working")' || bad "bead did not turn blue after the permission answer"
 
@@ -577,7 +636,7 @@ else
   bad "pinned card did not yield: $(jq -c '{peekPinned, peek}' "$w/dump" 2> /dev/null)"
 fi
 answered=$(jq '.answered' "$w/dump")
-said=$(omarchy-shell reflex.rail peekKey 2 2> /dev/null)
+said=$(g_answer 2 2> /dev/null)
 sleep 1
 dump && answered_now=$(jq '.answered' "$w/dump" 2> /dev/null)
 if [ "$said" != ok ] && [ "${answered_now:-0}" = "${answered:-0}" ]; then
@@ -590,7 +649,7 @@ if [ "$(omarchy-shell reflex.rail peekTakeKeys 2> /dev/null)" = ok ] && until_ra
 else
   bad "peekTakeKeys did not take the keys back: $(jq -c .peek "$w/dump" 2> /dev/null)"
 fi
-omarchy-shell reflex.rail peekKey 2 > /dev/null 2>&1
+g_answer 2 > /dev/null 2>&1
 if until_rail 10 --argjson n "${answered:-0}" '.answered == $n + 1' &&
   until_rail 10 '.peek != null and (.peek.phase == "empty" or (.peek.phase == "ask" and .peek.pane != $pane))'; then
   ok "pinned: the answer landed, and the card stepped to $(jq -c '.peek | {phase, pane}' "$w/dump")"
@@ -608,21 +667,22 @@ omarchy-shell reflex.rail peekPin false > /dev/null 2>&1
 if [ "${E2E_PI:-1}" = 1 ] && command -v pi > /dev/null 2>&1; then
   piout=$w/pi-answer
   piagent=$(cd "$w" && hc run --bg --json --name reflex-e2e-pi --no-parent --no-notify --label reflex.e2e=1 env REFLEX_E2E_OUT="$piout" pi --no-session -e "$repo/linux/tests/e2e/pi-ask.ts" 2> /dev/null | jq -r '.address // empty')
+  own "$piagent"
   i=0
   until [ "$(hc get "$piagent" --json 2> /dev/null | jq -r '.status.state // empty')" = idle ] || [ "$i" -ge 120 ]; do sleep 0.25; i=$((i + 1)); done
   # shellcheck disable=SC2046 # one key per letter
-  hc keys "$piagent" $(printf '/reflexask' | sed 's/./& /g') > /dev/null 2>&1
+  g_hc keys "$piagent" $(printf '/reflexask' | sed 's/./& /g') > /dev/null 2>&1
   sleep 0.5
-  hc keys "$piagent" enter > /dev/null 2>&1
+  g_hc keys "$piagent" enter > /dev/null 2>&1
   if until_rail 30 --arg p "$piagent" 'any(.beads[]; .pane == $p and .mark == "waiting" and .askId != null)' &&
-    [ "$(omarchy-shell reflex.rail peek "$piagent" "$here" 2> /dev/null)" = ok ] &&
+    [ "$(g_rail peek "$piagent" "$here" 2> /dev/null)" = ok ] &&
     until_rail 5 '.peek.phase == "ask" and .peek.view.via == "keys" and .peek.view.question == "Allow edit to daemon/src/main.ts?" and (.peek.view.options | length) == 3'; then
     ok "real pi ($piagent) blocked; the card shows its question and its 3 choices"
   else
     bad "real pi's question did not reach the card"
   fi
   start=$(date +%s%N)
-  omarchy-shell reflex.rail peekKey 3 > /dev/null 2>&1
+  g_answer 3 > /dev/null 2>&1
   i=0
   until grep -q . "$piout" 2> /dev/null || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
   if [ "$(cat "$piout" 2> /dev/null)" = "No, tell pi what to do" ] && until_rail 5 '.peek == null'; then
@@ -635,8 +695,7 @@ if [ "${E2E_PI:-1}" = 1 ] && command -v pi > /dev/null 2>&1; then
   else
     bad "pi's notifications: $(notes "$piagent" | tr '\t\n' '|;')"
   fi
-  hc kill "$piagent" > /dev/null 2>&1
-  hc rm "$piagent" > /dev/null 2>&1
+  g_end "$piagent"
   piagent=""
 fi
 
@@ -650,6 +709,17 @@ fi
 #     they came, so this counts from here: each notification so far is the
 #     fake agent's question.
 until_rail 15 'any(.beads[]; .pane == $pane and .mark == "working")' || bad "fake agent did not get back to work"
+# The arrival counter (.arrivals) counts every agent's new questions, yours
+# too, so it is asserted only while none of yours is waiting: a question one
+# of them asks mid-step would move it, and that is not the rail's fault.
+arr=true
+if state; then
+  fw=$(foreign_of "$w/state" '.agents[]? | select(.status == "blocked") | .pane' | tr '\n' ' ' | sed 's/ $//')
+  if [ -n "$fw" ]; then
+    arr=false
+    skip "arrival counter (.arrivals) in the waiting steps: agents this run did not create are waiting ($fw), their questions would move it; its notifications and beads are still checked"
+  fi
+fi
 printf 'pi is waiting · %s\tAllow e2e edit to notes.txt?\npi is waiting · %s\tDo you want to proceed?\n' "$(basename "$repo")" "$(basename "$repo")" > "$w/want"
 heard=$(notes "$agent" | grep -c .)
 if [ "$heard" -ge 1 ] && ! notes "$agent" | grep -qvxF -f "$w/want"; then
@@ -662,7 +732,7 @@ sleep 11
 dump && arrived=$(jq .arrivals "$w/dump")
 type_word blocked
 heard=$((heard + 1))
-if until_rail 20 --argjson n "${arrived:-0}" 'any(.beads[]; .pane == $pane and .mark == "waiting") and .arrivals == $n + 1' && until_notes 5 "$agent" "$heard"; then
+if until_rail 20 --argjson n "${arrived:-0}" --argjson arr "$arr" 'any(.beads[]; .pane == $pane and .mark == "waiting") and (.arrivals == $n + 1 or ($arr | not))' && until_notes 5 "$agent" "$heard"; then
   ok "a new question after 10 s quiet: the bead bumped (arrival $(jq .arrivals "$w/dump")) and one notification went"
 else
   bad "new question after 10 s quiet: arrivals $(jq .arrivals "$w/dump" 2> /dev/null) (was ${arrived:-0}), $(notes "$agent" | grep -c .) notifications, want $heard"
@@ -670,7 +740,7 @@ else
 fi
 omarchy-shell reflex.rail reconnect > /dev/null 2>&1
 sleep 0.5
-if until_rail 10 '.connected and .settled' && sleep 2 && [ "$(notes "$agent" | grep -c .)" = "$heard" ] && dump && jq -e --argjson n "${arrived:-0}" '.arrivals == $n + 1' "$w/dump" > /dev/null; then
+if until_rail 10 '.connected and .settled' && sleep 2 && [ "$(notes "$agent" | grep -c .)" = "$heard" ] && dump && jq -e --argjson n "${arrived:-0}" --argjson arr "$arr" '.arrivals == $n + 1 or ($arr | not)' "$w/dump" > /dev/null; then
   ok "still waiting, then a reconnect: no notification again"
 else
   bad "a reconnect announced again: $(notes "$agent" | grep -c .) notifications, want $heard"
@@ -681,13 +751,13 @@ expect="[\"omarchy-shell\",\"reflex.rail\",\"peekHere\",\"$agent\"]"
 stay
 focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 said=""
-if [ "$argv" = "$expect" ] && said=$(omarchy-shell reflex.rail peekHere "$agent" 2> /dev/null) && [ "$said" = ok ] &&
+if [ "$argv" = "$expect" ] && said=$(g_rail peekHere "$agent" 2> /dev/null) && [ "$said" = ok ] &&
   until_rail 5 --arg s "$focused" '.peek.phase == "ask" and .peek.pane == $pane and .peek.screen == $s'; then
-  ok "Answer (omarchy-shell reflex.rail peekHere $agent) opened Peek for $agent on the focused monitor, $focused"
+  ok_focus "Answer (omarchy-shell reflex.rail peekHere $agent) opened Peek for $agent on the focused monitor, $focused"
 else
-  bad "Answer: argv $argv, peekHere said \"$said\", peek $(jq -c .peek "$w/dump" 2> /dev/null)"
+  bad_focus "Answer: argv $argv, peekHere said \"$said\", peek $(jq -c .peek "$w/dump" 2> /dev/null)"
 fi
-omarchy-shell reflex.rail peekKey 1 > /dev/null 2>&1
+g_answer 1 > /dev/null 2>&1
 until_rail 10 '.peek == null and any(.beads[]; .pane == $pane and .mark == "working")' || bad "answer from the notification's Peek did not land"
 # Waiting again at once, for the reflexd restarts in step 5: within 10 s of
 # the question just answered, so the bead turns waiting with no bump and no
@@ -695,7 +765,7 @@ until_rail 10 '.peek == null and any(.beads[]; .pane == $pane and .mark == "work
 dump && arrived=$(jq .arrivals "$w/dump")
 type_word blocked
 if until_rail 10 'any(.beads[]; .pane == $pane and .mark == "waiting")' && sleep 3 && dump &&
-  jq -e --argjson n "${arrived:-0}" '.arrivals == $n' "$w/dump" > /dev/null && [ "$(notes "$agent" | grep -c .)" = "$heard" ]; then
+  jq -e --argjson n "${arrived:-0}" --argjson arr "$arr" '.arrivals == $n or ($arr | not)' "$w/dump" > /dev/null && [ "$(notes "$agent" | grep -c .)" = "$heard" ]; then
   ok "a question within 10 s of the last one: waiting, no bump, no notification"
 else
   bad "a question within 10 s of the last one: arrivals $(jq .arrivals "$w/dump" 2> /dev/null) (was ${arrived:-0}), $(notes "$agent" | grep -c .) notifications, want $heard"
@@ -711,6 +781,11 @@ fi
 #     actions carry the pane, and the card under the ring dismisses one and
 #     resumes the other (POST /api/resume, then /api/close on the lost pane).
 #     A resumed harness starts in the throwaway folder, never the repo.
+#     The card lists every lost agent, yours too (after a reboot or a hc
+#     restart, a dozen): the rows are chosen by pane, never by position, and
+#     when /api/stopped lists a pane this run did not create, the steps that
+#     act on the card (dismiss, resume) are skipped, not run on your rows. The
+#     run's own two are dismissed by pane instead, so they do not linger.
 lostdir=$w/stopped
 mkdir -p "$lostdir"
 lost=""
@@ -722,10 +797,10 @@ for n in 1 2; do
     bad "could not start lost agent $n"
   elif [ "$n" = 1 ]; then
     lost=$p
-    extra="$p"
+    own "$p"
   else
     lost2=$p
-    extra="$extra $p"
+    own "$p"
   fi
 done
 if [ -n "$lost" ] && [ -n "$lost2" ]; then
@@ -737,8 +812,7 @@ if [ -n "$lost" ] && [ -n "$lost2" ]; then
   done
   died=0
   for p in "$lost" "$lost2"; do
-    pid=$(hc get "$p" --json 2> /dev/null | jq -r '.pid // empty')
-    if [ -n "$pid" ] && kill -9 "$pid" 2> /dev/null; then died=$((died + 1)); fi
+    if g_signal "$p"; then died=$((died + 1)); fi
   done
   if [ "$died" = 2 ]; then ok "two agents killed from outside hc, as a crash"; else bad "could not kill both agents ($died of 2; hc get keys: $(hc get "$lost" --json 2> /dev/null | jq -c 'keys' 2> /dev/null))"; fi
   # The ring: reflexd lists them (GET /api/stopped), the rail draws one empty
@@ -783,74 +857,111 @@ if [ -n "$lost" ] && [ -n "$lost2" ]; then
   count=$(dump && jq '.stopped | length' "$w/dump")
   said=$(omarchy-shell reflex.rail stoppedHere "$here" 2> /dev/null)
   if [ "$said" = ok ] && until_rail 5 --argjson n "${count:-0}" '.stoppedOpen and .stoppedCard.count == $n and (.stoppedCard.rows | length) == $n'; then
-    ok "the ring opened the stopped card on $(jq -r .stoppedScreen "$w/dump"): $count rows, Resume and ×"
+    ok_focus "the ring opened the stopped card on $(jq -r .stoppedScreen "$w/dump"): $count rows, Resume and ×"
   else
-    bad "stoppedHere said \"$said\": $(dump && jq -c '{stoppedOpen, stoppedCard}' "$w/dump" 2> /dev/null)"
+    bad_focus "stoppedHere said \"$said\": $(dump && jq -c '{stoppedOpen, stoppedCard}' "$w/dump" 2> /dev/null)"
   fi
-  # Down selects the second row without resuming it, and del twice forgets the
-  # row the Dismiss is drawn on, not row 1: with two agents lost, the selection
-  # has to move and the second row's × has to forget the second agent (a select
-  # stuck at 0 would dismiss the wrong one). Each press keeps its own variable
-  # and the three are compared after the fact: the same words twice, chained
-  # with &&, read as always false to shellcheck (SC2333) even though the second
-  # press runs against a rail the first one armed.
-  moved=$(omarchy-shell reflex.rail stoppedKey down 2> /dev/null)
-  if until_rail 2 '.stoppedSel == 1'; then ok "the card's selection moved to row 2"; else bad "the card's selection did not move: $(dump && jq -c '{stoppedSel, stoppedArm}' "$w/dump" 2> /dev/null)"; fi
-  del_armed=$(omarchy-shell reflex.rail stoppedKey del 2> /dev/null)
-  del_gone=$(omarchy-shell reflex.rail stoppedKey del 2> /dev/null)
-  if [ "$moved" = moved ] && [ "$del_armed" = armed ] && [ "$del_gone" = dismissed ]; then
-    ok "down moved the selection to row 2, del twice dismissed that row (armed, then gone)"
-  else
-    bad "row 2 not reached and dismissed (said \"$moved\", then \"$del_armed\", then \"$del_gone\")"
+  # What /api/stopped lists now. Lost agents of yours (a reboot, a hc restart:
+  # a dozen is usual) are listed too, in hc's order, so the two this run made
+  # are not rows 1 and 2. With any pane in it that this run did not create the
+  # steps that act on the card are left out; with only its own they run, by
+  # pane: the guard refuses a key whose row is not one of the run's.
+  printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" | curl -fsS -m 5 -H @- "http://127.0.0.1:$port/api/stopped" > "$w/stopped.json" 2> /dev/null
+  plan=$(stopped_plan "$w/stopped.json")
+  keeper=""
+  victim=""
+  if [ "$plan" = act ] && dump; then
+    keeper=$(own_of "$w/dump" '.stopped[] | split(" ")[0]' | sed -n 1p)
+    victim=$(own_of "$w/dump" '.stopped[] | split(" ")[0]' | sed -n 2p)
   fi
-  i=0
-  # Not $gone: that is the throw-away pane the close-agent step ends, and
-  # cleanup kills it on the way out.
-  dropped=0
-  while [ "$i" -lt 80 ]; do
-    if dump && jq -e --arg p "$lost" --arg q "$lost2" '
-      (.stopped | map(split(" ")[0])) as $s
-      | ($s | index($q)) == null and ($s | index($p)) != null' "$w/dump" > /dev/null 2>&1; then
-      dropped=1
-      break
-    fi
-    sleep 0.25
-    i=$((i + 1))
-  done
-  if [ "$dropped" = 1 ]; then ok "dismissed $lost2: /api/stopped no longer lists it, $lost still listed"; else bad "dismissed row 2 but /api/stopped still lists $lost2 (or dropped $lost)"; fi
-  # 1 resumes the row left, the lost pane is forgotten once its close lands,
-  # and the last row leaving closes the card. Skipped without a real pi (the
-  # resumed harness's own CLI), as step 3d is.
-  if command -v pi > /dev/null 2>&1; then
-    if [ "$(omarchy-shell reflex.rail stoppedKey 1 2> /dev/null)" = ok ] && until_rail 30 '.resumed >= 1'; then
-      ok "1 resumed $lost: /api/resume took it ($(jq .resumed "$w/dump") resumed)"
+  if [ "$plan" = act ] && { [ -z "$keeper" ] || [ -z "$victim" ]; }; then
+    bad "the stopped card does not list both of this run's lost agents: $(dump && jq -c .stopped "$w/dump" 2> /dev/null)"
+    g_stopped_key esc > /dev/null 2>&1
+  elif [ "$plan" = act ]; then
+    # Down selects the second row without resuming it, and del twice forgets
+    # the row the Dismiss is drawn on, not row 1: with two agents lost, the
+    # selection has to move and the second row's × has to forget the second
+    # agent (a select stuck at 0 would dismiss the wrong one). The second row
+    # is found by its pane, not by its place. Each press keeps its own
+    # variable and the three are compared after the fact: the same words
+    # twice, chained with &&, read as always false to shellcheck (SC2333) even
+    # though the second press runs against a rail the first one armed.
+    moved=$(g_stopped_select "$victim" 2> /dev/null)
+    if until_rail 2 --arg v "$victim" '.stoppedSel == 1 and ((.stopped | map(split(" ")[0]))[.stoppedSel]) == $v'; then ok "the card's selection moved to row 2, $victim's"; else bad "the card's selection did not move to $victim: $(dump && jq -c '{stoppedSel, stoppedArm, stopped}' "$w/dump" 2> /dev/null)"; fi
+    del_armed=$(g_stopped_key del 2> /dev/null)
+    del_gone=$(g_stopped_key del 2> /dev/null)
+    if [ "$moved" = moved ] && [ "$del_armed" = armed ] && [ "$del_gone" = dismissed ]; then
+      ok "down moved the selection to row 2, del twice dismissed that row (armed, then gone)"
     else
-      bad "resume: $(dump && jq -c '{resumed, stoppedBusy, stoppedFailed, stoppedError}' "$w/dump" 2> /dev/null)"
+      bad "row 2 not reached and dismissed (said \"$moved\", then \"$del_armed\", then \"$del_gone\")"
     fi
     i=0
+    # Not $gone: that is the throw-away pane the close-agent step ends, and
+    # cleanup kills it on the way out.
+    dropped=0
     while [ "$i" -lt 80 ]; do
-      if dump && jq -e --arg p "$lost" '(.stopped | map(split(" ")[0]) | index($p) == null) and (.stoppedOpen | not)' "$w/dump" > /dev/null 2>&1; then
+      if dump && jq -e --arg p "$keeper" --arg q "$victim" '
+        (.stopped | map(split(" ")[0])) as $s
+        | ($s | index($q)) == null and ($s | index($p)) != null' "$w/dump" > /dev/null 2>&1; then
+        dropped=1
         break
       fi
       sleep 0.25
       i=$((i + 1))
     done
-    if dump && jq -e --arg p "$lost" '(.stopped | map(split(" ")[0]) | index($p) == null) and (.stoppedOpen | not) and ([.beads[] | select(.stopped)] | length == 0)' "$w/dump" > /dev/null 2>&1; then
-      ok "resumed $lost: the lost pane was closed, the ring is gone, the card closed"
+    if [ "$dropped" = 1 ]; then ok "dismissed $victim: /api/stopped no longer lists it, $keeper still listed"; else bad "dismissed row 2 but /api/stopped still lists $victim (or dropped $keeper)"; fi
+    # The key of the row left (its number, found by its pane) resumes it, the
+    # lost pane is forgotten once its close lands, and the last row leaving
+    # closes the card. Skipped without a real pi (the resumed harness's own
+    # CLI), as step 3d is.
+    if command -v pi > /dev/null 2>&1; then
+      dump && krow=$(jq -r --arg p "$keeper" '(.stopped | map(split(" ")[0]) | index($p)) as $i | if $i == null then empty else $i + 1 end' "$w/dump")
+      if [ -n "${krow:-}" ] && [ "$(g_stopped_key "$krow" 2> /dev/null)" = ok ] && until_rail 30 '.resumed >= 1'; then
+        ok "$krow resumed $keeper: /api/resume took it ($(jq .resumed "$w/dump") resumed)"
+      else
+        bad "resume: $(dump && jq -c '{resumed, stoppedBusy, stoppedFailed, stoppedError}' "$w/dump" 2> /dev/null)"
+      fi
+      i=0
+      while [ "$i" -lt 80 ]; do
+        if dump && jq -e --arg p "$keeper" '(.stopped | map(split(" ")[0]) | index($p) == null) and (.stoppedOpen | not)' "$w/dump" > /dev/null 2>&1; then
+          break
+        fi
+        sleep 0.25
+        i=$((i + 1))
+      done
+      if dump && jq -e --arg p "$keeper" '(.stopped | map(split(" ")[0]) | index($p) == null) and (.stoppedOpen | not) and ([.beads[] | select(.stopped)] | length == 0)' "$w/dump" > /dev/null 2>&1; then
+        ok "resumed $keeper: the lost pane was closed, the ring is gone, the card closed"
+      else
+        bad "after resume: $(dump && jq -c '{stopped, stoppedOpen}' "$w/dump" 2> /dev/null)"
+      fi
+      # Its new terminal's agent (in the throwaway folder, which only this run
+      # has) is the run's too, and is killed at the end.
+      i=0
+      p=""
+      while [ "$i" -lt 80 ]; do
+        for c in $(state && jq -r --arg d "$lostdir" '.agents[] | select(.cwd == $d) | .pane' "$w/state" 2> /dev/null); do
+          owns "$c" || {
+            p=$c
+            break
+          }
+        done
+        [ -n "$p" ] && break
+        sleep 0.25
+        i=$((i + 1))
+      done
+      own "$p"
     else
-      bad "after resume: $(dump && jq -c '{stopped, stoppedOpen}' "$w/dump" 2> /dev/null)"
+      echo "note: pi is not installed; resume (step 3f) not tried"
     fi
-    # Its new terminal's agent (in the throwaway folder) is killed at the end.
-    i=0
-    while [ "$i" -lt 80 ]; do
-      p=$(state && jq -r --arg d "$lostdir" '[.agents[] | select(.cwd == $d) | .pane] | first // empty' "$w/state" 2> /dev/null)
-      [ -n "$p" ] && break
-      sleep 0.25
-      i=$((i + 1))
-    done
-    [ -n "${p:-}" ] && extra="$extra $p"
   else
-    echo "note: pi is not installed; resume (step 3f) not tried"
+    case $plan in
+      "skip unreadable") why="/api/stopped could not be read" ;;
+      *) why="/api/stopped lists lost agents this run did not create (${plan#skip foreign }), yours" ;;
+    esac
+    skip "Stopped card, select/dismiss/resume (step 3f): $why; no row is selected, dismissed or resumed, and this run's two lost agents are dismissed by pane instead"
+    g_stopped_key esc > /dev/null 2>&1
+    g_rail stoppedDismiss "$lost" > /dev/null 2>&1
+    g_rail stoppedDismiss "$lost2" > /dev/null 2>&1
   fi
   lost=""
   lost2=""
@@ -865,9 +976,9 @@ if dump; then
   stay
   if [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
     until_rail 5 --argjson n "${total_before:-0}" '.railKeys.held and .railKeys.shown and .railKeys.query == "" and .railKeys.found.of == $n and .railKeys.found.n == $n'; then
-    ok "find holds rail keys ($total_before agents)"
+    ok_focus "find holds rail keys ($total_before agents)"
   else
-    bad "find did not hold rail keys"
+    bad_focus "find did not hold rail keys"
   fi
   omarchy-shell reflex.rail beadsType re > /dev/null 2>&1
   if until_rail 5 --argjson d "${drawn_before:-0}" --argjson of "${total_before:-0}" '.railKeys.query == "re" and .railKeys.drawn == $d and .railKeys.found.of == $of and (.railKeys.found.n >= 0) and (.railKeys.found.n <= $of) and (([.beads[] | if (.state == true or .stopped == true) then (.matches // 0) else (if .dim == true then 0 else 1 end) end] | add // 0) == .railKeys.found.n) and all(.beads[] | select(.state == true or .stopped == true); (.dim == true) == ((.matches // 0) == 0)) and (if .railKeys.found.n > 0 then (.railKeys.sel >= 0 and .beads[.railKeys.sel].dim != true) else (.railKeys.sel == -1) end)'; then
@@ -885,12 +996,16 @@ if dump; then
   omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
   if until_rail 5 '.railKeys.held and .railKeys.shown and .railKeys.query == ""'; then
     omarchy-shell reflex.rail beadsType re > /dev/null 2>&1
+    # find holds on the focused monitor (Service.qml startFind), and a call on
+    # another screen than the held one starts over with no query: the second
+    # call has to find the focus where the first one left it.
+    stay
     if until_rail 5 '.railKeys.query == "re"' &&
       [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
       until_rail 5 '.railKeys.held and .railKeys.query == "re"'; then
-      ok "re-invoking find on the same screen preserves the query"
+      ok_focus "re-invoking find on the same screen preserves the query"
     else
-      bad "re-invoking find on the same screen dropped the query"
+      bad_focus "re-invoking find on the same screen dropped the query"
     fi
     omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
     omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
@@ -928,8 +1043,11 @@ if dump; then
     fi
     tmp_win=""
     if [ "$released" = 0 ]; then
-      target_win=$(hyprctl clients -j 2> /dev/null | jq -r --arg a "$prev_win" '[.[] | select(.mapped == true and .address != $a) | .address] | first // empty')
-      if [ -z "$target_win" ] && [ -n "$agent" ]; then
+      # The window that takes the focus is this run's own terminal, on this
+      # monitor: never one of yours, which could be on another monitor and
+      # would be left holding the focus when the run moves it back.
+      target_win=""
+      if [ -n "$agent" ]; then
         linux/bin/reflex-attach "$agent" > /dev/null 2>&1
         i=0
         while [ "$i" -lt 20 ]; do
@@ -948,19 +1066,19 @@ if dump; then
       fi
     fi
     if [ "$released" = 1 ] && until_rail 5 '(.railKeys.held | not) and (.railKeys.shown | not) and .railKeys.query == ""'; then
-      ok "click-away / focus loss releases Find"
+      ok_focus "click-away / focus loss releases Find"
     else
-      bad "click-away / focus loss left Find open: $(dump && jq -c .railKeys "$w/dump" 2> /dev/null)"
+      bad_focus "click-away / focus loss left Find open: $(dump && jq -c .railKeys "$w/dump" 2> /dev/null)"
       omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
     fi
     if [ -n "$tmp_win" ]; then
-      hyprctl dispatch "hl.dsp.window.close({ window = \"address:$tmp_win\" })" > /dev/null 2>&1
+      g_close_windows "$agent"
     fi
     if [ -n "$prev_win" ]; then
       hyprctl dispatch "hl.dsp.focus({ window = \"address:$prev_win\" })" > /dev/null 2>&1
     fi
   else
-    bad "find did not take keyboard focus before click-away check"
+    bad_focus "find did not take keyboard focus before click-away check"
     omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
   fi
 else
@@ -1035,8 +1153,7 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
 fi
 
 # 4. The agent goes, and so does its bead.
-hc kill "$agent" > /dev/null 2>&1
-hc rm "$agent" > /dev/null 2>&1
+g_end "$agent"
 if until_rail 20 'all(.beads[]; .pane != $pane)'; then ok "bead left with its agent"; else bad "bead stayed after its agent went"; fi
 agent=""
 
@@ -1046,7 +1163,13 @@ agent=""
 #    (Paper board 2, measured: 17.5-18 apart, 12.5 clear). The lost agents'
 #    ring is the last bead, so it measures as one; from two lost its count
 #    draws just after it and takes the Ask glyph's place in the last check.
-#    No state row may be drawn: a glyph and its count are not an 18 px bead.
+#    No state row may be drawn: a glyph and its count are not an 18 px bead
+#    (more than 12 agents, yours included: skipped, not failed). The crop is
+#    the right-most 640 px of the monitor, which holds more than the rail:
+#    the bar's other widgets sit beyond the Ask glyph. So the Ask glyph is
+#    found by its distance from the last bead (a count is within 8 px of the
+#    bead's box, the glyph is 11 px or more clear), and nothing after it is
+#    counted.
 sleep 1
 one=$(hyprctl monitors -j | jq -r --arg m "$e2e_mon" '(map(select(if $m == "all" then .scale == 1 else .name == $m end)) | first) // empty | "\(.x) \(.y) \((.width / .scale) | floor) \(.scale)"')
 if [ -n "$one" ] && [ "$one" != null ] && dump && [ "$(jq '[.beads[] | select(.state == true)] | length' "$w/dump")" = 0 ]; then
@@ -1070,8 +1193,17 @@ for x in cols:
 runs.append((s, p))
 beads = runs[:n]
 # What is drawn between the last bead and the Ask glyph: the folded ring's
-# count ("2" and up), on one run, or nothing. The ring itself is a bead.
-label, ask = runs[n:-1], runs[-1]
+# count ("2" and up), one or two runs, or nothing. The ring itself is a bead.
+# The Ask glyph is the next run after that; the bar's widgets beyond it are
+# not the rail's and are not looked at.
+box = (beads[-1][0] + beads[-1][1]) / 2 / sc + 6
+label, k, prev = [], n, box
+while k < len(runs) and runs[k][0] / sc - prev < (4 if label else 8):
+    label.append(runs[k])
+    prev = runs[k][1] / sc
+    k += 1
+assert k < len(runs), "ask glyph"
+ask = runs[k]
 def rows(a, b):
     ys = [y for y in range(im.height) if any(ink(x, y) for x in range(a, b + 1))]
     return (ys[0] + ys[-1]) / 2
@@ -1094,6 +1226,8 @@ assert max(widths) <= 12, "width"
 assert max(drift) <= 1, "vertical"
 PY
   then ok "drawn as approved: $(cat "$w/geom")"; else bad "geometry: $(tail -n 2 "$w/geom" | tr '\n' ' ')"; fi
+elif [ -n "$one" ] && [ "$one" != null ] && dump; then
+  skip "drawn as approved (step 6): the rail draws $(jq '[.beads[] | select(.state == true)] | length' "$w/dump") state rows (more than 12 agents, yours included), and a glyph with its count is not an 18 px bead"
 fi
 
 # 7. Paper board 2's states, drawn by the plugin itself (look's preview),
@@ -1145,5 +1279,8 @@ done
 n=$(journalctl --user -u reflexd --since "$began" --no-pager 2> /dev/null | grep 'answer item' | grep -c 'Chrome/')
 [ "${n:-0}" -gt 0 ] && echo "note: a browser (the Reflex web app) answered during this run, $n time(s); a step above can fail from that, not from the rail"
 
-echo "e2e rail: $passed passed, $failed failed"
-[ "$failed" = 0 ]
+# A refusal means a step reached for a pane the run did not create: the run
+# is wrong, not your agent, and the line says which.
+[ "$(tally refused)" != 0 ] && sed 's/^/     /' "$w/own.refused"
+echo "e2e rail: $passed passed, $failed failed$(summary)$([ "$focus_unverified" -gt 0 ] && echo ", NOT VERIFIED ($focus_unverified focus check(s) skipped)")"
+[ "$failed" = 0 ] && [ "$(tally refused)" = 0 ]

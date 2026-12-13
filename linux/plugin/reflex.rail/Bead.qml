@@ -135,7 +135,7 @@ Item {
     RotationAnimator on rotation {
       from: arc.phase
       to: arc.phase + 360
-      duration: 900
+      duration: Style.duration(900)
       loops: Animation.Infinite
       running: arc.visible && !Style.reduceMotion
     }

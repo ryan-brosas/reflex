@@ -30,6 +30,12 @@ BarWidget {
   readonly property int inboxCount: railView && typeof railView.inboxCount === "number" ? railView.inboxCount : 0
   readonly property int askCount: railView && typeof railView.asks === "number" ? railView.asks : 0
   readonly property int postCount: railView && typeof railView.posts === "number" ? railView.posts : 0
+  readonly property int urgentPostCount: railView && typeof railView.urgent === "number" ? railView.urgent : 0
+  readonly property var badgeSplit: Rail.badgeSplit(askCount, postCount, urgentPostCount)
+  readonly property int urgentCount: down ? 0 : badgeSplit.urgentCount
+  readonly property int unreadCount: down ? 0 : badgeSplit.unreadCount
+  readonly property string urgentLabel: Rail.badgeLabel(urgentCount)
+  readonly property string unreadLabel: Rail.badgeLabel(unreadCount)
   readonly property string countLabel: down ? "" : Rail.badgeLabel(inboxCount)
   // hc (herdr-core) not answering while reflexd is up (Mac Models.swift,
   // the web UI's "Core offline"): the beads still draw, but new sessions and
@@ -108,12 +114,12 @@ BarWidget {
 
   function tip(bead) {
     var words = {
-      working: strings.t("working"),
-      waiting: strings.t("waiting"),
-      done: strings.t("done"),
-      idle: strings.t("idle"),
-      stopped: strings.t("stopped"),
-      starting: strings.t("starting"),
+      working: strings.t("hover.working"),
+      waiting: strings.t("hover.waiting"),
+      done: strings.t("hover.done"),
+      idle: strings.t("hover.idle"),
+      stopped: strings.t("hover.stopped"),
+      starting: strings.t("hover.starting"),
       // The ring's tooltip (board 7): how many were lost, why, and what a
       // click does.
       restart: strings.t("stopped.lostRestart"),
@@ -138,7 +144,9 @@ BarWidget {
     var moveNote = rail && bead && bead.pane ? rail.moveNoteFor(bead.pane) : ""
     var hint = ""
     if (rail) {
-      hint = bead && bead.mark === "waiting" && bead.askId !== null && !stale
+      hint = bead && bead.bg === true
+        ? strings.t("tip.attachBg")
+        : bead && bead.mark === "waiting" && bead.askId !== null && !stale
         ? strings.t("tip.peek")
         : (moveNote !== "" && !stale
             ? strings.t("tip.move")
@@ -201,6 +209,10 @@ BarWidget {
       rail.openStopped(screenName)
       return
     }
+    if (bead.bg) {
+      if (!stale) rail.resumeBg(bead)
+      return
+    }
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     if (!stale && rail.hasMoveNote(bead.pane) && rail.openPeek(bead.pane, screenName, "click")) return
     rail.openPreferred(bead.pane)
@@ -243,7 +255,7 @@ BarWidget {
     : ""
 
   function openMenu(bead) {
-    if (!rail || preview || !bead || bead.starting) return
+    if (!rail || preview || !bead || bead.starting || bead.bg || !bead.pane) return
     if (menuOpen && menuPane === bead.pane) {
       closeMenu()
       return
@@ -382,14 +394,21 @@ BarWidget {
   // its own count from the question/post singular/plural pairs, so one open
   // post reads "1 post". A binding, not a function, so a language switch
   // re-renders it.
-  readonly property string countTip: countLabel !== "" ? Rail.badgeTip(inboxCount, askCount, postCount, {
+  readonly property string countTip: countLabel !== "" ? Rail.badgeSplitTip(badgeSplit, {
     both: strings.t("count.both"),
     questions: strings.t("count.questions"),
     posts: strings.t("count.posts"),
+    urgentUnread: strings.t("count.urgentUnread"),
+    urgentOnly: strings.t("count.urgentOnly"),
+    unreadOnly: strings.t("count.unreadOnly"),
     questionOne: strings.t("question.one"),
     questionMany: strings.t("question.many"),
     postOne: strings.t("post.one"),
-    postMany: strings.t("post.many")
+    postMany: strings.t("post.many"),
+    urgentOne: strings.t("urgent.one"),
+    urgentMany: strings.t("urgent.many"),
+    unreadOne: strings.t("unread.one"),
+    unreadMany: strings.t("unread.many")
   }) : ""
 
   // KeyboardPanel's owner: the bar closes it this way when another panel
@@ -1438,7 +1457,7 @@ BarWidget {
           RotationAnimator on rotation {
             from: 0
             to: 360
-            duration: 900
+            duration: Style.duration(900)
             loops: Animation.Infinite
             running: menuMoveSpin.visible && !Style.reduceMotion
           }
@@ -1735,14 +1754,14 @@ BarWidget {
         move: Transition {
           NumberAnimation {
             properties: "x"
-            duration: Style.reduceMotion || root.preview ? 0 : 200
+            duration: Style.reduceMotion || root.preview ? 0 : Style.duration(200)
             easing.type: Easing.OutCubic
           }
         }
         add: Transition {
           NumberAnimation {
             properties: "x"
-            duration: Style.reduceMotion || root.preview ? 0 : 200
+            duration: Style.reduceMotion || root.preview ? 0 : Style.duration(200)
             easing.type: Easing.OutCubic
           }
         }
@@ -1858,7 +1877,7 @@ BarWidget {
                 onClicked: function (mouse) {
                   if (!cell.bead) return
                   if (mouse.button === Qt.RightButton) {
-                    if (!cell.isState) root.openMenu(cell.bead)
+                    if (!cell.isState && !cell.bead.bg && cell.bead.pane) root.openMenu(cell.bead)
                   } else root.clicked(cell.bead)
                 }
                 onEntered: {
@@ -1992,6 +2011,43 @@ BarWidget {
       }
     }
 
+    // Concise empty-state label when no agents are live (MenuBar-1.8).
+    Item {
+      id: emptyRailBox
+      readonly property bool tooltipHovered: emptyRailHover.containsMouse && !root.keysCardShown
+      anchors.verticalCenter: parent.verticalCenter
+      visible: root.beads.length === 0 && !root.down && !root.keysOpen
+      implicitWidth: visible ? emptyRailText.implicitWidth + 6 : 0
+      implicitHeight: emptyRailText.implicitHeight
+      width: implicitWidth
+      height: implicitHeight
+
+      Text {
+        id: emptyRailText
+        anchors.left: parent.left
+        textFormat: Text.PlainText
+        text: strings.t("rail.empty")
+        color: root.secondary
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: 11
+      }
+
+      MouseArea {
+        id: emptyRailHover
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: function (mouse) {
+          if (!root.rail || root.preview) return
+          if (mouse.button === Qt.RightButton) root.rail.openInbox(root.screenName)
+          else root.rail.toggleAsk()
+        }
+        onEntered: root.showBarTip(emptyRailBox, strings.t("rail.emptyTip"))
+        onExited: root.hideBarTip(emptyRailBox)
+      }
+    }
+
     WidgetButton {
       id: ask
       anchors.verticalCenter: parent.verticalCenter
@@ -2030,21 +2086,56 @@ BarWidget {
       }
     }
 
-    // The number itself, 3 px after the glyph on the bead line: amber
-    // 11/700, no circle, so nothing leaves the bar's 26 px (board 10).
-    Text {
+    // Urgent question count (amber) separated from passive feed unread count
+    // (muted secondary), 3 px after the glyph on the bead line (board 10).
+    Item {
       id: countBadge
       readonly property bool tooltipHovered: countHover.containsMouse && !root.keysCardShown
       anchors.verticalCenter: parent.verticalCenter
-      visible: root.countLabel !== ""
-      textFormat: Text.PlainText
-      text: root.countLabel
-      color: Rail.colour("waiting")
-      leftPadding: 3
+      visible: root.urgentLabel !== "" || root.unreadLabel !== ""
+      implicitWidth: visible ? countRow.implicitWidth + 3 : 0
+      implicitHeight: countRow.implicitHeight
+      width: implicitWidth
+      height: implicitHeight
       opacity: root.stale ? 0.4 : 1
-      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-      font.pixelSize: 11
-      font.bold: true
+
+      Row {
+        id: countRow
+        x: 3
+        spacing: 2
+
+        Text {
+          id: urgentBadgeText
+          visible: root.urgentLabel !== ""
+          textFormat: Text.PlainText
+          text: root.urgentLabel
+          color: Rail.colour("waiting")
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: 11
+          font.bold: true
+        }
+
+        Text {
+          id: unreadBadgeSep
+          visible: root.urgentLabel !== "" && root.unreadLabel !== ""
+          textFormat: Text.PlainText
+          text: "\u00b7"
+          color: root.secondary
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: 11
+        }
+
+        Text {
+          id: unreadBadgeText
+          visible: root.unreadLabel !== ""
+          textFormat: Text.PlainText
+          text: root.unreadLabel
+          color: root.secondary
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: 11
+          font.bold: root.urgentLabel === ""
+        }
+      }
 
       MouseArea {
         id: countHover

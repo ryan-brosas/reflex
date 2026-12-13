@@ -107,7 +107,11 @@ case $url in
     ;;
 esac
 EOF
-chmod +x "$d/bin/herdr" "$d/bin/hc" "$d/bin/curl"
+cat > "$d/bin/reflex-machines.sh" << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$d/bin/herdr" "$d/bin/hc" "$d/bin/curl" "$d/bin/reflex-machines.sh"
 
 fail() {
   echo "FAIL: $1" >&2

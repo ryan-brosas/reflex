@@ -280,12 +280,61 @@ function agentMeta(row, w) {
   return parts.filter(nonEmpty).join(" \u00b7 ")
 }
 
+function bgAgentRows(pasts, filter, w) {
+  var list = Array.isArray(pasts) ? pasts : []
+  var words = w || {}
+  var out = []
+  var seen = Object.create(null)
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i]
+    if (!p || p.state !== "running" || p.agent !== "claude") continue
+    var id = String(p.id || "")
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) || seen[id]) continue
+    seen[id] = true
+    var profile = text(p.profile ? String(p.profile) : "", 64)
+    var spec = text(p.spec || Rail.spec("claude", profile), 40)
+    var folder = text(p.folder || Rail.folderOf(p.cwd), 48)
+    var machine = text(p.machine || "", 64)
+    var title = text(p.title, MAX_TITLE)
+    if (title === "") title = folder !== "" ? folder : spec
+    var head = Rail.fill(words.bgRunning || "{spec} \u00b7 {folder} \u00b7 background \u00b7 running", {
+      spec: spec,
+      folder: folder || spec
+    })
+    out.push({
+      type: "bg",
+      pane: "bg:" + id,
+      sessionId: id,
+      cwd: String(p.cwd || ""),
+      itemId: -1,
+      mark: "working",
+      kind: "claude",
+      profile: profile,
+      spec: spec,
+      folder: folder,
+      machine: machine,
+      depth: 0,
+      startedBy: "",
+      title: title,
+      head: head,
+      body: "",
+      at: 0,
+      ageMs: null
+    })
+  }
+  return out.filter(matches(filter))
+}
+
 // Board 11's All agents meta line, applied to every agent row.
-function agentRows(state, ord, filter, w) {
+function agentRows(state, ord, filter, w, pasts) {
   var list = agents(state, ord, filter)
   for (var i = 0; i < list.length; i++) {
     list[i].unread = unread(state, list[i].pane)
     list[i].head = agentMeta(list[i], w)
+  }
+  var bg = bgAgentRows(pasts, filter, w)
+  if (bg.length > 0 && list.length < MAX_ROWS) {
+    list = list.concat(bg.slice(0, MAX_ROWS - list.length))
   }
   return list
 }
@@ -326,13 +375,13 @@ function rows(args) {
   var w = a.words || {}
   if (tab === "replies") return replies(state, w)
   if (tab === "notes") return notes(state, w)
-  if (tab === "agents") return agentRows(state, a.ord, a.filter, w)
+  if (tab === "agents") return agentRows(state, a.ord, a.filter, w, a.pasts)
   return postRows(a.posts, state, w)
 }
 
 // What each tab's label counts: For You is the questions plus the open posts
 // (the same pair the count on the Ask glyph adds up), the rest their items.
-function counts(state, rawPosts) {
+function counts(state, rawPosts, pasts) {
   var list = state && Array.isArray(state.inbox) ? state.inbox : []
   var ready = 0
   var notesN = 0
@@ -342,8 +391,9 @@ function counts(state, rawPosts) {
     else if (list[i].kind === "note") notesN++
   }
   var live = state && Array.isArray(state.agents) ? state.agents.filter(function (x) { return x && Rail.validPane(x.pane) }).length : 0
+  var bgCount = bgAgentRows(pasts, "", {}).length
   var open = Array.isArray(rawPosts) ? Math.min(rawPosts.length, MAX_POSTS) : 0
-  return { forYou: questions(state).length + open, replies: ready, notes: notesN, agents: live }
+  return { forYou: questions(state).length + open, replies: ready, notes: notesN, agents: live + bgCount }
 }
 
 // Whether nothing at all waits: no question, post, reply, note or agent.
@@ -443,7 +493,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     TABS: TABS, MAX_ROWS: MAX_ROWS, MAX_POSTS: MAX_POSTS, MAX_FILTER: MAX_FILTER,
     text: text, bodyOf: bodyOf, ageMs: ageMs, questions: questions, posts: posts,
-    replies: replies, notes: notes, agentRows: agentRows, postRows: postRows,
+    replies: replies, notes: notes, agentRows: agentRows, bgAgentRows: bgAgentRows, postRows: postRows,
     rows: rows, counts: counts, quiet: quiet,
     tabIndex: tabIndex, nextTab: nextTab, newestWait: newestWait, unread: unread,
     daemonMenu: daemonMenu, DAEMON_GLYPH: DAEMON_GLYPH

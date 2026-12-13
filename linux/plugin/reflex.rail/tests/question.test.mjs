@@ -298,3 +298,53 @@ test("view: a long command is cut at MAX_CODE", () => {
   expect(out.code.length).toBe(Q.MAX_CODE)
   expect(out.code.endsWith("\u2026")).toBe(true)
 })
+
+test("detail/view: Codex folder access prompt parses header, question, folder code, and note", () => {
+  const opts = [
+    { key: "1", label: "Trust and continue", keys: null },
+    { key: "2", label: "Back to Agent Command Center", keys: null }
+  ]
+  const body = "Trust this folder?\n/mnt/hdd2/projects/reflex\nOnly trust folders you know."
+  const d = Q.detail(body, opts)
+  expect(plain(d)).toEqual({
+    header: "Folder access",
+    question: "Trust this folder?",
+    code: "/mnt/hdd2/projects/reflex",
+    note: "Only trust folders you know.",
+    choices: {
+      1: { label: "Trust and continue", detail: "" },
+      2: { label: "Back to Agent Command Center", detail: "" }
+    }
+  })
+  const v = Q.view(peekView(opts), body)
+  expect(v.header).toBe("Folder access")
+  expect(v.question).toBe("Trust this folder?")
+  expect(v.code).toBe("/mnt/hdd2/projects/reflex")
+  expect(v.note).toBe("Only trust folders you know.")
+})
+
+test("Write questions check file existence from reflex-question (#exists vs #missing)", () => {
+  const existingCall = JSON.stringify({
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "tw1", name: "Write", input: { file_path: "/home/u/app/existing.txt", content: "one\ntwo" } }]
+    }
+  })
+  const missingCall = JSON.stringify({
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "tw2", name: "Write", input: { file_path: "/home/u/app/new.txt", content: "one" } }]
+    }
+  })
+  const text1 = `#file /home/u/.claude/projects/-work-app/z1.jsonl\n${existingCall}\n#exists /home/u/app/existing.txt\n`
+  const text2 = `#file /home/u/.claude/projects/-work-app/z2.jsonl\n${missingCall}\n#missing /home/u/app/new.txt\n`
+
+  const screen1 = "Write file /home/u/app/existing.txt\nDo you want to proceed?\n1. Yes\n2. No"
+  const screen2 = "Write file /home/u/app/new.txt\nDo you want to proceed?\n1. Yes\n2. No"
+  const v1 = Q.view({ pane: "t1", itemId: 1, question: "Do you want to proceed?", via: "reflexd", options: opts("Yes", "No") }, screen1, text1)
+  const v2 = Q.view({ pane: "t1", itemId: 2, question: "Do you want to proceed?", via: "reflexd", options: opts("Yes", "No") }, screen2, text2)
+  expect([v1.header, v1.question, v1.note]).toEqual(["Write", "Overwrite existing.txt?", "2 lines"])
+  expect([v2.header, v2.question, v2.note]).toEqual(["Write", "Create new.txt?", "1 line"])
+})

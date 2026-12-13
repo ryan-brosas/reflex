@@ -232,8 +232,97 @@ done
 # Every row here is "agent US id US cwd US title US last US epoch US profile".
 sqlite_rows() { # sqlite_rows DB SQL
   [ -f "${1:-}" ] || return 0
-  command -v sqlite3 > /dev/null 2>&1 || return 0
-  sqlite3 -readonly -cmd '.timeout 500' -separator "$us" -newline "$rs" "$1" "$2" 2>/dev/null
+  if command -v sqlite3 > /dev/null 2>&1; then
+    if _sq_out=$(sqlite3 -readonly -cmd '.timeout 500' -separator "$us" -newline "$rs" "$1" "$2" 2>/dev/null); then
+      printf '%s' "$_sq_out"
+      return 0
+    fi
+    if _sq_out=$(sqlite3 -readonly -separator "$us" -newline "$rs" "file:$1?immutable=1" "$2" 2>/dev/null); then
+      printf '%s' "$_sq_out"
+      return 0
+    fi
+    return 0
+  fi
+  command -v python3 > /dev/null 2>&1 || return 0
+  python3 - "$1" "$2" "$us" "$rs" <<'PY' 2>/dev/null || true
+import sqlite3, sys
+db, sql, us, rs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+for uri in (f"file:{db}?mode=ro", f"file:{db}?immutable=1"):
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=0.5)
+        try:
+            for row in con.execute(sql):
+                sys.stdout.write(us.join("" if v is None else str(v) for v in row) + rs)
+            break
+        finally:
+            con.close()
+    except Exception:
+        pass
+PY
+}
+
+# Recover a workspace path from a conversation DB's executor_metadata protobuf
+# when conversation_summaries.workspace_uris was cleared (SessionArchive.swift:329).
+agy_conv_workspace() { # agy_conv_workspace CONV_DB
+  [ -f "${1:-}" ] || return 0
+  if command -v python3 > /dev/null 2>&1; then
+    python3 - "$1" <<'PY' 2>/dev/null || true
+import os, sqlite3, sys
+from urllib.parse import unquote, urlparse
+
+db = sys.argv[1]
+rows = []
+for uri in (f"file:{db}?mode=ro", f"file:{db}?immutable=1"):
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=0.5)
+        try:
+            rows = con.execute(
+                "select data from executor_metadata where instr(data, X'66696c653a2f2f2f') > 0 order by idx asc limit 3"
+            ).fetchall()
+            break
+        finally:
+            con.close()
+    except Exception:
+        pass
+
+needle = b"file:///"
+for (data,) in rows:
+    if not data:
+        continue
+    if isinstance(data, str):
+        data = data.encode("utf-8", errors="ignore")
+    pos = 0
+    while True:
+        i = data.find(needle, pos)
+        if i < 0:
+            break
+        pos = i + len(needle)
+        lens = []
+        if i >= 2 and data[i - 2] >= 0x80 and data[i - 1] < 0x80:
+            lens.append((data[i - 2] & 0x7F) | (data[i - 1] << 7))
+        if i >= 1 and data[i - 1] < 0x80:
+            lens.append(data[i - 1])
+        for n in lens:
+            if n <= len(needle) or i + n > len(data):
+                continue
+            try:
+                u = data[i : i + n].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            path = unquote(urlparse(u).path)
+            if (
+                path.startswith("/")
+                and "/.gemini/" not in path
+                and "/.agents/" not in path
+                and "/.reflex/" not in path
+                and os.path.isdir(path)
+            ):
+                sys.stdout.write(path + "\n")
+                sys.exit(0)
+PY
+    return 0
+  fi
+  return 0
 }
 
 opencode_rows() { # opencode_rows DB
@@ -269,9 +358,11 @@ agy_rows() { # agy_rows DB FALLBACK_CWD
   fi
   # workspace_uris is a JSON array of `file:///…` URIs, not text to cut: read
   # its first URI as JSON, as the Mac does, or a cwd comes back as `/a","b"]`.
+  # Rows with empty workspace_uris fall back to history.jsonl, then
+  # conversations/<id>.db executor_metadata, then fallback_cwd ($home).
   sqlite_rows "${1}" "select conversation_id, coalesce(nullif(title, ''), preview), preview, case when json_valid(workspace_uris) then coalesce(json_extract(workspace_uris, '\$[0]'), '') else '' end, coalesce(cast(strftime('%s', substr(last_modified_time, 1, 19)) as integer), 0) from conversation_summaries where parent_conversation_id = '' and killed = 0 and (title != '' or preview != '') and last_modified_time > '0001-01-02' order by last_modified_time desc limit $per_agent" |
     tr "$rs" '\n' |
-    awk -F "$us" -v OFS="$us" -v fb="${2:-$home}" -v prof="$_prof" -v hist="$_hist" '
+    awk -F "$us" -v OFS="$us" -v hist="$_hist" '
       BEGIN { while ((getline l < hist) > 0) { if (split(l, p, "\t") >= 2 && p[2] != "") H[p[1]] = p[2] } }
       function uri(u) { sub(/^file:\/\//, "", u); return (u ~ /^\//) ? u : "" }
       NF >= 5 && $1 != "" {
@@ -281,10 +372,20 @@ agy_rows() { # agy_rows DB FALLBACK_CWD
         gsub(/[\t\n\r]/, " ", l)
         c = uri($4)
         if (c == "" && ($1 in H)) c = H[$1]
-        if (c == "") c = fb
         e = $5 + 0
-        print "agy", $1, c, substr(t, 1, 120), substr(l, 1, 300), (e > 0 ? e : 0), prof
-      }' >> "$tmp/db"
+        print "agy", $1, c, substr(t, 1, 120), substr(l, 1, 300), (e > 0 ? e : 0)
+      }' > "$tmp/agy.pre"
+  while IFS="$us" read -r _ag _id _c _t _l _e; do
+    [ -n "${_id:-}" ] || continue
+    if [ -z "$_c" ] && [ -f "$_dir/conversations/$_id.db" ]; then
+      _c=$(agy_conv_workspace "$_dir/conversations/$_id.db" | head -n 1)
+    fi
+    if [ -z "$_c" ]; then
+      _c=${2:-$home}
+    fi
+    printf '%s\037%s\037%s\037%s\037%s\037%s\037%s\n' \
+      "$_ag" "$_id" "$_c" "$_t" "$_l" "$_e" "$_prof" >> "$tmp/db"
+  done < "$tmp/agy.pre"
 }
 
 amp_rows() { # amp_rows DIR

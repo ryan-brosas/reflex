@@ -45,46 +45,22 @@ step "systemd unit verification"
 if command -v systemd-analyze > /dev/null 2>&1; then
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  mkdir -p "$tmp/run" "$tmp/.local/bin" "$tmp/.local/share/reflex/bin"
-  printf '#!/bin/sh\n' > "$tmp/.local/bin/reflexd"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines.sh"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-machines-ui"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-updates"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-profiles"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-link"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
-  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-roots"
-  printf '#!/bin/sh\n' > "$tmp/.local/bin/reflex-keys"
-  chmod +x "$tmp/.local/bin/reflexd" "$tmp/.local/bin/reflex-keys" \
-    "$tmp/.local/share/reflex/bin/reflex-machines.sh" \
-    "$tmp/.local/share/reflex/bin/reflex-machines-ui" \
-    "$tmp/.local/share/reflex/bin/reflex-index" \
-    "$tmp/.local/share/reflex/bin/reflex-updates" \
-    "$tmp/.local/share/reflex/bin/reflex-bus" \
-    "$tmp/.local/share/reflex/bin/reflex-profiles" \
-    "$tmp/.local/share/reflex/bin/reflex-link" \
-    "$tmp/.local/share/reflex/bin/reflex" \
-    "$tmp/.local/share/reflex/bin/reflex-roots"
+  mkdir -p "$tmp/run"
+  set --
+  for u in linux/systemd/*.service linux/systemd/*.timer linux/systemd/*.path; do
+    [ -e "$u" ] || continue
+    set -- "$@" "$u"
+  done
+  for u in "$@"; do
+    sed -n 's/^Exec[A-Za-z]*=[-@!+]*\(%h\/\.local\/[^[:space:]]*\).*/\1/p' "$u"
+  done | sort -u | while IFS= read -r exec_path; do
+    rel=${exec_path#%h/}
+    mkdir -p "$tmp/$(dirname "$rel")"
+    printf '#!/bin/sh\n' > "$tmp/$rel"
+    chmod +x "$tmp/$rel"
+  done
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$tmp/run" HOME="$tmp" \
-    systemd-analyze --user verify \
-    linux/systemd/reflexd.service \
-    linux/systemd/reflex-machines.service \
-    linux/systemd/reflex-machines.timer \
-    linux/systemd/reflex-machines-ui.service \
-    linux/systemd/reflex-machines-ui.timer \
-    linux/systemd/reflex-profile-usage.service \
-    linux/systemd/reflex-profile-usage.timer \
-    linux/systemd/reflex-updates.service \
-    linux/systemd/reflex-updates.timer \
-    linux/systemd/reflex-sessions.service \
-    linux/systemd/reflex-sessions.timer \
-    linux/systemd/reflex-bus.service \
-    linux/systemd/reflex-link.service \
-    linux/systemd/reflex-keys.service \
-    linux/systemd/reflex-mesh.service \
-    linux/systemd/reflex-mesh.timer
+    systemd-analyze --user verify "$@"
   rm -rf "$tmp"
   trap - EXIT
 else
@@ -118,6 +94,9 @@ case $rc in
   *) exit "$rc" ;;
 esac
 
+step "rail plugin static QML lint"
+linux/tests/qml-lint.sh
+
 step "web JS syntax checks"
 for f in \
   web/app.js \
@@ -145,26 +124,20 @@ for t in linux/tests/test-*.sh; do
 done
 sh scripts/test-session-folders.sh
 
+step "cross-platform script tests"
+python3 scripts/test-agent-status.py
+sh scripts/test-gate-hooks.sh
+sh scripts/test-instabox.sh
+sh scripts/test-lost-machine.sh
+
 step "rail plugin unit tests"
 bun test linux/plugin/reflex.rail/tests
 
-step "web settings pane unit tests"
-bun test linux/tests/web-settings-panes.test.mjs
+step "web unit tests (web-*.test.mjs)"
+bun test linux/tests/web-*.test.mjs
 
-step "web terminal theme unit tests"
-bun test linux/tests/web-term-themes.test.mjs
-
-step "web setup settings unit tests"
-bun test linux/tests/web-setup-settings.test.mjs
-
-step "web plan usage unit tests"
-bun test linux/tests/web-plan-usage.test.mjs
-
-step "web settings memory unit tests"
-bun test linux/tests/web-settings-memory.test.mjs
-
-step "web daemon row unit tests"
-bun test linux/tests/web-daemon-row.test.mjs
+step "terminal resize & size-ownership unit tests"
+bun test linux/tests/term-resize.test.mjs
 
 step "link socket unit tests"
 bun test linux/link
@@ -172,6 +145,9 @@ bun test linux/link
 if [ "$linux_only" = 0 ]; then
   step "daemon typecheck & tests"
   (cd daemon && bun run check)
+
+  step "daemon formal laws"
+  (cd daemon && bun run laws)
 
   step "daemon Linux x64 build"
   (cd daemon && bun run build:linux)

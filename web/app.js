@@ -381,7 +381,10 @@
     if (next !== lastPosture) {
       lastPosture = next
       document.documentElement.dataset.posture = next
-      if (openPane) setTimeout(() => termCtrl?.refit(), 80)
+      if (openPane) {
+        renderSizePill()
+        setTimeout(() => termCtrl?.refit(), 80)
+      }
     }
   }
   syncDevicePosture()
@@ -502,12 +505,14 @@
   // Desktops (Voxl) state
   let desktops = []
   let desktopsLoading = false
+  let desktopsError = ''
   let desktopStats = {}
   let desktopSettings = null
   let desktopSettingsArgs = []
   let desktopAdvOpen = false
   let startingMachines = new Set()
   let desktopListTimer = null
+  const desktopTabWins = new Map()
 
   // Keep awake: what the rail's helper (linux/bin/reflex-awake) last decided,
   // read from awake.json. Read-only here: the mode, the floor and the display
@@ -557,16 +562,47 @@
   // as {settings, local, at} so a picker drawn on the next tick does not fetch
   // again, and never believed for longer than APPROVALS_FRESH_MS.
   let approvals = null
+  let daemonSettings = null
   // Whether reflexd saw this page as the desktop itself (GET /api/settings says
   // `local`), null until it has said. Desktop-only actions (Show in Files, Show
   // themes folder) are drawn only for true: a phone gets a 403 from them.
   let hubLocal = null
   let approvalsError = ''
   let approvalsBusy = false
+  let daemonSettingsError = ''
+  let daemonSettingsBusy = false
+  let openInTargets = null
+  let openInBusy = false
+  let hotkeyBusy = false
+  let routeKeyBusy = ''
+  let routeKeyNote = ''
+  const routeSavedKeys = new Set()
+  const routeRemovedKeys = new Set()
+  let newRootDraft = ''
+  let machineAddHost = ''
+  let machineTestOut = null
+  let machineBusy = ''
+  let confirmMachineRemove = ''
+  let moveBusy = false
+  let confirmProfileRemove = ''
+  let profileBusy = ''
+  let pairResult = null
+  let pairBusy = false
+  let pairActionError = ''
+  let confirmRotateToken = false
+  let rotateBusy = false
+  let tailscaleBusy = false
+  let railStatusData = null
+  let railBusy = false
+  let peekPinnedLocal = null
+  let updatesBusy = false
+  let updateToolBusy = ''
+  let hooksStatusData = null
+  let hooksBusy = false
   const APPROVALS_FRESH_MS = 10_000
 
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
-  const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
+  const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok', 'agy']
   let serverConfig = {
     harness: '',
     defaultMachine: '',
@@ -579,10 +615,7 @@
 
   // Settings › Profiles (the Mac's ProfilesPane): the harness profiles here and
   // on the machines hc reaches, each machine's default, and which logins work.
-  // `reflex profiles` writes profiles.json into the web folder and the page
-  // reads it as /profiles.json, because a browser cannot run `reflex profile`
-  // itself: every change the page offers is one line to copy.
-  const HARNESS_ORDER = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
+  const HARNESS_ORDER = ['claude', 'codex', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok', 'agy']
   // A harness's tint, as HarnessLook.tint on the Mac.
   const HARNESS_TINT = {
     claude: '#d97857',
@@ -623,7 +656,10 @@
     // A profile whose login is gone is never offered; a bare harness is your
     // own login and stays.
     const kept = base.filter((spec) => startableSpec(spec))
-    return kept.includes(dflt) ? kept : [dflt, ...kept]
+    const full = kept.includes(dflt) ? kept : [dflt, ...kept]
+    const rx = settingsRegistry()
+    if (rx && typeof rx.sortHarnesses === 'function') return rx.sortHarnesses(full)
+    return [...full].sort((a, b) => harnessRank(a) - harnessRank(b))
   }
 
   function effectiveDefaultMachineScope() {
@@ -2185,8 +2221,9 @@
         desktopSettings = sRes.settings
         desktopSettingsArgs = Array.isArray(sRes.args) ? sRes.args : []
       }
-      if (res.ok && Array.isArray(res.desktops)) {
+      if (res && res.ok && Array.isArray(res.desktops)) {
         desktops = res.desktops
+        desktopsError = ''
         for (const d of desktops) {
           if (d.phase === 'running') {
             api(`/api/desktops/stats?machine=${encodeURIComponent(d.id)}`)
@@ -2199,8 +2236,12 @@
               .catch(() => {})
           }
         }
+      } else if (res && res.ok === false) {
+        desktopsError = String(res.error || 'Could not load desktops.')
       }
-    } catch {}
+    } catch (err) {
+      desktopsError = err && err.message === 'token' ? 'Sign in again to load desktops.' : 'reflexd is not answering yet.'
+    }
     desktopsLoading = false
     renderAskControls()
     if (askPickerMode === 'machine' || (askAcTrigger && askAcTrigger.type === 'machine')) renderAskAutocomplete()
@@ -2210,19 +2251,35 @@
     else if (activeTab === 'settings') render()
   }
 
-  function openDesktopTab(tabWin, url) {
+  function desktopTabTarget(id) {
+    return 'reflex-desktop-' + String(id || 'desktop')
+  }
+
+  function openDesktopTab(tabWin, url, targetName) {
     if (tabWin && !tabWin.closed) {
-      tabWin.location.href = url
+      try {
+        if (!tabWin.location || tabWin.location.href !== url) tabWin.location.href = url
+      } catch {
+        tabWin.location.href = url
+      }
+      tabWin.focus?.()
       return
     }
-    const opened = window.open(url, '_blank')
-    if (!opened) location.href = url
+    const name = targetName || '_blank'
+    const opened = window.open(url, name)
+    if (opened) {
+      if (targetName) desktopTabWins.set(targetName, opened)
+      opened.focus?.()
+    } else {
+      location.href = url
+    }
   }
 
   async function startDesktop(machine, {readOnly = false} = {}) {
-    // Pre-open the tab synchronously inside the click gesture so Safari /
-    // Chromium never block a direct cross-host URL as a popup after await.
-    const tabWin = window.open('about:blank', '_blank')
+    const targetName = desktopTabTarget(machine)
+    const existing = desktopTabWins.get(targetName)
+    const tabWin = existing && !existing.closed ? existing : window.open('about:blank', targetName)
+    if (tabWin) desktopTabWins.set(targetName, tabWin)
     startingMachines.add(machine)
     render()
     try {
@@ -2235,7 +2292,7 @@
           if (launch.ok && launch.mode === 'direct' && launch.url) {
             startingMachines.delete(machine)
             await refreshDesktops(true)
-            openDesktopTab(tabWin, launch.url)
+            openDesktopTab(tabWin, launch.url, targetName)
             return
           }
         } catch {}
@@ -2244,14 +2301,14 @@
       startingMachines.delete(machine)
       await refreshDesktops(true)
       if (!res.ok) {
-        if (tabWin && !tabWin.closed) tabWin.close()
+        if (tabWin && !tabWin.closed && (!existing || existing.closed)) tabWin.close()
         toast(res.error || 'Could not start desktop stream', {bad: true})
         return
       }
       const id = res.machine || machine
-      openDesktopTab(tabWin, `/desktop/${encodeURIComponent(id)}/`)
+      openDesktopTab(tabWin, `/desktop/${encodeURIComponent(id)}/`, targetName)
     } catch (err) {
-      if (tabWin && !tabWin.closed) tabWin.close()
+      if (tabWin && !tabWin.closed && (!existing || existing.closed)) tabWin.close()
       startingMachines.delete(machine)
       render()
       toast('Could not start stream: ' + (err.message || err), {bad: true})
@@ -2520,7 +2577,7 @@
           activeTab === 'agents'
             ? `<button type="button" class="icon-btn" data-new-session aria-label="New or resume session" title="New or resume session"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>`
             : activeTab === 'desktops'
-              ? `<button type="button" class="icon-btn" data-refresh-desktops aria-label="Refresh Macs" title="Refresh Macs"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg></button>`
+              ? `<button type="button" class="icon-btn" data-refresh-desktops aria-label="Refresh Desktops" title="Refresh Desktops"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg></button>`
               : ''
         }
       </div>
@@ -2964,29 +3021,76 @@
     setHtmlIfChanged(q('#agentsBody'), parts.bodyHtml)
   }
 
+  function renderDesktopSetupCard() {
+    const localDesk = (desktops || []).find((d) => d && d.local) || null
+    if (!linuxHubHere() && localDesk?.os !== 'linux') return ''
+    const checkBy = (re) => (setupChecks || []).find((r) => r && re.test(`${r.id} ${r.title}`))
+    const voxlOk = localDesk ? localDesk.voxlInstalled !== false && localDesk.errorCode !== 'not_installed' : null
+    const portalChk = checkBy(/portal|wayland|screen|desktop-portal/i)
+    const portalOk = localDesk?.errorCode === 'screen_recording_denied' ? false : portalChk ? portalChk.ok : null
+    const tsOn = tailscaleState?.state === 'on'
+    const tsDetail = tsOn
+      ? `HTTPS on${tailscaleState.port ? ` · port ${tailscaleState.port}` : ''}`
+      : tailscaleState
+        ? tailscaleValue(tailscaleState)
+        : 'Not checked'
+    const camChk = checkBy(/cam|v4l2/i)
+    const camOk = camChk ? camChk.ok : null
+    const row = (label, ok, detail, extra = '') => {
+      const cls = ok === true ? 'ok' : ok === false ? 'bad' : ''
+      return `<div class="desk-setup-row"><span class="desk-setup-state"><i class="desk-setup-dot ${cls}"></i><b>${esc(label)}</b></span><span>${esc(detail)}${extra}</span></div>`
+    }
+    const tsBtn =
+      desktopHere() && !tsOn
+        ? ` <button type="button" class="btn sm" data-tailscale-action="on"${tailscaleBusy ? ' disabled' : ''}>${tailscaleBusy ? 'Enabling…' : 'Enable HTTPS'}</button>`
+        : ''
+    return `<div class="section" data-desktops-setup><div class="desk-setup-card">
+      <div class="desk-setup-head">
+        <b>This Linux - Setup &amp; Permissions</b>
+        <a href="#settings" class="btn sm" data-open-settings-pane="setup">All Settings…</a>
+      </div>
+      <div class="desk-setup-rows">
+        ${row('voxl', voxlOk, localDesk?.voxlInstalled === false ? 'Not installed' : localDesk?.voxlVersion ? `Ready · v${localDesk.voxlVersion}` : localDesk ? 'Ready' : 'Checking…')}
+        ${row('Wayland portal', portalOk, localDesk?.errorCode === 'screen_recording_denied' ? 'Permission denied' : portalChk ? portalChk.detail || (portalChk.ok ? 'Ready' : 'Missing') : 'Checked in Setup')}
+        ${row('Tailscale HTTPS', tsOn, tsDetail, tsBtn)}
+        ${row('Camera', camOk, camChk ? camChk.detail || (camChk.ok ? 'Ready' : 'Not ready') : 'Optional (v4l2loopback)')}
+      </div>
+    </div></div>`
+  }
+
   function renderDesktopsTab() {
     const isSecure = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]'
     let h = renderTopBar()
 
     if (!isSecure) {
-      h += linuxHubHere()
+      h += desktopHere()
         ? `<div class="callout">
         <div>
           <b>Enable Tailscale HTTPS for desktop streaming</b>
-          Browsers require HTTPS (or localhost) for WebCodecs hardware video decoding, clipboard sync, and Fullscreen Keyboard Lock. On this machine, serve reflexd over your tailnet with <code>reflex-tailscale --on</code> (Settings → Tailscale): it takes a free Serve port and leaves other services’ ports alone.
-          <div style="margin-top:8px"><button type="button" class="btn sm" data-tailscale="on">Copy command</button></div>
+          Browsers require HTTPS (or localhost) for WebCodecs hardware video decoding, clipboard sync, and Fullscreen Keyboard Lock. On this machine, serve reflexd over your tailnet on a free Serve port without touching other services.
+          <div style="margin-top:8px"><button type="button" class="btn sm primary" data-tailscale-action="on"${tailscaleBusy ? ' disabled' : ''}>${tailscaleBusy ? 'Enabling…' : 'Enable HTTPS'}</button></div>
         </div>
       </div>`
         : `<div class="callout">
         <div>
-          <b>Enable Tailscale HTTPS for Mac desktop streaming</b>
+          <b>Enable Tailscale HTTPS for desktop streaming</b>
           Browsers require HTTPS (or localhost) for WebCodecs hardware video decoding, clipboard sync, and Fullscreen Keyboard Lock. Turn on HTTPS in <b>Reflex → Settings → Phone → Enable HTTPS</b>.
         </div>
       </div>`
     }
 
+    h += renderDesktopSetupCard()
+
+    if (desktopsError && desktops.length === 0) {
+      h += `<div class="section" data-desktops-error><div class="group"><div class="desk-err-card">
+        <div><b>Could not load desktops</b><span>${esc(desktopsError)}</span></div>
+        <button type="button" class="btn sm primary" data-refresh-desktops>Retry</button>
+      </div></div></div>`
+      return h
+    }
+
     if (desktopsLoading && desktops.length === 0) {
-      h += `<div class="section"><div class="group"><div class="empty"><b>Discovering your Macs…</b>Checking this Mac and connected herdr-core machines.</div></div></div>`
+      h += `<div class="section"><div class="group"><div class="empty"><b>Discovering your desktops…</b>Checking this desktop and connected herdr-core machines.</div></div></div>`
       return h
     }
 
@@ -2996,8 +3100,12 @@
       // (the #machines link opens that pane); on a Mac it is the app's pane.
       h += linuxHubHere()
         ? `<div class="section"><div class="group"><div class="empty"><b>No machine is streaming yet</b>Settings › Machines lists the machines hc reaches and the agents on them. <a href="#machines" data-open-settings-pane="machines">All Settings…</a></div></div></div>`
-        : `<div class="section"><div class="group"><div class="empty"><b>No Macs found</b>Add Macs in Reflex → Settings → Machines to stream their screens here.</div></div></div>`
+        : `<div class="section"><div class="group"><div class="empty"><b>No desktops found</b>Add machines in Reflex → Settings → Machines to stream their screens here.</div></div></div>`
       return h
+    }
+
+    if (desktopsError) {
+      h += `<div class="callout"><div><b>Desktop refresh failed</b>${esc(desktopsError)} <button type="button" class="btn sm" data-refresh-desktops style="margin-left:8px">Retry</button></div></div>`
     }
 
     h += `<div class="section"><div class="label">Desktops <span class="n">${desktops.length}</span></div><div class="desktop-grid">`
@@ -3057,8 +3165,8 @@
           </div>`
         } else if (d.voxlInstalled === false && !live) {
           errBlock = `<div class="dcard-err">
-            Install <b>voxl</b> on ${d.local ? 'this Mac' : esc(d.name || d.id)}:
-            <div class="dcard-cmd">brew install x264 opus pkgconf esbuild && cargo install voxl-server</div>
+            Install <b>voxl</b> on ${d.local ? (d.os === 'linux' ? 'this desktop' : 'this Mac') : esc(d.name || d.id)}:
+            <div class="dcard-cmd">${d.os === 'linux' ? 'cargo install --locked voxl-server' : 'brew install x264 opus pkgconf esbuild && cargo install voxl-server'}</div>
           </div>`
         }
 
@@ -3068,6 +3176,9 @@
             ? `<span class="dcard-tag" title="Install BlackHole 2ch on this Mac for phone microphone passthrough">No mic loopback (brew install blackhole-2ch)</span>`
             : ''
 
+        const localSub = d.os === 'linux' ? 'This desktop' : 'This Mac'
+        const hostLabel = d.local ? localSub : d.directUrl ? new URL(d.directUrl).host : d.host || d.id
+
         return `<div class="dcard${live ? ' live' : ''}">
           <div class="dcard-head">
             <div class="dcard-icon${d.local ? ' local' : ''}">
@@ -3076,7 +3187,7 @@
             </div>
             <div class="dcard-meta">
               <b>${esc(d.name || d.id)}</b>
-              <span>${d.local ? 'This Mac' : d.directUrl ? esc(new URL(d.directUrl).host) : esc(d.host || d.id)}${d.model && d.model !== 'This Mac' ? ` · ${esc(d.model)}` : ''}</span>
+              <span>${esc(hostLabel)}${d.model && d.model !== 'This Mac' && d.model !== 'This Machine' ? ` · ${esc(d.model)}` : ''}</span>
             </div>
           </div>
           <div class="dcard-status"><span>${esc(statusLine)}${d.readOnly ? ' · Watch' : ''}</span>${micTag}</div>
@@ -3142,16 +3253,16 @@
               : ''
           }
           <div class="pref-row">
-            <div><b>Match Viewer Resolution</b><span>Dynamically resize this Mac's display to match the viewer window.</span></div>
+            <div><b>Match Viewer Resolution</b><span>Dynamically resize this desktop's display to match the viewer window.</span></div>
             <button type="button" class="btn sm${s.enableResize ? ' primary' : ''}" data-ds-toggle="enableResize">${s.enableResize ? 'On' : 'Off'}</button>
           </div>
           <div class="pref-row">
-            <div><b>Clipboard Sync</b><span>Direction for copy/paste sync between viewer and Mac.</span></div>
+            <div><b>Clipboard Sync</b><span>Direction for copy/paste sync between viewer and desktop.</span></div>
             <select class="ds-select" data-ds-field="enableClipboard">${optList(
               [
                 ['true', 'Two-way'],
-                ['in', 'To Mac only'],
-                ['out', 'From Mac only'],
+                ['in', 'To desktop only'],
+                ['out', 'From desktop only'],
                 ['false', 'Off'],
               ],
               s.enableClipboard,
@@ -3676,31 +3787,26 @@
     }
     const warnings = login && Array.isArray(login.warnings) ? login.warnings : []
     const behind = login && Array.isArray(login.behind) ? login.behind : []
-    // Nothing here acts: reflexd serves no endpoint that writes a profile
-    // (ENDPOINTS in daemon/src/main.ts) and a page cannot open a terminal, so
-    // each control copies the line that does it and its label says Copy.
-    // ProfilesPane-1.6's "applies at once, rolls back with an alert" and the
-    // board's armed Remove / busy Sign in need that writer; until one exists,
-    // a label promising the act would lie (the profile would still be there).
     const acts = []
     if (missing) {
       acts.push(
-        `<button type="button" class="btn sm" data-prof-run="reflex profile login '${esc(spec)}'" title="Copy: reflex profile login '${esc(spec)}'">Copy · sign in</button>`,
+        `<button type="button" class="btn sm" data-prof-login="${esc(spec)}"${profileBusy === `login:${spec}` ? ' disabled' : ''}>${profileBusy === `login:${spec}` ? 'Opening…' : 'Sign in'}</button>`,
       )
     } else if (!isDefault) {
-      // The chip above is this machine's default for a bare harness, which
-      // `reflex profile default` writes (~/.reflex/profiles/defaults, read back
-      // as /api/config defaults); `reflex settings harness` is a different
-      // setting (what new sessions start as, the tiles above).
       acts.push(
-        `<button type="button" class="btn sm" data-prof-run="reflex profile default '${esc(spec)}'" title="Copy: reflex profile default '${esc(spec)}'">Copy · make default</button>`,
+        `<button type="button" class="btn sm" data-prof-default="${esc(spec)}"${profileBusy === `default:${spec}` ? ' disabled' : ''}>${profileBusy === `default:${spec}` ? 'Saving…' : 'Make default'}</button>`,
       )
     }
-    // `reflex profile rm` refuses a line without --yes, so the copy keeps it;
-    // its consequence is in the title, not in a red button that does nothing.
-    acts.push(
-      `<button type="button" class="btn sm" data-prof-run="reflex profile rm '${esc(spec)}' --yes" title="Copy: reflex profile rm '${esc(spec)}' --yes (its login and sessions here are deleted)">Copy · remove</button>`,
-    )
+    if (confirmProfileRemove === spec) {
+      acts.push(
+        `<button type="button" class="btn sm danger" data-prof-remove-yes="${esc(spec)}"${profileBusy === `remove:${spec}` ? ' disabled' : ''}>${profileBusy === `remove:${spec}` ? 'Removing…' : 'Confirm remove'}</button>` +
+          `<button type="button" class="btn sm" data-prof-remove-no>Cancel</button>`,
+      )
+    } else {
+      acts.push(
+        `<button type="button" class="btn sm" data-prof-remove="${esc(spec)}" title="Remove ${esc(spec)} (its login and sessions here are deleted)">Remove…</button>`,
+      )
+    }
     return (
       '<div class="prof-card"><div class="prof-top"><span class="prof-spec">' +
       specHtml(spec) +
@@ -3743,7 +3849,7 @@
           .join('')
         const box = tint ? ` style="border-color:${tint}66"` : ''
         const head = tint ? ` style="color:${tint}"` : ''
-        const tip = `Copy the line that makes a bare ${h} on ${title} start as another profile`
+        const tip = `Set what a bare ${h} on ${title} starts as`
         return (
           `<span class="prof-pick" title="${esc(tip)}"${box}>` +
           `<span class="prof-pick-h"${head}>${esc(h)}</span>` +
@@ -3786,14 +3892,13 @@
       (choices
         .map((spec) => {
           const on = spec === dflt
-          const cmd = `reflex settings harness '${spec}'`
-          const tip = (on ? `New sessions start as ${spec}. ` : '') + `Copy: ${cmd}`
-          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-run="${esc(cmd)}" aria-pressed="${on}" title="${esc(tip)}">${specHtml(spec)}</button>`
+          const tip = on ? `New sessions start as ${spec}.` : `Set default harness to ${spec}`
+          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-harness="${esc(spec)}" aria-pressed="${on}" title="${esc(tip)}">${specHtml(spec)}</button>`
         })
         .join('') || '<span class="prof-none">No harness is offered yet.</span>') +
       '</div>'
     h +=
-      '<div class="prof-detail">A tile copies the line that changes this: run it in a terminal and open Settings again. It applies when routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks one for one session.</div></div></div>'
+      '<div class="prof-detail">Applies immediately when routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks one for one session.</div></div></div>'
 
     const cards = specs.map((spec) => profileCard(spec))
     if (!specs.length) {
@@ -3804,12 +3909,12 @@
       )
     } else if (!here) {
       cards.push(
-        '<div class="prof-none">Logins are not read here yet: run the line below once and they show with their state. Until then no profile is hidden.</div>',
+        '<div class="prof-none">Logins are not read here yet: click Refresh to scan logins and plan usage. Until then no profile is hidden.</div>',
       )
     }
     h += '<div class="section"><div class="label">Accounts'
     h +=
-      '<button type="button" class="prof-refresh" data-prof-run="reflex profiles" title="Copy: reflex profiles — writes the file this page reads; open Settings again to see it">Copy · refresh</button>'
+      `<button type="button" class="prof-refresh" data-prof-refresh${profileBusy === 'refresh' ? ' disabled' : ''}>${profileBusy === 'refresh' ? 'Refreshing…' : 'Refresh'}</button>`
     h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div>'
     h +=
       '<div class="prof-detail">Usage is each plan\'s, as Claude, ChatGPT and Antigravity report it, ' +
@@ -3820,14 +3925,14 @@
     h += '<div class="section"><div class="label">Default on each machine</div><div class="group">'
     for (const place of machinePlaces()) h += machinePlaceRow(place)
     h +=
-      '<div class="prof-detail">A picker copies the line that sets that machine’s default: run it in a terminal and open Settings again. A bare agent on that machine (claude, codex, agy…) starts in its default. A session stays in the profile it started in.</div></div></div>'
+      '<div class="prof-detail">Choosing a profile updates that machine’s default immediately. A bare agent on that machine (claude, codex, agy…) starts in its default. A session stays in the profile it started in.</div></div></div>'
 
     const signIn = "reflex profile login 'claude[work]'"
     const seed = "reflex keys seed 'claude[work]'"
     h += '<div class="section"><div class="label">Add a profile</div><div class="group">'
     h += here
-      ? '<div class="prof-detail">In a terminal: sign it in, then hand it to this desktop to keep fresh and share.</div>'
-      : '<div class="prof-detail">In a terminal: sign it in. It is kept under ~/.reflex/profiles on this desktop; a Mac that keeps logins fresh hands it out (there: reflex keys seed).</div>'
+      ? '<div class="prof-detail">Sign in to a profile in a terminal, then hand it to this desktop to keep fresh and share.</div>'
+      : '<div class="prof-detail">Sign in to a profile in a terminal. It is kept under ~/.reflex/profiles on this desktop; a Mac that keeps logins fresh hands it out (there: reflex keys seed).</div>'
     h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
     h += '</div></div>'
 
@@ -3840,20 +3945,12 @@
       spots
         .map((p) => {
           const on = p.name === current
-          const cmd = p.name ? `reflex settings machine ${p.name}` : 'reflex settings machine -'
-          const tip = 'Copy: ' + cmd
-          return `<button type="button" data-prof-run="${esc(cmd)}" aria-pressed="${on}" title="${esc(tip)}">${esc(p.label)}</button>`
+          return `<button type="button" data-default-machine="${esc(p.name)}" aria-pressed="${on}">${esc(p.label)}</button>`
         })
         .join('') +
       '</div>'
     h +=
-      '<div class="prof-detail" style="padding:10px 0 0">A button copies the line that changes this: run it in a terminal and open Settings again. It applies when routing or the Ask bar starts a session and you named no machine; @vps in the Ask bar picks another for one session.</div>'
-    h += '</div></div>'
-
-    h += '<div class="section"><div class="label">In a terminal</div><div class="group">'
-    h +=
-      '<div class="prof-detail">Every control above says Copy and hands over one line: run it in a terminal and open Settings again. A page cannot run it: reflexd starts no commands and writes no profile, so what is on screen changes only when that line runs.</div>'
-    h += profileCommandRow(profilesDraft || 'reflex profiles')
+      '<div class="prof-detail" style="padding:10px 0 0">Applies when routing or the Ask bar starts a session and you named no machine; @vps in the Ask bar picks another for one session.</div>'
     h += '</div></div>'
     return h
   }
@@ -4423,18 +4520,28 @@
   function renderRemoteRows() {
     const r = remoteState
     if (!r) return ''
-    const cmd = (c) => `<code>${esc(c)}</code>`
-    const copy = (command, label) =>
-      `<button type="button" class="btn sm" data-copy-cmd="${esc(command)}" data-copy-label="${esc(label)}">${esc(label)}</button>`
+    const locked = !desktopHere()
+    const dis = locked || daemonSettingsBusy ? ' disabled' : ''
+    const s = currentSettingsObj()
+    const lanOn = s.remoteLAN === true
     const when = r.at ? new Date(r.at * 1000).toLocaleString() : ''
     let h = `<div class="pref-row">
         <div><b>${r.on ? 'Your phone and browsers can reach Reflex' : 'Reflex is on this machine only'}</b><span>${
           r.on
             ? `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env, so ${esc(r.url || 'this network')} answers.`
             : `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env: only this machine reaches it.`
-        } Reflex restarts to take the change, so it is a command, not a click here: ${cmd(r.on ? 'reflex-remote off' : 'reflex-remote on')}${when ? ` (last changed ${esc(when)})` : ''}.</span></div>
-        ${copy(r.on ? 'reflex-remote off' : 'reflex-remote on', r.on ? 'Stop' : 'Allow')}
+        }${when ? ` (last changed ${esc(when)})` : ''}</span></div>
+        <button type="button" class="btn sm${r.on ? ' primary' : ''}" data-setting-toggle="remote"${dis}>${r.on ? 'On' : 'Off'}</button>
+      </div>
+      <div class="pref-row">
+        <div><b>Allow on LAN / Wi-Fi</b><span>Listen on this network interface even without Tailscale (plain HTTP on trusted Wi-Fi only).</span></div>
+        <button type="button" class="btn sm${lanOn ? ' primary' : ''}" data-setting-toggle="remoteLAN"${dis}>${lanOn ? 'On' : 'Off'}</button>
       </div>`
+    if (daemonSettingsError) {
+      h += `<div class="pref-row"><div><span style="color:var(--amber)">${esc(daemonSettingsError)}</span></div></div>`
+    } else if (locked) {
+      h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
+    }
     if (r.on && !r.tailnet) {
       h += `<div class="pref-row">
         <div><b>Allow on this Wi-Fi</b><span>No Tailscale on this machine, so that address is plain HTTP on your network, unencrypted: a phone on the same Wi-Fi can reach Reflex, and so can anyone else on it. Fine on your own network, not on a shared one.</span></div>
@@ -4444,15 +4551,33 @@
         <div><b>Over Tailscale</b><span>Tailscale is up, so that address works wherever your tailnet is; on this Wi-Fi it is plain HTTP.</span></div>
       </div>`
     }
+    const safeSvg =
+      pairResult && typeof pairResult.svg === 'string' && /^\s*<svg[\s\S]*<\/svg>\s*$/i.test(pairResult.svg) && !/<script|<foreignObject|javascript:|on[a-z]+\s*=/i.test(pairResult.svg)
+        ? pairResult.svg
+        : ''
+    const pairUrl = pairResult && typeof pairResult.url === 'string' ? pairResult.url : ''
     h += `<div class="pref-row">
-        <div><b>Pair a phone</b><span>${cmd('reflex-remote pair')} turns the remote on if it is off, then prints a one-time code and the URL to open or scan. The code pairs one phone or browser, and goes by itself after ten minutes.</span></div>
-        ${copy('reflex-remote pair', 'Pair')}
-      </div>
-      <div class="pref-row">
-        <div><b>Sign out every browser</b><span>${cmd('reflex-remote sign-out')} writes a new token and restarts Reflex, so every paired phone and browser needs a pairing code again.${
-          r.pairing ? ' A pairing code is live now.' : ''
-        }</span></div>
-        ${copy('reflex-remote sign-out', 'Sign out all')}
+        <div><b>Pair a phone</b><span>Generates a one-time pairing link and QR code, good for ten minutes.${r.pairing ? ' A pairing code is live now.' : ''}</span></div>
+        <button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>${pairBusy ? 'Pairing…' : 'Pair'}</button>
+      </div>`
+    if (pairActionError) {
+      h += `<div class="pref-row"><div><span style="color:var(--red)">${esc(pairActionError)}</span></div></div>`
+    }
+    if (pairUrl || safeSvg) {
+      h += `<div class="pair-qr-box" data-pair-result>`
+      if (safeSvg) h += `<div class="pair-qr-svg"><img alt="Pairing QR" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeSvg)}"></div>`
+      if (pairUrl) {
+        h += `<div class="pair-qr-url">${esc(pairUrl)}</div><div><button type="button" class="btn sm" data-copy-cmd="${esc(pairUrl)}">Copy link</button></div>`
+      }
+      h += `</div>`
+    }
+    h += `<div class="pref-row">
+        <div><b>Sign out every browser</b><span>Writes a new token and restarts Reflex, so every paired phone and browser needs a pairing code again.</span></div>
+        ${
+          confirmRotateToken
+            ? `<div style="display:flex;gap:6px"><button type="button" class="btn sm danger" data-rotate-yes${locked || rotateBusy ? ' disabled' : ''}>${rotateBusy ? 'Signing out…' : 'Confirm'}</button><button type="button" class="btn sm" data-rotate-no>Cancel</button></div>`
+            : `<button type="button" class="btn sm danger" data-rotate-token${locked || rotateBusy ? ' disabled' : ''}>Sign out all</button>`
+        }
       </div>`
     return h
   }
@@ -4648,7 +4773,7 @@
   // roots, installed harnesses on PATH, default harness, and decision provider.
   // Gated strictly on linuxHubHere(), never browser UA.
   const SETUP_BIN = 'reflex-roots'
-  const SETUP_HARNESSES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
+  const SETUP_HARNESSES = ['claude', 'codex', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok', 'agy']
   const REPORTING_HARNESSES = ['claude', 'pi', 'pi-fabric']
   const SETUP_PROVIDERS = {
     typesafe: 'TypeSafe Jev',
@@ -4825,6 +4950,129 @@
     }
   }
 
+  function currentRootsList() {
+    const s = currentSettingsObj()
+    if (Array.isArray(s.roots) && s.roots.length > 0) return [...s.roots]
+    if (setupState && setupState.rootsMode === 'explicit' && Array.isArray(setupState.roots)) return [...setupState.roots]
+    return []
+  }
+
+  async function addRootPath(raw) {
+    const t = String(raw || '').trim()
+    if (!isValidRootInput(t)) {
+      toast('Enter an absolute path starting with / (no colons, quotes, or backslashes)', {bad: true})
+      return false
+    }
+    const existing = currentRootsList()
+    const next = existing.includes(t) ? existing : [...existing, t]
+    const ok = await saveSetting({roots: next}, {quiet: true})
+    if (ok) {
+      rootsAddPath = ''
+      toast(`Added ${t}`)
+      void api('/api/reindex', {}).catch(() => {})
+      if (activeTab === 'settings') render(true)
+    }
+    return ok
+  }
+
+  async function removeRootPath(p) {
+    const target = String(p || '').trim()
+    if (!target) return
+    try {
+      await runAction('folderRemove', [target])
+    } catch {}
+    const remaining = currentRootsList().filter((r) => r !== target)
+    await saveSetting({roots: remaining}, {quiet: true})
+    toast(`Removed ${target}`)
+  }
+
+  async function refreshRailStatus(showToast = false) {
+    if (!linuxHubHere() || railBusy) return
+    railBusy = true
+    if (activeTab === 'settings') render(true)
+    try {
+      const res = await runAction('railStatus')
+      if (res && res.ok && res.data && typeof res.data === 'object') {
+        railStatusData = res.data
+        if (showToast && res.text) toast(res.text)
+      } else if (showToast && res && res.text) {
+        toast(res.text, {bad: res.ok === false})
+      }
+    } catch (err) {
+      if (showToast) toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not check rail status.', {bad: true})
+    } finally {
+      railBusy = false
+      if (activeTab === 'settings') render(true)
+    }
+  }
+
+  async function refreshUpdatesViaAction(quiet = false) {
+    if (!linuxHubHere() || updatesBusy) return
+    updatesBusy = true
+    if (activeTab === 'settings') render(true)
+    try {
+      const res = await runAction('updatesCheck', [], {timeoutMs: 30000})
+      const rx = settingsRegistry()
+      if (res && res.ok) {
+        const parsed = rx && typeof rx.parseToolUpdatesData === 'function' ? rx.parseToolUpdatesData(res.data) : null
+        if (parsed) toolUpdates = parsed
+        if (!quiet) toast(res.text || 'Checked for updates')
+      } else if (!quiet && res && res.text) {
+        toast(res.text, {bad: true})
+      }
+    } catch (err) {
+      if (!quiet) toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not check updates.', {bad: true})
+    } finally {
+      updatesBusy = false
+      if (activeTab === 'settings') render(true)
+    }
+  }
+
+  async function refreshHooksStatus(showToast = false) {
+    if (!linuxHubHere() || hooksBusy) return
+    hooksBusy = true
+    if (activeTab === 'settings') render(true)
+    try {
+      const res = await runAction('hooksStatus')
+      const rx = settingsRegistry()
+      const parsed = rx && typeof rx.parseHooksStatus === 'function' ? rx.parseHooksStatus(res && res.data) : null
+      if (res && res.ok && parsed) {
+        hooksStatusData = parsed
+        if (showToast && res.text) toast(res.text)
+      } else if (showToast && res && res.text) {
+        toast(res.text, {bad: res.ok === false})
+      }
+    } catch (err) {
+      if (showToast) toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not check hooks.', {bad: true})
+    } finally {
+      hooksBusy = false
+      if (activeTab === 'settings') render(true)
+    }
+  }
+
+  async function runHooksAction(action, args = []) {
+    if (!linuxHubHere() || hooksBusy) return
+    hooksBusy = true
+    render(true)
+    try {
+      const res = await runAction(action, args)
+      const rx = settingsRegistry()
+      const parsed = rx && typeof rx.parseHooksStatus === 'function' ? rx.parseHooksStatus(res && res.data) : null
+      if (res && res.ok) {
+        if (parsed) hooksStatusData = parsed
+        else void refreshHooksStatus(false)
+        toast(res.text || 'Updated hooks')
+      } else {
+        toast((res && res.text) || 'Hook action failed', {bad: true})
+      }
+    } catch (err) {
+      toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not update hooks.', {bad: true})
+    } finally {
+      hooksBusy = false
+      render(true)
+    }
+  }
+
   function setupMissingCount() {
     const rx = settingsRegistry()
     if (!rx || !linuxHubHere() || !setupChecks) return 0
@@ -4848,6 +5096,11 @@
         : setupState?.harnesses?.length
           ? setupState.harnesses
           : SETUP_HARNESSES
+    const rx = settingsRegistry()
+    if (rx && typeof rx.sortHarnesses === 'function') {
+      const sorted = rx.sortHarnesses(raw)
+      return sorted.length ? sorted : SETUP_HARNESSES
+    }
     const out = []
     const seen = new Set()
     for (const item of raw) {
@@ -4856,6 +5109,7 @@
       seen.add(s)
       out.push(s)
     }
+    out.sort((a, b) => harnessRank(a) - harnessRank(b))
     return out.length ? out : SETUP_HARNESSES
   }
 
@@ -5094,22 +5348,27 @@
     // The line to print: the chord that is bound, else the one to try first.
     const line = bindLine(b.chord || 'SUPER+R')
     const openIt = cmd('omarchy-shell reflex.rail ask')
-    const state =
+    const stateText =
       b.state === 'bound'
         ? `${cmd(b.chord)} opens the Ask bar: ${cmd(line)} is in ~/.config/hypr/bindings.lua. There is no Accessibility permission on Linux, so the bind is the whole story.`
         : b.state === 'taken'
           ? `SUPER+R and SUPER+ALT+R are another bind's, so nothing is bound. Open it with ${openIt}, or add your own line: ${cmd(line)}`
           : b.state === 'unasked'
-            ? `Hyprland did not answer when Reflex was installed (a TTY or SSH cannot ask it), so nothing was bound. Run ${cmd('linux/install.sh')} inside Hyprland, or open it with ${openIt}.`
+            ? `Hyprland did not answer when Reflex was installed (a TTY or SSH cannot ask it), so nothing was bound. Click Install hotkey inside Hyprland, or open it with ${openIt}.`
             : b.state === 'missing'
-              ? `There is no ~/.config/hypr/bindings.lua, so nothing was bound. Create it with ${cmd(line)}, or open it with ${openIt}.`
+              ? `There is no ~/.config/hypr/bindings.lua, so nothing was bound. Click Install hotkey, or create it with ${cmd(line)}.`
               : b.state === 'unread'
                 ? 'Your bindings.lua has the Reflex Ask line, but its chord could not be read here: it is whatever that line says.'
-                : `The Ask bar's chord is not recorded yet. Run ${cmd('linux/install.sh')} again, or open it with ${openIt}.`
-    return `<div class="section"><div class="label">Ask hotkey</div><div class="group">
-      <div class="pref-row"><div><b>Ask bar</b><span>${state}</span></div>${
-        b.state === 'bound' ? '' : copy(line, 'Copy bind')
-      }</div>
+                : `The Ask bar's chord is not recorded yet. Click Install hotkey, or open it with ${openIt}.`
+    const badge = b.state === 'bound' ? `<span class="route-provider-badge">Ready · ${esc(b.chord)}</span>` : '<span class="route-provider-key">Not bound</span>'
+    const actionBtn =
+      b.state === 'bound'
+        ? ''
+        : desktopHere()
+          ? `<button type="button" class="btn sm primary" data-hotkey-install${hotkeyBusy ? ' disabled' : ''}>${hotkeyBusy ? 'Installing…' : 'Install hotkey'}</button>`
+          : copy(line, 'Copy bind')
+    return `<div class="section" data-ask-hotkey><div class="label">Ask hotkey ${badge}</div><div class="group">
+      <div class="pref-row"><div><b>Ask bar</b><span>${stateText}</span></div>${actionBtn}</div>
     </div></div>`
   }
 
@@ -5241,20 +5500,84 @@
       </div>
     </div></div>`
 
-    if (linuxHubHere() && wants('general')) h += `<div class="section"><div class="label">Keep awake</div><div class="group">
-      <div class="pref-row"><div><b>${esc(awakeText(awakeState) || 'Keep awake is not reporting')}</b><span>${
-        awakeState
-          ? (awakeState.battery ? `Battery at ${awakeState.percent}%` : 'No battery on this machine')
-          : 'Reflex starts reflex-awake when the rail connects to reflexd; a helper that stopped rewrites nothing, so its last state is not shown.'
-      }</span></div></div>
-      <div class="pref-row"><div><b>Mode</b><span>REFLEX_AWAKE_MODE in ~/.local/share/reflex/reflexd.env: off, agents, or always. Applied within 20 s, no restart.</span></div><div style="font:600 13px var(--mono)">${esc(
-        awakeState ? { off: 'Off', agents: 'While agents work', always: 'Always' }[awakeState.mode] : '—',
-      )}</div></div>
-      <div class="pref-row"><div><b>Battery floor</b><span>REFLEX_AWAKE_BATTERY: lets go at or below this charge, 0 = never. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${
-        awakeState ? (awakeState.floor === 0 ? 'Never' : `${awakeState.floor}%`) : '—'
-      }</div></div>
-      <div class="pref-row"><div><b>Also block idle</b><span>REFLEX_AWAKE_DISPLAY=1 adds logind's idle lock, not only sleep. Your compositor (Hypridle) may still dim the screen. Set in reflexd.env, applied within 20 s.</span></div><div style="font:600 13px var(--mono)">${awakeState ? (awakeState.display ? 'On' : 'Off') : '—'}</div></div>
-    </div></div>`
+    if (linuxHubHere() && wants('general')) {
+      ensureSettings()
+      const s = currentSettingsObj()
+      const startCoreOn = s.startCore !== false
+      const awakeModeVal = s.awakeMode || awakeState?.mode || 'agents'
+      const awakeBatteryVal = Number.isFinite(Number(s.awakeBattery)) ? Number(s.awakeBattery) : (awakeState?.floor ?? 20)
+      const awakeDisplayOn = typeof s.awakeDisplay === 'boolean' ? s.awakeDisplay : Boolean(awakeState?.display)
+      const notifyWaitingOn = s.notifyWaiting !== false
+      const notifyDoneOn = s.notifyDone !== false
+      const notifyPostsOn = s.notifyPosts !== false
+      const openInVal = typeof s.openIn === 'string' ? s.openIn : ''
+      const harnessVal = s.harness || effectiveSetupHarness()
+      const openInChoices = Array.isArray(openInTargets) && openInTargets.length
+        ? openInTargets
+        : [
+            {id: '', name: 'Default (Ask / herdr)'},
+            {id: 'attach', name: 'Terminal (attach)'},
+            {id: 'files', name: 'Files'},
+            {id: 'shell', name: 'Shell'},
+          ]
+      if (openInVal && !openInChoices.some((x) => x.id === openInVal)) {
+        openInChoices.push({id: openInVal, name: openInVal})
+      }
+      const harnessList = setupHarnessChoices()
+      if (harnessVal && !harnessList.includes(harnessVal)) harnessList.unshift(harnessVal)
+      h += `<div class="section" data-general-settings><div class="label">Startup &amp; Defaults</div><div class="group">
+        <div class="pref-row"><div><b>Start herdr-core automatically</b><span>Start hc when Reflex launches if it is not running yet.</span></div>
+          <button type="button" class="btn sm${startCoreOn ? ' primary' : ''}" data-setting-toggle="startCore"${daemonSettingsBusy ? ' disabled' : ''}>${startCoreOn ? 'On' : 'Off'}</button>
+        </div>
+        <div class="pref-row"><div><b>Default agent</b><span>Harness used when a new session starts without a /harness override.</span></div>
+          <select data-setting-select="harness"${daemonSettingsBusy ? ' disabled' : ''}>${harnessList.map((sp) => `<option value="${esc(sp)}"${sp === harnessVal ? ' selected' : ''}>${esc(sp)}</option>`).join('')}</select>
+        </div>
+        <div class="pref-row"><div><b>Open agent folders in</b><span>Where clicking a session folder opens by default.</span></div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <select data-setting-select="openIn"${daemonSettingsBusy ? ' disabled' : ''}>${openInChoices.map((o) => `<option value="${esc(o.id)}"${o.id === openInVal ? ' selected' : ''}>${esc(o.name || o.id)}</option>`).join('')}</select>
+            <button type="button" class="btn sm" data-open-in-refresh${openInBusy ? ' disabled' : ''}>${openInBusy ? '…' : 'Refresh'}</button>
+          </div>
+        </div>
+      </div></div>`
+      h += `<div class="section"><div class="label">Keep awake</div><div class="group">
+        <div class="pref-row"><div><b>${esc(awakeText(awakeState) || 'Keep awake is not reporting')}</b><span>${
+          awakeState
+            ? (awakeState.battery ? `Battery at ${awakeState.percent}%` : 'No battery on this machine')
+            : 'Reflex starts reflex-awake when the rail connects to reflexd.'
+        }</span></div></div>
+        <div class="pref-row"><div><b>Mode</b><span>Keep this desktop awake while agents work or always.</span></div>
+          <div class="seg">${[
+            ['off', 'Off'],
+            ['agents', 'Agents'],
+            ['always', 'Always'],
+          ].map(([v, lbl]) => `<button type="button" data-setting-set="awakeMode" data-setting-val="${v}" aria-pressed="${awakeModeVal === v}">${lbl}</button>`).join('')}</div>
+        </div>
+        <div class="pref-row"><div><b>Battery floor</b><span>Release keep-awake at or below this battery charge.</span></div>
+          <select data-setting-num="awakeBattery"${daemonSettingsBusy ? ' disabled' : ''}>${[
+            [0, 'Never'],
+            [10, '10%'],
+            [15, '15%'],
+            [20, '20%'],
+            [30, '30%'],
+            [50, '50%'],
+          ].map(([v, lbl]) => `<option value="${v}"${awakeBatteryVal === v ? ' selected' : ''}>${lbl}</option>`).join('')}</select>
+        </div>
+        <div class="pref-row"><div><b>Also block idle</b><span>Inhibit screen idle lock in addition to system sleep.</span></div>
+          <button type="button" class="btn sm${awakeDisplayOn ? ' primary' : ''}" data-setting-toggle="awakeDisplay"${daemonSettingsBusy ? ' disabled' : ''}>${awakeDisplayOn ? 'On' : 'Off'}</button>
+        </div>
+      </div></div>`
+      h += `<div class="section" data-notify-settings><div class="label">Notifications</div><div class="group">
+        <div class="pref-row"><div><b>Agent needs you</b><span>Notify when an agent asks a question or waits on approval.</span></div>
+          <button type="button" class="btn sm${notifyWaitingOn ? ' primary' : ''}" data-setting-toggle="notifyWaiting"${daemonSettingsBusy ? ' disabled' : ''}>${notifyWaitingOn ? 'On' : 'Off'}</button>
+        </div>
+        <div class="pref-row"><div><b>Finished turns</b><span>Notify when an agent finishes a turn.</span></div>
+          <button type="button" class="btn sm${notifyDoneOn ? ' primary' : ''}" data-setting-toggle="notifyDone"${daemonSettingsBusy ? ' disabled' : ''}>${notifyDoneOn ? 'On' : 'Off'}</button>
+        </div>
+        <div class="pref-row"><div><b>Feed posts</b><span>Notify when a new post lands in For You.</span></div>
+          <button type="button" class="btn sm${notifyPostsOn ? ' primary' : ''}" data-setting-toggle="notifyPosts"${daemonSettingsBusy ? ' disabled' : ''}>${notifyPostsOn ? 'On' : 'Off'}</button>
+        </div>
+      </div></div>`
+    }
 
     if (wants('phone')) {
       if (linuxHub)
@@ -5270,20 +5593,52 @@
     // at start, written by the Linux wrapper alone: a web page can reach
     // neither secret-tool nor systemctl, and the Mac app has the pane itself.
     const routeLocal = (desktops || []).find((d) => d && d.local)
-    const routeLinux = Boolean(routeLocal && routeLocal.os === 'linux')
-    const routeRow = (title, detail, cmd) =>
-      `<div class="pref-row"><div><b>${esc(title)}</b><span>${esc(detail)}</span><code class="route-cmd">${esc(cmd)}</code></div><button type="button" class="btn sm" data-route-copy="${esc(cmd)}">Copy</button></div>`
-    const routeCmdRows = routeLinux
-      ? routeRow(
-          'Pick a model',
-          'TypeSafe Jev, Gemini Decision, OpenAI Decisions, SubQ Snap, OpenRouter, Vercel — with the one the Ask bar routes with marked and every model that already has a key saved. This page cannot read that, so the command prints it; switching is a line in reflexd.env and a restart, and so happens in a terminal.',
-          `${ROUTE_BIN} providers`,
-        ) +
-        routeRow('Switch model', 'One of the six in place of gemini: written to reflexd.env, then reflexd restarts.', `${ROUTE_BIN} use gemini`) +
-        routeRow('Extended context', 'TypeSafe’s opt-in 262k window, for large routing or gate states; slower than the default. Off is the same command with off.', `${ROUTE_BIN} long-context on`) +
-        routeRow('Credential command', 'A JSON argv that prints the key; it outranks the keyring, and - goes back to the keyring.', `${ROUTE_BIN} credential '["op","read","op://Vault/Jev/credential"]'`) +
-        routeRow('Save a key', 'Stores this model’s key in your keyring, hidden as you paste it; reflexd restarts and the test above runs.', `${ROUTE_BIN} key`) +
-        routeRow('Remove the key', 'Deletes that key from your keyring and restarts reflexd.', `${ROUTE_BIN} key --remove`)
+    const routeLinux = Boolean((routeLocal && routeLocal.os === 'linux') || linuxHubHere())
+    if (routeLinux) ensureSettings()
+    const rxProviders = settingsRegistry()?.JEV_PROVIDERS || [
+      {id: 'typesafe', name: 'TypeSafe Jev', subtitle: 'Direct Jev API'},
+      {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1 · 0.10+'},
+      {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna · 0.10+'},
+      {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap · jev-fabric 0.7+'},
+      {id: 'openrouter', name: 'OpenRouter', subtitle: 'OpenRouter gateway'},
+      {id: 'vercel', name: 'Vercel', subtitle: 'AI Gateway'},
+    ]
+    const sRoute = currentSettingsObj()
+    const activeProv = sRoute.jevProvider || setupState?.provider || 'typesafe'
+    const longCtxOn = sRoute.jevLongContext === true
+    const keyChk = (setupChecks || []).find((r) => r && /decision-key|jev-key|key/i.test(r.id))
+    const provTilesHtml = routeLinux
+      ? `<div class="route-providers" data-route-providers>${rxProviders
+          .map((p) => {
+            const active = p.id === activeProv
+            const saved =
+              routeSavedKeys.has(p.id) ||
+              (active && ((routePing && routePing.state === 'ok') || (keyChk && keyChk.ok)))
+            const removed = routeRemovedKeys.has(p.id) || (active && routePing && routePing.state === 'failed')
+            const keyBadge = saved
+              ? '<span class="route-provider-key saved">Key saved</span>'
+              : removed
+                ? '<span class="route-provider-key">No key</span>'
+                : '<span class="route-provider-key">Keyring</span>'
+            const keyLock = !desktopHere()
+            return `<div class="route-provider${active ? ' active' : ''}" data-route-provider="${esc(p.id)}">
+              <button type="button" class="route-provider-pick" data-route-select="${esc(p.id)}" aria-pressed="${active}">
+                <div class="route-provider-head"><b>${esc(p.name)}</b>${active ? '<span class="route-provider-badge">Active</span>' : ''}</div>
+                <div class="route-provider-sub">${esc(p.subtitle)}</div>
+              </button>
+              <div class="route-provider-meta">${keyBadge}</div>
+              <div class="route-provider-acts">
+                <button type="button" class="btn sm" data-route-key-open="${esc(p.id)}"${keyLock || routeKeyBusy === `open:${p.id}` ? ' disabled' : ''}>${routeKeyBusy === `open:${p.id}` ? 'Opening…' : 'Set key…'}</button>
+                <button type="button" class="btn sm" data-route-key-remove="${esc(p.id)}"${keyLock || routeKeyBusy === `remove:${p.id}` ? ' disabled' : ''}>${routeKeyBusy === `remove:${p.id}` ? 'Removing…' : 'Remove key'}</button>
+              </div>
+            </div>`
+          })
+          .join('')}</div>
+        <div class="pref-row">
+          <div><b>Extended context (262k)</b><span>TypeSafe’s opt-in 262k window for large routing or gate states; slower than the default.</span></div>
+          <button type="button" class="btn sm${longCtxOn ? ' primary' : ''}" data-setting-toggle="jevLongContext"${daemonSettingsBusy ? ' disabled' : ''}>${longCtxOn ? 'On' : 'Off'}</button>
+        </div>
+        ${routeKeyNote ? `<div class="pref-row"><div><span>${esc(routeKeyNote)}</span></div></div>` : ''}`
       : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe’s extended-context switch; on Linux, ~/.local/share/reflex/bin/reflex-route in a terminal.</span></div></div>'
 
     const routeCard = routeProbeBusy
@@ -5310,7 +5665,7 @@
         <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
       </div>
       <div id="routeCard" class="route-card"${routeCard ? '' : ' hidden'}>${routeCard}</div>
-      ${routeCmdRows}
+      ${provTilesHtml}
     </div></div>`
 
     // Linux only: the Mac app has this page too (scripts/build-app.sh ships
@@ -5338,7 +5693,7 @@
         <div class="pref-row"><div><b>Tailscale HTTPS</b><span>${esc(tsNote)}</span></div><div style="font:600 13px var(--mono)">${esc(tailscaleValue(ts))}</div></div>
         ${hostLine ? `<div class="pref-row"><div><b>This machine</b><span>${esc(hostLine)}${ts.userspace ? ' · tailscaled in userspace mode: no interface, tailnet traffic arrives on localhost' : ''}</span></div></div>` : ''}
         ${remoteBase ? `<div class="pref-row"><div><b>Address</b><span>${esc(ts.base)}</span></div><button type="button" class="btn sm" data-tailscale="copy">Copy URL</button></div>` : ''}
-        <div class="pref-row"><div><b>${on ? 'Turn off' : 'Enable HTTPS'}</b><span>Serves reflexd over your tailnet on the first free port (443, 8443, 10000) and leaves other services’ ports alone. Run it in a terminal: <code>${esc(tsCmd)}</code></span></div><button type="button" class="btn sm" data-tailscale="${on ? 'off' : 'on'}">${on ? 'Copy Turn Off' : 'Copy Enable'}</button></div>
+        <div class="pref-row"><div><b>${on ? 'Turn off' : 'Enable HTTPS'}</b><span>Serves reflexd over your tailnet on the first free port (443, 8443, 10000) and leaves other services’ ports alone.</span></div><button type="button" class="btn sm${on ? '' : ' primary'}" data-tailscale-action="${on ? 'off' : 'on'}"${!desktopHere() || tailscaleBusy ? ' disabled' : ''}>${tailscaleBusy ? (on ? 'Turning off…' : 'Enabling…') : on ? 'Turn off' : 'Enable HTTPS'}</button></div>
       </div></div>`
     }
 
@@ -5367,8 +5722,9 @@
     // (linux/bin/reflex-updates on a daily timer). Only drawn where the server
     // serves those rows: no Mac has that file, and no Linux path shows there.
     const hasToolUpdates = Boolean(toolUpdates && toolUpdates.length > 0)
-    if (wants('setup') && hasToolUpdates) {
-      const behindCount = toolUpdates.filter((t) => t.state === 'behind').length
+    if (wants('setup') && linuxHubHere()) {
+      const updatesList = toolUpdates || []
+      const behindCount = updatesList.filter((t) => t.state === 'behind').length
       const line = (t) =>
         t.state === 'behind'
           ? `This is ${esc(t.installed)}; ${esc(t.latest)} is out.`
@@ -5377,25 +5733,50 @@
             : t.installed
               ? `Installed ${esc(t.installed)}; no newer release to compare yet.`
               : 'Installed; it did not say which version.'
-      const btn = (cmd, label) => `<button type="button" class="btn sm" data-copy-cmd="${esc(cmd)}">${esc(label)}</button>`
-      h += `<div class="section"><div class="label">Tool updates${
+      h += `<div class="section" data-tool-updates><div class="label setup-label-row"><span>Tool updates${
         behindCount ? ` <span class="n">${behindCount}</span>` : ''
-      }</div><div class="group">
-        <div class="pref-row"><div><b>How these update</b><span>Reflex asks each vendor once a day. Copy a command and run it in a terminal, or press the down arrow on the bar.</span></div></div>`
-      h += toolUpdates
-        .map((t) => {
-          const vendor = Object.prototype.hasOwnProperty.call(VENDOR_UPDATE, t.tool) ? VENDOR_UPDATE[t.tool] : ''
-          const own = `~/.local/share/reflex/bin/reflex-updates --update ${t.tool}`
-          return `<div class="pref-row">
-            <div><b>${esc(t.tool)}</b><span>${line(t)}</span></div>
-            ${
-              t.state === 'behind'
-                ? `<div style="display:flex;align-items:center;gap:8px">${btn(own, 'Copy Command')}${vendor ? btn(vendor, vendor) : ''}</div>`
-                : ''
-            }
-          </div>`
-        })
-        .join('')
+      }</span><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-updates-check${updatesBusy ? ' disabled' : ''}>${updatesBusy ? 'Checking…' : 'Check updates'}</button><button type="button" class="btn sm" data-update-tool="reflex"${updateToolBusy === 'reflex' ? ' disabled' : ''}>${updateToolBusy === 'reflex' ? 'Updating…' : 'Update Reflex'}</button>${
+        behindCount ? `<button type="button" class="btn sm primary" data-update-tool="all"${updateToolBusy === 'all' ? ' disabled' : ''}>${updateToolBusy === 'all' ? 'Updating…' : 'Update all'}</button>` : ''
+      }</div></div><div class="group">`
+      if (updatesList.length) {
+        h += updatesList
+          .map((t) => {
+            const busy = updateToolBusy === t.tool || updateToolBusy === 'all'
+            return `<div class="pref-row">
+              <div><b>${esc(t.tool)}</b><span>${line(t)}</span></div>
+              ${
+                t.state === 'behind'
+                  ? `<button type="button" class="btn sm primary" data-update-tool="${esc(t.tool)}"${busy ? ' disabled' : ''}>${busy ? 'Updating…' : 'Update'}</button>`
+                  : ''
+              }
+            </div>`
+          })
+          .join('')
+      } else {
+        h += `<div class="pref-row"><div><b>Check installed tools</b><span>Check herdr-core, herdr, jev-fabric, and Reflex for newer releases.</span></div></div>`
+      }
+      h += `</div></div>`
+
+      const hookNames = settingsRegistry()?.HOOK_HARNESS_LIST || ['claude', 'codex', 'pi', 'opencode', 'agy']
+      const hMap = hooksStatusData && typeof hooksStatusData === 'object' ? hooksStatusData : null
+      h += `<div class="section" data-hooks-section><div class="label setup-label-row"><span>Harness hooks</span><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-status${hooksBusy ? ' disabled' : ''}>${hooksBusy ? 'Checking…' : 'Check'}</button><button type="button" class="btn sm primary" data-hooks-install="all"${hooksBusy ? ' disabled' : ''}>Install all</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy ? ' disabled' : ''}>Remove all</button></div></div><div class="group">`
+      if (hMap) {
+        h += hookNames
+          .filter((name) => Object.prototype.hasOwnProperty.call(hMap, name))
+          .map((name) => {
+            const val = hMap[name]
+            const installed = name === 'codex' ? val === 'hook' : val === true
+            const label = name === 'codex' ? (val === 'hook' ? 'Native Hook' : 'TUI Watcher') : installed ? 'Installed' : 'Not installed'
+            return `<div class="pref-row"><div><b>${esc(name)}</b><span>${esc(label)}</span></div>${
+              installed
+                ? `<button type="button" class="btn sm" data-hooks-remove="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Remove</button>`
+                : `<button type="button" class="btn sm primary" data-hooks-install="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Install</button>`
+            }</div>`
+          })
+          .join('')
+      } else {
+        h += `<div class="pref-row"><div><b>Permission Guard hooks</b><span>Check or install native PermissionRequest hooks for installed harnesses.</span></div></div>`
+      }
       h += `</div></div>`
     }
     if (wants('setup')) {
@@ -5434,27 +5815,97 @@
     return rx.approvalValue(approvals.settings, key)
   }
 
+  function currentSettingsObj() {
+    if (daemonSettings && daemonSettings.settings && typeof daemonSettings.settings === 'object') return daemonSettings.settings
+    if (approvals && approvals.settings && typeof approvals.settings === 'object') return approvals.settings
+    return {}
+  }
+
+  function isUnsupportedActionResult(res) {
+    return Boolean(res && res.ok === false && /unknown action|disallowed action|not allowed/i.test(String(res.text || '')))
+  }
+
+  function copyCmdFallback(cmd, label) {
+    if (!cmd) return
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(cmd).then(
+        () => toast(`Copied${label ? ` (${label})` : ''}: ${cmd}`),
+        () => toast(`Run in a terminal: ${cmd}`, {bad: true}),
+      )
+    } else {
+      toast(`Run in a terminal: ${cmd}`, {bad: true})
+    }
+  }
+
   async function loadApprovals() {
     if (approvalsBusy) return
     approvalsBusy = true
+    daemonSettingsBusy = true
     let res = null
     try {
       res = await api('/api/settings')
     } catch (e) {
-      if (e && e.message === 'token') approvalsError = 'Sign in again to change these.'
+      if (e && e.message === 'token') {
+        approvalsError = 'Sign in again to change these.'
+        daemonSettingsError = approvalsError
+      }
     } finally {
       approvalsBusy = false
+      daemonSettingsBusy = false
     }
     if (!res || res.ok === false || !res.settings || typeof res.settings !== 'object') return
     noteHubLocal(res)
-    approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
+    const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
+    approvals = snap
+    daemonSettings = snap
+    if (typeof res.settings.newKeyword === 'string') newKeyword = res.settings.newKeyword
     approvalsError = ''
+    daemonSettingsError = ''
     render()
   }
 
   function ensureApprovals() {
     if (approvalsBusy) return
     if (!approvals || Date.now() - approvals.at > APPROVALS_FRESH_MS) void loadApprovals()
+  }
+
+  function ensureSettings() {
+    if (!linuxHubHere()) return
+    ensureApprovals()
+  }
+
+  async function saveSetting(patch, opts = {}) {
+    if (!patch || typeof patch !== 'object') return false
+    daemonSettingsError = ''
+    daemonSettingsBusy = true
+    let res = null
+    try {
+      res = await api('/api/settings', patch)
+    } catch (e) {
+      daemonSettingsError = e && e.message === 'token' ? 'Sign in again to change these.' : 'Could not reach reflexd.'
+    } finally {
+      daemonSettingsBusy = false
+    }
+    if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
+      noteHubLocal(res)
+      const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
+      approvals = snap
+      daemonSettings = snap
+      if (typeof res.settings.newKeyword === 'string') newKeyword = res.settings.newKeyword
+      if (typeof res.settings.harness === 'string' && res.settings.harness) serverConfig.harness = res.settings.harness
+      if (typeof res.settings.defaultMachine === 'string') serverConfig.defaultMachine = res.settings.defaultMachine
+      if (!opts.quiet) toast(res.restart ? 'Saved (restart reflexd to apply)' : 'Saved')
+      if (activeTab === 'settings') render(true)
+      return true
+    }
+    if (res && res.ok === false) {
+      daemonSettingsError = String(res.error || 'reflexd refused that setting.')
+      toast(daemonSettingsError, {bad: true})
+    } else if (daemonSettingsError) {
+      toast(daemonSettingsError, {bad: true})
+    }
+    if (activeTab === 'settings') render(true)
+    return false
   }
 
   // One picker is one key: the value the daemon's own validator reads for it.
@@ -5472,7 +5923,9 @@
     }
     if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
       noteHubLocal(res)
-      approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
+      const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
+      approvals = snap
+      daemonSettings = snap
     } else if (res && res.ok === false) {
       approvalsError = String(res.error || 'reflexd refused that value.')
     }
@@ -5527,10 +5980,12 @@
   // a click, like the rest of the card (ADR 0002).
   function renderMachinesSection() {
     ensureFreshConfigForMachines()
+    ensureSettings()
     const mono = 'font-family:var(--mono)'
     const helper = '~/.local/share/reflex/bin/reflex-machines-ui'
     const MACHINE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
     const pickArg = (...xs) => xs.find((x) => typeof x === 'string' && MACHINE_ARG_RE.test(x)) || ''
+    const machineCopyLabel = (kind) => (kind === 'retry' ? 'Copy Try Again' : 'Copy Remove…')
     const rows = machinesState ? machinesState.rows : []
     const countWord = (n) => (n === 0 ? 'No agents' : n === 1 ? '1 agent' : `${n} agents`)
     const namesOf = (r) => [r.key, r.id, r.label, String(r.target || '').split('@').pop(), r.target].filter(Boolean)
@@ -5541,8 +5996,6 @@
       if (st && r.why && r.why !== st) return `${st}: ${r.why}`
       return r.why || st || (r.state && r.state !== 'connected' ? r.state : '')
     }
-    // SettingsView's MachineRow.state: the link word, with the machine's agents
-    // in it when it is connected, and the tunnel's or hc's own reason when it is not.
     const details = (r) => {
       const note = hcNote(r)
       let primary
@@ -5574,20 +6027,22 @@
       const ssh = r.target ? `ssh ${r.target}${sess}` : 'reached through hc, not ssh'
       const retryArg = pickArg(r.key, r.id)
       const removeArg = pickArg(r.id, r.key)
+      const busyRetry = machineBusy === `retry:${retryArg}`
+      const busyRm = machineBusy === `remove:${removeArg}`
       const retry =
         r.enabled === false || !retryArg
           ? ''
-          : `<button type="button" class="btn sm" data-copy-cmd="${esc(`${helper} --retry ${retryArg}`)}" title="Copies the command that reconnects this machine now (reopens its tunnel or dials it in hc). A web page cannot run it.">Copy Try Again</button>`
+          : `<button type="button" class="btn sm" data-machine-retry="${esc(retryArg)}" data-fallback-label="${esc(machineCopyLabel('retry'))}"${busyRetry ? ' disabled' : ''}>${busyRetry ? 'Retrying…' : 'Try Again'}</button>`
       const remove = removeArg
-        ? `<button type="button" class="btn sm danger" data-copy-cmd="${esc(`${helper} --remove ${removeArg}`)}" title="Copies the command that forgets this machine and drops only its tunnel. Its agents and terminals keep running on that machine.">Copy Remove…</button>`
+        ? confirmMachineRemove === removeArg
+          ? `<button type="button" class="btn sm danger" data-machine-remove-yes="${esc(removeArg)}"${busyRm ? ' disabled' : ''}>${busyRm ? 'Removing…' : 'Confirm Remove'}</button><button type="button" class="btn sm" data-machine-remove-no>Cancel</button>`
+          : `<button type="button" class="btn sm danger" data-machine-remove="${esc(removeArg)}" data-fallback-label="${esc(machineCopyLabel('remove'))}"${busyRm ? ' disabled' : ''}>Remove…</button>`
         : ''
       return `<div class="pref-row machine-row">
         <div><b>${esc(name)}</b> ${chip}<span class="machine-ssh" style="${mono}">${esc(ssh)}</span><span class="machine-link ${esc(r.link || 'off')}">${esc(details(r))}</span></div>
         <div class="machine-actions">${retry}${remove}</div>
       </div>`
     }
-    // Before the helper has published machines.json: what /api/config knows,
-    // which is the machine's name and the core's word for it, nothing more.
     const fromConfig = (m) => {
       const raw = String(serverConfig.machineStates?.[m] || '') || machineOnlineState(m) || 'not connected'
       const word = raw === 'connected' || raw === 'online' ? 'Connected' : raw === 'connecting' ? 'Connecting…' : raw === 'disconnected' ? 'Off' : raw
@@ -5601,10 +6056,6 @@
         ? rows.map(rowOf).join('')
         : emptyRow
       : knownMachines().map(fromConfig).join('') || emptyRow
-    // Settings → Machines → Sessions (SettingsView-2.2): every session on one
-    // machine moves to another, each with its project and conversation, a busy
-    // one going when its turn ends. It is a command, not a click here (the
-    // Linux end answers no daemon endpoint of its own, ADR 0002).
     const moveTargets = [...new Set((serverConfig.machines || []).filter(
       (m) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m) && serverConfig.machineStates?.[m] === 'connected',
     ))]
@@ -5617,22 +6068,39 @@
     moveToMachine = toVal
     const moveRow = moveTargets.length
       ? `<div class="pref-row" data-move-settings>
-        <div><b>Move a machine’s sessions</b><span>Every session on one machine to another, each with its project and conversation; a busy one goes when its turn ends. Nothing here runs it: this copies the command.</span></div>
+        <div><b>Move a machine’s sessions</b><span>Every session on one machine moves to another, each with its project and conversation; a busy one goes when its turn ends.</span></div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <select id="moveFrom" title="Move sessions from"><option value="."${fromVal === '.' ? ' selected' : ''}>This machine</option>${moveTargets.map((m) => `<option value="${esc(m)}"${fromVal === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
           <select id="moveTo" title="Move sessions to">${moveTargets.map((m) => `<option value="${esc(m)}"${toVal === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}<option value="."${toVal === '.' ? ' selected' : ''}>This machine</option></select>
-          <button type="button" class="btn sm" data-move-command="1">Copy Command</button>
+          <button type="button" class="btn sm primary" data-move-run${moveBusy ? ' disabled' : ''}>${moveBusy ? 'Moving…' : 'Move'}</button>
         </div>
       </div>`
       : ''
+    const s = currentSettingsObj()
+    const defMach = typeof s.defaultMachine === 'string' ? s.defaultMachine : (serverConfig.defaultMachine || '')
+    const machChoices = ['', ...new Set([...knownMachines(), ...(defMach ? [defMach] : [])])]
+    const defaultRow = `<div class="pref-row">
+      <div><b>Default machine</b><span>Where new sessions start when no @machine is named.</span></div>
+      <select data-setting-select="defaultMachine"${daemonSettingsBusy ? ' disabled' : ''}>${machChoices
+        .map((m) => `<option value="${esc(m)}"${m === defMach ? ' selected' : ''}>${esc(m || 'This desktop')}</option>`)
+        .join('')}</select>
+    </div>`
     return `<div class="section"><div class="label">Machines</div><div class="group">
       <div class="pref-row machine-row">
         <div><b>This desktop</b><span class="machine-link connected">Connected · ${esc(countWord(here))}</span></div>
       </div>
       ${body}
+      ${defaultRow}
       ${moveRow}
-      <div class="pref-row">
-        <div><b>Add a machine</b><span>On it, turn sshd on (<span style="${mono}">sudo systemctl enable --now sshd</span>), then here, once, install this machine’s key (<span style="${mono}">ssh-copy-id &lt;host&gt;</span>). Then add it: <span style="${mono}">reflex machine add &lt;host&gt;</span> — it checks the ssh route first and says in plain words what stands in the way. hc keeps a tunnel to it from then on.</span></div>
+      <div class="pref-row" data-machine-add-box>
+        <div><b>Add a machine</b><span>Enable <code>sshd</code> and install your key (<code>ssh-copy-id &lt;host&gt;</code>), then test or add the SSH target below (<code>user@host</code> or <code>host</code>).</span>
+          <div class="machine-add-form">
+            <input id="machineAddHost" type="text" autocomplete="off" spellcheck="false" placeholder="user@host" value="${esc(machineAddHost)}" />
+            <button type="button" class="btn sm" data-machine-test${machineBusy === 'test' ? ' disabled' : ''}>${machineBusy === 'test' ? 'Testing…' : 'Test'}</button>
+            <button type="button" class="btn sm primary" data-machine-add${machineBusy === 'add' ? ' disabled' : ''}>${machineBusy === 'add' ? 'Adding…' : 'Add'}</button>
+          </div>
+          ${machineTestOut ? `<div class="route-err" style="${machineTestOut.ok ? 'color:var(--green, #40d187)' : ''};margin-top:6px">${esc(machineTestOut.text)}</div>` : ''}
+        </div>
       </div>
     </div></div>`
   }
@@ -5651,8 +6119,16 @@
   // commands.
   function renderRailSection() {
     const linux = linuxHubHere()
-    const enable = 'omarchy plugin enable reflex.rail --section right --index 0'
-    const reload = 'omarchy-restart-shell'
+    const st = railStatusData
+    const statusText = !st
+      ? 'Check whether reflex.rail is installed, enabled, and responding.'
+      : st.installed && st.enabled && st.shellActive
+        ? 'Enabled and running in Omarchy shell.'
+        : st.installed && st.enabled
+          ? 'Enabled in Omarchy bar (shell not answering).'
+          : st.installed
+            ? 'Installed (disabled in bar).'
+            : 'Not installed in Omarchy bar.'
     let h = '<div class="section"><div class="label">Rail</div><div class="group">'
     h += `<div class="pref-row"><div><b>Where it lives</b><span>${
       linux
@@ -5665,14 +6141,14 @@
         : 'The Ask bar opens from the Reflex menu bar on a Mac.'
     }</span></div></div>`
     if (linux) {
-      h += `<div class="pref-row"><div><b>Enable on the bar</b><span>Turns the rail plugin back on in the Omarchy bar if it was disabled.</span><code class="route-cmd">${esc(enable)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(enable)}">Copy</button></div>`
-      h += `<div class="pref-row"><div><b>Reload the plugin</b><span>Restarts the Omarchy shell so the enabled rail plugin reloads.</span><code class="route-cmd">${esc(reload)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(reload)}">Copy</button></div>`
+      h += `<div class="pref-row"><div><b>Rail status</b><span>${esc(statusText)}</span></div><button type="button" class="btn sm" data-rail-status${railBusy ? ' disabled' : ''}>${railBusy ? 'Checking…' : 'Check status'}</button></div>`
+      h += `<div class="pref-row"><div><b>Enable on the bar</b><span>Turns the rail plugin back on in the Omarchy bar and syncs it.</span></div><button type="button" class="btn sm primary" data-rail-enable${railBusy ? ' disabled' : ''}>${railBusy ? 'Enabling…' : 'Enable on bar'}</button></div>`
       // Peek's pin (board 17.6): the Mac's "Keep the rail open", a lasting
-      // choice the rail plugin keeps in $REFLEX_DATA/peek.json. Both commands
-      // are handed over to copy; this page does not switch it itself.
+      // choice the rail plugin keeps in $REFLEX_DATA/peek.json.
       const pinOn = 'omarchy-shell reflex.rail peekPin true'
       const pinOff = 'omarchy-shell reflex.rail peekPin false'
-      h += `<div class="pref-row"><div><b>Keep Peek open</b><span>The pin in Peek's header keeps the card on screen while you work; esc still closes it.</span><code class="route-cmd">${esc(pinOn)}</code><code class="route-cmd">${esc(pinOff)}</code></div><div class="setup-scan-act"><button type="button" class="btn sm" data-copy-cmd="${esc(pinOn)}" data-copy-label="Copy \u00b7 on" title="Copy: ${esc(pinOn)}">Copy \u00b7 on</button><button type="button" class="btn sm" data-copy-cmd="${esc(pinOff)}" data-copy-label="Copy \u00b7 off" title="Copy: ${esc(pinOff)}">Copy \u00b7 off</button></div></div>`
+      const pinned = peekPinnedLocal === true
+      h += `<div class="pref-row"><div><b>Keep Peek open</b><span>The pin in Peek's header keeps the card on screen while you work; esc still closes it.</span><code class="route-cmd">${esc(pinOn)}</code><code class="route-cmd">${esc(pinOff)}</code></div><div class="setup-scan-act"><button type="button" class="btn sm${pinned ? ' primary' : ''}" data-rail-peek-pin aria-pressed="${pinned}">${pinned ? 'Pinned' : 'Pin Peek'}</button></div></div>`
     }
     return h + '</div></div>'
   }
@@ -5682,6 +6158,7 @@
   // reflex-roots manages REFLEX_ROOTS and REFLEX_HARNESS in reflexd.env.
   function renderProjectsSection() {
     const linux = linuxHubHere()
+    if (linux) ensureSettings()
     const count = indexedFolderCount()
     const countText = repoCountText(count)
     let h = '<div class="section"><div class="label">Folders</div><div class="group">'
@@ -5694,28 +6171,31 @@
     h += '</div></div>'
     if (!linux) return h
 
-    const refreshBtn = `<button type="button" class="prof-refresh" data-copy-cmd="${esc(`${SETUP_BIN} --refresh`)}" data-copy-label="Copy · refresh" title="Copy: ${esc(`${SETUP_BIN} --refresh`)}">Copy · refresh</button>`
-    const roots = setupState && setupState.rootsMode === 'explicit' ? setupState.roots : []
+    const s = currentSettingsObj()
+    const refreshBtn = `<button type="button" class="prof-refresh" data-roots-refresh>Refresh</button>`
+    const storedRoots = Array.isArray(s.roots) ? s.roots : null
+    const roots = storedRoots && storedRoots.length > 0 ? storedRoots : (setupState && setupState.rootsMode === 'explicit' ? setupState.roots : [])
     h += `<div class="section" data-roots><div class="label setup-label-row"><span>Roots</span>${
       countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
     }${refreshBtn}</div><div class="group">`
     if (roots.length > 0) {
       for (const r of roots) {
-        const rmCmd = `${SETUP_BIN} remove ${shQuote(r)}`
-        h += `<div class="pref-row"><div><b>${esc(r)}</b><span>Indexed root in reflexd.env</span></div><button type="button" class="btn sm" data-copy-cmd="${esc(rmCmd)}" data-copy-label="Copy Remove" title="Copy: ${esc(rmCmd)}">Copy Remove</button></div>`
+        h += `<div class="pref-row"><div><b>${esc(r)}</b><span>Indexed root</span></div><button type="button" class="btn sm" data-root-remove="${esc(r)}">Remove</button></div>`
       }
-      h += `<div class="pref-row"><div><b>Use Auto</b><span>Switch back to REFLEX_ROOTS=auto (home and mounted drives).</span><code class="route-cmd">${esc(`${SETUP_BIN} auto`)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(`${SETUP_BIN} auto`)}" data-copy-label="Copy Use Auto">Copy Use Auto</button></div>`
+      h += `<div class="pref-row"><div><b>Use Auto</b><span>Switch back to automatic scanning (home and mounted drives).</span></div><button type="button" class="btn sm" data-roots-auto>Use Auto</button></div>`
     } else {
-      h += '<div class="pref-row"><div><b>Auto</b><span>REFLEX_ROOTS=auto scans your home folder and mounted drives under /mnt, /media and /run/media.</span></div></div>'
+      h += '<div class="pref-row"><div><b>Auto</b><span>Scans your home folder and mounted drives under /mnt, /media and /run/media.</span></div></div>'
     }
-    h += `<div class="pref-row roots-add"><div><b>Add folder</b><span>Adds a folder to REFLEX_ROOTS in reflexd.env (mode 0600) and restarts reflexd.</span><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" /><code id="rootsAddCmd" class="route-cmd">${esc(rootsAddCommand(rootsAddPath))}</code></div><button type="button" class="btn sm primary" data-roots-add data-copy-label="Copy Add">Copy Add</button></div>`
+    h += `<div class="pref-row roots-add"><div><b>Add folder</b><span>Adds a folder to indexed roots and updates reflexd.</span><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" /></div><div style="display:flex;gap:6px">${desktopHere() ? '<button type="button" class="btn sm" data-pick-root-folder>Add folder…</button>' : ''}<button type="button" class="btn sm primary" data-roots-add>Add</button></div></div>`
     h += '</div></div>'
 
     // New projects (SettingsView.swift:797-805, SettingsView-2.4): the words that
     // ask the Ask bar for a new folder, saved through POST /api/settings. Empty
     // turns it off.
+    const newRootVal = typeof s.newRoot === 'string' ? s.newRoot : ''
     h += `<div class="section" data-new-projects><div class="label">New projects</div><div class="group">
       <div class="pref-row"><div><b>New project keyword</b><span>Say this in a request to start in a new folder. Otherwise Reflex picks an existing one — or suggests a new folder only when nothing fits, and asks you to name it.</span><input id="newKeyword" type="text" maxlength="64" placeholder="new project" autocomplete="off" spellcheck="false" value="${esc(newKeyword === null ? '' : newKeyword)}" /></div></div>
+      <div class="pref-row"><div><b>New projects folder</b><span>Parent directory where new projects are created (blank uses your home folder).</span><input id="newRoot" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(newRootDraft || newRootVal)}" /></div></div>
     </div></div>`
 
     const activeSpec = effectiveSetupHarness()
@@ -5736,15 +6216,13 @@
             if (!have) {
               return `<button type="button" class="setup-tile off" disabled aria-disabled="true" title="${esc(`${kind} is not installed`)}">${esc(spec)}</button>`
             }
-            const arg = /^[A-Za-z0-9._-]+$/.test(spec) ? spec : shQuote(spec)
-            const cmd = `${SETUP_BIN} harness ${arg}`
-            return `<button type="button" class="setup-tile${on ? ' on' : ''}" data-copy-cmd="${esc(cmd)}" data-copy-label="${esc(spec)}" aria-pressed="${on}" title="${esc(`Copy: ${cmd}`)}">${esc(spec)}</button>`
+            return `<button type="button" class="setup-tile${on ? ' on' : ''}" data-setup-harness-set="${esc(spec)}" aria-pressed="${on}" title="Set default harness to ${esc(spec)}">${esc(spec)}</button>`
           })
           .join('') +
         '</div>'
-      h += `<div class="prof-detail">A tile copies <code>${esc(`${SETUP_BIN} harness <agent>`)}</code>: writes REFLEX_HARNESS in reflexd.env (mode 0600) and restarts reflexd. Kinds not installed on PATH are greyed out.</div>`
+      h += `<div class="prof-detail">Pick a default harness for new sessions. Kinds not installed on PATH are greyed out.</div>`
     } else {
-      h += `<div class="pref-row"><div><b>Default harness: ${esc(activeSpec)}</b><span>Run <code>${esc(`${SETUP_BIN} --refresh`)}</code> to list installed kinds on PATH.</span></div><button type="button" class="btn sm" data-copy-cmd="${esc(`${SETUP_BIN} --refresh`)}" data-copy-label="Copy">Copy</button></div>`
+      h += `<div class="pref-row"><div><b>Default harness: ${esc(activeSpec)}</b><span>Refresh to list installed kinds on PATH.</span></div><button type="button" class="btn sm" data-roots-refresh>Refresh</button></div>`
     }
     return h + '</div></div>'
   }
@@ -5794,7 +6272,8 @@
     // check (the Mac's CheckRow): a pass is a tick, a miss is a dashed circle
     // beside the command that fixes it.
     const missing = setupMissingCount()
-    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}`
+    const recheckBtn = linux ? `<button type="button" class="prof-refresh" data-doctor-run${setupChecksBusy ? ' disabled' : ''}>${setupChecksBusy ? 'Checking…' : 'Re-check'}</button>` : ''
+    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}${recheckBtn}`
     const checks = linux && setupChecks
       ? setupChecks
           .map((r) => {
@@ -5808,7 +6287,7 @@
           .join('')
       : ''
     if (checks) {
-      return `${h}<div class="section"><div class="label">${label}</div><div class="group">
+      return `${h}<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
         ${checks}
         <div class="pref-row"><div><b>Same checks in a terminal</b><span>Prints these one line each, in this order, with the fix under each problem.</span>${cmd}</div>${copy}</div>
         ${versions}
@@ -5817,7 +6296,7 @@
     // Before the first answer, or when the action could not run: the command
     // to copy, as before (the Mac shows its rows only once a check has run).
     const shown = linux && setupChecksBusy ? 'Checking…' : title
-    return `${h}<div class="section"><div class="label">${label}</div><div class="group">
+    return `${h}<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
       <div class="pref-row"><div><b>${esc(shown)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
       ${versions}
     </div></div>`
@@ -5836,7 +6315,6 @@
     const linux = linuxHubHere()
     const build = linux ? reflexBuildLabel() : ''
     const dataFolder = '~/.local/share/reflex'
-    const versions = '~/.local/share/reflex/bin/reflex-updates --versions'
     let h = '<div class="section"><div class="label">Reflex</div><div class="group">'
     if (build) {
       h += `<div class="pref-row"><div><b>Reflex</b><code class="route-cmd">${esc(build)}</code><span>One reflex to every coding agent in herdr-core. Routed by System 1 decision models, with pure core laws proven by gdp-wired.</span></div></div>`
@@ -5844,12 +6322,15 @@
     h += '<div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>'
     h += '<div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents\u2019 terminals, on this machine and the machines hc reaches.</span></div></div>'
     h += '<div class="pref-row"><div><b>Decision model</b><span>A System 1 model routes requests and can guard agent permissions; its provider and key are set in Routing.</span></div><button type="button" class="btn sm" data-set-pane="routing">Open Routing</button></div>'
-    h += linux
-      ? `<div class="pref-row"><div><b>Tool versions</b><span>The installed herdr-core, herdr and jev-fabric, read by running them.</span><code class="route-cmd">${esc(versions)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(versions)}">Copy</button></div>`
-      : '<div class="pref-row"><div><b>Version</b><span>On a Mac, Reflex → About has the app, herdr-core and decision-model versions.</span></div></div>'
     if (linux) {
+      const vers = Array.isArray(toolUpdates) && toolUpdates.length
+        ? toolUpdates.map((t) => `${esc(t.tool)} ${esc(t.installed || 'installed')}`).join(' · ')
+        : 'Click Refresh to read installed versions of herdr-core, herdr, and jev-fabric.'
+      h += `<div class="pref-row" data-about-versions><div><b>Tool versions</b><span>${vers}</span></div><button type="button" class="btn sm" data-updates-check${updatesBusy ? ' disabled' : ''}>${updatesBusy ? 'Checking…' : 'Refresh'}</button></div>`
       h += `<div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div>${desktopHere() ? '<button type="button" class="btn sm" data-open-data>Show in Files</button>' : ''}</div>`
       if (aboutNote) h += `<div class="pref-row"><div><span>${esc(aboutNote)}</span></div></div>`
+    } else {
+      h += '<div class="pref-row"><div><b>Version</b><span>On a Mac, Reflex → About has the app, herdr-core and decision-model versions.</span></div></div>'
     }
     return h + '</div></div>'
   }
@@ -6759,7 +7240,10 @@
     // what the agent said sits above a hair line before the question and command,
     // and the command clamps to 8 lines with "Show all N lines".
     const badge = (ask && ask.header) || 'Waiting'
-    const reply = feedLiveReplies.get(item.id) || ''
+    const isQueuedCodex =
+      options.length === 1 && options[0]?.action?.key === 'shift-left'
+    const reply =
+      feedLiveReplies.get(item.id) || (isQueuedCodex && typeof item.body === 'string' ? item.body : '')
     const ag = s.agents.find((a) => a.pane === item.pane)
     const harness = baseHarness(ag?.kind || (item.agent || '').split(' · ')[0]) || 'Agent'
     const title = String(item.title || '').trim() || `${harness} is waiting`
@@ -8548,7 +9032,9 @@
       const activeEl = document.activeElement
       const editingRoots = activeEl?.id === 'rootsAddPath' && (typeof document.hasFocus !== 'function' || document.hasFocus())
       const editingNewKeyword = activeEl?.id === 'newKeyword' && (typeof document.hasFocus !== 'function' || document.hasFocus())
-      if (!force && (editingRoots || editingNewKeyword || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
+      const editingNewRoot = activeEl?.id === 'newRoot' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      const editingMachineAdd = activeEl?.id === 'machineAddHost' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      if (!force && (editingRoots || editingNewKeyword || editingNewRoot || editingMachineAdd || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
       shell.innerHTML = renderSettingsTab()
       renderedSetupKey = setupRenderKey()
     }
@@ -8557,6 +9043,18 @@
   window.addEventListener('resize', () => {
     syncFilterFades($('shell')?.querySelector('#agentFilters'))
   })
+
+  function syncDesktopsLoop() {
+    const want = authed && activeTab === 'desktops' && !document.hidden
+    if (want && !desktopListTimer) {
+      desktopListTimer = setInterval(() => {
+        if (!document.hidden && activeTab === 'desktops') void refreshDesktops(true)
+      }, 4000)
+    } else if (!want && desktopListTimer) {
+      clearInterval(desktopListTimer)
+      desktopListTimer = null
+    }
+  }
 
   function switchTab(next, opts = {}) {
     if (next !== 'settings' && (location.hash === '#machines' || location.hash === '#settings')) {
@@ -8571,6 +9069,7 @@
     }
     activeTab = next
     clearInterval(desktopListTimer)
+    desktopListTimer = null
     clearInterval(awakeTimer)
     awakeTimer = null
     clearInterval(remoteTimer)
@@ -8585,7 +9084,8 @@
       void refreshFeed(Boolean(feedData))
     } else if (next === 'desktops') {
       void refreshDesktops()
-      desktopListTimer = setInterval(() => void refreshDesktops(true), 4000)
+      if (linuxHubHere()) void refreshTailscale()
+      syncDesktopsLoop()
     } else if (next === 'settings') {
       void refreshConfig()
       void refreshAwake()
@@ -8674,20 +9174,28 @@
       pill.hidden = true
       return
     }
+    const isDesktopViewer = lastPosture === 'desktop' || document.documentElement.dataset.posture === 'desktop'
+    const a = state?.agents.find((x) => x.pane === openPane)
+    const localDesk = (desktops || []).find((d) => d && d.local)
+    const hostLabel = (a && machineOf(a)) || (localDesk && localDesk.name) || 'Desktop'
     if (termState.owner === 'other') {
       pill.hidden = false
-      pill.innerHTML = `<span>Mac</span><span class="dim">${termState.ptyCols}×${termState.ptyRows}</span><button type="button" data-term-scale>${scaleObserver ? '1:1' : 'Scale'}</button><button type="button" class="fit-btn" data-term-take>Fit to phone</button>`
-      $('sTakeOrRelease').textContent = 'Fit terminal to phone'
+      const fitBtn = isDesktopViewer ? '' : '<button type="button" class="fit-btn" data-term-take>Fit to phone</button>'
+      pill.innerHTML = `<span>${esc(hostLabel)}</span><span class="dim">${termState.ptyCols}×${termState.ptyRows}</span><button type="button" data-term-scale>${scaleObserver ? '1:1' : 'Scale'}</button>${fitBtn}`
+      $('sTakeOrRelease').hidden = isDesktopViewer
+      $('sTakeOrRelease').textContent = isDesktopViewer ? 'Fit terminal' : 'Fit terminal to phone'
       return
     }
     if (termState.owner === 'phone' && termState.macOpen) {
       pill.hidden = false
-      pill.innerHTML = `<span>Phone</span><span class="dim">${termState.ptyCols}×${termState.ptyRows}</span><button type="button" data-term-release>Release</button>`
-      $('sTakeOrRelease').textContent = 'Give size back to Mac'
+      pill.innerHTML = `<span>${isDesktopViewer ? 'Browser' : 'Phone'}</span><span class="dim">${termState.ptyCols}×${termState.ptyRows}</span><button type="button" data-term-release>Release</button>`
+      $('sTakeOrRelease').hidden = false
+      $('sTakeOrRelease').textContent = `Give size back to ${hostLabel}`
       return
     }
     pill.hidden = true
-    $('sTakeOrRelease').textContent = 'Fit terminal to phone'
+    $('sTakeOrRelease').hidden = isDesktopViewer
+    $('sTakeOrRelease').textContent = isDesktopViewer ? 'Fit terminal' : 'Fit terminal to phone'
   }
 
   function renderSessionChrome() {
@@ -11241,6 +11749,19 @@
       return
     }
 
+    const afterPaneOpen = () => {
+      gateLoop()
+      rescanThemes()
+      if (isLinuxHost && gatePaneVisible()) void loadGate()
+      if (linuxHubHere() && gatePaneVisible()) void loadMemory()
+      if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+      if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+      if (linuxHubHere() && settingsNav.pane === 'setup' && !hooksStatusData) void refreshHooksStatus()
+      if (linuxHubHere() && settingsNav.pane === 'rail' && !railStatusData) void refreshRailStatus()
+      setupChecksLoop()
+      void refreshPlanUsage()
+    }
+
     const openPaneLink = target.closest('[data-open-settings-pane]')
     if (openPaneLink) {
       e.preventDefault()
@@ -11250,14 +11771,7 @@
       if (rx && paneId) {
         settingsNav = rx.openPane(settingsNav, paneId)
         render(true)
-        gateLoop()
-        rescanThemes()
-        if (isLinuxHost && gatePaneVisible()) void loadGate()
-        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
-        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
-        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
-        setupChecksLoop()
-        void refreshPlanUsage()
+        afterPaneOpen()
       }
       window.scrollTo?.(0, 0)
       return
@@ -11271,14 +11785,7 @@
       if (rx) {
         settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane)
         render(true)
-        gateLoop()
-        rescanThemes()
-        if (isLinuxHost && gatePaneVisible()) void loadGate()
-        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
-        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
-        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
-        setupChecksLoop()
-        void refreshPlanUsage()
+        afterPaneOpen()
         window.scrollTo?.(0, 0)
       }
       return
@@ -11289,14 +11796,7 @@
       if (rx && settingsNav.back.length) {
         settingsNav = rx.travel(settingsNav, 'back')
         render(true)
-        gateLoop()
-        rescanThemes()
-        if (isLinuxHost && gatePaneVisible()) void loadGate()
-        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
-        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
-        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
-        setupChecksLoop()
-        void refreshPlanUsage()
+        afterPaneOpen()
         window.scrollTo?.(0, 0)
       }
       return
@@ -11307,16 +11807,579 @@
       if (rx && settingsNav.forward.length) {
         settingsNav = rx.travel(settingsNav, 'forward')
         render(true)
-        gateLoop()
-        rescanThemes()
-        if (isLinuxHost && gatePaneVisible()) void loadGate()
-        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
-        if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
-        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
-        setupChecksLoop()
-        void refreshPlanUsage()
+        afterPaneOpen()
         window.scrollTo?.(0, 0)
       }
+      return
+    }
+
+    // Settings controls: General / Routing / Projects / Machines / Profiles / Phone / Rail / Setup / About
+    const settingToggle = target.closest('[data-setting-toggle]')
+    if (settingToggle) {
+      const key = settingToggle.dataset.settingToggle
+      const s = currentSettingsObj()
+      const cur =
+        key === 'startCore' || key === 'notifyWaiting' || key === 'notifyDone' || key === 'notifyPosts'
+          ? s[key] !== false
+          : key === 'remote'
+            ? Boolean(remoteState ? remoteState.on : s.remote)
+            : Boolean(s[key])
+      void saveSetting({[key]: !cur}).then((ok) => {
+        if (ok && (key === 'remote' || key === 'remoteLAN')) void refreshRemote()
+      })
+      return
+    }
+    const settingSet = target.closest('[data-setting-set]')
+    if (settingSet) {
+      const key = settingSet.dataset.settingSet
+      const val = settingSet.dataset.settingVal
+      if (key && val !== undefined) void saveSetting({[key]: val})
+      return
+    }
+    const defMachineBtn = target.closest('[data-default-machine]')
+    if (defMachineBtn) {
+      void saveSetting({defaultMachine: defMachineBtn.dataset.defaultMachine || ''})
+      return
+    }
+    if (target.closest('[data-open-in-refresh]')) {
+      if (openInBusy) return
+      openInBusy = true
+      render(true)
+      try {
+        const res = await runAction('openInList')
+        if (res && res.ok && res.data && Array.isArray(res.data.targets)) {
+          openInTargets = [{id: '', name: 'Default (Ask / herdr)'}, ...res.data.targets]
+          toast('Refreshed Open in list')
+        } else if (res && res.text) {
+          toast(res.text, {bad: res.ok === false})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not load Open in list.', {bad: true})
+      } finally {
+        openInBusy = false
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-hotkey-install]')) {
+      if (hotkeyBusy) return
+      hotkeyBusy = true
+      render(true)
+      try {
+        const res = await runAction('hotkeyInstall')
+        if (isUnsupportedActionResult(res)) {
+          const chord = (askBound && askBound.chord) || 'SUPER+R'
+          copyCmdFallback(`o.bind("${chord.split('+').join(' + ')}", "Reflex Ask", { ipc = "reflex.rail.ask" })`, 'hotkey bind')
+        } else if (res && res.ok) {
+          toast(res.text || 'Installed Ask hotkey')
+          await refreshAskKey(true)
+        } else {
+          toast((res && res.text) || 'Could not install hotkey', {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not install hotkey.', {bad: true})
+      } finally {
+        hotkeyBusy = false
+        render(true)
+      }
+      return
+    }
+    const routeSelBtn = target.closest('[data-route-select]')
+    if (routeSelBtn) {
+      const prov = routeSelBtn.dataset.routeSelect
+      if (prov) void saveSetting({jevProvider: prov}).then((ok) => ok && void testRouting())
+      return
+    }
+    const routeKeyOpenBtn = target.closest('[data-route-key-open]')
+    if (routeKeyOpenBtn) {
+      const prov = routeKeyOpenBtn.dataset.routeKeyOpen
+      if (!prov || routeKeyBusy) return
+      routeKeyBusy = `open:${prov}`
+      routeKeyNote = ''
+      render(true)
+      try {
+        const res = await runAction('routeKeyOpen', [prov])
+        if (isUnsupportedActionResult(res)) {
+          copyCmdFallback(`${ROUTE_BIN} key ${prov}`, prov)
+        } else if (res && res.ok) {
+          routeSavedKeys.add(prov)
+          routeRemovedKeys.delete(prov)
+          routeKeyNote = res.text || `Opened terminal to save key for ${prov}.`
+          toast(routeKeyNote)
+        } else {
+          routeKeyNote = (res && res.text) || `Could not open key entry for ${prov}.`
+          toast(routeKeyNote, {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not open key entry.', {bad: true})
+      } finally {
+        routeKeyBusy = ''
+        render(true)
+      }
+      return
+    }
+    const routeKeyRmBtn = target.closest('[data-route-key-remove]')
+    if (routeKeyRmBtn) {
+      const prov = routeKeyRmBtn.dataset.routeKeyRemove
+      if (!prov || routeKeyBusy) return
+      routeKeyBusy = `remove:${prov}`
+      routeKeyNote = ''
+      render(true)
+      try {
+        const res = await runAction('routeKeyRemove', [prov])
+        if (isUnsupportedActionResult(res)) {
+          copyCmdFallback(`${ROUTE_BIN} key --remove ${prov}`, prov)
+        } else if (res && res.ok) {
+          routeSavedKeys.delete(prov)
+          routeRemovedKeys.add(prov)
+          routeKeyNote = res.text || `Removed key for ${prov}.`
+          toast(routeKeyNote)
+          void testRouting()
+        } else {
+          routeKeyNote = (res && res.text) || `Could not remove key for ${prov}.`
+          toast(routeKeyNote, {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not remove key.', {bad: true})
+      } finally {
+        routeKeyBusy = ''
+        render(true)
+      }
+      return
+    }
+    const tsActBtn = target.closest('[data-tailscale-action]')
+    if (tsActBtn) {
+      if (tailscaleBusy) return
+      const act = tsActBtn.dataset.tailscaleAction === 'off' ? 'tailscaleOff' : 'tailscaleOn'
+      tailscaleBusy = true
+      render(true)
+      try {
+        const res = await runAction(act)
+        if (res && res.ok) {
+          toast(res.text || (act === 'tailscaleOn' ? 'Tailscale HTTPS enabled' : 'Tailscale HTTPS turned off'))
+          await refreshTailscale()
+        } else {
+          toast((res && res.text) || 'Tailscale command failed', {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not run Tailscale action.', {bad: true})
+      } finally {
+        tailscaleBusy = false
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-pair-now]')) {
+      if (pairBusy) return
+      pairBusy = true
+      pairActionError = ''
+      render(true)
+      try {
+        const res = await runAction('pair')
+        if (res && res.ok) {
+          pairResult = res.data && typeof res.data === 'object' ? res.data : {url: '', svg: ''}
+          if (!pairResult.url && !pairResult.svg && res.text) {
+            const m = /https?:\/\/\S+/.exec(res.text)
+            if (m) pairResult = {url: m[0], svg: ''}
+          }
+          toast('Pairing link ready')
+          void refreshRemote()
+        } else {
+          pairActionError = (res && res.text) || 'Could not create pairing code.'
+          toast(pairActionError, {bad: true})
+        }
+      } catch (err) {
+        pairActionError = err && err.message === 'token' ? 'Sign in again.' : 'Could not reach reflexd.'
+        toast(pairActionError, {bad: true})
+      } finally {
+        pairBusy = false
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-rotate-token]')) {
+      confirmRotateToken = true
+      render(true)
+      return
+    }
+    if (target.closest('[data-rotate-no]')) {
+      confirmRotateToken = false
+      render(true)
+      return
+    }
+    if (target.closest('[data-rotate-yes]')) {
+      if (rotateBusy) return
+      rotateBusy = true
+      confirmRotateToken = false
+      render(true)
+      try {
+        const res = await runAction('rotateToken', [], {tolerant: true})
+        if (res && res.ok) {
+          pairResult = null
+          toast('Rotated token and signed out all browsers')
+          void refreshRemote()
+        } else {
+          toast((res && res.text) || 'Could not sign out browsers', {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Token rotated — sign in again.' : 'Could not rotate token.', {bad: true})
+      } finally {
+        rotateBusy = false
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-rail-status]')) {
+      void refreshRailStatus(true)
+      return
+    }
+    if (target.closest('[data-rail-enable]')) {
+      if (railBusy) return
+      railBusy = true
+      render(true)
+      try {
+        const res = await runAction('railEnable')
+        if (res && res.ok) {
+          toast(res.text || 'Enabled reflex.rail')
+          await refreshRailStatus(false)
+        } else {
+          toast((res && res.text) || 'Could not enable rail plugin', {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not reach reflexd.', {bad: true})
+      } finally {
+        railBusy = false
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-rail-peek-pin]')) {
+      const next = !(peekPinnedLocal === true)
+      peekPinnedLocal = next
+      copyCmdFallback(`omarchy-shell reflex.rail peekPin ${next ? 'true' : 'false'}`, next ? 'Pin Peek' : 'Unpin Peek')
+      render(true)
+      return
+    }
+    if (target.closest('[data-doctor-run]')) {
+      void refreshSetupChecks()
+      return
+    }
+    if (target.closest('[data-updates-check]')) {
+      void refreshUpdatesViaAction()
+      return
+    }
+    const updToolBtn = target.closest('[data-update-tool]')
+    if (updToolBtn) {
+      const tool = updToolBtn.dataset.updateTool
+      if (!tool || updateToolBusy) return
+      updateToolBusy = tool
+      render(true)
+      try {
+        const res = await runAction('update', [tool], {timeoutMs: 60000, everyMs: 500, tolerant: true})
+        if (res && res.ok) {
+          toast(res.text || `Updated ${tool}`)
+          await refreshUpdatesViaAction(true)
+        } else {
+          toast((res && res.text) || `Failed to update ${tool}`, {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : `Failed to update ${tool}`, {bad: true})
+      } finally {
+        updateToolBusy = ''
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-hooks-status]')) {
+      void refreshHooksStatus(true)
+      return
+    }
+    const hooksInstBtn = target.closest('[data-hooks-install]')
+    if (hooksInstBtn) {
+      const which = hooksInstBtn.dataset.hooksInstall
+      const args = !which || which === 'all' ? [] : [which]
+      void runHooksAction('hooksInstall', args)
+      return
+    }
+    const hooksRmBtn = target.closest('[data-hooks-remove]')
+    if (hooksRmBtn) {
+      const which = hooksRmBtn.dataset.hooksRemove
+      const args = !which || which === 'all' ? [] : [which]
+      void runHooksAction('hooksRemove', args)
+      return
+    }
+    const machRetryBtn = target.closest('[data-machine-retry]')
+    if (machRetryBtn) {
+      const name = machRetryBtn.dataset.machineRetry
+      if (!name || machineBusy) return
+      machineBusy = `retry:${name}`
+      render(true)
+      try {
+        const res = await runAction('machineRetry', [name])
+        if (isUnsupportedActionResult(res)) {
+          copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --retry ${name}`, 'Copy Try Again')
+        } else if (res && res.ok) {
+          toast(res.text || `Reconnecting ${name}`)
+          void refreshMachines()
+          void refreshConfig()
+        } else {
+          toast((res && res.text) || `Could not reconnect ${name}`, {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : `Could not reconnect ${name}`, {bad: true})
+      } finally {
+        machineBusy = ''
+        render(true)
+      }
+      return
+    }
+    const machRmBtn = target.closest('[data-machine-remove]')
+    if (machRmBtn) {
+      confirmMachineRemove = machRmBtn.dataset.machineRemove || ''
+      render(true)
+      return
+    }
+    if (target.closest('[data-machine-remove-no]')) {
+      confirmMachineRemove = ''
+      render(true)
+      return
+    }
+    const machRmYesBtn = target.closest('[data-machine-remove-yes]')
+    if (machRmYesBtn) {
+      const name = machRmYesBtn.dataset.machineRemoveYes
+      if (!name || machineBusy) return
+      machineBusy = `remove:${name}`
+      confirmMachineRemove = ''
+      render(true)
+      try {
+        const res = await runAction('machineRemove', [name])
+        if (isUnsupportedActionResult(res)) {
+          copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --remove ${name}`, 'Copy Remove…')
+        } else if (res && res.ok) {
+          toast(res.text || `Removed ${name}`)
+          void refreshMachines()
+          void refreshConfig()
+        } else {
+          toast((res && res.text) || `Could not remove ${name}`, {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : `Could not remove ${name}`, {bad: true})
+      } finally {
+        machineBusy = ''
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-machine-test]')) {
+      const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
+      if (!host || machineBusy) return
+      machineBusy = 'test'
+      machineTestOut = null
+      render(true)
+      try {
+        const res = await runAction('machineTest', [host], {timeoutMs: 30000})
+        machineTestOut = {ok: Boolean(res && res.ok), text: (res && res.text) || (res && res.ok ? 'SSH reachable.' : 'SSH test failed.')}
+      } catch (err) {
+        machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not test machine.'}
+      } finally {
+        machineBusy = ''
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-machine-add]')) {
+      const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
+      if (!host || machineBusy) return
+      machineBusy = 'add'
+      machineTestOut = null
+      render(true)
+      try {
+        const res = await runAction('machineAdd', [host], {timeoutMs: 30000})
+        if (res && res.ok) {
+          machineAddHost = ''
+          machineTestOut = {ok: true, text: res.text || `Added ${host}.`}
+          toast(`Added ${host}`)
+          void refreshMachines()
+          void refreshConfig()
+        } else {
+          machineTestOut = {ok: false, text: (res && res.text) || `Could not add ${host}.`}
+          toast(machineTestOut.text, {bad: true})
+        }
+      } catch (err) {
+        machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not add machine.'}
+      } finally {
+        machineBusy = ''
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-move-run]')) {
+      if (moveBusy) return
+      const from = document.getElementById('moveFrom')?.value || moveFromMachine || '.'
+      const to = document.getElementById('moveTo')?.value || moveToMachine || ''
+      const okName = (v) => v === '.' || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
+      if (!okName(from) || !okName(to) || from === to) {
+        toast('Pick two different machines', {bad: true})
+        return
+      }
+      moveBusy = true
+      render(true)
+      try {
+        const res = await runAction('move', [from, to], {timeoutMs: 30000})
+        if (res && res.ok) {
+          toast(res.text || `Moved sessions from ${from} to ${to}`)
+          void refreshState()
+        } else {
+          toast((res && res.text) || 'Move failed', {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not move sessions.', {bad: true})
+      } finally {
+        moveBusy = false
+        render(true)
+      }
+      return
+    }
+    const profHarnessBtn = target.closest('[data-prof-harness]')
+    if (profHarnessBtn) {
+      const spec = profHarnessBtn.dataset.profHarness
+      if (spec) void saveSetting({harness: spec})
+      return
+    }
+    if (target.closest('[data-prof-refresh]')) {
+      if (profileBusy) return
+      profileBusy = 'refresh'
+      render(true)
+      try {
+        const res = await runAction('profilesRefresh')
+        if (res && res.ok) {
+          if (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) profilesSnap = res.data
+          await refreshProfiles(true)
+          await refreshPlanUsage()
+          toast('Refreshed profiles')
+        } else {
+          toast((res && res.text) || 'Could not refresh profiles', {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not refresh profiles.', {bad: true})
+      } finally {
+        profileBusy = ''
+        render(true)
+      }
+      return
+    }
+    const profLoginBtn = target.closest('[data-prof-login]')
+    if (profLoginBtn) {
+      const spec = profLoginBtn.dataset.profLogin
+      if (!spec || profileBusy) return
+      profileBusy = `login:${spec}`
+      render(true)
+      try {
+        const res = await runAction('profileLogin', [spec])
+        toast((res && res.text) || (res && res.ok ? `Opened login for ${spec}` : `Could not open login for ${spec}`), {bad: !res || res.ok === false})
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not open login.', {bad: true})
+      } finally {
+        profileBusy = ''
+        render(true)
+      }
+      return
+    }
+    const profDefBtn = target.closest('[data-prof-default]')
+    if (profDefBtn) {
+      const spec = profDefBtn.dataset.profDefault
+      if (!spec || profileBusy) return
+      profileBusy = `default:${spec}`
+      render(true)
+      try {
+        const res = await runAction('profileDefault', [spec])
+        if (res && res.ok) {
+          toast(res.text || `Default set to ${spec}`)
+          await refreshConfig()
+          await refreshProfiles(true)
+        } else {
+          toast((res && res.text) || 'Could not set default profile', {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not set default profile.', {bad: true})
+      } finally {
+        profileBusy = ''
+        render(true)
+      }
+      return
+    }
+    const profRmBtn = target.closest('[data-prof-remove]')
+    if (profRmBtn) {
+      confirmProfileRemove = profRmBtn.dataset.profRemove || ''
+      render(true)
+      return
+    }
+    if (target.closest('[data-prof-remove-no]')) {
+      confirmProfileRemove = ''
+      render(true)
+      return
+    }
+    const profRmYesBtn = target.closest('[data-prof-remove-yes]')
+    if (profRmYesBtn) {
+      const spec = profRmYesBtn.dataset.profRemoveYes
+      if (!spec || profileBusy) return
+      profileBusy = `remove:${spec}`
+      confirmProfileRemove = ''
+      render(true)
+      try {
+        const res = await runAction('profileRemove', [spec])
+        if (res && res.ok) {
+          toast(res.text || `Removed ${spec}`)
+          await refreshProfiles(true)
+        } else {
+          toast((res && res.text) || `Could not remove ${spec}`, {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : `Could not remove ${spec}`, {bad: true})
+      } finally {
+        profileBusy = ''
+        render(true)
+      }
+      return
+    }
+    if (target.closest('[data-pick-root-folder]')) {
+      try {
+        const res = await runAction('pickFolder')
+        if (isUnsupportedActionResult(res)) {
+          toast('Type a folder path below and click Add')
+          return
+        }
+        const picked = String((res && (res.path ?? res.data?.path)) || '').trim()
+        if (res && res.ok && picked) {
+          rootsAddPath = picked
+          await addRootPath(picked)
+        } else if (res && res.ok === false && res.text) {
+          toast(res.text, {bad: true})
+        }
+      } catch (err) {
+        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not open folder picker.', {bad: true})
+      }
+      return
+    }
+    const rootRmBtn = target.closest('[data-root-remove]')
+    if (rootRmBtn) {
+      const p = rootRmBtn.dataset.rootRemove
+      if (p) void removeRootPath(p)
+      return
+    }
+    if (target.closest('[data-roots-auto]')) {
+      void saveSetting({roots: []})
+      return
+    }
+    if (target.closest('[data-roots-refresh]')) {
+      void refreshSetup()
+      void runAction('profilesRefresh').catch(() => null)
+      return
+    }
+    const setupHarnessBtn = target.closest('[data-setup-harness-set]')
+    if (setupHarnessBtn) {
+      const spec = setupHarnessBtn.dataset.setupHarnessSet
+      if (spec) void saveSetting({harness: spec})
       return
     }
 
@@ -11483,7 +12546,8 @@
     }
     const rootsAddBtn = target.closest('[data-roots-add]')
     if (rootsAddBtn) {
-      copyRootsAdd(rootsAddBtn)
+      const val = String(rootsAddPath || $('rootsAddPath')?.value || '').trim()
+      void addRootPath(val)
       return
     }
     // Settings → Machines → Sessions: the command for the two machines picked,
@@ -11584,20 +12648,39 @@
     if (el.id === 'routeText') routeProbeText = el.value
     else if (el.id === 'rootsAddPath') {
       rootsAddPath = el.value
-      const preview = $('rootsAddCmd')
-      if (preview) preview.textContent = rootsAddCommand(rootsAddPath)
     } else if (el.id === 'newKeyword') {
       newKeywordDraft = el.value
+    } else if (el.id === 'newRoot') {
+      newRootDraft = el.value
+    } else if (el.id === 'machineAddHost') {
+      machineAddHost = el.value
     } else if (el.id === 'setSearch') {
       settingsQuery = el.value
       filterSettingsRows()
     }
   })
-  // Leaving the field or pressing Enter saves the New project phrase.
+  // Leaving the field or pressing Enter saves the New project phrase, newRoot, or settings selects.
   $('shell').addEventListener('change', (e) => {
     const el = e.target
-    if (!el || el.id !== 'newKeyword') return
-    void saveNewKeyword(el.value)
+    if (!el) return
+    if (el.id === 'newKeyword') {
+      void saveNewKeyword(el.value)
+      return
+    }
+    if (el.id === 'newRoot') {
+      const val = String(el.value || '').trim()
+      newRootDraft = ''
+      void saveSetting({newRoot: val})
+      return
+    }
+    if (el.dataset && el.dataset.settingSelect) {
+      void saveSetting({[el.dataset.settingSelect]: String(el.value)})
+      return
+    }
+    if (el.dataset && el.dataset.settingNum) {
+      const n = Number(el.value)
+      if (Number.isFinite(n)) void saveSetting({[el.dataset.settingNum]: n})
+    }
   })
   $('shell').addEventListener('keydown', (e) => {
     const el = e.target
@@ -11612,14 +12695,14 @@
       }
       return
     }
-    if (e.key === 'Enter' && el && el.id === 'newKeyword') {
+    if (e.key === 'Enter' && el && (el.id === 'newKeyword' || el.id === 'newRoot')) {
       e.preventDefault()
       el.blur()
       return
     }
     if (e.key === 'Enter' && el && el.id === 'rootsAddPath') {
       e.preventDefault()
-      copyRootsAdd($('shell')?.querySelector('[data-roots-add]'))
+      void addRootPath(String(rootsAddPath || el.value || '').trim())
       return
     }
     if (e.key !== 'Enter' || !el || el.id !== 'routeText') return
@@ -11647,8 +12730,17 @@
     const pick = e.target
     if (!pick || !pick.dataset || !pick.dataset.profPick) return
     const pair = String(pick.dataset.profPick).split('|')
-    const cmd = pair[0] ? `reflex profiles default --on ${pair[0]}` : 'reflex profile default'
-    pickProfileCommand(`${cmd} '${pair[1]}[${pick.value}]'`)
+    const spec = `${pair[1]}[${pick.value}]`
+    const args = pair[0] ? [spec, pair[0]] : [spec]
+    void runAction('profileDefault', args).then((res) => {
+      if (res && res.ok) {
+        toast(res.text || `Set default ${spec}`)
+        void refreshProfiles(true)
+        void refreshConfig()
+      } else {
+        toast((res && res.text) || 'Could not set default profile', {bad: true})
+      }
+    }).catch(() => toast('Could not set default profile', {bad: true}))
   })
 
   $('shell').addEventListener('change', (e) => {
@@ -11710,6 +12802,7 @@
   window.addEventListener('hashchange', handleHash)
 
   document.addEventListener('visibilitychange', () => {
+    syncDesktopsLoop()
     if (document.visibilityState === 'visible' && authed) {
       void refreshState()
       void refreshConfig()
