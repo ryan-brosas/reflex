@@ -1,7 +1,8 @@
 // Read-only, token-authenticated view of three files in $REFLEX_DATA
 // (GET /api/data/<name>): the helpers that write them keep them out of web/,
 // which reflexd serves without a token. Only the names below, only straight
-// from the data folder, only regular files.
+// from the data folder, only regular files. O_NONBLOCK keeps a file swapped
+// for a FIFO after the lstat from blocking the event loop in open().
 
 import {closeSync, constants, fstatSync, lstatSync, openSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -19,7 +20,7 @@ export function readDataFile(dataDir: string, name: string): DataFileResult {
   const path = join(dataDir, name)
   try {
     if (!lstatSync(path).isFile()) return NOT_FOUND
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const st = fstatSync(fd)
       if (!st.isFile()) return NOT_FOUND
