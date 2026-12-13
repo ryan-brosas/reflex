@@ -14,8 +14,11 @@
 #
 #   linux/tests/e2e/ask.sh
 #   E2E_DOWN=0 linux/tests/e2e/ask.sh   skip stopping reflexd (section 8)
-#   E2E_MONITOR=DP-1 linux/tests/e2e/ask.sh   only DP-1 (default: the monitor
-#                                       focused at the start; all: each in turn)
+#   E2E_MONITOR=DP-2 linux/tests/e2e/ask.sh   only DP-2 (default: monitor 1,
+#                                       Hyprland's id 0; all: each in turn)
+#   E2E_POINTER=1 linux/tests/e2e/ask.sh   run the click outside the bar,
+#                                       which moves your pointer
+# Your pointer stays where you leave it: no cursor warps while it runs.
 #
 # Screenshots of the bar go to $E2E_OUT (/tmp/reflex-e2e).
 # shellcheck disable=SC2016 # single-quoted jq filters bind $vars in jq, not sh
@@ -42,7 +45,13 @@ fi
 passed=0
 failed=0
 ok() { passed=$((passed + 1)); echo "ok   $1"; }
-bad() { failed=$((failed + 1)); echo "FAIL $1"; [ -s "$w/dump" ] && echo "     ask: $(jq -c .ask "$w/dump" 2> /dev/null)"; }
+bad() {
+  failed=$((failed + 1))
+  echo "FAIL $1"
+  [ -s "$w/dump" ] && echo "     ask: $(jq -c .ask "$w/dump" 2> /dev/null)"
+  # A window on another monitor here is most likely someone using it.
+  echo "     keyboard: $(hyprctl activewindow -j 2> /dev/null | jq -r '"\(.class // "nothing") on workspace \(.workspace.name // "-")"')"
+}
 
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 since=$(date '+%Y-%m-%d %H:%M:%S')
@@ -61,9 +70,9 @@ focus_window() {
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$1\" })" > /dev/null 2>&1 ||
     hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
 }
-# The run keeps to one monitor (E2E_MONITOR; unset, the one focused at the
-# start): the bar opens there and nowhere else. all: each monitor in turn.
-e2e_mon=${E2E_MONITOR:-$start_monitor}
+# The run keeps to one monitor (E2E_MONITOR; unset, monitor 1, Hyprland's
+# id 0): the bar opens there and nowhere else. all: each monitor in turn.
+e2e_mon=${E2E_MONITOR:-$(hyprctl monitors -j | jq -r '.[] | select(.id == 0) | .name')}
 if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
   echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
   rm -rf "$w"
@@ -103,10 +112,16 @@ cleanup() {
   fi
   [ -n "$start_monitor" ] && focus_monitor "$start_monitor"
   focus_window "$start_window"
+  hyprctl eval "hl.config({ cursor = { no_warps = $warps } })" > /dev/null 2>&1
   rm -rf "$w"
 }
+# Focus moves to the run's monitor, never your pointer: no cursor warps
+# while it runs, put back as they were at the end.
+warps=$(hyprctl getoption cursor:no_warps -j 2> /dev/null | jq -r '.bool')
+case $warps in true | false) ;; *) warps=false ;; esac
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+hyprctl eval 'hl.config({ cursor = { no_warps = true } })' > /dev/null 2>&1
 focus_monitor "$home_mon"
 
 dump() { omarchy-shell reflex.rail dump > "$w/dump" 2> /dev/null && jq -e .ask "$w/dump" > /dev/null 2>&1; }
@@ -212,7 +227,8 @@ done < "$w/monitors"
 #     is a real one, from a virtual pointer, and Omarchy ships none (wlrctl
 #     speaks zwlr_virtual_pointer_v1; ydotool needs its daemon running): without
 #     one this says it was skipped rather than claim a pass.
-have_pointer() { command -v wlrctl > /dev/null 2>&1 || command -v ydotool > /dev/null 2>&1; }
+# It moves your pointer, so only with E2E_POINTER=1.
+have_pointer() { [ "${E2E_POINTER:-0}" = 1 ] && { command -v wlrctl > /dev/null 2>&1 || command -v ydotool > /dev/null 2>&1; }; }
 # The cursor and the press both come from the virtual pointer: Hyprland 0.57
 # drops the old `movecursor` dispatcher, so nothing here may rely on it.
 pointer_click() {
@@ -303,7 +319,11 @@ if have_pointer; then
   focus_monitor "$home_mon"
   focus_window "$start_window"
 else
-  echo "skip: a click outside the bar (Panels-1.2): no virtual pointer to press with (wlrctl or ydotool)"
+  if [ "${E2E_POINTER:-0}" = 1 ]; then
+    echo "skip: a click outside the bar (Panels-1.2): no virtual pointer to press with (wlrctl or ydotool)"
+  else
+    echo "skip: a click outside the bar (Panels-1.2): it moves your pointer; E2E_POINTER=1 runs it"
+  fi
 fi
 
 # 4. Esc clears what you typed, then closes.

@@ -9,8 +9,12 @@
 #
 #   linux/tests/e2e/rail.sh           all steps
 #   E2E_DOWN=0 linux/tests/e2e/rail.sh   skip stopping reflexd
-#   E2E_MONITOR=DP-1 linux/tests/e2e/rail.sh   only DP-1 (default: the monitor
-#                                       focused at the start; all: every one)
+#   E2E_MONITOR=DP-2 linux/tests/e2e/rail.sh   only DP-2 (default: monitor 1,
+#                                       Hyprland's id 0; all: every one)
+#   E2E_POINTER=1 linux/tests/e2e/rail.sh   let Find's click-away move your
+#                                       pointer (wlrctl or ydotool); off, it
+#                                       moves focus instead
+# Your pointer stays where you leave it: no cursor warps while it runs.
 #
 # Screenshots of the bar it ran on, and of the Paper board 2 states drawn by
 # the plugin itself, go to $E2E_OUT (/tmp/reflex-e2e); with the approved
@@ -35,9 +39,9 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 fi
 # The run keeps to one monitor: its terminals, Peek, Find, the drawing check
 # and the screenshots are there, and the other monitors are left alone.
-# E2E_MONITOR names it; unset, the one focused at the start; all, every one.
+# E2E_MONITOR names it; unset, monitor 1 (Hyprland's id 0); all, every one.
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
-e2e_mon=${E2E_MONITOR:-$start_monitor}
+e2e_mon=${E2E_MONITOR:-$(hyprctl monitors -j | jq -r '.[] | select(.id == 0) | .name')}
 if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
   echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
   rm -rf "$w"
@@ -97,10 +101,16 @@ cleanup() {
   [ "$stopped" = 1 ] && systemctl --user start reflexd
   # Back to the monitor you were on, if the run moved off it.
   [ "$e2e_mon" != all ] && [ "$e2e_mon" != "$start_monitor" ] && focus_monitor "$start_monitor"
+  hyprctl eval "hl.config({ cursor = { no_warps = $warps } })" > /dev/null 2>&1
   rm -rf "$w"
 }
+# Focus moves to the run's monitor, never your pointer: no cursor warps
+# while it runs, put back as they were at the end.
+warps=$(hyprctl getoption cursor:no_warps -j 2> /dev/null | jq -r '.bool')
+case $warps in true | false) ;; *) warps=false ;; esac
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+hyprctl eval 'hl.config({ cursor = { no_warps = true } })' > /dev/null 2>&1
 [ "$e2e_mon" = all ] || focus_monitor "$e2e_mon"
 
 # Type a word into the fake agent and press enter. hc keys, not hc send:
@@ -854,7 +864,7 @@ if dump; then
     sleep 0.2
     find_scr=$(jq -r '.railKeys.screen // empty' "$w/dump")
     released=0
-    if command -v wlrctl > /dev/null 2>&1 || command -v ydotool > /dev/null 2>&1; then
+    if [ "${E2E_POINTER:-0}" = 1 ] && { command -v wlrctl > /dev/null 2>&1 || command -v ydotool > /dev/null 2>&1; }; then
       coords=$(hyprctl monitors -j 2> /dev/null | jq -r --arg s "$find_scr" '[.[] | select(.name == $s) | "\(.x + 40) \(.y + ((.height / .scale) | floor) - 40)"][0] // empty')
       if [ -n "$coords" ]; then
         cx=${coords%% *}
