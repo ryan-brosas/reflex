@@ -592,6 +592,7 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
           if (path.startsWith('/api/upload')) return {ok: true, path: '/tmp/attached.png'}
           if (path.startsWith('/api/feed/reply')) return {ok: true, delivered: true}
           if (path.startsWith('/api/feed/dismiss')) return {ok: true}
+          if (path.startsWith('/api/feed/open')) return {ok: true, pane: 'box/t1'}
           if (path.startsWith('/api/feed')) return feedRef
           if (path.startsWith('/api/desktops')) return {ok: true, desktops: []}
           if (path.startsWith('/api/config')) return {ok: true, harness: 'claude', choices: ['claude'], machines: []}
@@ -771,28 +772,40 @@ async function runTests() {
   // 2. Open post reel: Enter ignores links & buttons, reconciles authorPane, 1-9 replies, E dismisses
   {
     const post = samplePost()
-    const app = await bootApp({forYou: [post]})
+    const app = await bootApp({forYou: [post], agents: [{pane: 'box/t9', kind: 'claude', title: 'app', cwd: '/repo', status: 'working'}]})
     const reel = app.shell.querySelector('.reel[data-reel-id="p1"]')
     assert.ok(reel, 'post reel rendered')
     assert.equal(reel.dataset.pane, 'box/t1')
-    assert.equal(reel.querySelector('[data-open]')?.getAttribute('title'), 'Open terminal (⏎)')
+    assert.equal(reel.querySelector('[data-feed-open]')?.getAttribute('title'), 'Open terminal (⏎)')
 
     const link = reel.querySelector('a.md-link')
     assert.ok(link, 'markdown link rendered in post body')
     assert.equal(app.press('Enter', {target: link}).defaultPrevented, false)
-    const btn = reel.querySelector('[data-open]')
+    const btn = reel.querySelector('[data-feed-open]')
     const btnSpan = btn.querySelector('.reel-rlabel')
     assert.ok(btnSpan, 'avatar button child span rendered')
     assert.equal(app.press('Enter', {target: btn}).defaultPrevented, false)
     assert.equal(app.press('Enter', {target: btnSpan}).defaultPrevented, false)
     assert.deepEqual(app.openedPanes, [], 'Enter on link, button, or button child must not open terminal')
 
-    // In-place post reconciliation updates el.dataset.pane before Enter
+    // In-place post reconciliation updates el.dataset.pane before Enter, and a
+    // live author opens at once without asking reflexd.
     const moved = {...post, authorPane: 'box/t9'}
     await app.pushUpdate({feed: {rev: 2, open: 1, urgent: 1}}, {rev: 2, open: 1, urgent: 1, forYou: [moved], all: [moved], resolved: []})
     assert.equal(reel.dataset.pane, 'box/t9')
     assert.equal(app.press('Enter').defaultPrevented, true)
     assert.deepEqual(app.openedPanes, ['box/t9'])
+    assert.equal(app.apiPosts.filter((p) => p.path === '/api/feed/open').length, 0, 'a live author opens without asking reflexd')
+  }
+
+  // Mac Client.openFeedAuthor: an author that is not live is asked of reflexd,
+  // which resumes it or names its pane, and that pane opens.
+  {
+    const app = await bootApp({forYou: [samplePost()]})
+    assert.equal(app.press('Enter').defaultPrevented, true)
+    await app.flush()
+    assert.deepEqual(app.apiPosts.filter((p) => p.path === '/api/feed/open'), [{path: '/api/feed/open', body: {id: 'p1'}}])
+    assert.deepEqual(app.openedPanes, ['box/t1'])
   }
 
   {

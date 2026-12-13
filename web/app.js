@@ -336,6 +336,7 @@
   let feedAttachments = {} // draftKey -> Array<{path, url, name}>
   let feedSending = new Set()
   let feedUploading = new Set() // draftKey -> its attached images are still being copied
+  let feedOpening = new Set()
   let feedExpanded = new Set()
   let feedRepliesOpen = new Set()
   let feedCarouselIdx = new Map() // postId -> active horizontal slide index
@@ -1301,6 +1302,82 @@
     }
   }
 
+  const RESUMABLE_FEED_HARNESSES = new Set(['claude', 'agy', 'pi', 'pi-fabric', 'codex', 'opencode', 'amp', 'grok'])
+
+  function sameSessionId(a, b) {
+    if (!a || !b) return false
+    return a === b || a.endsWith(`_${b}.jsonl`) || b.endsWith(`_${a}.jsonl`)
+  }
+
+  function findLiveAgentForPost(post) {
+    if (!post) return null
+    const agents = state?.agents || []
+    if (post.authorPane) {
+      const byPane = agents.find((a) => a.pane === post.authorPane)
+      if (byPane) return byPane
+    }
+    const sid = String(post.authorSession || '').trim()
+    if (!sid) return null
+    const targetMachine = post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : '')
+    return agents.find((a) => machineOf(a) === targetMachine && sameSessionId(a.session, sid)) || null
+  }
+
+  function isPostAuthorLive(post) {
+    const live = findLiveAgentForPost(post)
+    if (!live) return false
+    const mach = post.machine || machineOf(live)
+    return !mach || machineOnlineState(mach) !== 'offline'
+  }
+
+  function isPostAuthorResumable(post) {
+    if (!post) return false
+    const kind = String(post.authorKind || '').trim().toLowerCase()
+    if (!post.cwd || !RESUMABLE_FEED_HARNESSES.has(kind)) return false
+    if (kind === 'amp' && !String(post.authorSession || '').trim()) return false
+    return true
+  }
+
+  function feedPostEnterWords(post, reel) {
+    if (!post) return reel?.dataset?.pane ? 'open its terminal' : ''
+    if (!isPostAuthorLive(post) && isPostAuthorResumable(post)) return 'resume its session'
+    return post.authorPane ? 'open its terminal' : ''
+  }
+
+  async function openFeedPostAuthor(postId) {
+    const post = findFeedPostById(postId)
+    if (!post) return
+    const live = findLiveAgentForPost(post)
+    if (live) {
+      const mach = post.machine || machineOf(live)
+      if (!mach || machineOnlineState(mach) !== 'offline') {
+        openSession(live.pane)
+        return
+      }
+    }
+    if (feedOpening.has(postId)) return
+    feedOpening.add(postId)
+    render(true)
+    toast(`Resuming ${post.authorName || post.authorKind || 'session'}…`)
+    try {
+      const res = await api('/api/feed/open', {id: postId})
+      feedOpening.delete(postId)
+      if (res?.ok && res.pane) {
+        post.authorPane = res.pane
+        void refreshState()
+        void refreshFeed(true)
+        openSession(res.pane)
+        render(true)
+      } else {
+        toast(res?.error || 'Could not resume session', {bad: true})
+        render(true)
+      }
+    } catch {
+      feedOpening.delete(postId)
+      toast('Could not resume session', {bad: true})
+      render(true)
+    }
+  }
+
   async function replyToFeedPost(postId, text, choiceKey = '', opts = {}) {
     const body = String(text || '').trim()
     const post = findFeedPostById(postId)
@@ -1338,6 +1415,10 @@
     clearTimeout(feedBannerTimers.get(postId))
     feedBannerTimers.delete(postId)
     feedBanners.delete(postId)
+    // Mac InboxView.swift:1961: a reply that wakes a closed session says so while it starts.
+    if (!shouldResolve && post && !isPostAuthorLive(post) && isPostAuthorResumable(post)) {
+      feedBanners.set(postId, {text: `Resuming ${post.authorName || 'session'} & sending…`, bad: false})
+    }
     feedSending.add(postId)
     delete feedDrafts[dKey]
     delete feedDrafts[postId]
@@ -1363,11 +1444,18 @@
         return
       }
       if (shouldResolve) {
+        if (post && res.pane) post.authorPane = res.pane
+        // The post leaves For You once done, so its Open button goes with it: the toast keeps one.
+        if (res.resumed) {
+          void refreshState()
+          toast('Resumed session & sent reply', res.pane ? {pane: res.pane} : {})
+        }
         const lists = feedLists()
         const holdIdx = (feedSubTab === 'all' ? lists.all : lists.forYou).findIndex((x) => x.id === postId)
         applyLocalPostStatus(postId, 'resolved')
         showFeedBanner(postId, 'Sent and marked done', {holdVisible: true, holdIdx: holdIdx >= 0 ? holdIdx : 0})
       } else {
+        if (post && res.pane) post.authorPane = res.pane
         appendLocalPostReply(postId, {
           id: `r_local_${Date.now()}`,
           at: Date.now(),
@@ -1387,7 +1475,12 @@
         const imgNote = imagePaths.length > 0 ? ` (+${imagePaths.length} ${imagePaths.length === 1 ? 'image' : 'images'})` : ''
         // Mac InboxView.swift:1885 — a comment's confirmation is the post's own
         // pill, and the comments sheet scrolls to the comment just added.
-        showFeedBanner(postId, slideLbl ? `Sent on ${slideLbl}${imgNote}` : `Reply sent${imgNote}`)
+        if (res.resumed) {
+          void refreshState()
+          showFeedBanner(postId, slideLbl ? `Resumed & sent on ${slideLbl}${imgNote}` : `Resumed ${post?.authorName || 'session'} & sent${imgNote}`)
+        } else {
+          showFeedBanner(postId, slideLbl ? `Sent on ${slideLbl}${imgNote}` : `Reply sent${imgNote}`)
+        }
         feedCommentsScrollTo.add(postId)
       }
       await refreshFeed(true)
@@ -5281,6 +5374,7 @@
 
   const REEL_ICONS = {
     open: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>`,
+    resume: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
     reply: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`,
     check: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
     // The same check-circle, warning triangle, pause stroke, and minus at pill/bar size.
@@ -5358,6 +5452,8 @@
       authorName: post.authorName || post.author,
       authorKind: post.authorKind,
       authorPane: post.authorPane,
+      authorLive: isPostAuthorLive(post),
+      opening: feedOpening.has(post.id),
       project: post.project,
       machine: post.machine,
       userUrgency: post.userUrgency || post.urgency || post.userTier,
@@ -5528,10 +5624,18 @@
     const ts = post.updatedAt || post.at || post.createdAt || Date.now()
 
     const railBtns = []
-    if (post.authorPane) {
-      railBtns.push(`<button type="button" class="reel-rbtn avatar" data-open="${esc(post.authorPane)}" title="Open terminal (⏎)" aria-label="Open terminal">
-        <span class="reel-ricon">${authorLogo || `<span class="reel-av-char">${esc(authorName.slice(0, 1).toUpperCase())}</span>`}<span class="reel-open-pip">${REEL_ICONS.open}</span></span>
-        <span class="reel-rlabel">Open</span>
+    const authorLive = isPostAuthorLive(post)
+    const authorResumable = !authorLive && isPostAuthorResumable(post)
+    const isOpening = feedOpening.has(post.id)
+    if (post.authorPane || authorResumable) {
+      const btnTitle = isOpening ? 'Resuming session…' : authorResumable ? 'Resume session (⏎)' : 'Open terminal (⏎)'
+      const btnAria = isOpening ? 'Resuming session' : authorResumable ? 'Resume session' : 'Open terminal'
+      const btnLabel = isOpening ? 'Resuming' : authorResumable ? 'Resume' : 'Open'
+      const pipCls = authorResumable ? 'reel-open-pip resume' : 'reel-open-pip'
+      const pipIcon = authorResumable ? REEL_ICONS.resume : REEL_ICONS.open
+      railBtns.push(`<button type="button" class="reel-rbtn avatar${isOpening ? ' opening' : ''}" data-feed-open="${esc(post.id)}" title="${btnTitle}" aria-label="${btnAria}"${isOpening ? ' disabled' : ''}>
+        <span class="reel-ricon">${authorLogo || `<span class="reel-av-char">${esc(authorName.slice(0, 1).toUpperCase())}</span>`}<span class="${pipCls}">${pipIcon}</span></span>
+        <span class="reel-rlabel">${btnLabel}</span>
       </button>`)
     }
     railBtns.push(`<button type="button" class="reel-rbtn${repliesOpen ? ' active' : ''}" data-reel-thread="${esc(post.id)}" title="${replies.length ? `Comments (${replies.length}) · C` : 'Comments (C)'}" aria-label="Comments">
@@ -6058,7 +6162,7 @@
         const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(pid) || 0), Math.max(0, slides.length - 1))
         const activeSlideKind = slides[slideIdx]?.dataset?.slideKind || visuals[slideIdx]?.kind || ''
         const hasPlayable = activeSlideKind === 'video' || activeSlideKind === 'audio'
-        const hasPane = Boolean(reel.dataset?.pane || reel.querySelector?.('[data-open]')?.dataset?.open)
+        const enterWords = feedPostEnterWords(post, reel)
         if (isOpen) {
           const keys = Array.from(reel.querySelectorAll?.('[data-feed-choice][data-choice-key]') || [])
             .map((b) => String(b.dataset?.choiceKey || ''))
@@ -6071,7 +6175,7 @@
             rows.push({caps: ['Space'], words: 'play', id: 'space'})
             rows.push({caps: ['M'], words: 'sound', id: 'mute'})
           }
-          if (hasPane) rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+          if (enterWords) rows.push({caps: ['⏎'], words: enterWords, id: 'enter'})
           rows.push({caps: ['E'], words: 'skip', id: 'skip'})
           rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
           rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
@@ -6081,7 +6185,7 @@
             rows.push({caps: ['Space'], words: 'play', id: 'space'})
             rows.push({caps: ['M'], words: 'sound', id: 'mute'})
           }
-          if (hasPane) rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
+          if (enterWords) rows.push({caps: ['⏎'], words: enterWords, id: 'enter'})
           rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
           rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
         }
@@ -6627,6 +6731,16 @@
       feedMuted = Boolean(targetVid.muted)
       syncFeedMuteUi()
     }
+    if (targetVid) {
+      const slide = targetVid.closest?.('.feed-slide')
+      if (slide) slide.classList?.toggle('paused', Boolean(targetVid.paused))
+      const reel = targetVid.closest?.('.reel')
+      if (reel) {
+        const postId = reel.dataset?.postId || saved?.postId || ''
+        const idx = Number.isFinite(saved?.slideIdx) ? saved.slideIdx : feedCarouselIdx.get(postId) || 0
+        syncReelActiveSlideUi(reel, idx, {preservePlayback: true})
+      }
+    }
     syncViewport()
     if (activeTab === 'feed') syncFeedKeys()
     const track = $('shell')?.querySelector?.('#feedTrack')
@@ -6644,16 +6758,19 @@
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restoreLater)
       feedFsRestoreTimers.push(setTimeout(restoreLater, 180))
+      feedFsRestoreTimers.push(setTimeout(restoreLater, 450))
       feedFsRestoreTimers.push(
         setTimeout(() => {
           restoreLater()
           if (feedRenderDeferredAfterFs && !isActiveFeedVideoFullscreen() && activeTab === 'feed') {
+            feedFullscreenGraceUntil = 0
             feedRenderDeferredAfterFs = false
             render(true)
           }
-        }, 450),
+        }, 820),
       )
     } else if (feedRenderDeferredAfterFs && activeTab === 'feed') {
+      feedFullscreenGraceUntil = 0
       feedRenderDeferredAfterFs = false
       render(true)
     }
@@ -6712,7 +6829,7 @@
     if ($('mediaLightbox') && !$('mediaLightbox').hidden) return true
     if (docReaderOpen || ($('docReader') && !$('docReader').hidden)) return true
     const postId = reel?.dataset?.postId || ''
-    if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId) || feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId))) return true
+    if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId) || feedOpening.has(postId) || feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId))) return true
     if (document.activeElement?.closest?.('[data-feed-reply-form]')) return true
     return false
   }
@@ -7124,11 +7241,10 @@
 
   function syncReelVbarTime(reel, timeLabel, held) {
     const vbar = reel?.querySelector?.('[data-reel-vbar]')
-    if (!vbar) return
-    const isHeld = held === undefined ? Boolean(vbar.classList?.contains('held')) : Boolean(held)
-    if (held !== undefined) vbar.classList?.toggle('held', isHeld)
-    const vtime = vbar.querySelector?.('[data-reel-vtime]') || reel.querySelector?.('[data-reel-vtime]')
+    const vtime = vbar?.querySelector?.('[data-reel-vtime]') || reel?.querySelector?.('[data-reel-vtime]')
     if (!vtime) return
+    const isHeld = held === undefined ? Boolean(vbar?.classList?.contains('held')) : Boolean(held)
+    if (held !== undefined) vbar?.classList?.toggle('held', isHeld)
     const base =
       timeLabel !== undefined && timeLabel !== null
         ? String(timeLabel)
@@ -9606,6 +9722,13 @@
           /^(BUTTON|A|SELECT|SUMMARY)$/.test(target?.tagName || '')
         if (!interactive && !typing) {
           const reel = activeFeedReel()
+          const pid = reel?.dataset?.postId || ''
+          if (pid && reel?.querySelector?.('[data-feed-open]')) {
+            e.preventDefault()
+            flashFeedKey('enter')
+            void openFeedPostAuthor(pid)
+            return
+          }
           const pane = reel?.dataset?.pane || reel?.querySelector?.('[data-open]')?.dataset?.open || ''
           if (pane) {
             e.preventDefault()
@@ -9755,9 +9878,19 @@
         feedActiveReelByTab[feedSubTab] = ''
         saveFeedPosition()
         if (prevTrack) {
+          feedScrollRestoreUntil = Date.now() + 650
           if (typeof prevTrack.scrollTo === 'function') prevTrack.scrollTo({top: 0, behavior: 'smooth'})
           else prevTrack.scrollTop = 0
           updateFeedPlayback(prevTrack)
+          const settleTop = setTimeout(() => {
+            feedScrollRestoreTimers = feedScrollRestoreTimers.filter((id) => id !== settleTop)
+            const curTrack = $('shell')?.querySelector?.('#feedTrack')
+            if (!curTrack || activeTab !== 'feed') return
+            if (curTrack.scrollTop > 2) curTrack.scrollTop = 0
+            feedScrollRestoreUntil = 0
+            updateFeedPlayback(curTrack)
+          }, 480)
+          feedScrollRestoreTimers.push(settleTop)
         }
         return
       }
@@ -9921,6 +10054,11 @@
     const lbImg = target.closest('[data-lightbox-src]')
     if (lbImg) {
       openMediaLightbox(lbImg.dataset.lightboxSrc, lbImg.dataset.lightboxCap || '')
+      return
+    }
+    const fOpen = target.closest('[data-feed-open]')
+    if (fOpen) {
+      void openFeedPostAuthor(fOpen.dataset.feedOpen)
       return
     }
     const fChoice = target.closest('[data-feed-choice]')
