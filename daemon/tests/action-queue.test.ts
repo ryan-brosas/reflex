@@ -43,11 +43,12 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 35 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 36 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
       ['log', []],
+      ['doctor', []],
       ['updatesCheck', []],
       ['update', ['jev-fabric']],
       ['machineRetry', ['vps-1.tail']],
@@ -138,7 +139,6 @@ test('unknown actions and bad args are refused without writing any queue files',
       {action: 'profileUsage', args: []},
       {action: 'railStatus'},
       {action: 'railEnable'},
-      {action: 'doctor'},
       JSON.parse('{"__proto__":{"x":1},"action":"__proto__"}'),
     ]
     for (const p of unknownPayloads) {

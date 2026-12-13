@@ -441,7 +441,7 @@ export function supportsDesktopGrant(version: string): boolean {
   return patch >= 143
 }
 
-const REMOTE_DIRECT_LAUNCH_SCRIPT = [
+export const REMOTE_DIRECT_LAUNCH_SCRIPT = [
   'set -u',
   'code="$1"',
   'exp="$2"',
@@ -454,7 +454,7 @@ const REMOTE_DIRECT_LAUNCH_SCRIPT = [
   '  envf="$data/reflexd.env"',
   '  port=""',
   '  if [ -r "$envf" ]; then',
-  '    port=$(sed -n \'s/^REFLEX_PORT=//p; s/^export REFLEX_PORT=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\x27 \')',
+  '    port=$(sed -n \'s/^REFLEX_PORT=//p; s/^export REFLEX_PORT=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\047 \')',
   '  fi',
   '  [ -n "$port" ] || port=47823',
   '  dir="$data/grants"',
@@ -723,7 +723,7 @@ export const REMOTE_VOXL_LAUNCHER = [
 // relay to the remote Mac's own reflexd (/desktop/this-mac/*), inheriting
 // Reflex.app's macOS Screen Recording & Accessibility TCC permissions rather
 // than spawning voxl under sshd-keygen-wrapper.
-const REMOTE_REFLEXD_RELAY_PROBE = [
+export const REMOTE_REFLEXD_RELAY_PROBE = [
   'set -u',
   'os=$(uname -s 2>/dev/null || echo "")',
   'if [ "$os" = "Darwin" ]; then',
@@ -735,8 +735,8 @@ const REMOTE_REFLEXD_RELAY_PROBE = [
   '  port=""',
   '  tok=""',
   '  if [ -r "$envf" ]; then',
-  '    port=$(sed -n \'s/^REFLEX_PORT=//p; s/^export REFLEX_PORT=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\x27 \')',
-  '    tok=$(sed -n \'s/^REFLEX_TOKEN=//p; s/^export REFLEX_TOKEN=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\x27 \')',
+  '    port=$(sed -n \'s/^REFLEX_PORT=//p; s/^export REFLEX_PORT=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\047 \')',
+  '    tok=$(sed -n \'s/^REFLEX_TOKEN=//p; s/^export REFLEX_TOKEN=//p\' "$envf" 2>/dev/null | head -n 1 | tr -d \'\\r"\\047 \')',
   '  fi',
   '  [ -n "$port" ] || port=47823',
   '  [ -n "$tok" ] || tok=$(cat "$data/token" 2>/dev/null || true)',
