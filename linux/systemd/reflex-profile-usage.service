@@ -1,7 +1,8 @@
 # The plan usage web Settings' Profiles cards read: reflex-keys asks each
 # harness's own usage endpoint with the access token this machine already
 # holds (keys/src/usage.ts), and linux/bin/reflex-profiles saves the answer
-# beside the page. It keeps the last good numbers itself, so a failed read
+# to $REFLEX_DATA/profile-usage.json, which the page reads through reflexd's
+# token-authenticated GET /api/data/profile-usage.json (ADR 0004). It keeps the last good numbers itself, so a failed read
 # leaves the file alone. A oneshot: reflex-profile-usage.timer runs it.
 [Unit]
 Description=Reflex: the plan usage web Settings reads

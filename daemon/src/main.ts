@@ -16,6 +16,7 @@ import {tmpdir} from 'node:os'
 import {dirname, extname, join} from 'node:path'
 import {gunzipSync, gzipSync} from 'node:zlib'
 import {enqueueAction, readActionStatus} from './action-queue.ts'
+import {DATA_PREFIX, readDataFile} from './data-files.ts'
 import {CameraRelay, type CamRole} from './cam-relay.ts'
 import * as Core from './core.ts'
 import {CoreChannel, CoreStreamClient} from './core-stream.ts'
@@ -396,6 +397,7 @@ export class Daemon {
   private pollWakeTimer: ReturnType<typeof setTimeout> | null = null
   private rawAgents: Agent[] = []
   private knownMachineNames: string[] = []
+  private scanned = 0
   private coreMachines: Hc.MachineStatus[] = []
   private machineStates: Record<string, string> = {}
   private lastPollOk = false
@@ -1182,7 +1184,7 @@ export class Daemon {
   // with a tunnel or added to herdr-core, the folders the app scanned there
   // (machines/<m>.folders, paths written "<m>:<path>"). A machine's folders
   // changing re-reads them without scanning this Mac again.
-  async merge(here: string) {
+  async merge(here: string, superseded?: () => boolean) {
     const hs = await this.readMachines()
     const csRes = await Hc.listMachineStatuses(this.cfg.core)
     const cs = csRes.ok ? csRes.v.map((m) => m.name) : []
@@ -1201,12 +1203,29 @@ export class Daemon {
     const parts: string[] = []
     for (const m of ms) parts.push(textOr(await Host.readText(machinesDir(this.cfg) + '/' + m + '.folders', 8388608), ''))
     there = parts.map((p) => p + '\n').join('')
+    if (superseded?.()) return
     this.post({m: 'indexed', folders: Ix.parse(here + '\n' + there)})
   }
 
+  // A scan that failed, hit its 180 s limit or printed nothing never replaces
+  // a non-empty saved list: folders.tsv and the index in memory stay as they
+  // were, however many times in a row, and whoever asked (the 15-minute loop,
+  // /api/reindex, reflex-index, the rail). A drive that mounts late or a scan
+  // that dies is not "no projects". When the roots really are narrowed,
+  // reflex-roots deletes folders.tsv, so the empty answer then has nothing to
+  // keep and is taken as true. With no saved list the empty answer is written.
   async reindex() {
     const r = await Host.run(this.cfg.scan, [], '', 33554432, 180000)
-    const here = textOr(stdoutOf(r), '')
+    const out = stdoutOf(r)
+    const here = textOr(out, '')
+    if (!out.ok || trim(here) === '') {
+      const saved = await Host.readText(this.cfg.data + '/folders.tsv', 33554432)
+      if (saved.ok && trim(saved.v) !== '') {
+        process.stderr.write('reflexd: scan ' + (out.ok ? 'printed nothing' : 'failed (' + out.code + ': ' + out.msg + ')') + '; keeping the saved project list\n')
+        return
+      }
+    }
+    this.scanned++
     await Host.put(this.cfg.data + '/folders.tsv', 'w', here)
     await this.merge(here)
   }
@@ -1216,7 +1235,18 @@ export class Daemon {
     await this.merge(textOr(await Host.readText(this.cfg.data + '/folders.tsv', 33554432), ''))
   }
 
+  // The last scan's folders.tsv serves the Ask bar at once; the scan below
+  // (minutes on a cold disk) then replaces it. merge() can wait 2 s on hc, so
+  // a scan that finished meanwhile (/api/reindex) is not overwritten by the
+  // older saved list.
   async indexer() {
+    try {
+      const saved = await Host.readText(this.cfg.data + '/folders.tsv', 33554432)
+      const seen = this.scanned
+      if (saved.ok) await this.merge(saved.v, () => this.scanned !== seen)
+    } catch (err) {
+      process.stderr.write('reflexd: saved index failed: ' + String(err) + '\n')
+    }
     for (;;) {
       try {
         await this.reindex()
@@ -1748,6 +1778,14 @@ export class Daemon {
         } catch {
           return Http.json(500, '{"ok":false,"error":"could not queue action"}')
         }
+      }
+      case '/api/data': {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return Http.json(405, '{"ok":false,"error":"method not allowed"}')
+        }
+        const res = readDataFile(c.data, req.path.slice(DATA_PREFIX.length))
+        if (!res.ok) return Http.json(res.status, JSON.stringify({ok: false, error: res.error}))
+        return ok(res.body)
       }
       case '/api/route': {
         const clientCfg = this.getClientConfig()
@@ -2326,7 +2364,7 @@ export class Daemon {
     }
 
     // JSON API endpoints (/api/*)
-    const ep = ENDPOINTS.has(pathname) ? pathname : 'missing'
+    const ep = endpointOf(pathname)
     const open = ep === '/api/health' || ep === '/api/pair'
     if (!open) {
       if (!auth.authenticated) return Response.json({ok: false, error: 'bad token'}, {status: 401})
@@ -2465,7 +2503,7 @@ export class Daemon {
   }
 
   async dispatch(req: Http.Req): Promise<string | Buffer> {
-    const ep = ENDPOINTS.has(req.path) ? req.path : req.path.startsWith('/api/') ? 'missing' : 'static'
+    const ep = req.path.startsWith('/api/') ? endpointOf(req.path) : 'static'
     const open = ep === 'static' || ep === '/api/health' || ep === '/api/pair'
     if (!open && Http.token(req) !== this.cfg.token) return Http.json(401, '{"ok":false,"error":"bad token"}')
     const b = Js.read(req.body)
@@ -2588,6 +2626,10 @@ const ENDPOINTS = new Set([
   '/api/upload',
   '/api/session-reply',
 ])
+
+// `/api/data/<name>` is one endpoint; readDataFile holds the allowlist.
+const endpointOf = (path: string) =>
+  ENDPOINTS.has(path) ? path : path.startsWith(DATA_PREFIX) ? '/api/data' : 'missing'
 
 const isTrue = (s: string) => s === 'true' || s === '1'
 

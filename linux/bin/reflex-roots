@@ -3,9 +3,10 @@
 # ~/.local/share/reflex/reflexd.env (mode 0600), align settings.json, restart
 # reflexd, and publish non-secret setup metadata to $REFLEX_DATA/setup.json.
 #
-# Note: setup.json is linked beside web/ (like awake.json and machines.json)
-# and is readable without auth over HTTP. Never write tokens, API keys, or
-# credential commands into setup.json or print them on stdout/stderr.
+# Note: setup.json stays in $REFLEX_DATA; the page reads it through reflexd's
+# token-authenticated GET /api/data/setup.json (ADR 0004), never from web/.
+# Still, never write tokens, API keys, or credential commands into setup.json
+# or print them on stdout/stderr.
 #
 #   reflex-roots                       print roots, default harness, status info
 #   reflex-roots --json                write setup.json and print it
@@ -190,6 +191,14 @@ roots_lines() {
   done
 }
 
+# reflexd keeps the last scan's folders.tsv when a scan finds nothing (a drive
+# that mounts late is not "no projects"). A change of the roots other than
+# adding one makes that list stale, so it goes: the scan after the restart is
+# then taken as it comes, even when it is empty.
+forget_index() {
+  [ "$1" = "$2" ] || rm -f "$data/folders.tsv"
+}
+
 rewrite_env() {
   _key=$1
   _val=$2
@@ -322,7 +331,7 @@ write_setup() {
     rm -f "$_tmp"
     die "could not write $setupfile"
   }
-  chmod 644 "$_tmp" || {
+  chmod 600 "$_tmp" || {
     rm -f "$_tmp"
     die "could not set mode on $setupfile"
   }
@@ -478,6 +487,7 @@ cmd_remove() {
   [ "$_found" = 1 ] || die "remove: $_p is not in REFLEX_ROOTS"
   [ -n "$_next" ] || _next=auto
   rewrite_env REFLEX_ROOTS "$_next"
+  forget_index "$_cur" "$_next"
   if command -v jq >/dev/null 2>&1; then
     write_setup >/dev/null 2>&1 || true
   fi
@@ -527,7 +537,9 @@ cmd_set() {
     done
     [ -n "$_next" ] || die "set: no folders given"
   fi
+  _cur=$(effective_roots)
   rewrite_env REFLEX_ROOTS "$_next"
+  forget_index "$_cur" "$_next"
   if command -v jq >/dev/null 2>&1; then
     write_setup >/dev/null 2>&1 || true
   fi

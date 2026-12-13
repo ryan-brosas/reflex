@@ -85,11 +85,11 @@ DECISION_CREDENTIAL_COMMAND='$cred'
 EOF
 )
 
-# 1. --json writes setup.json (0644), detects only PATH-installed harnesses, and leaks no secrets.
+# 1. --json writes setup.json (0600), detects only PATH-installed harnesses, and leaks no secrets.
 out=$("$subject" --json) || fail "--json failed"
 setup="$d/data/setup.json"
 [ -f "$setup" ] || fail "setup.json not written"
-[ "$(stat -c %a "$setup")" = 644 ] || fail "setup.json mode should be 644"
+[ "$(stat -c %a "$setup")" = 600 ] || fail "setup.json mode should be 600"
 [ "$(jq -r '.rootsMode' "$setup")" = "auto" ] || fail "expected rootsMode auto"
 [ "$(jq -r '.harness' "$setup")" = "pi" ] || fail "expected harness pi"
 [ "$(jq -r '.provider' "$setup")" = "gemini" ] || fail "expected provider gemini"
@@ -200,6 +200,29 @@ chmod 600 "$envfile"
 # shellcheck disable=SC2088
 "$subject" remove --no-restart '~/sub/' >"$d/out" || fail "remove ~/sub/ from unnormalized REFLEX_ROOTS failed"
 grep -qFx "REFLEX_ROOTS=auto" "$envfile" || fail "removing last normalized root did not return to auto"
+
+# 5c. Changing the roots (other than adding one) drops folders.tsv, the list reflexd keeps when a scan finds nothing; adding or setting the same value keeps it.
+folders="$d/data/folders.tsv"
+keep_list() { printf '/x\tx\t1\tmain\t1\tp\t\n' >"$folders"; }
+"$subject" set --no-restart "$d/dir1:$d/dir2" >/dev/null || fail "set for 5c failed"
+keep_list
+"$subject" add --no-restart "$d/dir1" >/dev/null || fail "add existing for 5c failed"
+"$subject" add --no-restart "$d/home/sub" >/dev/null || fail "add for 5c failed"
+[ -s "$folders" ] || fail "add dropped folders.tsv"
+"$subject" set --no-restart "$d/dir1:$d/dir2:$d/home/sub" >/dev/null || fail "set same for 5c failed"
+[ -s "$folders" ] || fail "set to the same roots dropped folders.tsv"
+"$subject" remove --no-restart "$d/home/sub" >/dev/null || fail "remove for 5c failed"
+[ ! -e "$folders" ] || fail "remove kept folders.tsv"
+keep_list
+"$subject" set --no-restart "$d/dir1" >/dev/null || fail "narrowing set for 5c failed"
+[ ! -e "$folders" ] || fail "set to other roots kept folders.tsv"
+keep_list
+"$subject" auto --no-restart >/dev/null || fail "auto for 5c failed"
+[ ! -e "$folders" ] || fail "auto from explicit roots kept folders.tsv"
+keep_list
+"$subject" auto --no-restart >/dev/null || fail "second auto for 5c failed"
+[ -s "$folders" ] || fail "auto while auto dropped folders.tsv"
+rm -f "$folders"
 
 # 6. harness: updates REFLEX_HARNESS, clears stale settings.json.harness while keeping other fields, rejects uninstalled/invalid.
 settings="$d/data/settings.json"
