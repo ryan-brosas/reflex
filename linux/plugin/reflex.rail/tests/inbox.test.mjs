@@ -332,3 +332,23 @@ test("the ⋯ menu without a catalog still reads, and never grows a row", () => 
   expect(plain(Inbox.daemonMenu(true, "7 agents", "", {})).status.text).toBe("reflexd running \u00b7 0 agents")
   expect(plain(Inbox.daemonMenu(true, 2.7, "", {})).status.text).toBe("reflexd running \u00b7 2 agents")
 })
+
+test("active claude --bg sessions appear in All agents and filter cleanly", () => {
+  const pasts = [
+    { id: "bg1", agent: "claude", profile: "work", spec: "claude[work]", folder: "app", cwd: "/home/u/app", machine: "", title: "Background refactor", state: "running" },
+    { id: "bg2", agent: "claude", profile: "", spec: "claude", folder: "old", cwd: "/home/u/old", machine: "", title: "Stopped bg", state: "background" },
+  ]
+  const rows = plain(Inbox.rows({ tab: "agents", state, ord: ["t7"], filter: "", words: { ...words, bgRunning: "{spec} \u00b7 {folder} \u00b7 background \u00b7 running" }, pasts }))
+  const bg = rows.find((r) => r.type === "bg")
+  expect(bg).toMatchObject({
+    type: "bg",
+    pane: "bg:bg1",
+    sessionId: "bg1",
+    mark: "working",
+    title: "Background refactor",
+    head: "claude[work] \u00b7 app \u00b7 background \u00b7 running",
+  })
+  expect(rows.some((r) => r.sessionId === "bg2")).toBe(false)
+  expect(plain(Inbox.rows({ tab: "agents", state, ord: [], filter: "refactor", words, pasts })).map((r) => r.pane)).toEqual(["bg:bg1"])
+  expect(Inbox.counts(state, feed, pasts).agents).toBe(6)
+})

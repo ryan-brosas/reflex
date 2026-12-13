@@ -4,7 +4,8 @@
 // tests/rail.test.mjs runs them under bun. Service.qml holds the state and
 // calls these; BarWidget.qml only draws the result.
 
-var MAX_BEADS = 12
+// EdgeStrip.swift dotLimit = 8: past 8 live items, fold into one row per state.
+var MAX_BEADS = 8
 var MAX_MESSAGE = 16 * 1024 * 1024
 var DEFAULT_PORT = 47823
 
@@ -906,12 +907,42 @@ function freeze(beads, frozenKeys) {
   return kept
 }
 
-function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query, frozenKeys) {
+function bgBeadsOf(pasts, away, query, hasQuery) {
+  var list = Array.isArray(pasts) ? pasts : []
+  var out = []
+  var seen = Object.create(null)
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i]
+    if (!p || p.state !== "running" || p.agent !== "claude") continue
+    var id = String(p.id || "")
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) || seen[id]) continue
+    seen[id] = true
+    var machine = clip(p.machine || "", 64)
+    var profile = clip(p.profile || "", 64)
+    var bead = {
+      pane: "", key: "bg:" + id, bg: true, sessionId: id,
+      machine: machine, kind: "claude",
+      profile: profile,
+      spec: clip(p.spec || spec("claude", profile), 40),
+      folder: clip(p.folder || folderOf(p.cwd), 48),
+      cwd: String(p.cwd || ""),
+      mark: "working", askId: null, waitedMs: null
+    }
+    var title = String(p.title || "").replace(/\s+/g, " ").trim()
+    if (title !== "") bead.title = clip(title, 48)
+    if (machine !== "" && away && away[machine] === true) bead.away = true
+    if (hasQuery) bead.dim = !matches(bead, query)
+    out.push(bead)
+  }
+  return out
+}
+
+function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query, frozenKeys, bg) {
   var st = withHeld(state, missing, machines)
   // The held agents a state merged in bring their own places: a caller that
   // passes an order built from the raw state still draws them.
   var places = st === state ? ord : order(ord, st.agents)
-  var out = live(st, places, connected, starting, stopped, recents, machines, query)
+  var out = live(st, places, connected, starting, stopped, recents, machines, query, bg)
   if (out.beads.length > 0 || out.more > 0) {
     if (Array.isArray(frozenKeys) && out.beads.length > 0) out.beads = freeze(out.beads, frozenKeys)
     return out
@@ -925,7 +956,7 @@ function view(state, ord, connected, held, starting, stopped, recents, machines,
   }
 }
 
-function live(state, ord, connected, starting, stopped, recents, machines, query) {
+function live(state, ord, connected, starting, stopped, recents, machines, query, bg) {
   var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } }
   if (!connected || !state || !Array.isArray(state.agents)) return out
   // Only a state reflexd sent that says the core is down is a warning.
@@ -1009,33 +1040,15 @@ function live(state, ord, connected, starting, stopped, recents, machines, query
   if (hasQuery) {
     for (var bm = 0; bm < liveBeads.length; bm++) liveBeads[bm].dim = !matches(liveBeads[bm], q)
   }
-  // Ranked and nested across all beads; past MAX_BEADS, fold done and idle
-  // (or working) into state chips whose `matches` counts what the query kept.
+  // Ranked and nested across all beads; past MAX_BEADS (EdgeStrip dotLimit 8),
+  // fold all live beads + starting + active background sessions into one row
+  // per state (waiting, working, done, idle).
+  var bgBeads = bgBeadsOf(bg, away, q, hasQuery)
   var ordered = ranked(liveBeads, o, recents)
-  if (starts.length + ordered.length > MAX_BEADS) {
-    var waiting = []
-    var working = []
-    var rest = []
-    for (var k = 0; k < ordered.length; k++) {
-      if (ordered[k].mark === "waiting") waiting.push(ordered[k])
-      else if (ordered[k].mark === "working") working.push(ordered[k])
-      else rest.push(ordered[k])
-    }
-    var shown
-    var folded
-    if (waiting.length > MAX_BEADS) {
-      shown = []
-      folded = ordered
-    } else if (starts.length + waiting.length + working.length > MAX_BEADS) {
-      shown = waiting
-      folded = working.concat(rest)
-    } else {
-      shown = waiting.concat(working)
-      folded = rest
-    }
-    out.beads = starts.concat(nestBeads(shown, byPane)).concat(stateRows(folded, q))
+  if (starts.length + ordered.length + bgBeads.length > MAX_BEADS) {
+    out.beads = stateRows(starts.concat(ordered).concat(bgBeads), q)
   } else {
-    out.beads = starts.concat(nestBeads(ordered, byPane))
+    out.beads = starts.concat(nestBeads(ordered, byPane)).concat(bgBeads)
   }
   // The lost agents are one folded ring after the live beads, and the live
   // beads never move for it: non-matches set `dim` and narrow `matches`.
@@ -1706,6 +1719,60 @@ function countPart(n, one, many) {
   var t = c === 1 ? one : many
   if (typeof t !== "string" || t === "") return String(c)
   return fill(t, { n: c })
+}
+
+function badgeSplit(asks, posts, urgent) {
+  var a = Math.max(0, Math.floor(Number(asks) || 0))
+  var p = Math.max(0, Math.floor(Number(posts) || 0))
+  var u = Math.min(p, Math.max(0, Math.floor(Number(urgent) || 0)))
+  var urgentCount = a + u
+  var unreadCount = Math.max(0, p - u)
+  return {
+    urgentCount: urgentCount,
+    unreadCount: unreadCount,
+    asks: a,
+    urgentPosts: u,
+    total: urgentCount + unreadCount
+  }
+}
+
+function badgeSplitTip(split, words) {
+  if (!split || !(split.total > 0)) return ""
+  var w = words || {}
+  var uc = Math.max(0, Math.floor(Number(split.urgentCount) || 0))
+  var rc = Math.max(0, Math.floor(Number(split.unreadCount) || 0))
+  var a = Math.max(0, Math.floor(Number(split.asks) || 0))
+  var up = Math.max(0, Math.floor(Number(split.urgentPosts) || 0))
+  if (uc > 0 && rc > 0) {
+    if (up === 0) {
+      return fill(w.both || "{n} for you: {questions}, {posts}", {
+        n: split.total,
+        questions: countPart(a, w.questionOne, w.questionMany),
+        posts: countPart(rc, w.unreadOne, w.unreadMany)
+      })
+    }
+    return fill(w.urgentUnread || "{urgent}, {unread}", {
+      n: split.total,
+      urgent: countPart(uc, w.urgentOne, w.urgentMany),
+      unread: countPart(rc, w.unreadOne, w.unreadMany)
+    })
+  }
+  if (uc > 0) {
+    if (up === 0) {
+      return fill(w.questions || "{n} for you: {questions}", {
+        n: split.total,
+        questions: countPart(a, w.questionOne, w.questionMany)
+      })
+    }
+    return fill(w.urgentOnly || "{urgent}", {
+      n: split.total,
+      urgent: countPart(uc, w.urgentOne, w.urgentMany)
+    })
+  }
+  return fill(w.unreadOnly || "{unread} in feed", {
+    n: split.total,
+    unread: countPart(rc, w.unreadOne, w.unreadMany)
+  })
 }
 
 // The glyph's tooltip with the count (board 10): "3 for you: 1 question, 2
@@ -3652,9 +3719,78 @@ function daemonRowRuns(row, phase) {
   return row.id === "restart" || row.id === "log" || row.id === "quit"
 }
 
+// Optimistic close (Client.swift:466-478, 849-868): hide a pane as soon as
+// close begins; keep it hidden until reflexd confirms and drops it (or 15/30 s
+// safety cap), and restore immediately if closeAgent fails.
+var CLOSE_CONFIRMED_MS = 15 * 1000
+var CLOSE_PENDING_MS = 30 * 1000
+
+function closingStart(map, pane, now) {
+  var next = Object.create(null)
+  var m = mapOf(map)
+  for (var k in m) next[k] = m[k]
+  var p = String(pane || "")
+  if (validPane(p)) next[p] = { at: typeof now === "number" && isFinite(now) ? now : 0, confirmed: false }
+  return next
+}
+
+function closingConfirm(map, pane) {
+  var m = mapOf(map)
+  var p = String(pane || "")
+  if (!m[p]) return m
+  var next = Object.create(null)
+  for (var k in m) next[k] = k === p ? { at: m[k].at, confirmed: true } : m[k]
+  return next
+}
+
+function closingDrop(map, pane) {
+  var m = mapOf(map)
+  var p = String(pane || "")
+  if (!m[p]) return m
+  var next = Object.create(null)
+  for (var k in m) if (k !== p) next[k] = m[k]
+  return next
+}
+
+function closingPrune(map, rawAgents, now) {
+  var m = mapOf(map)
+  var keys = Object.keys(m)
+  if (keys.length === 0) return m
+  var t = typeof now === "number" && isFinite(now) ? now : 0
+  var livePanes = Object.create(null)
+  var xs = Array.isArray(rawAgents) ? rawAgents : []
+  for (var i = 0; i < xs.length; i++) if (xs[i] && validPane(xs[i].pane)) livePanes[xs[i].pane] = true
+  var next = Object.create(null)
+  for (var j = 0; j < keys.length; j++) {
+    var k = keys[j]
+    var entry = m[k]
+    if (!entry || typeof entry !== "object") continue
+    var age = t - (typeof entry.at === "number" ? entry.at : 0)
+    var limit = entry.confirmed ? CLOSE_CONFIRMED_MS : CLOSE_PENDING_MS
+    if ((entry.confirmed && !livePanes[k]) || age > limit) continue
+    next[k] = entry
+  }
+  return next
+}
+
+function withoutClosing(state, map) {
+  var m = mapOf(map)
+  var keys = Object.keys(m)
+  if (!state || keys.length === 0) return state
+  var next = {}
+  for (var k in state) next[k] = state[k]
+  if (Array.isArray(state.agents)) {
+    next.agents = state.agents.filter(function (a) { return a && !m[a.pane] })
+  }
+  if (Array.isArray(state.inbox)) {
+    next.inbox = state.inbox.filter(function (it) { return it && (!m[it.pane] || it.kind === "route") })
+  }
+  return next
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
-    MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
+    MAX_BEADS: MAX_BEADS, bgBeadsOf: bgBeadsOf, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf,
     starterName: starterName, groupRuns: groupRuns, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
@@ -3679,7 +3815,7 @@ if (typeof module !== "undefined") {
     subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody,
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
     postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,
-    badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
+    badgeOf: badgeOf, badgeSplit: badgeSplit, badgeSplitTip: badgeSplitTip, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     askBound: askBound, askChordOf: askChordOf, askTip: askTip,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf,
     isActionableAsk: isActionableAsk, isQueuedCodexQuestion: isQueuedCodexQuestion,
@@ -3696,6 +3832,9 @@ if (typeof module !== "undefined") {
     gateNextUndo: gateNextUndo, gateNextAway: gateNextAway,
     OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
     CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
+    CLOSE_CONFIRMED_MS: CLOSE_CONFIRMED_MS, CLOSE_PENDING_MS: CLOSE_PENDING_MS,
+    closingStart: closingStart, closingConfirm: closingConfirm, closingDrop: closingDrop,
+    closingPrune: closingPrune, withoutClosing: withoutClosing,
     HOLD_MS: HOLD_MS, FORGET_MS: FORGET_MS, emptyHold: emptyHold, connectedOf: connectedOf,
     awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
     holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,

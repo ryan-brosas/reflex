@@ -602,6 +602,18 @@ function jsonLine(line) {
   }
 }
 
+// Whether reflex-question saw each Write file_path on disk (#exists / #missing).
+function writeExistsMap(text) {
+  var map = {}
+  var ls = String(text === undefined || text === null ? "" : text).split("\n")
+  for (var i = 0; i < ls.length; i++) {
+    var l = ls[i]
+    if (l.indexOf("#exists ") === 0) map[l.slice(8)] = true
+    else if (l.indexOf("#missing ") === 0) map[l.slice(9)] = false
+  }
+  return map
+}
+
 // The reader's sections: [{path, lines}], the agent's own transcript first.
 function transcript(text) {
   var out = []
@@ -614,6 +626,7 @@ function transcript(text) {
       out.push(cur)
       continue
     }
+    if (l.indexOf("#exists ") === 0 || l.indexOf("#missing ") === 0) continue
     if (!cur || ws(l) === "") continue
     var v = jsonLine(l)
     if (v) cur.lines.push(v)
@@ -729,8 +742,15 @@ function pendingOf(ls, reset) {
 // transcript first (prompt reset), then its subagents'.
 function pending(text) {
   var files = transcript(text)
+  var existsMap = writeExistsMap(text)
   var out = []
   for (var i = 0; i < files.length; i++) out = out.concat(pendingOf(files[i].lines, i === 0))
+  for (var j = 0; j < out.length; j++) {
+    if (out[j].name === "Write" && out[j].input && typeof out[j].input.file_path === "string") {
+      var fp = out[j].input.file_path
+      if (Object.prototype.hasOwnProperty.call(existsMap, fp)) out[j].exists = existsMap[fp]
+    }
+  }
   return out
 }
 
@@ -825,8 +845,11 @@ function askTool(call, shown) {
       break
     case "Write":
       var n = count(s("content"))
+      var writeVerb = call && typeof call.exists === "boolean"
+        ? (call.exists ? "Overwrite" : "Create")
+        : "Write"
       d = {
-        header: "Write", question: "Write " + (file !== null ? file : "a file") + "?",
+        header: "Write", question: writeVerb + " " + (file !== null ? file : "a file") + "?",
         code: s("file_path") || "", note: n === 1 ? "1 line" : n + " lines"
       }
       break
