@@ -195,8 +195,9 @@ grep -q 'reflex-link\.service' "$d/sysctl.log" ||
   fail "install.sh did not enable or restart reflex-link.service"
 
 # Plan usage for the Profiles accounts: both units installed, the timer enabled
-# and restarted, and its file (written by reflex profiles usage) linked beside
-# the page so web Settings reads it as /profile-usage.json.
+# and restarted. Its file (written 0600 by reflex profiles usage) is NOT linked
+# into web/, which reflexd serves without the token; the page reads it through
+# the profileUsage action.
 unitsdir="$d/home/.config/systemd/user"
 [ -f "$unitsdir/reflex-profile-usage.service" ] ||
   fail "install.sh did not install reflex-profile-usage.service"
@@ -207,12 +208,15 @@ grep -q 'systemctl --user enable --quiet .*reflex-profile-usage\.timer' "$d/sysc
 grep -q 'systemctl --user restart .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
   fail "install.sh did not restart reflex-profile-usage.timer"
 usagejson="$d/home/.local/share/reflex/web/profile-usage.json"
-[ -L "$usagejson" ] || fail "web/profile-usage.json symlink missing"
-[ "$(readlink "$usagejson")" = "../profile-usage.json" ] ||
-  fail "web/profile-usage.json symlink target mismatch"
+[ ! -e "$usagejson" ] && [ ! -L "$usagejson" ] ||
+  fail "install.sh links profile-usage.json into web/, which reflexd serves without a token"
+# A link an earlier install made is gone after the next one.
+ln -s ../profile-usage.json "$usagejson"
 
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"
+[ ! -e "$usagejson" ] && [ ! -L "$usagejson" ] ||
+  fail "a rerun left the stale web/profile-usage.json link"
 [ "$(stat -c %a "$envfile")" = 600 ] || fail "reflexd.env mode changed after rerun"
 grep -qFx "REFLEX_ROOTS=$d/src:$d/work" "$envfile" || fail "rerun ignored REFLEX_ROOTS"
 token2=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)

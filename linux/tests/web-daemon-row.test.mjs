@@ -132,6 +132,26 @@ async function bootWebApp(opts = {}) {
     },
   })
   const actionAnswers = []
+  // opts.fastPoll: the restart poll sleeps 1000 ms between reads and gives up
+  // after 30 s. Here that sleep ends at once and moves the page's clock on by
+  // the same 1000 ms, so a restart that never finishes times out in a blink.
+  // Other timers (the toast's 5 s) keep their real delay.
+  let skew = 0
+  const PageDate = class extends Date {
+    static now() {
+      return Date.now.call(Date) + skew
+    }
+  }
+  const pageSetTimeout = opts.fastPoll
+    ? (fn, ms, ...rest) => {
+        if (ms !== 1000) return setTimeout(fn, ms, ...rest)
+        skew += 1000
+        return setTimeout(fn, 1, ...rest)
+      }
+    : setTimeout
+  // hold: a promise the poll waits on, so a test can look at the page while a
+  // restart is still running.
+  let hold = null
   const fetch = async (url, init = {}) => {
     const u = String(url)
     const body = init && typeof init.body === 'string' ? init.body : ''
@@ -144,12 +164,15 @@ async function bootWebApp(opts = {}) {
     if (body) posts.push({url: u, body: JSON.parse(body)})
     if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
     if (u.includes('/api/action?id=')) {
+      if (hold) await hold
       const next = actionAnswers.length > 1 ? actionAnswers.shift() : actionAnswers[0]
       return jsonRes(next)
     }
     if (u.includes('/api/action')) return jsonRes({ok: true, id: '0123456789abcdef'})
     if (u.includes('/api/session')) return jsonRes({ok: true})
     if (u.includes('/api/state')) {
+      // The first answer never comes: the page is still connecting.
+      if (opts.stateNever) return new Promise(() => {})
       if (opts.stateDown) throw new Error('connection refused')
       return jsonRes(opts.state || {agents: [], pending: [], inbox: [], folders: 0})
     }
@@ -183,14 +206,14 @@ async function bootWebApp(opts = {}) {
     Node: class {},
     Event: FakeEvent,
     CustomEvent: FakeEvent,
-    setTimeout,
+    setTimeout: pageSetTimeout,
     clearTimeout,
     setInterval: () => 0,
     clearInterval() {},
     requestAnimationFrame: () => 0,
     encodeURIComponent,
     decodeURIComponent,
-    Date,
+    Date: opts.fastPoll ? PageDate : Date,
     Math,
     JSON,
     console,
@@ -211,7 +234,18 @@ async function bootWebApp(opts = {}) {
     await dispatchDoc('click', {target: {closest: (sel) => (sel === '[data-daemon]' ? {dataset: {daemon: what}} : null)}})
     await new Promise((r) => setTimeout(r, 30))
   }
-  return {shell, fetches, posts, clipboard, docEl, getEl, dispatchDoc, openGeneral, clickDaemon, setActionAnswers: (xs) => {
+  const settle = (ms = 40) => new Promise((r) => setTimeout(r, ms))
+  const holdPolls = () => {
+    let release = () => {}
+    hold = new Promise((r) => {
+      release = r
+    })
+    return () => {
+      hold = null
+      release()
+    }
+  }
+  return {shell, fetches, posts, clipboard, docEl, getEl, dispatchDoc, openGeneral, clickDaemon, settle, holdPolls, setActionAnswers: (xs) => {
     actionAnswers.length = 0
     actionAnswers.push(...xs)
   }}
@@ -240,11 +274,97 @@ test('Restart online queues the action and polls it until the runner is done', a
   const w = await bootWebApp({hubOs: 'linux', state: STATE})
   await w.openGeneral()
   w.setActionAnswers([DONE(true, '')])
+  const release = w.holdPolls()
   await w.clickDaemon('restart')
   expect(w.posts.filter((p) => p.url.includes('/api/action')).map((p) => p.body)).toEqual([{action: 'restart', args: []}])
+  // The row says it is restarting while the poll runs ...
+  expect(w.shell.innerHTML).toContain('Restarting reflexd\u2026')
+  expect(w.shell.innerHTML).not.toContain('2 agents')
+  release()
+  await w.settle()
   expect(w.fetches).toContain('/api/action?id=0123456789abcdef')
-  // The row says it is restarting while the poll runs, and comes back after.
+  // ... and comes back after, with the toast.
   expect(w.shell.innerHTML).toContain('2 agents')
+  expect(w.shell.innerHTML).not.toContain('Restarting reflexd')
+  expect(w.getEl('toast').innerHTML).toContain('reflexd is back')
+})
+
+test('Restart and Open log are disabled while a restart runs, and a second click restarts nothing', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: STATE})
+  await w.openGeneral()
+  expect(w.shell.innerHTML).not.toMatch(/data-daemon="(restart|log)" disabled/)
+  w.setActionAnswers([DONE(true, '')])
+  const release = w.holdPolls()
+  await w.clickDaemon('restart')
+  expect(w.shell.innerHTML).toContain('data-daemon="restart" disabled')
+  expect(w.shell.innerHTML).toContain('data-daemon="log" disabled')
+  await w.clickDaemon('restart')
+  await w.clickDaemon('log')
+  const queued = () => w.posts.filter((p) => p.url.includes('/api/action')).map((p) => p.body)
+  expect(queued()).toEqual([{action: 'restart', args: []}])
+  release()
+  await w.settle()
+  expect(w.shell.innerHTML).not.toMatch(/data-daemon="(restart|log)" disabled/)
+  // Done, the buttons work again.
+  await w.clickDaemon('restart')
+  expect(queued()).toEqual([
+    {action: 'restart', args: []},
+    {action: 'restart', args: []},
+  ])
+})
+
+test('a restart that fails says why, and the row clears once reflexd answers again', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: STATE})
+  await w.openGeneral()
+  w.setActionAnswers([DONE(false, 'Job for reflexd.service failed\nsee journalctl')])
+  await w.clickDaemon('restart')
+  await w.settle()
+  expect(w.shell.innerHTML).toContain('reflexd didn&#39;t come back \u00b7 Job for reflexd.service failed')
+  expect(w.shell.innerHTML).not.toContain('2 agents')
+  expect(w.getEl('toast').innerHTML).toContain('didn&#39;t come back')
+  // Not the count while nothing has answered since.
+  expect(w.shell.innerHTML).not.toContain('reflexd is back')
+
+  // reflexd is back: the next state the page gets clears the failure.
+  await w.dispatchDoc('visibilitychange')
+  await w.settle()
+  expect(w.shell.innerHTML).toContain('2 agents')
+  expect(w.shell.innerHTML).not.toContain('come back')
+  expect(w.getEl('toast').innerHTML).toContain('reflexd is back')
+})
+
+test('a restart that times out leaves the row failed until a state arrives, then says reflexd is back', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: STATE, fastPoll: true})
+  await w.openGeneral()
+  w.setActionAnswers([{ok: true, state: 'running', result: null}])
+  await w.clickDaemon('restart')
+  await w.settle(150)
+  expect(w.shell.innerHTML).toContain('reflexd didn&#39;t come back')
+  expect(w.shell.innerHTML).not.toContain('\u00b7 ')
+  expect(w.shell.innerHTML).not.toContain('2 agents')
+
+  await w.dispatchDoc('visibilitychange')
+  await w.settle()
+  expect(w.shell.innerHTML).toContain('2 agents')
+  expect(w.shell.innerHTML).not.toContain('come back')
+  expect(w.getEl('toast').innerHTML).toContain('reflexd is back')
+})
+
+test('while the page is still connecting the row says so, and reflexd stopped only once it is offline', async () => {
+  const w = await bootWebApp({hubOs: 'linux', stateNever: true})
+  await w.dispatchDoc('click', {
+    target: {closest: (sel) => (sel === '[data-tab]' ? {dataset: {tab: 'settings'}} : null)},
+  })
+  await w.settle()
+  expect(w.shell.innerHTML).toContain('class="set-ident"')
+  expect(w.shell.innerHTML).toContain('connecting\u2026')
+  expect(w.shell.innerHTML).not.toContain('reflexd stopped')
+
+  // Offline is the page having heard that reflexd is not there.
+  const down = await bootWebApp({hubOs: 'linux', stateDown: true})
+  await down.openGeneral()
+  expect(down.shell.innerHTML).toContain('reflexd stopped')
+  expect(down.shell.innerHTML).not.toContain('connecting')
 })
 
 test('Restart with reflexd down copies the command instead of calling anything', async () => {

@@ -249,7 +249,10 @@
     if (phase === 'failed') {
       return {line: err ? `reflexd didn't come back \u00b7 ${err}` : "reflexd didn't come back", tone: 'waiting'}
     }
-    if (v.offline || !v.hasState) return {line: 'reflexd stopped', tone: 'idle'}
+    if (v.offline) return {line: 'reflexd stopped', tone: 'idle'}
+    // Not offline and no state yet is the page still connecting, as at every
+    // boot: it has not heard that reflexd is down.
+    if (!v.hasState) return {line: 'connecting\u2026', tone: 'idle'}
     const n = Math.floor(Number(v.agents))
     const count = Number.isFinite(n) && n > 0 ? n : 0
     return {line: count === 1 ? '1 agent' : `${count} agents`, tone: 'done'}

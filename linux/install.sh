@@ -331,9 +331,11 @@ ln -sfn ../tailscale.json "$share/web/tailscale.json"
 # The Machines card's rows: reflex-machines-ui rewrites $share/machines.json
 # every 30 s (its own timer), and web Settings reads it as a plain file.
 ln -sfn ../machines.json "$share/web/machines.json"
-# The Accounts cards' plan usage: reflex-profile-usage.timer runs
-# `reflex profiles usage`, which saves reflex-keys' answer here every 3 min.
-ln -sfn ../profile-usage.json "$share/web/profile-usage.json"
+# The Accounts cards' plan usage (reflex-profile-usage.timer saves it to
+# $share/profile-usage.json, mode 0600) is not linked into web/: reflexd serves
+# web/ without the token. The page reads it through the `profileUsage` action.
+# An earlier install of this branch did link it, so that link goes.
+rm -f "$share/web/profile-usage.json"
 # Setup summary for web Settings (account name, roots, installed harnesses,
 # default harness, decision provider; no secrets). Written by reflex-roots.
 ln -sfn ../setup.json "$share/web/setup.json"

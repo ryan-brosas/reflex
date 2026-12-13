@@ -116,6 +116,7 @@ export const ACTIONS = Object.freeze({
   profileRemove: {desktopOnly: false, validate: checkProfileRemove},
   profileLogin: {desktopOnly: false, validate: checkProfileLogin},
   profilesRefresh: {desktopOnly: false, validate: noArgs},
+  profileUsage: {desktopOnly: false, validate: noArgs},
   memoryList: {desktopOnly: false, validate: noArgs},
   memoryRemove: {desktopOnly: false, validate: oneArg((s) => MEMORY_ID_RE.test(s), 'memory id')},
   memoryForget: {desktopOnly: false, validate: noArgs},

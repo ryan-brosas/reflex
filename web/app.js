@@ -532,6 +532,10 @@
   // as {settings, local, at} so a picker drawn on the next tick does not fetch
   // again, and never believed for longer than APPROVALS_FRESH_MS.
   let approvals = null
+  // Whether reflexd saw this page as the desktop itself (GET /api/settings says
+  // `local`), null until it has said. Desktop-only actions (Show in Files, Show
+  // themes folder) are drawn only for true: a phone gets a 403 from them.
+  let hubLocal = null
   let approvalsError = ''
   let approvalsBusy = false
   const APPROVALS_FRESH_MS = 10_000
@@ -1123,6 +1127,7 @@
         if (Array.isArray(msg.agents)) {
           state = applyIncomingState(msg)
           offline = false
+          noteDaemonBack()
           reconcileStarts()
           void refreshStopped()
           const nextRev = msg.feed && typeof msg.feed.rev === 'number' ? msg.feed.rev : -1
@@ -1148,6 +1153,7 @@
       authed = true
       state = applyIncomingState(next)
       offline = false
+      noteDaemonBack()
       reconcileStarts()
       void refreshStopped()
       const nextRev = next?.feed && typeof next.feed.rev === 'number' ? next.feed.rev : -1
@@ -3468,17 +3474,30 @@
       .join(';')
   }
 
+  // Only the Profiles pane draws the plan bars, so only it asks for them.
+  function profilesPaneVisible() {
+    if (!authed || activeTab !== 'settings') return false
+    const rx = settingsRegistry()
+    return Boolean(rx) && settingsNav.pane === 'profiles'
+  }
+
   // Each profile's plan, as reflex-keys reports it: `reflex profiles usage`
-  // saves that answer to profile-usage.json every 3 min (its timer). A Mac has
-  // no such file, so the cards stay as they are there.
+  // saves that answer to profile-usage.json every 3 min (its timer), mode 0600.
+  // reflexd serves web/ to anyone, so the page reads the file through the
+  // `profileUsage` action, behind its token. Like Memory, it runs when the pane
+  // opens and when the page comes back, never on a timer: each call is a
+  // systemd path activation of reflex-actions. A Mac has no runner and no file,
+  // so the cards stay as they are there. A call that failed keeps the last bars.
   async function refreshPlanUsage() {
+    if (!linuxHubHere() || !profilesPaneVisible()) return
     let next = null
     try {
-      const res = await fetch('profile-usage.json', {cache: 'no-store'})
-      const api = globalThis.ReflexPlanUsage
-      if (res.ok && api) next = api.parse(await res.json())
+      const res = await runAction('profileUsage')
+      const plan = globalThis.ReflexPlanUsage
+      if (!res || !res.ok) return
+      if (plan && Array.isArray(res.data)) next = plan.parse(res.data)
     } catch {
-      // No read yet: the accounts show their login state without bars.
+      return
     }
     const before = planUsageSignature(planUsage)
     planUsage = next
@@ -4571,6 +4590,22 @@
     return document.documentElement.dataset.hubOs === 'linux'
   }
 
+  // The one gate for what only the desktop the hub runs on can do (the daemon
+  // refuses openData and themesFolder with a 403 anywhere else). The browser's
+  // user agent cannot say it: Android reports Linux.
+  function desktopHere() {
+    return linuxHubHere() && hubLocal === true
+  }
+
+  // Remembers what a /api/settings answer says about this page; true when it
+  // changed what the page should draw.
+  function noteHubLocal(res) {
+    const next = res && res.ok !== false && typeof res.local === 'boolean' ? res.local : null
+    if (next === null || next === hubLocal) return false
+    hubLocal = next
+    return true
+  }
+
   function reflexBuildLabel() {
     return document.documentElement.dataset.reflexBuild || ''
   }
@@ -4701,6 +4736,7 @@
     if (!linuxHubHere()) return
     try {
       const r = await api('/api/settings')
+      if (noteHubLocal(r) && activeTab === 'settings') render()
       const next = r && r.ok !== false && r.settings ? r.settings.newKeyword : null
       if (typeof next !== 'string' || next === newKeyword) return
       newKeyword = next
@@ -4757,6 +4793,23 @@
     } catch {}
     setupChecksBusy = false
     if (changed && activeTab === 'settings') render()
+  }
+
+  // The Mac re-checks when the Setup pane appears and while the app runs
+  // (SetupState.start, SettingsView.swift:2036). Here every check is a systemd
+  // path activation that runs hc, curl and secret-tool, so the page does it when
+  // Settings opens, when the Setup pane opens or is acted on, and on this timer
+  // only while the Setup pane is the one on screen, as gateLoop does for Routing.
+  const SETUP_CHECKS_MS = 10000
+  function setupChecksLoop() {
+    const rx = settingsRegistry()
+    const want =
+      linuxHubHere() && authed && activeTab === 'settings' && Boolean(rx) && settingsNav.pane === 'setup'
+    if (want && !setupChecksTimer) setupChecksTimer = setInterval(() => void refreshSetupChecks(), SETUP_CHECKS_MS)
+    else if (!want && setupChecksTimer) {
+      clearInterval(setupChecksTimer)
+      setupChecksTimer = null
+    }
   }
 
   function setupMissingCount() {
@@ -4895,8 +4948,11 @@
       : null
     const line = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
     const tone = d ? d.tone : state && !offline ? 'done' : 'idle'
+    // A restart in flight kills the reflexd its own poll waits on: a second one
+    // would restart it again, so both buttons wait for the first.
+    const busy = daemonCtl.phase === 'restarting' ? ' disabled' : ''
     const buttons = linux
-      ? `<span class="set-ident-btns"><button type="button" class="btn sm" data-daemon="restart">Restart</button><button type="button" class="btn sm" data-daemon="log">Open log</button></span>`
+      ? `<span class="set-ident-btns"><button type="button" class="btn sm" data-daemon="restart"${busy}>Restart</button><button type="button" class="btn sm" data-daemon="log"${busy}>Open log</button></span>`
       : ''
     return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span>${buttons}</div>`
   }
@@ -4915,6 +4971,7 @@
   // the reflexd answering the poll, so a failed fetch there is "not yet".
   async function daemonControl(what) {
     if (what !== 'restart' && what !== 'log') return
+    if (daemonCtl.phase === 'restarting') return
     if (offline || !state) {
       copyDaemonCommand(what)
       return
@@ -4937,6 +4994,15 @@
     daemonCtl = {phase: 'failed', error: out && out.timedOut ? '' : first}
     render()
     toast("reflexd didn't come back", {bad: true})
+  }
+
+  // A state frame or a /api/state answer means reflexd is up. A restart that
+  // was given up on ('failed', whether it errored or timed out) is over then:
+  // the row goes back to the count, as the Mac's does when its daemon returns.
+  function noteDaemonBack() {
+    if (daemonCtl.phase !== 'failed') return
+    daemonCtl = {phase: '', error: ''}
+    toast('reflexd is back')
   }
 
   function renderSettingsSidebar(rx) {
@@ -5112,7 +5178,7 @@
         h += `<div class="section"><div class="label">Themes</div><div class="group"><div class="pref-row"><div><b>Import theme…</b><span>Ghostty format, with a <code>background</code> line.</span></div>
           <div style="display:flex;gap:8px;align-items:center">
             <label class="btn sm">Import theme…<input type="file" multiple data-term-import hidden></label>
-            ${isLinuxHost ? '<button type="button" class="btn sm" data-term-folder>Show themes folder</button>' : ''}
+            ${desktopHere() ? '<button type="button" class="btn sm" data-term-folder>Show themes folder</button>' : ''}
           </div></div></div></div>`
       }
     }
@@ -5367,6 +5433,7 @@
       approvalsBusy = false
     }
     if (!res || res.ok === false || !res.settings || typeof res.settings !== 'object') return
+    noteHubLocal(res)
     approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
     approvalsError = ''
     render()
@@ -5391,6 +5458,7 @@
       approvalsError = e && e.message === 'token' ? 'Sign in again to change these.' : 'Could not reach reflexd.'
     }
     if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
+      noteHubLocal(res)
       approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
     } else if (res && res.ok === false) {
       approvalsError = String(res.error || 'reflexd refused that value.')
@@ -5767,7 +5835,7 @@
       ? `<div class="pref-row"><div><b>Tool versions</b><span>The installed herdr-core, herdr and jev-fabric, read by running them.</span><code class="route-cmd">${esc(versions)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(versions)}">Copy</button></div>`
       : '<div class="pref-row"><div><b>Version</b><span>On a Mac, Reflex → About has the app, herdr-core and decision-model versions.</span></div></div>'
     if (linux) {
-      h += `<div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div><button type="button" class="btn sm" data-open-data>Show in Files</button></div>`
+      h += `<div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div>${desktopHere() ? '<button type="button" class="btn sm" data-open-data>Show in Files</button>' : ''}</div>`
       if (aboutNote) h += `<div class="pref-row"><div><span>${esc(aboutNote)}</span></div></div>`
     }
     return h + '</div></div>'
@@ -8434,6 +8502,7 @@
     if (!authed) {
       agentsMounted = false
       gateLoop()
+      setupChecksLoop()
       teardownFeed()
       shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with Reflex'}</b>${
         pairError
@@ -8510,19 +8579,16 @@
       void refreshTailscale()
       void refreshMachines()
       if (linuxHubHere()) void refreshSetup()
-      if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
-      // The checks re-run while Settings is open (SettingsView-1.1), so the
-      // badge and the list follow the machine instead of a stale copy.
-      if (linuxHubHere()) {
-        void refreshSetupChecks()
-        setupChecksTimer = setInterval(() => void refreshSetupChecks(), 10000)
-      }
+      void refreshPlanUsage()
+      // One doctor run when Settings opens, so the sidebar badge has a count;
+      // the timer that follows it runs only while the Setup pane is open.
+      if (linuxHubHere()) void refreshSetupChecks()
+      setupChecksLoop()
       awakeTimer = setInterval(() => {
         void refreshAwake()
         void refreshTailscale()
         void refreshMachines()
         if (linuxHubHere()) void refreshSetup()
-        if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
       }, 5000)
       void refreshToolUpdates()
       // The Ask bar's chord: install.sh records it in ask-key, so the row is
@@ -11177,6 +11243,8 @@
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
       }
       window.scrollTo?.(0, 0)
       return
@@ -11196,6 +11264,8 @@
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
         window.scrollTo?.(0, 0)
       }
       return
@@ -11212,6 +11282,8 @@
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
         window.scrollTo?.(0, 0)
       }
       return
@@ -11228,6 +11300,8 @@
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
         if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
         window.scrollTo?.(0, 0)
       }
       return
@@ -11425,8 +11499,13 @@
     // About's Data folder row: the one action a browser cannot do itself, so
     // it queues ADR 0004's openData and shows why when that fails.
     if (target.closest('[data-open-data]')) {
-      const r = await runAction('openData')
-      aboutNote = r && r.ok ? '' : (r && r.text) || 'Could not open the data folder.'
+      try {
+        const r = await runAction('openData')
+        aboutNote = r && r.ok ? '' : (r && r.text) || 'Could not open the data folder.'
+      } catch (e) {
+        aboutNote =
+          e && e.message === 'token' ? 'Sign in again to open the data folder.' : 'Could not reach reflexd.'
+      }
       render()
       return
     }
@@ -11454,6 +11533,7 @@
       token = ''
       authed = false
       gateLoop()
+      setupChecksLoop()
       store.set('reflex.token', '')
       stateWs?.close()
       render()
@@ -11625,7 +11705,7 @@
       if (activeTab === 'desktops') void refreshDesktops(true)
       if (activeTab === 'settings') {
         void refreshProfiles(true)
-        if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
+        void refreshPlanUsage()
         if (linuxHubHere()) void refreshSetup()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
@@ -11664,7 +11744,6 @@
       void refreshFeed(true)
       void refreshDesktops(true)
       void refreshProfiles()
-      if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
       void refreshTailscale()
       if (linuxHubHere()) void refreshSetup()
       handleHash()

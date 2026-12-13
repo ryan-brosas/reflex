@@ -145,6 +145,27 @@ test('explicitly closed remote pane is NOT held in transient missing', () => {
   expect(merged.agents).toEqual([])
 })
 
+test('the hold keeps an agent that dropped out, but not one closed on purpose a moment ago', () => {
+  const blocked = mkAgent({pane: 'vps/t1'})
+  const closedNow = mkAgent({pane: 'vps/t2', status: 'idle'})
+  const closedLong = mkAgent({pane: 'vps/t3', status: 'idle'})
+  const transient = new Map<string, number>()
+  // t2 was closed 10 s ago, t3 40 s ago (past the 30 s window), t1 not at all:
+  // the machine lists nothing, so only t1 and t3 are not known to be closed.
+  const closed = new Map<string, number>([
+    ['vps/t2', 90_000],
+    ['vps/t3', 60_000],
+  ])
+
+  const held = mergeCoreAgents([], [], new Set(), [blocked, closedNow, closedLong], transient, closed, 100_000)
+  expect(held.effectiveDown.has('vps')).toBe(true)
+  expect(held.agents).toEqual([blocked, closedLong])
+
+  // A machine that is down for real drops it the same way.
+  const down = mergeCoreAgents([], ['vps'], new Set(), [blocked, closedNow], new Map(), closed, 100_000)
+  expect(down.agents).toEqual([blocked])
+})
+
 test('live agents on a pausing machine are never duplicated before freeze', () => {
   const blocked = mkAgent()
   const transient = new Map<string, number>()

@@ -197,12 +197,13 @@ test('the trust footer is the Mac sentence, a warning only when commands run una
   })
 })
 
-test('the reflexd line: stopped, the count, and the two restart phases', () => {
-  // No state at all, offline, or both: the daemon is not there.
-  expect(S.daemonLine({hasState: false, offline: false})).toEqual({line: 'reflexd stopped', tone: 'idle'})
+test('the reflexd line: connecting, stopped, the count, and the two restart phases', () => {
+  // Offline, with or without a state: the page has heard the daemon is not there.
   expect(S.daemonLine({hasState: true, offline: true, agents: 3})).toEqual({line: 'reflexd stopped', tone: 'idle'})
   expect(S.daemonLine({hasState: false, offline: true})).toEqual({line: 'reflexd stopped', tone: 'idle'})
-  expect(S.daemonLine({})).toEqual({line: 'reflexd stopped', tone: 'idle'})
+  // No state yet and not offline is the page still connecting, not a stopped daemon.
+  expect(S.daemonLine({hasState: false, offline: false})).toEqual({line: 'connecting\u2026', tone: 'idle'})
+  expect(S.daemonLine({})).toEqual({line: 'connecting\u2026', tone: 'idle'})
   // Running: the same words the Mac's row counts with.
   expect(S.daemonLine({hasState: true, agents: 0})).toEqual({line: '0 agents', tone: 'done'})
   expect(S.daemonLine({hasState: true, agents: 1})).toEqual({line: '1 agent', tone: 'done'})

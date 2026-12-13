@@ -489,6 +489,31 @@ jq -e '.text | contains("Memory entry not found")' "$REFLEX_DATA/actions/done/00
   || fail "wrong text for a timestamp that matches no entry: $(cat "$REFLEX_DATA/actions/done/0000000000000032.json")"
 cmp -s "$tmp/mem.keep.json" "$REFLEX_DATA/memory.json" || fail "a failed memoryRemove rewrote memory.json"
 
+# 2e. Plan usage for the Profiles cards: profile-usage.json is private (0600),
+# so the page reads it through this action behind its token, a phone included
+# (not desktop-only), never from a web/ link. No file, or one that is not a
+# list, answers ok without data; an argument is refused.
+cat > "$REFLEX_DATA/profile-usage.json" <<'USAGE'
+[{"profile":"claude[work]","plan":"Max 20x","windows":[{"label":"Week","percent":31,"resetsAt":null}],"at":1765000000123}]
+USAGE
+chmod 600 "$REFLEX_DATA/profile-usage.json"
+enqueue 0000000000000050 '{"id":"0000000000000050","action":"profileUsage","args":[],"at":70,"local":false}'
+run_runner
+assert_ok 0000000000000050 '.text == "Read plan usage." and .data[0].profile == "claude[work]" and .data[0].windows[0].percent == 31'
+[ "$(stat -c %a "$REFLEX_DATA/profile-usage.json")" = 600 ] || fail "profileUsage changed profile-usage.json's mode"
+[ ! -e "$REFLEX_WEB/profile-usage.json" ] || fail "profile-usage.json is under web/, where reflexd serves it without a token"
+printf '{"not":"a list"}\n' > "$REFLEX_DATA/profile-usage.json"
+enqueue 0000000000000051 '{"id":"0000000000000051","action":"profileUsage","args":[],"at":71,"local":true}'
+run_runner
+assert_ok 0000000000000051 '.text == "No plan usage saved yet." and (has("data") | not)'
+rm -f "$REFLEX_DATA/profile-usage.json"
+enqueue 0000000000000052 '{"id":"0000000000000052","action":"profileUsage","args":[],"at":72,"local":true}'
+run_runner
+assert_ok 0000000000000052 '.text == "No plan usage saved yet." and (has("data") | not)'
+enqueue 0000000000000053 '{"id":"0000000000000053","action":"profileUsage","args":["x"],"at":73,"local":true}'
+run_runner
+assert_fail 0000000000000053
+
 # 3. Refusal tests: zero stub calls allowed!
 : > "$TEST_CALLS"
 enqueue bad0000000000001 '{"id":"bad0000000000001","action":"exec","args":["id"],"at":1,"local":true}'
@@ -657,4 +682,4 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 33 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 34 actions, refusals, pruning, and unit wiring verified."

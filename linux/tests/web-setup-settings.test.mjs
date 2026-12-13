@@ -7,6 +7,7 @@ import vm from 'node:vm'
 const ROOT = path.resolve(import.meta.dir, '../..')
 const PANES_SRC = fs.readFileSync(path.join(ROOT, 'web/settings-panes.js'), 'utf8')
 const APP_SRC = fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8')
+const PLAN_SRC = fs.readFileSync(path.join(ROOT, 'web/plan-usage.js'), 'utf8')
 
 function makeEl(id = '') {
   const listeners = new Map()
@@ -89,6 +90,10 @@ async function bootWebApp(opts = {}) {
   const settingsLocal = opts.settingsLocal !== false
   const settingsPostError = opts.settingsPostError || ''
   let currentDoctor = opts.doctor
+  // opts.answers: {action: result} answers a named action's done receipt
+  // instead of the doctor's; opts.unauthorized: actions the daemon answers 401.
+  const actionIds = new Map()
+  let nextActionId = 0xd1
   let focused = true
   const intervals = new Map()
   let nextIntervalId = 1
@@ -158,10 +163,22 @@ async function bootWebApp(opts = {}) {
     fetches.push(u)
     calls.push({url: u, method: (init && init.method) || 'GET', body: (init && init.body) || ''})
     if (u === '/api/action') {
-      actionPosts.push(init && init.body ? JSON.parse(init.body) : null)
-      return jsonRes({ok: true, id: '00000000000000d1'})
+      const posted = init && init.body ? JSON.parse(init.body) : null
+      actionPosts.push(posted)
+      if (posted && (opts.unauthorized || []).includes(posted.action)) {
+        return {ok: false, status: 401, headers: {get: () => 'application/json'}, async json() {
+          return {}
+        }}
+      }
+      const id = (nextActionId++).toString(16).padStart(16, '0')
+      actionIds.set(id, posted && posted.action)
+      return jsonRes({ok: true, id})
     }
     if (u.startsWith('/api/action?')) {
+      const acted = actionIds.get(u.slice('/api/action?id='.length))
+      if (opts.answers && acted && Object.hasOwn(opts.answers, acted)) {
+        return jsonRes({ok: true, state: 'done', result: opts.answers[acted]})
+      }
       // 'fail' is reflex-actions saying the doctor could not run.
       if (currentDoctor === 'fail') return jsonRes({ok: true, state: 'done', result: {ok: false, text: 'reflex-doctor failed (exit 1).'}})
       return jsonRes({
@@ -173,6 +190,7 @@ async function bootWebApp(opts = {}) {
     if (u.endsWith('linux-hub.json'))
       return opts.hub ? jsonRes(opts.hub) : opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
     if (u.endsWith('setup.json')) return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
+    if (u.endsWith('profiles.json')) return opts.profiles ? jsonRes(opts.profiles) : jsonRes({}, false, 404)
     if (u.includes('/api/session')) return jsonRes({ok: true})
     if (u.includes('/api/state')) return jsonRes(opts.state || {agents: [], pending: [], inbox: [], folders: 0})
     if (u.includes('/api/config')) return jsonRes({ok: true, ...(currentConfig || {})})
@@ -253,6 +271,7 @@ async function bootWebApp(opts = {}) {
   vm.createContext(ctx)
   vm.runInContext(PANES_SRC, ctx, {filename: 'settings-panes.js'})
   win.ReflexSettingsPanes = ctx.ReflexSettingsPanes
+  vm.runInContext(PLAN_SRC, ctx, {filename: 'plan-usage.js'})
   vm.runInContext(APP_SRC, ctx, {filename: 'app.js'})
   await new Promise((r) => setTimeout(r, 30))
   const shell = getEl('shell')
@@ -846,4 +865,161 @@ test('A Mac hub shows no New projects keyword and never reads /api/settings', as
   expect(shell.innerHTML).toContain('42 repositories')
   expect(fetches.some((u) => u.includes('/api/settings'))).toBe(false)
   expect(settingsPosts).toEqual([])
+})
+
+const PLAN_USAGE = [
+  {
+    profile: 'claude[work]',
+    plan: 'Max 20x',
+    windows: [
+      {label: 'Week', percent: 31, resetsAt: null},
+      {label: '5 hours', percent: 47, resetsAt: null},
+    ],
+    at: Date.now(),
+  },
+]
+const PROFILE_CHOICES = ['claude', 'claude[work]']
+const actionsOf = (posts, name) => posts.filter((p) => p && p.action === name).length
+
+test('plan usage comes through the token-gated profileUsage action when Profiles opens, never from a web/ file or a timer', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: PROFILE_CHOICES},
+    profiles: {},
+    answers: {profileUsage: {ok: true, text: 'Read plan usage.', data: PLAN_USAGE}},
+  })
+  // Settings is open on its first pane: nothing asked for usage, and no bars.
+  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(0)
+
+  await w.openPane('profiles')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(1)
+  expect(w.shell.innerHTML).toContain('class="prof-usage')
+  expect(w.shell.innerHTML).toContain('width:31%')
+  expect(w.shell.innerHTML).toContain('width:47%')
+
+  // The page never reads the static file: reflexd serves web/ to anyone.
+  expect(w.fetches.filter((u) => u.includes('profile-usage'))).toEqual([])
+
+  // The awake timer's tick (5 s) and every other timer leave it alone.
+  await w.tickAwake()
+  await w.fireInterval(10000)
+  await w.fireInterval(15000)
+  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(1)
+
+  // Opening the pane again asks again; a call that fails keeps the bars it had.
+  await w.openPane('about')
+  await w.openPane('profiles')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(2)
+  expect(w.shell.innerHTML).toContain('width:31%')
+})
+
+test('a hub with no usage file saved draws the accounts without bars, and a Mac hub never asks', async () => {
+  const none = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: PROFILE_CHOICES},
+    profiles: {},
+    answers: {profileUsage: {ok: true, text: 'No plan usage saved yet.'}},
+  })
+  await none.openPane('profiles')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(actionsOf(none.actionPosts, 'profileUsage')).toBe(1)
+  expect(none.shell.innerHTML).toContain('claude')
+  expect(none.shell.innerHTML).not.toContain('class="prof-usage')
+
+  const mac = await bootWebApp({
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: PROFILE_CHOICES},
+    profiles: {},
+  })
+  await mac.openPane('profiles')
+  expect(mac.actionPosts).toEqual([])
+  expect(mac.fetches.filter((u) => u.includes('profile-usage'))).toEqual([])
+})
+
+test('the setup doctor runs once when Settings opens and on a timer only while the Setup pane is open', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    doctor: DOCTOR_TWO_MISSING,
+  })
+  // Settings opened on General (a phone's first pane too): one run for the
+  // badge, and no timer that would run it again.
+  expect(actionsOf(w.actionPosts, 'doctor')).toBe(1)
+  expect(w.intervalMs()).not.toContain(10000)
+  await w.tickAwake()
+  await w.fireInterval(10000)
+  await w.fireInterval(15000)
+  expect(actionsOf(w.actionPosts, 'doctor')).toBe(1)
+  await w.openPane('routing')
+  await w.openPane('terminal')
+  expect(w.intervalMs()).not.toContain(10000)
+
+  // The Setup pane is the one that shows the checks: opening it runs them, and
+  // the 10 s timer follows while it stays open.
+  await w.openPane('setup')
+  expect(actionsOf(w.actionPosts, 'doctor')).toBe(2)
+  expect(w.intervalMs().filter((ms) => ms === 10000)).toHaveLength(1)
+  await w.fireInterval(10000)
+  expect(actionsOf(w.actionPosts, 'doctor')).toBe(3)
+
+  // Leaving it stops the timer, and nothing runs the doctor again.
+  await w.openPane('about')
+  expect(w.intervalMs()).not.toContain(10000)
+  await w.fireInterval(10000)
+  await w.tickAwake()
+  expect(actionsOf(w.actionPosts, 'doctor')).toBe(3)
+})
+
+const clickTarget = async (w, attr) => {
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === `[${attr}]` ? makeEl(attr) : null)}})
+  await new Promise((r) => setTimeout(r, 30))
+}
+
+test('Show in Files and Show themes folder share one gate: the desktop the hub runs on, whatever the browser says', async () => {
+  const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36'
+  const DESKTOP_LINUX = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'
+  const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15'
+  const draws = async (opts) => {
+    const w = await bootWebApp({hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, ...opts})
+    await w.openPane('about')
+    const files = w.shell.innerHTML.includes('data-open-data')
+    await w.openPane('terminal')
+    const folder = w.shell.innerHTML.includes('data-term-folder')
+    return {files, folder}
+  }
+  // A phone: Android says Linux, the daemon says it is not the desktop.
+  expect(await draws({userAgent: ANDROID, settingsLocal: false})).toEqual({files: false, folder: false})
+  // The desktop itself, and a Mac browser on the loopback: both buttons.
+  expect(await draws({userAgent: DESKTOP_LINUX, settingsLocal: true})).toEqual({files: true, folder: true})
+  expect(await draws({userAgent: MAC, settingsLocal: true})).toEqual({files: true, folder: true})
+  // A Linux desktop browser reaching the hub from elsewhere gets neither.
+  expect(await draws({userAgent: DESKTOP_LINUX, settingsLocal: false})).toEqual({files: false, folder: false})
+  // A Mac hub has neither whatever it says.
+  const mac = await bootWebApp({state: SAMPLE_STATE, userAgent: DESKTOP_LINUX})
+  await mac.openPane('about')
+  expect(mac.shell.innerHTML).not.toContain('data-open-data')
+  await mac.openPane('terminal')
+  expect(mac.shell.innerHTML).not.toContain('data-term-folder')
+})
+
+test('Show in Files says so when the page is no longer signed in, as the other actions do', async () => {
+  const w = await bootWebApp({
+    hub: {os: 'linux'},
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    unauthorized: ['openData'],
+  })
+  await w.openPane('about')
+  expect(w.shell.innerHTML).toContain('data-open-data')
+  await clickTarget(w, 'data-open-data')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'openData', args: []})
+  expect(w.shell.innerHTML).toContain('Sign in again to open the data folder.')
 })
