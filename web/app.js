@@ -6147,6 +6147,7 @@
           .filter((k) => /^[1-9]$/.test(k))
         if (keys.length === 1) rows.push({caps: [keys[0]], range: false, words: 'answer', id: 'digits'})
         else if (keys.length > 1) rows.push({caps: [keys[0], keys[keys.length - 1]], range: true, words: 'answer', id: 'digits'})
+        if (reel.querySelector?.('[data-item][data-key="r"]')) rows.push({caps: ['R'], words: 'review the question', id: 'reply'})
         if (reel.dataset?.pane || reel.querySelector?.('[data-open]')?.dataset?.open) {
           rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
         }
@@ -9601,6 +9602,14 @@
       if ((e.key === 'r' || e.key === 'R') && feedKeysFree) {
         const reel = activeFeedReel()
         const pid = reel?.dataset?.postId || ''
+        // Mac InboxView "r": a queued Codex question's one choice is Review.
+        const review = pid ? null : reel?.querySelector?.('[data-item][data-key="r"]')
+        if (review && !review.disabled) {
+          e.preventDefault()
+          flashFeedKey('reply')
+          review.click?.()
+          return
+        }
         if (pid) {
           const draft = feedRepliesOpen.has(pid)
             ? reel.querySelector?.('.reel-comments-sheet [data-feed-draft]') || reel.querySelector?.('[data-feed-draft]')

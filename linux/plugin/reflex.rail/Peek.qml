@@ -223,7 +223,7 @@ KeyboardPanel {
       if (!panel.stopping) return
       panel.key(dy > 0 ? "down" : dy < 0 ? "up" : dx > 0 ? "right" : "left")
     }
-    onTextKey: function (text) { if (/^[1-9]$/.test(text)) panel.key(text) }
+    onTextKey: function (text) { if (/^[1-9r]$/.test(text)) panel.key(text) }
     // Delete, or x: arms Dismiss on the stopped list (the Mac's × twice).
     onDeleteRequested: panel.key("del")
 

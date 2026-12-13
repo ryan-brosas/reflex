@@ -769,6 +769,19 @@ async function runTests() {
     assert.equal(app.shell.querySelector('.reel[data-reel-id="live_7"]'), null, 'reduced motion removes skipped live prompt at once')
   }
 
+  // Mac InboxView "r" (01bd5b6): on a queued Codex question, r presses its one
+  // choice, Review, which reflexd answers with ⇧← on the agent.
+  {
+    const review = {key: 'r', label: 'Review question', action: {type: 'press', pane: 't7', key: 'shift-left'}}
+    const app = await bootApp({inbox: [{...sampleLive(), body: 'Codex has a question for you.', options: [review]}]})
+    const reel = app.shell.querySelector('.reel[data-reel-id="live_7"]')
+    assert.ok(reel?.querySelector('[data-item][data-key="r"]'), 'Review choice rendered')
+    const rR = app.press('r')
+    await app.flush()
+    assert.equal(rR.defaultPrevented, true)
+    assert.deepEqual(app.apiPosts.filter((p) => p.path === '/api/answer').map((p) => [p.body.item, p.body.key]), [[7, 'r']])
+  }
+
   // 2. Open post reel: Enter ignores links & buttons, reconciles authorPane, 1-9 replies, E dismisses
   {
     const post = samplePost()

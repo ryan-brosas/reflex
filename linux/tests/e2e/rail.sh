@@ -257,7 +257,7 @@ if [ -n "$opened" ]; then
   #      the rail stops counting them.
   if until_rail 10 '.frontPane == $pane'; then ok "the rail sees $agent's terminal as the focused pane"; else bad "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"))"; fi
   if until_rail 10 '.dismissed > 0' &&
-    until_state 10 '(.inbox // []) | map(select(.pane == $pane and .kind != "route")) | length == 0'; then
+    until_state 10 '(.inbox // []) | map(select(.pane == $pane and .kind != "route" and ((.kind == "ask" and ((.options // []) | length) > 0) | not))) | length == 0'; then
     ok "opening $agent's terminal dismissed its inbox items ($(jq .dismissed "$w/dump") out, none left in reflexd's)"
   else
     bad "opening $agent's terminal left inbox items for it"

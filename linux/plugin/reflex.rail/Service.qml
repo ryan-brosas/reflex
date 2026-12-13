@@ -2912,6 +2912,8 @@ Item {
       return nextPeek(1)
     }
     if (key === "backtab") return nextPeek(-1)
+    // r presses a queued Codex question's Review (InboxView's "r").
+    if (key === "r" && Rail.isQueuedCodexQuestion(peekShown)) return answer("r")
     return /^[1-9]$/.test(key) ? answer(key) : "no such key"
   }
 
@@ -3239,13 +3241,16 @@ Item {
 
   // Waits: a new one bumps its bead once and sends one
   // Omarchy notification, "pi is waiting · herdr" over its question, whose
-  // Answer opens Peek. Nothing takes focus. A wait on the pane whose terminal
-  // has the keys is not announced at all: you are reading it as it lands, as
-  // the Mac's quiet closure has it. The waits in the first listing since the
+  // Answer opens Peek. Nothing takes focus. A question on the pane whose
+  // terminal has the keys is announced too, as the Mac's Asks.shouldSurface
+  // has it: Codex asks while you watch it work. The waits in the first listing since the
   // link came up (shell start, reconnect, reflexd restart) are taken as
   // known, silently: settled is false until a listing has agents, as a
   // restarted reflexd lists none for its first seconds.
   property var waits: ({})
+  // pane -> when it last listed a question (Rail.askedAfter): a question
+  // renumbered by a redraw or by typing in its free-text row is not news.
+  property var askedAt: ({})
   property bool settled: false
   // pane -> when its wait arrived (Date.now()); a bead built within the bump
   // picks it up where it is.
@@ -3293,7 +3298,9 @@ Item {
     // a note needs no agent to exist (reflexd's "failed: " note means none
     // does).
     var quiet = !settled
-    var r = Rail.arrivals(s, waits, quiet, frontPane)
+    var askNow = Date.now()
+    var r = Rail.arrivals(s, waits, quiet, askedAt, askNow)
+    askedAt = Rail.askedAfter(s.inbox, askedAt, askNow)
     waits = r.known
     if (s.agents.length > 0) settled = true
     arriveItems(s)

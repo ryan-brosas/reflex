@@ -1650,28 +1650,54 @@ function fill(template, values) {
 // and keeps it through working blips. quiet: the first listing since the
 // link came up (shell start, reconnect, reflexd restart, which renumbers its
 // items): its waits are taken as known and none is fresh, so a reconnect
-// never announces a wait again. front: the pane whose terminal has the keys
-// (Service.qml's frontPane); a wait there is being read as it lands, so it is
-// known like any other and never fresh, as the Mac's quiet closure has it
-// (Client.swift:907).
-function arrivals(state, known, quiet, front) {
+// never announces a wait again, except a queued Codex question, which can
+// already be there when the shell restarts mid-turn. A working agent with a
+// question (Codex asks while it works) waits like a blocked one. A question on
+// the pane whose terminal has the keys is announced too (Asks.swift
+// shouldSurface). asked: {pane: ms} when each pane last listed a question
+// (askedAfter); now: Date.now(). Redraws and typing renumber a question, so
+// only a pane's first question in 10 s is fresh, and a queued one always is.
+function arrivals(state, known, quiet, asked, now) {
   var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k) }
   var next = {}
   var fresh = []
   var was = known || {}
+  var last = asked || {}
+  var t = typeof now === "number" ? now : 0
   var asks = asksOf(state ? state.inbox : null)
   var agents = state && Array.isArray(state.agents) ? state.agents : []
   for (var i = 0; i < agents.length; i++) {
     var a = agents[i]
-    if (!a || a.status !== "blocked" || !validPane(a.pane) || has(next, a.pane)) continue
+    if (!a || !validPane(a.pane) || has(next, a.pane)) continue
+    var q = asks[a.pane] && isActionableAsk(asks[a.pane]) ? asks[a.pane] : null
+    if (a.status !== "blocked" && !q) continue
     var id = asks[a.pane] ? asks[a.pane].id : 0
     var before = has(was, a.pane) ? was[a.pane] : null
     next[a.pane] = id || before || 0
-    if (quiet) continue
-    if (a.pane === front) continue
-    if (before === null || (id && before && id !== before)) fresh.push(a.pane)
+    var queued = isQueuedCodexQuestion(q)
+    if (quiet && !queued) continue
+    if (!(before === null || (id && before && id !== before))) continue
+    if (!queued && has(last, a.pane) && t - last[a.pane] <= 10000) continue
+    fresh.push(a.pane)
   }
   return { known: next, fresh: fresh }
+}
+
+// The asked map after a listing (Client.swift askedAt): every pane listing a
+// question now, at now; a queued Codex question clears its pane, so the menu
+// its Review opens is announced on its own. Entries older than 60 s go.
+function askedAfter(inbox, asked, now) {
+  var t = typeof now === "number" ? now : 0
+  var was = asked || {}
+  var out = {}
+  for (var k in was) if (Object.prototype.hasOwnProperty.call(was, k) && t - was[k] < 60000) out[k] = was[k]
+  var asks = asksOf(inbox)
+  for (var p in asks) {
+    if (!isActionableAsk(asks[p])) continue
+    if (isQueuedCodexQuestion(asks[p])) delete out[p]
+    else out[p] = t
+  }
+  return out
 }
 
 // The route items that began since the last listing: reflexd asking where a
@@ -1701,11 +1727,26 @@ function routeArrivals(inbox, known, quiet) {
 // Opening a pane's terminal reads it: its replies, notes and questions stop
 // being unread. reflexd drops each item on POST /api/dismiss {item}.
 
-// An item opening this pane reads: that pane's own, never the decision
-// model's route picks, which are not the session's (Client.clears,
-// Client.swift:918).
+// A question still waiting for its answer: an ask with choices reflexd can
+// press (Asks.swift isActionableAsk).
+function isActionableAsk(item) {
+  return !!item && item.kind === "ask" && Array.isArray(item.options) && item.options.length > 0
+}
+
+// Codex's queued question: before its menu has focus Codex shows only a count
+// and ⇧←, so reflexd offers one Review choice that presses it (core.ts
+// queuedCodexQuestion, Asks.swift isQueuedCodexQuestion).
+function isQueuedCodexQuestion(item) {
+  if (!isActionableAsk(item) || item.options.length !== 1) return false
+  var o = item.options[0]
+  return !!o && !!o.action && o.action.key === "shift-left"
+}
+
+// An item opening this pane reads: that pane's own passive notices, never a
+// question still waiting for its answer, and never the decision model's route
+// picks, which are not the session's (Asks.swift clearsOnFocus).
 function clears(item, pane) {
-  return !!item && validPane(pane) && item.pane === pane && item.kind !== "route" && typeof item.id === "number"
+  return !!item && validPane(pane) && item.pane === pane && item.kind !== "route" && !isActionableAsk(item) && typeof item.id === "number"
 }
 
 // The ids to dismiss for a pane, its newest first as reflexd lists them,
@@ -3453,6 +3494,7 @@ if (typeof module !== "undefined") {
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     askBound: askBound, askChordOf: askChordOf, askTip: askTip,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf,
+    isActionableAsk: isActionableAsk, isQueuedCodexQuestion: isQueuedCodexQuestion, askedAfter: askedAfter,
     updates: updates, behind: behind, updateTarget: updateTarget, updateTip: updateTip,
     gateVerdict: gateVerdict, gateBadge: gateBadge, gateColour: gateColour, gateLine: gateLine,
     gateModeName: gateModeName, parseGateStatus: parseGateStatus, gateHarness: gateHarness,
