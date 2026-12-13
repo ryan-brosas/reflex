@@ -113,6 +113,7 @@ export const ACTIONS = Object.freeze({
   folderRemove: {desktopOnly: false, validate: oneArg(checkAbsPath, 'folder path')},
   openInList: {desktopOnly: false, validate: noArgs},
   fontsList: {desktopOnly: false, validate: noArgs},
+  openData: {desktopOnly: true, validate: noArgs},
 } satisfies Record<string, ActionSpec>)
 
 export type ActionName = keyof typeof ACTIONS

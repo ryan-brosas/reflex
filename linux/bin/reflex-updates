@@ -25,6 +25,8 @@
 #   reflex-updates --update all      every tool whose last row says behind
 #   reflex-updates --failure N FILE  the one reason a command that exited N gave
 #   reflex-updates --reason FILE     its last meaningful line, or nothing
+#   reflex-updates --stamp REPO      one line for About: this checkout's
+#                                    version, commit count and short commit
 set -u
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 state=$data/updates.tsv
@@ -162,6 +164,29 @@ failure() {
   f_msg=$(reason "${2:-}")
   [ -n "$f_msg" ] || f_msg="it stopped with status ${1:-0}."
   printf '%s\n' "$f_msg"
+}
+
+# The build this checkout is, as scripts/build-app.sh:81-85 sets it from VERSION,
+# `git rev-list --count HEAD` and `git rev-parse --short HEAD`. Each one is kept
+# only when it has the shape it should, so a hand-made file or a strange repo
+# cannot put its own text into About: the field becomes "" instead.
+stamp() {
+  s_repo=${1:-.}
+  s_version=""
+  s_build=""
+  s_commit=""
+  if [ -f "$s_repo/VERSION" ]; then
+    s_version=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '1q' "$s_repo/VERSION" 2> /dev/null)
+    printf '%s\n' "$s_version" | grep -Eqx '[0-9A-Za-z][0-9A-Za-z.+-]{0,31}' || s_version=""
+  fi
+  if command -v git > /dev/null 2>&1; then
+    s_build=$(git -C "$s_repo" rev-list --count HEAD 2> /dev/null) || s_build=""
+    printf '%s\n' "$s_build" | grep -Eqx '[0-9]+' || s_build=""
+    s_commit=$(git -C "$s_repo" rev-parse --short HEAD 2> /dev/null) || s_commit=""
+    printf '%s\n' "$s_commit" | grep -Eqx '[0-9a-f]{4,40}' || s_commit=""
+  fi
+  jq -c -n --arg version "$s_version" --arg build "$s_build" --arg commit "$s_commit" \
+    '{os: "linux", version: $version, build: $build, commit: $commit}'
 }
 
 print_versions() {
@@ -304,8 +329,9 @@ case ${1:-} in
   --update) update "${2:-}" ;;
   --failure) failure "${2:-0}" "${3:-}" ;;
   --reason) reason "${2:-}" ;;
+  --stamp) stamp "${2:-}" ;;
   -h | --help)
-    echo "usage: reflex-updates [--versions | --update herdr-core|herdr|jev-fabric|jev|all | --failure STATUS FILE | --reason FILE]"
+    echo "usage: reflex-updates [--versions | --update herdr-core|herdr|jev-fabric|jev|all | --failure STATUS FILE | --reason FILE | --stamp REPO]"
     ;;
   *)
     echo "reflex-updates: $1: not a thing it does (try --help)" >&2

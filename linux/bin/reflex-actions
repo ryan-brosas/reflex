@@ -246,11 +246,12 @@ validate_action() {
     and (.action | type == "string")
     and ((.args == null) or ((.args | type == "array") and (.args | length <= 3) and all(.args[]; (type == "string") and (ctrl | not))))
     and (. as $doc | (.args // []) as $a | .action as $act |
-      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff") and ($doc.local != true) then
+      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData") and ($doc.local != true) then
         error("Change this on the desktop itself.")
       elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
-                      "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList")) then
+                      "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
+                      "openData")) then
         ($a | length == 0)
       elif $act == "update" then
         ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "all"))
@@ -766,6 +767,14 @@ dispatch_action() {
     openInList)
       oi=$(find_cmd reflex-open-in) || { write_done_text "$id" false "reflex-open-in not found."; return 0; }
       run_json_action "$id" "Loaded editors and apps." "$oi" --list
+      ;;
+    openData)
+      oi=$(find_cmd reflex-open-in) || { write_done_text "$id" false "reflex-open-in not found."; return 0; }
+      if run_capture "$out" "$oi" --no-remember --target files --cwd "$REFLEX_DATA"; then
+        write_done_text "$id" true "Opened $REFLEX_DATA in Files."
+      else
+        write_done "$id" false "$out"
+      fi
       ;;
     fontsList)
       fc=$(find_cmd fc-list) || { write_done_text "$id" false "fc-list not found."; return 0; }

@@ -211,8 +211,12 @@ printf '%s\n' "$@" > "$TEST_DETACHED"
 STUB
 
 make_stub reflex-open-in <<'STUB'
-[ "${1:-}" = "--list" ] && [ $# -eq 1 ] || exit 2
-printf '{"preferred":"attach","machine":"","ssh":false,"targets":[{"id":"attach","name":"Open terminal","kind":"herdr"},{"id":"files","name":"Files","kind":"files"}]}\n'
+if [ "${1:-}" = "--list" ] && [ $# -eq 1 ]; then
+  printf '{"preferred":"attach","machine":"","ssh":false,"targets":[{"id":"attach","name":"Open terminal","kind":"herdr"},{"id":"files","name":"Files","kind":"files"}]}\n'
+  exit 0
+fi
+[ $# -eq 5 ] && [ "${1:-}" = "--no-remember" ] && [ "${2:-}" = "--target" ] && \
+  [ "${3:-}" = "files" ] && [ "${4:-}" = "--cwd" ] || exit 2
 STUB
 
 make_stub fc-list <<'STUB'
@@ -357,6 +361,20 @@ assert_mode_0600 "$REFLEX_DATA/memory.json"
 jq -e '(.sends | length) == 1 and ((.sends[0] | has("id")) | not)' "$REFLEX_DATA/memory.json" >/dev/null || fail "memoryRemove persisted wrong shape"
 grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove accidentally removed /srv/app2"
 ! grep -qxF '/srv/app' "$REFLEX_DATA/folders.txt" || fail "folderRemove did not remove /srv/app"
+
+# About's Show in Files: one reflex-open-in call that opens the data folder in
+# Files, refused off the desktop and refused with an argument.
+enqueue 0000000000000040 '{"id":"0000000000000040","action":"openData","args":[],"at":60,"local":true}'
+enqueue 0000000000000041 '{"id":"0000000000000041","action":"openData","args":[],"at":61,"local":false}'
+enqueue 0000000000000042 '{"id":"0000000000000042","action":"openData","args":["x"],"at":62,"local":true}'
+run_runner
+assert_ok 0000000000000040 ".text == \"Opened $REFLEX_DATA in Files.\""
+grep -qxF "reflex-open-in --no-remember --target files --cwd $REFLEX_DATA" "$TEST_CALLS" ||
+  fail "openData ran: $(cat "$TEST_CALLS")"
+assert_fail 0000000000000041
+jq -e '.text == "Change this on the desktop itself."' "$REFLEX_DATA/actions/done/0000000000000041.json" >/dev/null ||
+  fail "openData off the desktop said: $(cat "$REFLEX_DATA/actions/done/0000000000000041.json")"
+assert_fail 0000000000000042
 
 i=0
 while [ "$i" -lt 40 ] && [ ! -s "$TEST_DETACHED" ]; do
@@ -586,4 +604,4 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 29 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 30 actions, refusals, pruning, and unit wiring verified."

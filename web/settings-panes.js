@@ -218,7 +218,26 @@
     return Array.isArray(rows) ? rows.filter((r) => r && r.ok === false).length : 0
   }
 
-  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing}
+  // SettingsView.swift:2480 — About's one line naming the build this is:
+  // `Version 0.1.203 (1234 · 52d957a)`, with the Mac's own fallbacks dev, –
+  // and dev. linux-hub.json is a plain file beside the page, so each field is
+  // re-checked here and a value of the wrong shape reads as unknown rather
+  // than being printed.
+  const ABOUT_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/
+  const ABOUT_BUILD_RE = /^[0-9]+$/
+  const ABOUT_COMMIT_RE = /^[0-9a-f]{4,40}$/
+
+  function aboutVersion(hub) {
+    if (!hub || typeof hub !== 'object' || Array.isArray(hub)) return ''
+    if (hub.os !== 'linux') return ''
+    const pick = (value, re) => (typeof value === 'string' && re.test(value) ? value : '')
+    const version = pick(hub.version, ABOUT_VERSION_RE)
+    const build = pick(hub.build, ABOUT_BUILD_RE)
+    const commit = pick(hub.commit, ABOUT_COMMIT_RE)
+    return `Version ${version || 'dev'} (${build || '–'} · ${commit || 'dev'})`
+  }
+
+  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing, aboutVersion}
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
 })()

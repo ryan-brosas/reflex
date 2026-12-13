@@ -169,7 +169,8 @@ async function bootWebApp(opts = {}) {
         result: {ok: true, text: 'Checked this desktop.', data: currentDoctor ?? {exitCode: 1}},
       })
     }
-    if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
+    if (u.endsWith('linux-hub.json'))
+      return opts.hub ? jsonRes(opts.hub) : opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
     if (u.endsWith('setup.json')) return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
     if (u.includes('/api/session')) return jsonRes({ok: true})
     if (u.includes('/api/state')) return jsonRes(opts.state || {agents: [], pending: [], inbox: [], folders: 0})
@@ -762,4 +763,38 @@ test('a Mac hub has no trust pickers here and never asks /api/settings: its own 
   expect(fetches.some((u) => u.includes('/api/settings'))).toBe(false)
   expect(shell.innerHTML).not.toContain('What agents elsewhere may do')
   expect(shell.innerHTML).toContain('This page cannot add one')
+})
+
+test('About names the installed build and opens the data folder; a hub without a build shows neither', async () => {
+  const hub = {os: 'linux', version: '0.1.203', build: '1234', commit: '52d957a'}
+  const linux = await bootWebApp({hub, setup: SAMPLE_SETUP, state: SAMPLE_STATE})
+  await linux.openPane('about')
+  const html = linux.shell.innerHTML
+  expect(linux.docEl.dataset.hubOs).toBe('linux')
+  expect(linux.docEl.dataset.reflexBuild).toBe('Version 0.1.203 (1234 · 52d957a)')
+  expect(html).toContain('Version 0.1.203 (1234 · 52d957a)')
+  expect(html).toContain('One reflex to every coding agent in herdr-core.')
+  expect(html).toContain('<b>Data folder</b>')
+  expect(html).toContain('data-open-data')
+
+  const openDataBtn = makeEl('openDataBtn')
+  await linux.dispatchDoc('click', {
+    target: {closest: (s) => (s === '[data-open-data]' ? openDataBtn : null)},
+  })
+  expect(linux.actionPosts.at(-1)).toEqual({action: 'openData', args: []})
+
+  // A hub that cannot read its build still shows the rows it always had, and
+  // no button a file-less page could not explain.
+  const plain = await bootWebApp({hub: {os: 'linux'}, setup: SAMPLE_SETUP, state: SAMPLE_STATE})
+  await plain.openPane('about')
+  expect(plain.shell.innerHTML).toContain('Version dev (– · dev)')
+  expect(plain.shell.innerHTML).toContain('data-open-data')
+
+  // The Mac app's copy of web/ has no linux-hub.json at all.
+  const mac = await bootWebApp({state: SAMPLE_STATE})
+  await mac.openPane('about')
+  expect(mac.docEl.dataset.hubOs).toBe('')
+  expect(mac.shell.innerHTML).not.toContain('data-open-data')
+  expect(mac.shell.innerHTML).not.toContain('Version 0.1.203')
+  expect(mac.shell.innerHTML).toContain('On a Mac, Reflex → About')
 })

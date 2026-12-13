@@ -59,6 +59,17 @@ grep -q "\"\$bin/reflex-remote\" status" linux/install.sh ||
 grep -q "\"\$share/bin/reflex-roots\" --refresh" linux/install.sh ||
   fail "install.sh never refreshes setup.json, so the Setup/Roots state waits for a manual run"
 
+# About shows the build this install came from (the Mac's Version line), so the
+# marker beside the page carries version, build and commit from reflex-updates
+# --stamp. A run that cannot read them still writes the OS-only marker.
+# For the two lines below: the $ signs are install.sh's own, matched as text.
+# -e keeps the leading --stamp out of grep's own options.
+# shellcheck disable=SC2016
+grep -qF -e '--stamp "$repo" > "$share/web.new/linux-hub.json"' linux/install.sh ||
+  fail "install.sh does not write the build into linux-hub.json through reflex-updates --stamp"
+grep -qF "printf '%s\\n' '{\"os\":\"linux\"}' > \"\$share/web.new/linux-hub.json\"" linux/install.sh ||
+  fail "install.sh has no OS-only fallback for linux-hub.json"
+
 # Real multi-run install.sh verification in a staged temp repo: REFLEX_ROOTS set
 # on a rerun rewrites REFLEX_ROOTS in reflexd.env at mode 0600, keeps the token,
 # links setup.json into web/, and updates setup.json; a subsequent rerun without

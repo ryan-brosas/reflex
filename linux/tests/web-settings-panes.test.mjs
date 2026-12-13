@@ -99,6 +99,26 @@ test('opening a pane records the old one and clears forward', () => {
   expect(S.openPane(back, 'setup')).toEqual({pane: 'setup', back: ['general', 'routing'], forward: []})
 })
 
+test('About names the build the Mac way, and trusts nothing it did not check', () => {
+  expect(S.aboutVersion({os: 'linux', version: '0.1.203', build: '1234', commit: '52d957a'})).toBe(
+    'Version 0.1.203 (1234 · 52d957a)',
+  )
+  expect(S.aboutVersion({os: 'linux'})).toBe('Version dev (– · dev)')
+  expect(S.aboutVersion(null)).toBe('')
+  expect(S.aboutVersion(undefined)).toBe('')
+  expect(S.aboutVersion({})).toBe('')
+  expect(S.aboutVersion({os: 'mac', version: '1.2.3'})).toBe('')
+  expect(S.aboutVersion([])).toBe('')
+  expect(S.aboutVersion('linux')).toBe('')
+  // A field that is not the shape reflex-updates writes reads as unknown, so a
+  // hand-edited linux-hub.json cannot put its own words in the pane.
+  expect(S.aboutVersion({os: 'linux', version: '0.1.203', build: '12a', commit: '<x>'})).toBe(
+    'Version 0.1.203 (– · dev)',
+  )
+  expect(S.aboutVersion({os: 'linux', version: '<b>x'})).toBe('Version dev (– · dev)')
+  expect(S.aboutVersion({os: 'linux', version: 12, build: [], commit: null})).toBe('Version dev (– · dev)')
+})
+
 test('back and forward travel one pane at a time without losing the other trail', () => {
   const nav = {pane: 'setup', back: ['general', 'routing'], forward: []}
   const back = S.travel(nav, 'back')

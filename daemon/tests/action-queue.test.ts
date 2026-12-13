@@ -43,7 +43,7 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 29 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 30 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
@@ -75,6 +75,7 @@ test('all 29 actions accept valid args and write mode 0600 JSON with exact schem
       ['folderRemove', ['/home/u/code']],
       ['openInList', []],
       ['fontsList', []],
+      ['openData', []],
     ]
     expect(validCases.map(([a]): string => a).sort()).toEqual(Object.keys(ACTIONS).sort())
 
@@ -166,7 +167,7 @@ test('unknown actions and bad args are refused without writing any queue files',
 
 test('desktopOnly actions are refused when !local and allowed when local', () =>
   withTempDir((dir) => {
-    for (const action of ['rotateToken', 'tailscaleOn', 'tailscaleOff'] as const) {
+    for (const action of ['rotateToken', 'tailscaleOn', 'tailscaleOff', 'openData'] as const) {
       expect(enqueueAction(dir, {action}, false)).toEqual({
         ok: false,
         error: DESKTOP_ONLY_ERROR,

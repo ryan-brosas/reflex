@@ -4410,20 +4410,32 @@
 
   // linux-hub.json sits beside the page only in Reflex's Linux install, so
   // Linux-only rows never appear in the Mac app's copy of web/ (ADR 0001).
-  // It is kept on <html data-hub-os>, not in a binding of this scope: another
-  // Linux wave probes the same marker in this same scope, and two `let` of one
-  // name there is a SyntaxError that blanks the whole shared page.
+  // It is kept on <html data-hub-os> and its build label on
+  // <html data-reflex-build>, not in a binding of this scope: another Linux
+  // wave probes the same marker in this same scope, and two `let` of one name
+  // there is a SyntaxError that blanks the whole shared page.
   function linuxHubHere() {
     return document.documentElement.dataset.hubOs === 'linux'
   }
 
+  function reflexBuildLabel() {
+    return document.documentElement.dataset.reflexBuild || ''
+  }
+
   async function refreshHubMarker() {
     let os = ''
+    let build = ''
     try {
       const r = await fetch('linux-hub.json', {cache: 'no-store'})
-      if (r.ok) os = (await r.json())?.os === 'linux' ? 'linux' : ''
+      if (r.ok) {
+        const hub = await r.json()
+        os = hub && hub.os === 'linux' ? 'linux' : ''
+        const reg = settingsRegistry()
+        if (os && reg) build = reg.aboutVersion(hub)
+      }
     } catch {}
     document.documentElement.dataset.hubOs = os
+    document.documentElement.dataset.reflexBuild = build
   }
 
   // Linux setup snapshot (linux/bin/reflex-roots -> setup.json): account name,
@@ -5442,19 +5454,34 @@
     </div></div>`
   }
 
-  // About: what this page is and where its parts live. No app version is
-  // served to it, so it names the command that prints the installed CLIs
-  // rather than guessing a number.
+  // The one line About's Data folder row answers with when reflex-open-in
+  // failed. Kept in this binding, not on the shared <html>, because only this
+  // pane reads it.
+  let aboutNote = ''
+
+  // About: which Reflex this is, and where its parts live. linux-hub.json
+  // carries the build (reflex-updates --stamp), so this row reads like the
+  // Mac's (SettingsView.swift:2480-2482); the Mac app's copy of web/ has no
+  // such file and keeps the rows it always had.
   function renderAboutSection() {
     const linux = linuxHubHere()
+    const build = linux ? reflexBuildLabel() : ''
+    const dataFolder = '~/.local/share/reflex'
     const versions = '~/.local/share/reflex/bin/reflex-updates --versions'
     let h = '<div class="section"><div class="label">Reflex</div><div class="group">'
+    if (build) {
+      h += `<div class="pref-row"><div><b>Reflex</b><code class="route-cmd">${esc(build)}</code><span>One reflex to every coding agent in herdr-core. Routed by System 1 decision models, with pure core laws proven by gdp-wired.</span></div></div>`
+    }
     h += '<div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>'
     h += '<div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents\u2019 terminals, on this machine and the machines hc reaches.</span></div></div>'
     h += '<div class="pref-row"><div><b>Decision model</b><span>A System 1 model routes requests and can guard agent permissions; its provider and key are set in Routing.</span></div><button type="button" class="btn sm" data-set-pane="routing">Open Routing</button></div>'
     h += linux
       ? `<div class="pref-row"><div><b>Tool versions</b><span>The installed herdr-core, herdr and jev-fabric, read by running them.</span><code class="route-cmd">${esc(versions)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(versions)}">Copy</button></div>`
       : '<div class="pref-row"><div><b>Version</b><span>On a Mac, Reflex → About has the app, herdr-core and decision-model versions.</span></div></div>'
+    if (linux) {
+      h += `<div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div><button type="button" class="btn sm" data-open-data>Show in Files</button></div>`
+      if (aboutNote) h += `<div class="pref-row"><div><span>${esc(aboutNote)}</span></div></div>`
+    }
     return h + '</div></div>'
   }
 
@@ -11065,6 +11092,14 @@
       const text = `~/.local/share/reflex/bin/reflex-move --machine ${from} --to ${to}`
       if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
       else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
+      return
+    }
+    // About's Data folder row: the one action a browser cannot do itself, so
+    // it queues ADR 0004's openData and shows why when that fails.
+    if (target.closest('[data-open-data]')) {
+      const r = await runAction('openData')
+      aboutNote = r && r.ok ? '' : (r && r.text) || 'Could not open the data folder.'
+      render()
       return
     }
     const copyCmd = target.closest('[data-copy-cmd]')

@@ -243,8 +243,12 @@ cp -R "$repo/linux/plugin/reflex.rail" "$share/plugin.new/reflex.rail"
 rm -rf "$share/plugin.new/reflex.rail/tests"
 # The web UI is shared with the Mac app (scripts/build-app.sh ships it), so the
 # Linux-only rows show only where this marker sits beside the page: the row
-# that names reflex-pair, and Tailscale. The Mac app's copy of web/ has none.
-printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
+# that names reflex-pair, Tailscale, and the build this install came from, which
+# About shows as the Mac's `Version V (B · C)` line. The Mac app's copy of web/
+# has none. reflex-updates --stamp reads VERSION and the git log of $repo; when
+# it cannot, the marker still says which OS it is.
+sh "$repo/linux/bin/reflex-updates" --stamp "$repo" > "$share/web.new/linux-hub.json" ||
+  printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
 mkdir -p "$share/scripts.new" "$share/bin.new" "$share/skills.new/reflex"
 # The reflex skill goes beside the scripts, where `reflex skill install`
 # looks for it ($share/integrations/skills/reflex/SKILL.md), and pi's
