@@ -30,7 +30,11 @@ while IFS= read -r line; do
       stty -icanon min 1 2> /dev/null
       key=$(dd bs=1 count=1 2> /dev/null)
       stty icanon 2> /dev/null
-      printf '\n answered %s\n' "$key"
+      # Answered, Claude Code takes its dialog off the screen. Left printed,
+      # reflexd's Permission Guard reads it as the dialog of the next
+      # question, whatever that asks, and answers it (gate.ts
+      # analyzeScreenPrompt: a "Bash command" anywhere on the screen).
+      printf '\033[H\033[2J\033[3J\n answered %s\n' "$key"
       report working
       ;;
     *done*) report "done" ;;

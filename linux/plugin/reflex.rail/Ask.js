@@ -1089,7 +1089,9 @@ function plain(text) {
   return /[A-Za-z0-9]/.test(s) ? s : ""
 }
 
-// GET /api/folders' answer as the bar keeps it: valid paths only, clipped.
+// GET /api/folders' answer as the bar keeps it: valid paths only. The
+// description stays whole: a lookup matches the full text, as the Mac does
+// (FolderInfo.desc in CommandBar.folderMatches); only the row clips what it shows.
 function folders(v) {
   var list = v && v.ok !== false && Array.isArray(v.folders) ? v.folders : []
   var out = []
@@ -1100,7 +1102,7 @@ function folders(v) {
       path: f.path,
       name: Rail.clip(f.name || leaf(f.path), 64),
       short: Rail.clip(f.short || f.path, 200),
-      desc: Rail.clip(plain(f.desc), 120),
+      desc: plain(f.desc),
       machine: machineOfPath(f.path)
     })
   }
@@ -1127,7 +1129,7 @@ function folderRow(f, kind, bp, dim) {
     title: f.name,
     // The spec a session there starts as, which the row says (spawnSpec).
     start: kind,
-    detail: "new " + kind + " \u00b7 " + f.short + (f.desc ? " \u00b7 " + f.desc : ""),
+    detail: "new " + kind + " \u00b7 " + f.short + (f.desc ? " \u00b7 " + Rail.clip(f.desc, 120) : ""),
     chip: f.machine,
     mark: "",
     bp: typeof bp === "number" ? bp : null,
@@ -1850,13 +1852,23 @@ function notAnswering(error, w) {
   return words["ask.notAnswering"] || ""
 }
 
+// The rows that answer the words: every row but the always-listed Choose
+// folder… row, so a lookup that matches nothing still says so (the Mac's
+// rows.isEmpty, CommandBar.swift:1661).
+function found(rows) {
+  var n = 0
+  for (var i = 0; i < (rows || []).length; i++) if (rows[i] && rows[i].kind !== "chooseFolder") n++
+  return n
+}
+
 // The footer (CommandBar.swift footer): a status on the left, or hints;
 // on the right, what Enter does once something is typed.
 // o: { phase, failure, mode, text, count, selected: row or null, armed:
 //      label or "", problem: "" or a message, multiline, thinking,
 //      indexing, answer (fresh, or null), unsure, kind, images (a count),
 //      imagesBlocked (the machine that can't take them, or ""), restored
-//      (a draft just brought back), dry (a dry run's line, or "") }
+//      (a draft just brought back), dry (a dry run's line, or ""), found
+//      (found(rows): the rows but the Choose row; count when absent) }
 function footer(o, words) {
   var w = words || {}
   var out = { tone: "plain", icon: "", status: "", meta: "", hints: [], enter: "" }
@@ -1887,7 +1899,7 @@ function footer(o, words) {
   else if (o.imagesBlocked) {
     warn(o.imagesBlocked)
     if (typing) out.enter = w["ask.tryAgain"] || ""
-  } else if (o.mode === "search" && o.text && o.count === 0 && typing) {
+  } else if (o.mode === "search" && o.text && (typeof o.found === "number" ? o.found : o.count) === 0 && typing) {
     out.icon = "search"
     out.status = Rail.fill(w["ask.noMatch"], { text: Rail.clip(o.text, 60) })
   } else if (o.phase === "failed") warn(o.failure || "")
@@ -2243,7 +2255,7 @@ if (typeof module !== "undefined") {
     enterLabel: enterLabel, footer: footer, notAnswering: notAnswering, touch: touch, parseRecents: parseRecents, paneOfApp: paneOfApp,
     closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
-    folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
+    found: found, folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
     DRY_KEY: DRY_KEY, dryOf: dryOf, pickName: pickName, bareLabel: bareLabel,
     pastsOf: pastsOf, pastMatches: pastMatches, resumeRow: resumeRow, pastMode: pastMode, pastAgo: pastAgo,
     pastById: pastById, pastOfAction: pastOfAction, MAX_PASTS: MAX_PASTS, MAX_RESUME_ROWS: MAX_RESUME_ROWS,

@@ -278,8 +278,14 @@ const replaced = (t: J) => isEmpty(kindOf(t)) && !isEmpty(label(t, 'reflex.shell
 
 const finished = (t: J) => Js.textAt(t, 'state') === 'finished'
 
+// Its agent ended by a signal (kill -9, a crash): older cores said
+// "signaled"; hc 0.1.23 says "exited" and gives the signal, and keeps
+// "killed" for its own kill. So an exit with a signal is a loss too.
+const bySignal = (t: J) => Js.textAt(t, 'reason') === 'exited' && Js.get(t, 'signal')?.t === 'num'
+
 // Why the core lost it ("restart" for a replaced one), or "" if it didn't.
-export const lostWhy = (t: J): string => (finished(t) ? (LOST.includes(Js.textAt(t, 'reason')) ? Js.textAt(t, 'reason') : '') : replaced(t) ? 'restart' : '')
+export const lostWhy = (t: J): string =>
+  finished(t) ? (LOST.includes(Js.textAt(t, 'reason')) ? Js.textAt(t, 'reason') : bySignal(t) ? 'signaled' : '') : replaced(t) ? 'restart' : ''
 
 // A pi session is its file (…/<time>_<id>.jsonl) or its id.
 export const sameSession = (a: string, b: string): boolean => a === b || a.endsWith('_' + b + '.jsonl') || b.endsWith('_' + a + '.jsonl')

@@ -162,6 +162,28 @@ test("folders: valid paths only, plain descriptions, the machine from the path",
   expect(Ask.folderMatches(fs, "")).toEqual([])
 })
 
+test("folders: a lookup matches the whole description, the row shows it clipped", () => {
+  const desc = "x".repeat(130) + " reflex notes " + "y".repeat(20)
+  const fs = Ask.folders({ ok: true, folders: [{ path: "/p/projects", short: "/p/projects", name: "projects", desc }] })
+  expect(fs[0].desc).toBe(desc)
+  expect(Ask.folderMatches(fs, "reflex").map((f) => f.name)).toEqual(["projects"])
+  const rows = Ask.rows({ mode: "search", request: "reflex", sessions: [], folders: fs, kind: "pi" }, en)
+  const row = rows.find((r) => r.kind === "folder")
+  expect(row.id).toBe("f:/p/projects")
+  expect(row.detail).toBe("new pi \u00b7 /p/projects \u00b7 " + "x".repeat(119) + "\u2026")
+})
+
+test("footer: a lookup that matches nothing says so although the Choose row is listed", () => {
+  const rows = Ask.rows({ mode: "search", request: "nothing like it", sessions: [], folders: [], kind: "pi" }, en)
+  expect(rows.map((r) => r.kind)).toEqual(["chooseFolder"])
+  expect(Ask.found(rows)).toBe(0)
+  const foot = plain(Ask.footer({ mode: "search", text: "nothing like it", count: rows.length, found: Ask.found(rows), selected: rows[0] }, en))
+  expect(foot).toMatchObject({ icon: "search", status: "No session matches \u201cnothing like it\u201d \u2014 write it as a sentence to send it" })
+  const hit = Ask.rows({ mode: "search", request: "reflex", sessions: [], folders: Ask.folders(folderList), kind: "pi" }, en)
+  expect(Ask.found(hit)).toBe(1)
+  expect(Ask.footer({ mode: "search", text: "reflex", count: hit.length, found: Ask.found(hit), selected: hit[0] }, en).icon).toBe("")
+})
+
 const answer = (over = {}) => ({
   ok: true, ms: 263, threshold: 6000, harness: "pi",
   decision: { decision: "choose", label: "", why: "", action: null },

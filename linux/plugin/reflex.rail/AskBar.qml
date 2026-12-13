@@ -257,7 +257,7 @@ Item {
   readonly property bool busy: phase === "copying" || phase === "sending" || phase === "sent"
 
   readonly property var foot: Ask.footer({
-    phase: phase, failure: failure, mode: mode, text: request, count: rows.length, selected: selected,
+    phase: phase, failure: failure, mode: mode, text: request, count: rows.length, found: Ask.found(rows), selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
     lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
