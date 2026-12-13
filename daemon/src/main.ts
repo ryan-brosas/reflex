@@ -397,6 +397,7 @@ export class Daemon {
   private pollWakeTimer: ReturnType<typeof setTimeout> | null = null
   private rawAgents: Agent[] = []
   private knownMachineNames: string[] = []
+  private scanned = 0
   private coreMachines: Hc.MachineStatus[] = []
   private machineStates: Record<string, string> = {}
   private lastPollOk = false
@@ -1193,7 +1194,7 @@ export class Daemon {
   // with a tunnel or added to herdr-core, the folders the app scanned there
   // (machines/<m>.folders, paths written "<m>:<path>"). A machine's folders
   // changing re-reads them without scanning this Mac again.
-  async merge(here: string) {
+  async merge(here: string, superseded?: () => boolean) {
     const hs = await this.readMachines()
     const csRes = await Hc.listMachineStatuses(this.cfg.core)
     const cs = csRes.ok ? csRes.v.map((m) => m.name) : []
@@ -1212,13 +1213,17 @@ export class Daemon {
     const parts: string[] = []
     for (const m of ms) parts.push(textOr(await Host.readText(machinesDir(this.cfg) + '/' + m + '.folders', 8388608), ''))
     there = parts.map((p) => p + '\n').join('')
+    if (superseded?.()) return
     this.post({m: 'indexed', folders: Ix.parse(here + '\n' + there)})
   }
 
   // A scan that failed, hit its 180 s limit or printed nothing never replaces
-  // a saved list: folders.tsv and the index in memory stay as they were (the
-  // next scan, 15 minutes on, tries again). With no saved list there is
-  // nothing to lose, and the empty answer is taken as before.
+  // a non-empty saved list: folders.tsv and the index in memory stay as they
+  // were, however many times in a row, and whoever asked (the 15-minute loop,
+  // /api/reindex, reflex-index, the rail). A drive that mounts late or a scan
+  // that dies is not "no projects". When the roots really are narrowed,
+  // reflex-roots deletes folders.tsv, so the empty answer then has nothing to
+  // keep and is taken as true. With no saved list the empty answer is written.
   async reindex() {
     const r = await Host.run(this.cfg.scan, [], '', 33554432, 180000)
     const out = stdoutOf(r)
@@ -1230,6 +1235,7 @@ export class Daemon {
         return
       }
     }
+    this.scanned++
     await Host.put(this.cfg.data + '/folders.tsv', 'w', here)
     await this.merge(here)
   }
@@ -1240,11 +1246,14 @@ export class Daemon {
   }
 
   // The last scan's folders.tsv serves the Ask bar at once; the scan below
-  // (minutes on a cold disk) then replaces it.
+  // (minutes on a cold disk) then replaces it. merge() can wait 2 s on hc, so
+  // a scan that finished meanwhile (/api/reindex) is not overwritten by the
+  // older saved list.
   async indexer() {
     try {
       const saved = await Host.readText(this.cfg.data + '/folders.tsv', 33554432)
-      if (saved.ok) await this.merge(saved.v)
+      const seen = this.scanned
+      if (saved.ok) await this.merge(saved.v, () => this.scanned !== seen)
     } catch (err) {
       process.stderr.write('reflexd: saved index failed: ' + String(err) + '\n')
     }

@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process'
 import {expect, test} from 'bun:test'
 import {mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -57,6 +58,12 @@ test('readDataFile serves an allowlisted regular file and nothing else', () =>
     expect(readDataFile(dir, 'profile-usage.json')).toMatchObject({ok: false, status: 404})
     writeFileSync(join(dir, 'setup.json'), 'x'.repeat(MAX_DATA_BYTES + 1))
     expect(readDataFile(dir, 'setup.json')).toMatchObject({ok: false, status: 413})
+  }))
+
+test('readDataFile answers 404 for a FIFO at once instead of blocking in open', () =>
+  withTempDir((dir) => {
+    execFileSync('mkfifo', [join(dir, 'machines.json')])
+    expect(readDataFile(dir, 'machines.json')).toMatchObject({ok: false, status: 404})
   }))
 
 test('HTTP GET /api/data/<name> needs the token, serves only the allowlist, and web/ never holds the files', () =>

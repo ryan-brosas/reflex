@@ -334,9 +334,9 @@ ln -sfn ../tailscale.json "$share/web/tailscale.json"
 # Accounts cards' plan usage (profile-usage.json) are private to this desktop.
 # reflex-machines-ui, reflex-roots and reflex-profiles write them into $share and
 # the page reads them through reflexd's token-authenticated GET /api/data/<name>
-# (ADR 0004). They are not linked into web/, which reflexd serves to anyone, and
-# the links an earlier install made go.
-rm -f "$share/web/machines.json" "$share/web/setup.json" "$share/web/profile-usage.json"
+# (ADR 0004). They are not linked into web/, which reflexd serves to anyone; web/
+# is rebuilt from the checkout above on every install, so the links an earlier
+# install made are gone with the old one.
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"

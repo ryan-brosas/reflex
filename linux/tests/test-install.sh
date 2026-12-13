@@ -216,7 +216,8 @@ grep -q 'systemctl --user enable --quiet .*reflex-profile-usage\.timer' "$d/sysc
   fail "install.sh did not enable reflex-profile-usage.timer"
 grep -q 'systemctl --user restart .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
   fail "install.sh did not restart reflex-profile-usage.timer"
-# Links an earlier install made are gone after the next one.
+# Links an earlier install made are gone after the next one: web/ is rebuilt
+# from the checkout on every run (no line of install.sh removes them by name).
 for f in machines.json setup.json profile-usage.json; do
   ln -s "../$f" "$webdir/$f"
 done
