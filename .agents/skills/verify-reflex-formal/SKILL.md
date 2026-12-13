@@ -13,13 +13,13 @@ This skill verifies the security and state-machine invariants of `reflexd` using
 
 ## Covered files and functions
 
-Sync commit: `0a0291f9f04a83a3627cb06243067d2cf7d184b0`
+Sync commit: `53180c01e6c3e29d5d0d7d1c61b2b9d9af0cdd0e`
 
 Check `git diff --stat <sync-commit> -- daemon/src/ daemon/laws/` before trusting a green run; update the sync commit only after confirming the laws and `held` harnesses accurately describe the changed code.
 
 Primary ADR 0004 targets (`daemon/laws/adr0004.ts`):
 - [daemon/src/settings-store.ts](daemon/src/settings-store.ts): `isLocalRequest`, `readSettings`, `writeSettings`, `DESKTOP_ONLY_KEYS`, `DEFAULT_SETTINGS`, `RESTART_KEYS`
-- [daemon/src/action-queue.ts](daemon/src/action-queue.ts): `ACTIONS` (all 36 allowlisted actions), `enqueueAction`, `readActionStatus`, `isValidActionId`, `MAX_ACTION_ARGS`, `MAX_RESULT_BYTES`
+- [daemon/src/action-queue.ts](daemon/src/action-queue.ts): `ACTIONS` (all 38 allowlisted actions), `enqueueAction`, `readActionStatus`, `isValidActionId`, `MAX_ACTION_ARGS`, `MAX_RESULT_BYTES`
 - [daemon/src/data-files.ts](daemon/src/data-files.ts): `DATA_FILES`, `MAX_DATA_BYTES`, `DATA_PREFIX`, `readDataFile`
 
 Other law modules in `daemon/laws/run.ts`:
