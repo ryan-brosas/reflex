@@ -73,8 +73,27 @@ locate() {
   return 1
 }
 
+check_writes() {
+  command -v jq > /dev/null 2>&1 || return 0
+  printf '%s\n' "$1" | grep -q '"Write"' || return 0
+  printf '%s\n' "$1" |
+    jq -r 'select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "Write") | .input.file_path // empty | select(type == "string" and length > 0 and (contains("\n") | not) and (contains("\r") | not))' 2> /dev/null |
+    while IFS= read -r fp; do
+      case $fp in
+        [~]/*) chk="$HOME/${fp#??}" ;;
+        /*) chk=$fp ;;
+        *) continue ;;
+      esac
+      if [ -e "$chk" ]; then
+        printf '#exists %s\n' "$fp"
+      else
+        printf '#missing %s\n' "$fp"
+      fi
+    done
+}
+
 emit() { # emit FILE BYTES LINES
-  tail -c "$2" -- "$1" 2> /dev/null | awk -v max="$MAXLINE" -v keep="$3" '
+  lines=$(tail -c "$2" -- "$1" 2> /dev/null | awk -v max="$MAXLINE" -v keep="$3" '
     length($0) > max { next }
     $0 !~ /"tool_use"|"role":"user"/ { next }
     {
@@ -85,7 +104,10 @@ emit() { # emit FILE BYTES LINES
       start = i - keep
       if (start < 0) start = 0
       for (j = start; j < i; j++) print buf[j % keep]
-    }'
+    }')
+  [ -n "$lines" ] || return 0
+  printf '%s\n' "$lines"
+  check_writes "$lines"
 }
 
 file=$(locate "$@")
