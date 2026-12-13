@@ -2989,3 +2989,23 @@ test("QML parity wiring: hover labels, single badge, restored Paper boards, cut 
     expect(qml).not.toMatch(/^\s*duration:\s*[0-9]+\s*$/m)
   }
 })
+
+test("notifyPrefsOf parses settings.json notification booleans safely", () => {
+  expect(Rail.notifyPrefsOf("")).toEqual({ waiting: true, done: true, posts: true })
+  expect(Rail.notifyPrefsOf("{bad json")).toEqual({ waiting: true, done: true, posts: true })
+  expect(Rail.notifyPrefsOf(JSON.stringify({ notifyWaiting: false, notifyDone: true, notifyPosts: false }))).toEqual({
+    waiting: false,
+    done: true,
+    posts: false,
+  })
+  expect(Rail.notifyPrefsOf(JSON.stringify({ notifyWaiting: 0, notifyDone: "false" }))).toEqual({
+    waiting: true,
+    done: true,
+    posts: true,
+  })
+  const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  expect(svcQml).toContain("Rail.notifyPrefsOf")
+  expect(svcQml).toContain("root.notifyWaiting")
+  expect(svcQml).toContain("root.notifyDone")
+  expect(svcQml).toContain("root.notifyPosts")
+})

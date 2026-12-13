@@ -810,6 +810,17 @@ Item {
   // settings.json holds the default harness and default target machine
   // (written by `reflex settings`, read by reflexd on every /api/config), and
   // your New project phrase (read from the file, so an edit lands at once).
+  property bool notifyWaiting: true
+  property bool notifyDone: true
+  property bool notifyPosts: true
+
+  function applyNotifyPrefs(raw) {
+    var prefs = Rail.notifyPrefsOf(raw)
+    root.notifyWaiting = prefs.waiting
+    root.notifyDone = prefs.done
+    root.notifyPosts = prefs.posts
+  }
+
   FileView {
     id: settingsFile
     path: root.dataDir + "/settings.json"
@@ -817,10 +828,12 @@ Item {
     watchChanges: true
     onLoaded: {
       root.newKeyword = Ask.keywordOf(text())
+      root.applyNotifyPrefs(text())
       if (root.connected) root.readConfig()
     }
     onLoadFailed: {
       root.newKeyword = Ask.keywordOf("")
+      root.applyNotifyPrefs("")
       if (root.connected) root.readConfig()
     }
     onFileChanged: reload()
@@ -3364,20 +3377,24 @@ Item {
     var next = {}
     for (var k in bumps) if (now - bumps[k] < 5000) next[k] = bumps[k]
     var words = { waiting: strings.t("notice.waiting"), noQuestion: strings.t("peek.noQuestion") }
+    var queued = false
     for (var i = 0; i < r.fresh.length; i++) {
       next[r.fresh[i]] = now
       arrivals++
-      var n = Rail.notice(s, r.fresh[i], words)
+      var n = root.notifyWaiting ? Rail.notice(s, r.fresh[i], words) : null
       // An argv, never a shell. Agent text is the headline and description
       // only; the pane, checked, goes after --with, where the script keeps
       // untrusted words (omarchy-notification-send).
-      if (n) notices = notices.concat([noticeArgv({
-        title: n.title, body: n.body, pane: n.pane,
-        actions: [{ label: strings.t("notice.answer"), ipc: "peekHere" }]
-      })])
+      if (n) {
+        notices = notices.concat([noticeArgv({
+          title: n.title, body: n.body, pane: n.pane,
+          actions: [{ label: strings.t("notice.answer"), ipc: "peekHere" }]
+        })])
+        queued = true
+      }
     }
     bumps = next
-    sendNotice()
+    if (queued) sendNotice()
   }
 
   // Finished, posted, and notes (board 10)
@@ -3436,6 +3453,7 @@ Item {
     for (var i = 0; i < r.fresh.length; i++) {
       var made = Rail.itemNotice(s, r.fresh[i], words)
       if (!made) continue
+      if (made.kind === "finished" && !root.notifyDone) continue
       notices = notices.concat([noticeArgv(made)])
       counted(made.kind)
       sent++
@@ -3456,7 +3474,7 @@ Item {
     var r = Rail.routeArrivals(s ? s.inbox : null, routeSeen, !routeSettled)
     routeSeen = r.known
     routeSettled = true
-    if (!r.fresh.length) return 0
+    if (!r.fresh.length || !root.notifyWaiting) return 0
     var words = { route: strings.t("notice.route") }
     var list = s && Array.isArray(s.inbox) ? s.inbox : []
     var sent = 0
@@ -3506,7 +3524,7 @@ Item {
       var r = Rail.postArrivals(v.forYou, postSeen, !postsSettled, frontPane)
       postSeen = r.known
       postsSettled = true
-      if (!r.fresh.length) return
+      if (!r.fresh.length || !root.notifyPosts) return
       var words = noticeWords()
       for (var i = 0; i < r.fresh.length; i++) {
         var made = Rail.postNotice(r.fresh[i], words)

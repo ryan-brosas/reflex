@@ -36,7 +36,7 @@ Other law modules in `daemon/laws/run.ts`:
 - **Harm prevented:** Remote or web settings writes cannot inject secrets/shell commands into `settings.json`, corrupt valid settings during failed writes, or clobber Mac-owned keys.
 
 ### Law 3 — `action-queue` & `data-files` allowlist, traversal, symlink, and size guards
-- **Property:** `enqueueAction` rejects unknown action names, invalid/oversize arguments, and `!local` `desktopOnly` actions without writing queue files; `readActionStatus` rejects non-16-hex or traversal IDs with `400` and never exposes symlink/directory targets in `actions/done`; `readDataFile` serves only exact regular-file matches in `DATA_FILES` (`machines.json`, `profile-usage.json`) up to `MAX_DATA_BYTES` (returning `404` for anything else/symlinks/missing and `413` over 1 MiB).
+- **Property:** `enqueueAction` rejects unknown action names, invalid/oversize arguments, and `!local` `desktopOnly` actions without writing queue files; `readActionStatus` rejects non-16-hex or traversal IDs with `400` and never exposes symlink/directory targets in `actions/done`; `readDataFile` serves only exact regular-file matches in `DATA_FILES` (`machines.json`, `setup.json`, `profile-usage.json`) up to `MAX_DATA_BYTES` (returning `404` for anything else/symlinks/missing and `413` over 1 MiB).
 - **Harm prevented:** Attackers cannot enqueue arbitrary commands, bypass `desktopOnly` restrictions, read arbitrary files such as `settings.json` or `reflexd.env` via path traversal or symlinks, or exhaust daemon memory on oversized reads.
 
 ## Exact commands to run

@@ -909,7 +909,9 @@ dispatch_action() {
         SUPER+*|ALT+*|CTRL+*|SHIFT+*) ;;
         *) chord=SUPER+R ;;
       esac
-      printf '%s\n' "$chord" > "$REFLEX_DATA/ask-key"
+      ask_tmp="$TMP_DIR/$id.ask-key"
+      printf '%s\n' "$chord" > "$ask_tmp"
+      write_json_0600 "$REFLEX_DATA/ask-key" "$ask_tmp"
       reloaded=false
       if hc_ctl=$(find_cmd hyprctl 2>/dev/null || true) && [ -n "$hc_ctl" ]; then
         if run_capture "$out" "$hc_ctl" reload; then

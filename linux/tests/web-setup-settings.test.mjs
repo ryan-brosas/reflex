@@ -1387,9 +1387,26 @@ test('Phone, Rail, and Setup (with folded About) panes wire live actions, inline
         return {ok: true, text: 'Paired', data: {url: 'https://box.ts.net/?p=1234', svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'}}
       },
       rotateToken: {ok: true, text: 'Rotated'},
-      railStatus: {ok: true, data: {on: false, note: 'Disabled in Omarchy'}},
+      railStatus: {
+        ok: true,
+        text: 'Rail installed (disabled).',
+        data: {shellActive: true, plugin: {id: 'reflex.rail', enabled: false}, installed: true, enabled: false},
+      },
       railEnable: {ok: true, text: 'Restored'},
-      openInList: {ok: true, data: ['ghostty', 'alacritty']},
+      openInList: {
+        ok: true,
+        data: {
+          preferred: 'ghostty',
+          default: 'ghostty',
+          machine: '',
+          ssh: false,
+          targets: [
+            {id: 'attach', name: "Agent's terminal", kind: 'herdr'},
+            {id: 'files', name: 'Files', kind: 'files'},
+            {id: 'ghostty', name: 'Ghostty', kind: 'terminal'},
+          ],
+        },
+      },
       hotkeyInstall: {ok: true, text: 'Installed SUPER+R bind'},
       updatesCheck: {ok: true, text: 'Checked', data: [{tool: 'herdr-core', installed: '0.1.0', latest: '0.2.0', state: 'behind'}]},
       update: {ok: true, text: 'Updated'},
@@ -1430,12 +1447,24 @@ test('Phone, Rail, and Setup (with folded About) panes wire live actions, inline
   await w.openPane('rail')
   expect(w.actionPosts.some((p) => p.action === 'railStatus')).toBe(true)
   expect(w.actionPosts.some((p) => p.action === 'openInList')).toBe(true)
+  expect(w.shell.innerHTML).toContain('Not on the bar')
+  expect(w.shell.innerHTML).toContain('Rail installed (disabled).')
   expect(w.shell.innerHTML).toContain('data-rail-enable')
   expect(w.shell.innerHTML).toContain('data-setting-select="openIn"')
-  expect(w.shell.innerHTML).toContain('ghostty')
+  expect(w.shell.innerHTML).toContain('Agent&#39;s terminal')
+  expect(w.shell.innerHTML).toContain('Files')
+  expect(w.shell.innerHTML).toContain('Ghostty')
   expect(w.shell.innerHTML).toContain('data-setting-toggle="notifyWaiting"')
+  await clickTarget(w, 'data-open-in-refresh')
+  expect(w.actionPosts.filter((p) => p.action === 'openInList').length).toBeGreaterThanOrEqual(2)
+  const nwEl = makeEl('')
+  nwEl.dataset = {settingToggle: 'notifyWaiting'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-setting-toggle]' ? nwEl : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.settingsPosts.some((p) => p.notifyWaiting === false)).toBe(true)
   expect(w.shell.innerHTML).toContain('data-hotkey-install')
   expect(w.shell.innerHTML).toContain('id="feedPrefsRules"')
+  expect(w.shell.innerHTML).toContain('keep tests green')
   expect(w.shell.innerHTML).not.toContain('Keep Peek open')
   await clickTarget(w, 'data-hotkey-install')
   expect(w.actionPosts.at(-1)).toEqual({action: 'hotkeyInstall', args: []})

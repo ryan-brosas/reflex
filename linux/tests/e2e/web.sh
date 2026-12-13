@@ -191,6 +191,19 @@ EOF
   ]
 }
 EOF
+  cat > "$data/setup.json" << 'EOF'
+{
+  "user": "verify",
+  "rootsMode": "explicit",
+  "rootsRaw": "/tmp",
+  "roots": ["/tmp"],
+  "harness": "claude",
+  "harnesses": ["claude", "pi"],
+  "installed": ["claude", "pi"],
+  "provider": "typesafe",
+  "providerName": "TypeSafe"
+}
+EOF
   cat > "$data/profile-usage.json" << EOF
 {
   "at": $now_ms,
@@ -251,20 +264,18 @@ EOF
   fi
   echo "ok   /api/data/machines.json rejects unauthenticated requests (401)"
 
-  for f in machines.json profile-usage.json; do
+  for f in machines.json setup.json profile-usage.json; do
     code=$(api_code "http://127.0.0.1:$port/api/data/$f")
     if [ "$code" != 200 ]; then
       echo "FAIL: authenticated /api/data/$f returned HTTP $code (expected 200)" >&2
       exit 1
     fi
   done
-  for f in settings.json setup.json; do
-    disallowed_code=$(api_code "http://127.0.0.1:$port/api/data/$f")
-    if [ "$disallowed_code" != 404 ]; then
-      echo "FAIL: /api/data/$f returned HTTP $disallowed_code (expected 404)" >&2
-      exit 1
-    fi
-  done
+  disallowed_code=$(api_code "http://127.0.0.1:$port/api/data/settings.json")
+  if [ "$disallowed_code" != 404 ]; then
+    echo "FAIL: /api/data/settings.json returned HTTP $disallowed_code (expected 404)" >&2
+    exit 1
+  fi
   echo "ok   /api/data/* token-authenticated allowlist verified"
 
   grant=$(api_disp -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$port/api/auth/grant" | jq -r '.grant // empty')

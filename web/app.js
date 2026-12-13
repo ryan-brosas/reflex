@@ -631,7 +631,8 @@
   let renderedSetupKey = ''
   let railStatusState = null
   let railStatusBusy = false
-  let openInChoices = ['auto', 'ghostty', 'kitty', 'alacritty', 'wezterm', 'foot']
+  let openInChoices = [{id: 'attach', name: "Agent's terminal"}]
+  let openInPreferred = ''
   let openInLoaded = false
   let feedPrefsRules = ''
   let feedPrefsLoaded = false
@@ -4327,11 +4328,11 @@
       ${
         k.mode === 'off'
           ? ''
-          : `<div class="pref-row">
+          : `<div class="pref-row gate-stack">
         <div><b>When away</b><span>${esc(awayDetail)}</span></div>
         <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away, {disabled: gateBusy})}</div>
       </div>
-      <div class="pref-row">
+      <div class="pref-row gate-stack">
         <div><b>TUI undo delay</b><span>Wait before pressing one-time Yes on terminal prompts (Codex and unhooked panes). Hooked harnesses answer immediately.</span></div>
         <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs), {disabled: gateBusy})}</div>
       </div>
@@ -5019,9 +5020,20 @@
     try {
       const res = await runAction('railStatus')
       if (res && res.ok !== false && res.data && typeof res.data === 'object') {
+        const hasPluginFlags = 'installed' in res.data || 'enabled' in res.data || 'shellActive' in res.data
+        const isOn =
+          typeof res.data.on === 'boolean'
+            ? res.data.on
+            : hasPluginFlags
+              ? Boolean(res.data.installed && res.data.enabled && res.data.shellActive !== false)
+              : true
+        const reason =
+          (typeof res.data.reason === 'string' && res.data.reason) ||
+          (typeof res.data.note === 'string' && res.data.note) ||
+          (typeof res.text === 'string' ? res.text : '')
         railStatusState = {
-          on: res.data.on !== false,
-          reason: typeof res.data.reason === 'string' ? res.data.reason : '',
+          on: isOn,
+          reason,
           error: typeof res.data.error === 'string' ? res.data.error : '',
         }
       } else if (res && res.ok !== false) {
@@ -5033,13 +5045,27 @@
     if (activeTab === 'settings') render(true)
   }
 
-  async function refreshOpenInList() {
-    if (!linuxHubHere() || !authed || openInLoaded) return
+  async function refreshOpenInList(force = false) {
+    if (!linuxHubHere() || !authed || (openInLoaded && !force)) return
     try {
       const res = await runAction('openInList')
-      if (res && res.ok && Array.isArray(res.data)) {
-        const list = res.data.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
-        if (list.length) openInChoices = list
+      if (res && res.ok && res.data) {
+        let items = []
+        if (Array.isArray(res.data)) {
+          items = res.data
+            .filter((x) => typeof x === 'string' && x.trim())
+            .map((x) => ({id: x.trim(), name: x.trim()}))
+        } else if (typeof res.data === 'object') {
+          if (typeof res.data.preferred === 'string' && res.data.preferred.trim() && res.data.preferred !== 'auto') {
+            openInPreferred = res.data.preferred.trim()
+          }
+          if (Array.isArray(res.data.targets)) {
+            items = res.data.targets
+              .filter((t) => t && typeof t.id === 'string' && t.id.trim())
+              .map((t) => ({id: t.id.trim(), name: typeof t.name === 'string' && t.name.trim() ? t.name.trim() : t.id.trim()}))
+          }
+        }
+        if (items.length) openInChoices = items
         openInLoaded = true
         if (activeTab === 'settings') render(true)
       }
@@ -5050,8 +5076,16 @@
     if (!linuxHubHere() || !authed) return
     try {
       const res = await api('/api/feed/prefs')
-      if (res && res.ok !== false && typeof res.rules === 'string') {
-        if (!feedPrefsDirty) feedPrefsRules = res.rules
+      const rules =
+        res && res.ok !== false
+          ? typeof res.prefs?.rules === 'string'
+            ? res.prefs.rules
+            : typeof res.rules === 'string'
+              ? res.rules
+              : null
+          : null
+      if (rules !== null) {
+        if (!feedPrefsDirty) feedPrefsRules = rules
         feedPrefsLoaded = true
         if (activeTab === 'settings') render(true)
       }
@@ -5065,7 +5099,9 @@
     try {
       const res = await api('/api/feed/prefs', {rules: String(rules || '')})
       if (res && res.ok !== false) {
-        if (typeof res.rules === 'string') feedPrefsRules = res.rules
+        const nextRules =
+          typeof res.prefs?.rules === 'string' ? res.prefs.rules : typeof res.rules === 'string' ? res.rules : null
+        if (nextRules !== null) feedPrefsRules = nextRules
         feedPrefsDirty = false
         feedPrefsLoaded = true
         setRowSave('feedPrefs', 'saved')
@@ -5780,7 +5816,7 @@
     let h = only ? '' : renderTopBar()
 
     // Board 15a: General (Reflex group first on Linux, Appearance, Keep awake)
-    if (linux && wants('general')) {
+    if (linuxHubHere() && wants('general')) {
       ensureSettings()
       const s = currentSettingsObj()
       const startCoreOn = s.startCore !== false
@@ -5959,7 +5995,7 @@
         h += `<div class="section" data-phone-keyboard-settings><div class="label">Phone keyboard</div><div class="group">
           <div class="pref-row">
             <div><b>${linux ? 'Scale remote-sized terminal' : 'Scale Mac-sized terminal'}</b><span>Fit a wider terminal window cleanly without taking its size.</span></div>
-            ${swToggleHtml('data-toggle-scale', scaleObserver, {label: 'Scale remote-sized terminal'})}
+            ${swToggleHtml('data-toggle-scale', scaleObserver, {label: linux ? 'Scale remote-sized terminal' : 'Scale Mac-sized terminal'})}
           </div>
           <div class="pref-row">
             <div><b>Code Keyboard height</b><span>Size of keys in the custom programmer keyboard.</span></div>
@@ -6517,17 +6553,21 @@
     const s = currentSettingsObj()
     const railOff = railStatusState && railStatusState.on === false
     const railPreview = `<div class="rail-preview" aria-hidden="true"><i class="rail-bead blue"></i><i class="rail-bead amber"></i><i class="rail-bead green"></i></div>`
-    const openInVal = typeof s.openIn === 'string' && s.openIn ? s.openIn : 'auto'
-    const openInOpts = [...new Set(['auto', ...openInChoices, openInVal])].map((v) => [v, v === 'auto' ? 'Automatic' : v])
+    const openInVal =
+      typeof s.openIn === 'string' && s.openIn && s.openIn !== 'auto' ? s.openIn : openInPreferred || 'attach'
+    const openInMap = new Map()
+    openInMap.set('attach', "Agent's terminal")
+    for (const item of openInChoices) {
+      if (item && item.id) openInMap.set(item.id, item.name || item.id)
+    }
+    if (!openInMap.has(openInVal)) openInMap.set(openInVal, openInVal)
+    const openInOpts = [...openInMap.entries()]
     const notifyDisabled = daemonSettingsBusy || railOff
     const nWaiting = s.notifyWaiting !== false
     const nDone = s.notifyDone !== false
     const nPosts = s.notifyPosts !== false
     const rulesVal = String(feedPrefsRules || '')
-    const askRowHtml = askBound
-      ? renderAskHotkeySection(askBound)
-      : `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group"><div class="pref-row"><div><b>Shortcut</b><span>Opens the Ask bar anywhere on your desktop.</span></div><span class="keycap-omarchy">SUPER + R</span></div></div></div>`
-    return `<div class="section" data-rail-section><div class="label">In the bar</div><div class="group">
+    let h = `<div class="section" data-rail-section><div class="label">In the bar</div><div class="group">
       <div class="pref-row">
         <div><b>${railOff ? 'Not on the bar' : 'Showing on the Omarchy bar'}</b><span>${esc(
           railOff
@@ -6543,8 +6583,10 @@
         <div><b>A bead’s click opens</b><span>Terminal or app used when clicking an agent from the bar.</span></div>
         <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal, {disabled: daemonSettingsBusy})}<button type="button" class="btn sm" data-open-in-refresh>Refresh</button>${rowSaveHtml('openIn')}</div>
       </div>
-    </div></div>
-    ${askRowHtml}
+    </div></div>`
+    if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)
+    else h += `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group"><div class="pref-row"><div><b>Shortcut</b><span>Opens the Ask bar anywhere on your desktop.</span></div><span class="keycap-omarchy">SUPER + R</span></div></div></div>`
+    h += `
     <div class="section" data-rail-notifications><div class="label">Notifications</div><div class="group">
       <div class="pref-row"><div><b>Waiting</b><span>Desktop notification when an agent needs your input.</span></div>
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyWaiting"', nWaiting, {disabled: notifyDisabled, label: 'Waiting notifications'})}${rowSaveHtml('notifyWaiting')}</div>
@@ -6565,6 +6607,7 @@
       </div>
     </div></div>
     ${keptDisclosureHtml('rail', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/feed-prefs.json', '~/.config/hypr/bindings.lua'])}`
+    return h
   }
 
   // Board 15g: Projects (default harness tiles, Roots segmented + Add/Pick, Ask-bar folders, New projects, Rebuild)
@@ -6724,7 +6767,7 @@
             : ''
         }
       </div>`
-      h += keptDisclosureHtml('setup', ['~/.local/share/reflex/setup.json', '~/.local/share/reflex/updates.json'])
+      h += keptDisclosureHtml('setup', ['~/.local/share/reflex/setup.json', '~/.local/share/reflex/updates.tsv'])
     }
     return h
   }
@@ -12334,7 +12377,7 @@
       return
     }
     if (target.closest('[data-open-in-refresh]')) {
-      void refreshOpenInList()
+      void refreshOpenInList(true)
       return
     }
     if (target.closest('[data-feed-prefs-save]')) {
@@ -12348,7 +12391,7 @@
       const key = settingToggle.dataset.settingToggle
       const s = currentSettingsObj()
       const cur =
-        key === 'startCore'
+        key === 'startCore' || key === 'notifyWaiting' || key === 'notifyDone' || key === 'notifyPosts'
           ? s[key] !== false
           : key === 'remote'
             ? Boolean(remoteState ? remoteState.on : s.remote)

@@ -3678,6 +3678,21 @@ function withoutClosing(state, map) {
   return next
 }
 
+// Notification toggles in $REFLEX_DATA/settings.json (written by the web UI
+// via ADR 0004 /api/settings). All three default to true unless explicitly false.
+function notifyPrefsOf(raw) {
+  var prefs = { waiting: true, done: true, posts: true }
+  try {
+    var v = JSON.parse(String(raw === undefined || raw === null ? "" : raw))
+    if (v && typeof v === "object") {
+      if (v.notifyWaiting === false) prefs.waiting = false
+      if (v.notifyDone === false) prefs.done = false
+      if (v.notifyPosts === false) prefs.posts = false
+    }
+  } catch (e) {}
+  return prefs
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, bgBeadsOf: bgBeadsOf, validPane: validPane, machineOf: machineOf, markOf: markOf,
@@ -3740,6 +3755,7 @@ if (typeof module !== "undefined") {
     moveCancellablePhase: moveCancellablePhase, moveAgentLabel: moveAgentLabel,
     moveStateEnqueue: moveStateEnqueue, moveStateDropPane: moveStateDropPane, moveStatePending: moveStatePending,
     moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove,
-    slowLine: slowLine, SLOW_MS: SLOW_MS, CALL_MS: CALL_MS
+    slowLine: slowLine, SLOW_MS: SLOW_MS, CALL_MS: CALL_MS,
+    notifyPrefsOf: notifyPrefsOf
   }
 }

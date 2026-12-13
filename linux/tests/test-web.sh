@@ -196,13 +196,14 @@ grep -qF 'data-set-back' web/app.js || fail "no settings back step"
 grep -qF 'data-set-forward' web/app.js || fail "no settings forward step"
 # Every pane the Mac has is in the registry and draws something: a section
 # dropped in a split would leave a blank window.
-for pane in general rail terminal routing projects machines profiles phone setup about; do
+for pane in general rail terminal routing projects machines profiles phone setup about guard; do
   grep -qF "id: '$pane'" web/settings-panes.js || fail "pane $pane is missing from the registry"
   grep -qF "wants('$pane')" web/app.js || fail "pane $pane draws no section"
 done
 # Sidebar keeps every pane in the DOM with hidden toggled so clearing search
 # after a re-render restores the other panes.
-grep -qF 'rx.PANES.map(row)' web/app.js || fail "settings sidebar drops filtered panes from the DOM"
+grep -Eq '(rx\.PANES|panes)\.map\(row\)' web/app.js || fail "settings sidebar drops filtered panes from the DOM"
+grep -qF "ids.has(p.id) ? '' : ' hidden'" web/app.js || fail "settings sidebar does not preserve filtered panes via hidden"
 # Scan now calls reflexd's /api/reindex instead of copying read-only reflex-scan,
 # and Rail never offers the repo-only reflex-rail-sync path.
 grep -qF "api('/api/reindex'" web/app.js || fail "Projects Scan now does not call /api/reindex"
