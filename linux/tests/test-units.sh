@@ -241,11 +241,12 @@ case "$unit_list" in
   *) fail "install.sh missing reflex-mesh.{service,timer}" ;;
 esac
 
-# reflex-updates.timer: daily CLI update check.
+# reflex-updates.timer: hourly CLI update check.
 upd_t=linux/systemd/reflex-updates.timer
 [ -f "$upd_t" ] || fail "no $upd_t"
 grep -qx 'OnStartupSec=15min' "$upd_t" || fail "$upd_t OnStartupSec is not 15min"
-grep -qx 'OnUnitActiveSec=1d' "$upd_t" || fail "$upd_t OnUnitActiveSec is not 1d"
+grep -qx 'OnUnitActiveSec=1h' "$upd_t" || fail "$upd_t OnUnitActiveSec is not 1h"
+grep -qx 'RandomizedDelaySec=5m' "$upd_t" || fail "$upd_t RandomizedDelaySec is not 5m"
 grep -qx 'WantedBy=timers.target' "$upd_t" || fail "$upd_t is not wanted by timers.target"
 case "$unit_list" in
   *reflex-updates.timer*) ;;
