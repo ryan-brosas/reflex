@@ -1205,9 +1205,21 @@ export class Daemon {
     this.post({m: 'indexed', folders: Ix.parse(here + '\n' + there)})
   }
 
+  // A scan that failed, hit its 180 s limit or printed nothing never replaces
+  // a saved list: folders.tsv and the index in memory stay as they were (the
+  // next scan, 15 minutes on, tries again). With no saved list there is
+  // nothing to lose, and the empty answer is taken as before.
   async reindex() {
     const r = await Host.run(this.cfg.scan, [], '', 33554432, 180000)
-    const here = textOr(stdoutOf(r), '')
+    const out = stdoutOf(r)
+    const here = textOr(out, '')
+    if (!out.ok || trim(here) === '') {
+      const saved = await Host.readText(this.cfg.data + '/folders.tsv', 33554432)
+      if (saved.ok && trim(saved.v) !== '') {
+        process.stderr.write('reflexd: scan ' + (out.ok ? 'printed nothing' : 'failed (' + out.code + ': ' + out.msg + ')') + '; keeping the saved project list\n')
+        return
+      }
+    }
     await Host.put(this.cfg.data + '/folders.tsv', 'w', here)
     await this.merge(here)
   }

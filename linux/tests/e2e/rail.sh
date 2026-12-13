@@ -15,14 +15,16 @@
 #
 #   linux/tests/e2e/rail.sh           all steps
 #   E2E_DOWN=0 linux/tests/e2e/rail.sh   skip stopping reflexd
-#   E2E_MONITOR=DP-2 linux/tests/e2e/rail.sh   only DP-2 (default: the monitor
-#                                       your pointer is on, as focus follows
-#                                       it; no pointer reading, monitor 1,
+#   E2E_MONITOR=DP-2 linux/tests/e2e/rail.sh   only DP-2 (default: monitor 1,
 #                                       Hyprland's id 0; all: every one)
 #   E2E_POINTER=1 linux/tests/e2e/rail.sh   let Find's click-away move your
 #                                       pointer (wlrctl or ydotool); off, it
 #                                       moves focus instead
-# Your pointer stays where you leave it: no cursor warps while it runs.
+# Your pointer stays where you leave it: no cursor warps while it runs, and
+# focus goes to the run's monitor by dispatch, never by moving the pointer.
+# Focus follows your pointer, so if you move it onto another monitor during
+# the run, every step that reports while focus is there is a "skip:" line
+# naming that monitor (never a pass); focus anywhere else is a failure.
 #
 # Screenshots of the bar it ran on, and of the Paper board 2 states drawn by
 # the plugin itself, go to $E2E_OUT (/tmp/reflex-e2e); with the approved
@@ -51,14 +53,10 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 fi
 # The run keeps to one monitor: its terminals, Peek, Find, the drawing check
 # and the screenshots are there, and the other monitors are left alone.
-# E2E_MONITOR names it; unset, the monitor the pointer is on (focus follows the
-# pointer, so any other one has its focus taken back, and a new terminal or
-# overlay opens on the pointer's); with no pointer to read, monitor 1
-# (Hyprland's id 0); all, every one.
+# E2E_MONITOR names it; unset, monitor 1 (Hyprland's id 0), whatever monitor
+# your pointer is on; all, every one.
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
-pointer_mon=$(pointer_monitor)
-e2e_mon=${E2E_MONITOR:-$pointer_mon}
-[ -n "$e2e_mon" ] || e2e_mon=$(hyprctl monitors -j | jq -r '.[] | select(.id == 0) | .name')
+e2e_mon=$(run_monitor)
 if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
   echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
   rm -rf "$w"
@@ -76,8 +74,8 @@ holder() { hyprctl activewindow -j 2> /dev/null | jq -r '"\(.class // "nothing")
 # goes back to the run's monitor first if it left (focus follows the mouse).
 here=$e2e_mon
 [ "$here" = all ] && here=""
-[ -n "$here" ] && [ -n "$pointer_mon" ] && [ "$pointer_mon" != "$here" ] &&
-  echo "note: the pointer is on $pointer_mon, not $here: focus follows it, so a step that needs the focused monitor can land on $pointer_mon"
+# The monitor a step reports against (guard.sh pointer_holds).
+focus_want=$here
 stay() {
   [ -n "$here" ] || return 0
   [ "$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')" = "$here" ] && return 0
@@ -92,8 +90,28 @@ port=${port:-47823}
 
 passed=0
 failed=0
-ok() { passed=$((passed + 1)); echo "ok   $1"; }
-bad() { failed=$((failed + 1)); echo "FAIL $1"; [ -s "$w/dump" ] && echo "     rail: $(jq -c '{connected, down, stale, retrying, holding, more, beads: [.beads[] | .pane + ":" + .mark], screens, peek}' "$w/dump" 2>/dev/null)"; }
+# A step that reports while focus is off the run's monitor and your pointer is
+# on the monitor that has it was moved by you (focus follows the pointer): it is
+# a skip line that names the monitor, whatever it found, never a pass and never
+# a failure. Focus off the run's monitor for any other reason is judged as the
+# step found it.
+ok() {
+  if ph=$(pointer_holds "$focus_want"); then
+    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  passed=$((passed + 1))
+  echo "ok   $1"
+}
+bad() {
+  if ph=$(pointer_holds "$focus_want"); then
+    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  failed=$((failed + 1))
+  echo "FAIL $1"
+  [ -s "$w/dump" ] && echo "     rail: $(jq -c '{connected, down, stale, retrying, holding, more, beads: [.beads[] | .pane + ":" + .mark], screens, peek}' "$w/dump" 2>/dev/null)"
+}
 
 agent=""
 piagent=""
@@ -553,7 +571,7 @@ else
   bad "second question did not open"
 fi
 if peek_on; then
-  omarchy-shell reflex.rail peekKey enter > /dev/null 2>&1
+  g_peek_key enter > /dev/null 2>&1
   i=0
   until [ -n "$(win)" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
   opened=$(win)

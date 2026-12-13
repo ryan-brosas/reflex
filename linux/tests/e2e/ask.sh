@@ -22,14 +22,16 @@
 #
 #   linux/tests/e2e/ask.sh
 #   E2E_DOWN=0 linux/tests/e2e/ask.sh   skip stopping reflexd (section 8)
-#   E2E_MONITOR=DP-2 linux/tests/e2e/ask.sh   only DP-2 (default: the monitor
-#                                       your pointer is on, as focus follows it
-#                                       and the bar opens there; no pointer
-#                                       reading, monitor 1, Hyprland's id 0;
-#                                       all: each in turn)
+#   E2E_MONITOR=DP-2 linux/tests/e2e/ask.sh   only DP-2 (default: monitor 1,
+#                                       Hyprland's id 0; all: each in turn)
 #   E2E_POINTER=1 linux/tests/e2e/ask.sh   run the click outside the bar,
 #                                       which moves your pointer
-# Your pointer stays where you leave it: no cursor warps while it runs.
+# Your pointer stays where you leave it: no cursor warps while it runs, and
+# focus goes to the run's monitor by dispatch, never by moving the pointer.
+# Focus follows your pointer, so if you move it onto another monitor during
+# the run, a step that reports while focus is there, or a bar that opens
+# there, is a "skip:" line naming that monitor (never a pass); the bar on any
+# other monitor than the run's is a failure.
 #
 # Screenshots of the bar go to $E2E_OUT (/tmp/reflex-e2e).
 # shellcheck disable=SC2016 # single-quoted jq filters bind $vars in jq, not sh
@@ -59,8 +61,25 @@ fi
 
 passed=0
 failed=0
-ok() { passed=$((passed + 1)); echo "ok   $1"; }
+# A step that reports while focus is off the run's monitor and your pointer is
+# on the monitor that has it was moved by you (focus follows the pointer): it is
+# a skip line that names the monitor, whatever it found, never a pass and never
+# a failure. Focus off the run's monitor for any other reason is judged as the
+# step found it.
+focus_want=""
+ok() {
+  if ph=$(pointer_holds "$focus_want"); then
+    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  passed=$((passed + 1))
+  echo "ok   $1"
+}
 bad() {
+  if ph=$(pointer_holds "$focus_want"); then
+    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
   failed=$((failed + 1))
   echo "FAIL $1"
   [ -s "$w/dump" ] && echo "     ask: $(jq -c .ask "$w/dump" 2> /dev/null)"
@@ -85,14 +104,11 @@ focus_window() {
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$1\" })" > /dev/null 2>&1 ||
     hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
 }
-# The run keeps to one monitor (E2E_MONITOR; unset, the one the pointer is on,
-# else monitor 1, Hyprland's id 0): the bar opens there and nowhere else.
-# all: each monitor in turn. Focus follows the pointer and the compositor puts
-# a new overlay on the focused monitor, so the one the pointer is on is the
-# only one the run can keep focus on without moving your pointer.
-pointer_mon=$(pointer_monitor)
-e2e_mon=${E2E_MONITOR:-$pointer_mon}
-[ -n "$e2e_mon" ] || e2e_mon=$(hyprctl monitors -j | jq -r '.[] | select(.id == 0) | .name')
+# The run keeps to one monitor (E2E_MONITOR; unset, monitor 1, Hyprland's id 0,
+# whatever monitor your pointer is on): the bar opens there and nowhere else.
+# all: each monitor in turn. Focus is put there by dispatch; your pointer is
+# read to name where it is when focus is not there, never moved.
+e2e_mon=$(run_monitor)
 if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
   echo "E2E_MONITOR=$e2e_mon: no such monitor; there are $(hyprctl monitors -j | jq -r '[.[].name] | join(", ")'), or all" >&2
   rm -rf "$w"
@@ -101,6 +117,8 @@ fi
 # Where the steps after section 3 open the bar.
 home_mon=$e2e_mon
 [ "$home_mon" = all ] && home_mon=$start_monitor
+# The monitor a step reports against (guard.sh pointer_holds).
+focus_want=$home_mon
 
 agent=""
 agent2=""
@@ -234,6 +252,7 @@ else bad "closed: still mapped on $(ask_layers | tr '\n' ' ')"; fi
 hyprctl monitors -j | jq -c --arg m "$e2e_mon" '.[] | select($m == "all" or .name == $m) | {name, x, y, w: (.width / .scale), h: (.height / .scale), r: .reserved[1]}' > "$w/monitors"
 while read -r m; do
   name=$(printf '%s' "$m" | jq -r .name)
+  focus_want=$name
   focus_monitor "$name"
   sleep 0.2
   if [ "$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')" != "$name" ]; then bad "$name: could not focus it"; continue; fi
@@ -281,12 +300,13 @@ while read -r m; do
   after=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
   if [ "$after" = "$before" ]; then
     ok "$name: focus back on the window you were in"
-  elif [ -n "$pmon" ] && [ "$pmon" != "$name" ]; then
-    skip "$name: focus went from '$before' to '$after': your pointer is on $pmon and focus follows it, so closing the bar hands focus to the window under it"
+  elif [ -n "$pmon" ] && [ "$pmon" != "$name" ] && [ "$(active_window_monitor)" = "$pmon" ]; then
+    skip "$name: focus went from '$before' to '$after', a window on $pmon: your pointer is on $pmon and focus follows it, so closing the bar hands focus to the window under it"
   else
     bad "$name: focus went from '$before' to '$after'"
   fi
 done < "$w/monitors"
+focus_want=$home_mon
 
 # 3b. A click outside the bar reaches the window beneath and closes the bar
 #     (Panels-1.2): the surface's input region is the bar alone, and its

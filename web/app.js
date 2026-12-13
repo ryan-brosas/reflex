@@ -88,6 +88,22 @@
     return fetch('/api/data/' + name, {headers, credentials: 'same-origin', cache: 'no-store'})
   }
 
+  // One rule for every data file the page keeps rows from: a file that is not
+  // there (404) is `null`, so the card clears; a read that failed (401 after the
+  // token lapsed, offline, any other status, a body that is not JSON) is
+  // `undefined`, so the card keeps the rows it had; anything else is parse()'s
+  // answer for the body.
+  async function readData(read, parse) {
+    try {
+      const r = await read()
+      if (r.status === 404) return null
+      if (!r.ok) return undefined
+      return parse(await r.json())
+    } catch {
+      return undefined
+    }
+  }
+
   // The page's one way to run a queued action (ADR 0004): queue it, wait for
   // its done receipt, resolve the job's result. The loop is queueAction in
   // settings-panes.js, where its tests are; options are {timeoutMs = 15000,
@@ -3496,22 +3512,13 @@
   // GET /api/data/profile-usage.json, behind its token. It runs when the pane
   // opens and when the page comes back, not on a timer. No file saved yet (404)
   // draws the cards without bars. A Mac hub never asks, and a call that failed
-  // (401, offline) keeps the last bars.
+  // (401, offline) keeps the last bars, as the Machines and Setup cards do
+  // (readData).
   async function refreshPlanUsage() {
     if (!linuxHubHere() || !profilesPaneVisible()) return
-    let next = null
-    try {
-      const r = await dataFile('profile-usage.json')
-      const plan = globalThis.ReflexPlanUsage
-      if (r.ok) {
-        const rows = await r.json()
-        if (plan && Array.isArray(rows)) next = plan.parse(rows)
-      } else if (r.status !== 404) {
-        return
-      }
-    } catch {
-      return
-    }
+    const plan = globalThis.ReflexPlanUsage
+    const next = await readData(() => dataFile('profile-usage.json'), (rows) => (plan && Array.isArray(rows) ? plan.parse(rows) : null))
+    if (next === undefined) return
     const before = planUsageSignature(planUsage)
     planUsage = next
     if (activeTab === 'settings' && planUsageSignature(planUsage) !== before) render()
@@ -4546,11 +4553,8 @@
   }
 
   async function refreshMachines() {
-    let next = null
-    try {
-      const r = await dataFile('machines.json')
-      if (r.ok) next = parseMachines(await r.json())
-    } catch {}
+    const next = await readData(() => dataFile('machines.json'), parseMachines)
+    if (next === undefined) return
     const before = machinesSignature(machinesState)
     machinesState = next
     if (activeTab === 'settings' && machinesSignature(machinesState) !== before) render()
@@ -4715,13 +4719,8 @@
   async function refreshSetup() {
     if (!linuxHubHere()) return
     await refreshNewKeyword()
-    let next = null
-    try {
-      const r = await dataFile('setup.json')
-      if (r.ok) next = parseSetup(await r.json())
-    } catch {
-      return
-    }
+    const next = await readData(() => dataFile('setup.json'), parseSetup)
+    if (next === undefined) return
     const before = setupSignature(setupState)
     setupState = next
     const sig = setupSignature(setupState)

@@ -203,6 +203,13 @@ async function bootWebApp(opts = {}) {
       }
       const name = u.slice('/api/data/'.length)
       if (opts.dataDown) throw new Error('offline')
+      // opts.dataStatus: reflexd answers every data file with this status (a
+      // token that lapsed since the page opened is 401).
+      if (opts.dataStatus) {
+        return {ok: false, status: opts.dataStatus, headers: {get: () => 'application/json'}, async json() {
+          return {ok: false}
+        }}
+      }
       if (name === 'setup.json') return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
       if (name === 'machines.json') return opts.machines ? jsonRes(opts.machines) : jsonRes({}, false, 404)
       if (name === 'profile-usage.json') return opts.usage ? jsonRes(opts.usage) : jsonRes({}, false, 404)
@@ -983,6 +990,99 @@ test('machines.json and setup.json are read from /api/data with the token, not a
     for (const c of w.calls.filter((c) => c.url === `/api/data/${name}`)) expect(c.authorization).toBe('Bearer test-token')
     expect(w.fetches.filter((u) => u.endsWith(name) && u !== `/api/data/${name}`)).toEqual([])
   }
+})
+
+// One rule for the three data files: a read that failed (the token lapsed,
+// offline, a server error) keeps the rows on the card; only a file that is not
+// there (404) clears it.
+test('Machines keeps its rows on 401, 500 and offline and clears them only on 404', async () => {
+  const opts = {
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    profiles: {},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected'}]},
+  }
+  const w = await bootWebApp(opts)
+  await w.openPane('machines')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('ssh me@vps')
+  const reads = () => dataReads(w.fetches, 'machines.json')
+
+  for (const [name, set, unset] of [
+    ['401', () => (opts.dataStatus = 401), () => delete opts.dataStatus],
+    ['500', () => (opts.dataStatus = 500), () => delete opts.dataStatus],
+    ['offline', () => (opts.dataDown = true), () => delete opts.dataDown],
+  ]) {
+    const before = reads()
+    set()
+    await w.tickAwake()
+    expect(reads()).toBeGreaterThan(before)
+    expect(w.shell.innerHTML).toContain('ssh me@vps')
+    expect(w.shell.innerHTML, name).not.toContain('No other machine yet')
+    unset()
+  }
+
+  delete opts.machines
+  await w.tickAwake()
+  expect(w.shell.innerHTML).not.toContain('ssh me@vps')
+  expect(w.shell.innerHTML).toContain('No other machine yet')
+})
+
+test('Setup keeps its card on 401, 500 and offline and clears it only on 404', async () => {
+  const opts = {hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, config: {harness: 'pi'}, profiles: {}}
+  const w = await bootWebApp(opts)
+  await w.openPane('setup')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('Ada Lovelace')
+
+  for (const [name, set, unset] of [
+    ['401', () => (opts.dataStatus = 401), () => delete opts.dataStatus],
+    ['500', () => (opts.dataStatus = 500), () => delete opts.dataStatus],
+    ['offline', () => (opts.dataDown = true), () => delete opts.dataDown],
+  ]) {
+    const before = dataReads(w.fetches, 'setup.json')
+    set()
+    await w.tickAwake()
+    expect(dataReads(w.fetches, 'setup.json'), name).toBeGreaterThan(before)
+    expect(w.shell.innerHTML, name).toContain('Ada Lovelace')
+    unset()
+  }
+
+  w.setSetup(null)
+  await w.tickAwake()
+  expect(w.shell.innerHTML).not.toContain('Ada Lovelace')
+})
+
+test('plan usage keeps its bars on 401 and 500 as it does offline, and clears them on 404', async () => {
+  const opts = {
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: PROFILE_CHOICES},
+    profiles: {},
+    usage: PLAN_USAGE,
+  }
+  const w = await bootWebApp(opts)
+  await w.openPane('profiles')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('width:31%')
+
+  for (const status of [401, 500]) {
+    opts.dataStatus = status
+    await w.openPane('about')
+    await w.openPane('profiles')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(w.shell.innerHTML, String(status)).toContain('width:31%')
+  }
+
+  delete opts.dataStatus
+  delete opts.usage
+  await w.openPane('about')
+  await w.openPane('profiles')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).not.toContain('width:31%')
 })
 
 test('the setup doctor runs once when Settings opens and on a timer only while the Setup pane is open', async () => {
