@@ -3516,11 +3516,9 @@ Item {
   // nothing for anyone, so Peek says that instead of "sent". A move is not
   // checked: its asker ends its turn as soon as Reflex accepts it.
   //
-  // Every machine request is asked here: the Mac's Settings pre-approval
-  // (`runApproval` / `fileApproval`, Mesh.swift:225-233) has no Linux
-  // counterpart yet, so nothing is run, listed or sent from another machine
-  // without your click. A deliberate deferral, not a silent gap
-  // (MoveButton-1.3).
+  // reflex-bus serves what Settings allows (settings.json fileApproval and
+  // runApproval, Mesh.swift:224) and holds the rest for you, so a request that
+  // reached here is one it is asking about, not one it already ran.
   readonly property string busBin: root.dataDir + "/bin/reflex-bus"
   // The requests waiting for you, as Rail.busRequests reads them.
   property var busPending: []

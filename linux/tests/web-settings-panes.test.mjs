@@ -91,3 +91,45 @@ test('back and forward travel one pane at a time without losing the other trail'
     forward: [],
   })
 })
+
+test('the trust pickers are the Mac TrustSection choices, in its order', () => {
+  expect(S.APPROVALS.fileApproval).toEqual([
+    ['ask', 'Ask every time'],
+    ['made', 'Allow for sandboxes Reflex made'],
+    ['always', 'Always allow'],
+  ])
+  expect(S.APPROVALS.runApproval).toEqual([
+    ['ask', 'Ask every time'],
+    ['macs', 'Allow from my machines'],
+    ['always', 'Always allow'],
+  ])
+})
+
+test('a stored approval outside its own key set reads as ask, never as an allow', () => {
+  expect(S.approvalValue({}, 'fileApproval')).toBe('ask')
+  expect(S.approvalValue({fileApproval: 'made'}, 'fileApproval')).toBe('made')
+  expect(S.approvalValue({fileApproval: 'always'}, 'fileApproval')).toBe('always')
+  // (The two keys name different sets: "made" is files, "macs" is run.)
+  expect(S.approvalValue({runApproval: 'made'}, 'runApproval')).toBe('ask')
+  expect(S.approvalValue({fileApproval: 'macs'}, 'fileApproval')).toBe('ask')
+  expect(S.approvalValue({runApproval: 'macs'}, 'runApproval')).toBe('macs')
+  expect(S.approvalValue({runApproval: 'macs'}, 'fileApproval')).toBe('ask')
+  expect(S.approvalValue({fileApproval: null}, 'fileApproval')).toBe('ask')
+  expect(S.approvalValue(null, 'fileApproval')).toBe('ask')
+  expect(S.approvalValue({fileApproval: 'always'}, 'nope')).toBe('ask')
+})
+
+test('the trust footer is the Mac sentence, a warning only when commands run unasked', () => {
+  expect(S.approvalFooter('always')).toEqual({
+    text: 'Commands from boat and instabox sandboxes run here without asking.',
+    warn: true,
+  })
+  expect(S.approvalFooter('ask')).toEqual({
+    text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    warn: false,
+  })
+  expect(S.approvalFooter('macs')).toEqual({
+    text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    warn: false,
+  })
+})

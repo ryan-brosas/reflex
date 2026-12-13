@@ -72,12 +72,20 @@ async function bootWebApp(opts = {}) {
     return els.get(id)
   }
   const fetches = []
+  // What each request was: url, method and the JSON body a POST carried.
+  const calls = []
   const clipboard = []
   const docEl = makeEl('html')
   const body = makeEl('body')
   const storeData = new Map()
   let currentSetup = opts.setup
   let currentConfig = opts.config
+  // Settings › Machines › what agents elsewhere may do (drag the daemon's
+  // /api/settings): the values already stored, whether this page is the
+  // desktop (local) or a phone, and a value the daemon refuses.
+  let currentSettings = opts.settings === undefined ? {fileApproval: 'made', runApproval: 'ask'} : opts.settings
+  const settingsLocal = opts.settingsLocal !== false
+  const settingsPostError = opts.settingsPostError || ''
   let focused = true
   const intervals = new Map()
   let nextIntervalId = 1
@@ -145,11 +153,23 @@ async function bootWebApp(opts = {}) {
   const fetch = async (url, init) => {
     const u = String(url)
     fetches.push(u)
+    calls.push({url: u, method: (init && init.method) || 'GET', body: (init && init.body) || ''})
     if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
     if (u.endsWith('setup.json')) return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
     if (u.includes('/api/session')) return jsonRes({ok: true})
     if (u.includes('/api/state')) return jsonRes(opts.state || {agents: [], pending: [], inbox: [], folders: 0})
     if (u.includes('/api/config')) return jsonRes({ok: true, ...(currentConfig || {})})
+    if (u.includes('/api/settings')) {
+      if (((init && init.method) || 'GET') === 'POST') {
+        const patch = JSON.parse((init && init.body) || '{}')
+        if (settingsPostError) {
+          return jsonRes({ok: false, error: settingsPostError, key: Object.keys(patch)[0]}, true, 403)
+        }
+        currentSettings = {...currentSettings, ...patch}
+        return jsonRes({ok: true, settings: currentSettings, local: settingsLocal, restart: false})
+      }
+      return jsonRes({ok: true, settings: currentSettings, local: settingsLocal})
+    }
     if (u.includes('/api/decision/ping')) return jsonRes(opts.ping || {ok: true, ms: 37})
     if (u.includes('/api/folders')) return jsonRes({folders: new Array(12).fill('/tmp/r')})
     if (u.includes('/api/feed')) return jsonRes({posts: []})
@@ -236,6 +256,7 @@ async function bootWebApp(opts = {}) {
   return {
     shell,
     fetches,
+    calls,
     clipboard,
     docEl,
     document,
@@ -490,4 +511,109 @@ test('Profile choices from /api/config drive New sessions start with tiles and s
   expect(shell.innerHTML).toContain(
     'class="setup-tile off" disabled aria-disabled="true" title="opencode is not installed">opencode</button>',
   )
+})
+
+test('Linux hub Settings › Machines has the Mac trust pickers, and one picker is one key of /api/settings', async () => {
+  const {shell, fetches, calls, openPane} = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    settings: {fileApproval: 'made', runApproval: 'ask'},
+  })
+
+  await openPane('machines')
+  expect(fetches.some((u) => u.endsWith('/api/settings'))).toBe(true)
+  const html = shell.innerHTML
+  expect(html).toContain('What agents elsewhere may do')
+  expect(html).toContain('Take files from this desktop')
+  expect(html).toContain('Run commands on this desktop')
+  expect(html).toContain('data-approval="fileApproval"')
+  expect(html).toContain('data-approval="runApproval"')
+  expect(html).toContain('<option value="made" selected>Allow for sandboxes Reflex made</option>')
+  expect(html).toContain('<option value="ask" selected>Ask every time</option>')
+  // (Under Machines, not before it: the Mac draws Sessions first, then Trust.)
+  expect(html.indexOf('What agents elsewhere may do')).toBeGreaterThan(html.indexOf('Add a machine'))
+  expect(html).not.toMatch(/\bneeds you\b/i)
+
+  const before = calls.filter((c) => c.method === 'POST' && c.url.includes('/api/settings')).length
+  await shell.dispatch('change', {
+    target: {dataset: {approval: 'runApproval'}, value: 'macs', closest: () => null},
+  })
+  await new Promise((r) => setTimeout(r, 20))
+  const posts = calls.filter((c) => c.method === 'POST' && c.url.includes('/api/settings'))
+  expect(posts).toHaveLength(before + 1)
+  expect(posts.at(-1).body).toBe(JSON.stringify({runApproval: 'macs'}))
+  expect(shell.innerHTML).toContain('<option value="macs" selected>Allow from my machines</option>')
+  expect(shell.innerHTML).toContain('<option value="made" selected>Allow for sandboxes Reflex made</option>')
+})
+
+test('a phone on a Linux hub sees the trust pickers disabled and the daemon\'s own words', async () => {
+  const {shell, openPane} = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    settings: {fileApproval: 'made', runApproval: 'ask'},
+    settingsLocal: false,
+  })
+
+  await openPane('machines')
+  const html = shell.innerHTML
+  expect(html).toContain('data-approval="fileApproval" disabled')
+  expect(html).toContain('data-approval="runApproval" disabled')
+  expect(html).toContain('Change this on the desktop itself.')
+})
+
+test('a refused approval shows the daemon\'s words and puts the picker back', async () => {
+  const {shell, openPane} = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    settings: {fileApproval: 'made', runApproval: 'ask'},
+    settingsPostError: 'expected ask, macs, or always',
+  })
+
+  await openPane('machines')
+  await shell.dispatch('change', {
+    target: {dataset: {approval: 'runApproval'}, value: 'nope', closest: () => null},
+  })
+  await new Promise((r) => setTimeout(r, 20))
+  const html = shell.innerHTML
+  expect(html).toContain('expected ask, macs, or always')
+  expect(html).not.toContain('<option value="nope"')
+  const runSelect = html.slice(html.indexOf('data-approval="runApproval"'))
+  expect(runSelect).toContain('<option value="ask" selected>Ask every time</option>')
+})
+
+test('the trust footer turns amber only when commands from sandboxes run here unasked', async () => {
+  const always = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    settings: {fileApproval: 'always', runApproval: 'always'},
+  })
+  await always.openPane('machines')
+  expect(always.shell.innerHTML).toContain('Commands from boat and instabox sandboxes run here without asking.')
+  expect(always.shell.innerHTML).toContain('style="color:var(--amber)"')
+  expect(always.shell.innerHTML).toContain('<option value="always" selected>Always allow</option>')
+
+  const ask = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    settings: {fileApproval: 'made', runApproval: 'ask'},
+  })
+  await ask.openPane('machines')
+  expect(ask.shell.innerHTML).toContain(
+    'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+  )
+  expect(ask.shell.innerHTML).not.toContain('color:var(--amber)')
+})
+
+test('a Mac hub has no trust pickers here and never asks /api/settings: its own app draws them', async () => {
+  const {shell, fetches, openPane} = await bootWebApp({hubOs: '', state: SAMPLE_STATE, config: {harness: 'pi'}})
+
+  await openPane('machines')
+  expect(fetches.some((u) => u.includes('/api/settings'))).toBe(false)
+  expect(shell.innerHTML).not.toContain('What agents elsewhere may do')
+  expect(shell.innerHTML).toContain('This page cannot add one')
 })

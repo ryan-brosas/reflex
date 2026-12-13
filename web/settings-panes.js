@@ -153,7 +153,40 @@
     }
   }
 
-  const api = {PANES, matches, filterPanes, paneById, openPane, travel}
+  // Settings › Machines › TrustSection (SettingsView.swift:1272): what a
+  // session on another machine may do here without asking you. Same values,
+  // same order, and "this desktop" for the Mac's "this Mac" (GLOSSARY:
+  // Machine, Hub). reflexd already stores and validates both (ADR 0004).
+  const APPROVALS = {
+    fileApproval: [
+      ['ask', 'Ask every time'],
+      ['made', 'Allow for sandboxes Reflex made'],
+      ['always', 'Always allow'],
+    ],
+    runApproval: [
+      ['ask', 'Ask every time'],
+      ['macs', 'Allow from my machines'],
+      ['always', 'Always allow'],
+    ],
+  }
+
+  // A stored value outside its key's set is no answer at all: the picker falls
+  // back to the first one, and reflex-bus treats it as ask (fail closed).
+  function approvalValue(settings, key) {
+    const choices = Object.prototype.hasOwnProperty.call(APPROVALS, key) ? APPROVALS[key] : []
+    const raw = settings && typeof settings === 'object' ? settings[key] : undefined
+    return choices.some((c) => c[0] === raw) ? raw : 'ask'
+  }
+
+  // SettingsView.swift:1303-1305, the TrustSection footer and whether it reads
+  // as a warning: "always" runs a sandbox's commands here without asking.
+  function approvalFooter(run) {
+    return run === 'always'
+      ? {text: 'Commands from boat and instabox sandboxes run here without asking.', warn: true}
+      : {text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.', warn: false}
+  }
+
+  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter}
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
 })()

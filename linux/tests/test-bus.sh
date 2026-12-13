@@ -28,8 +28,11 @@
 # ("(instabox lane)", "(sandbox)") and leaves another tool's short-lived
 # machine bare; a post from another machine names its author pane and its
 # machine; a lane keeps the arguments it was asked for and is never --force'd;
-# a post's text reaches `reflex post`; the token goes to curl on stdin, never in
-# argv, a URL or anything this helper prints.
+# a post's text reaches `reflex post`; what Settings allows from another machine
+# (settings.json fileApproval/runApproval) is served at once and everything else
+# is held for you, a missing or unreadable file and an hc that cannot answer
+# meaning ask; the token goes to curl on stdin, never in argv, a URL or anything
+# this helper prints.
 # shellcheck disable=SC2016 # $4, $5 and $HOME are the stubs' and jq's
 set -eu
 cd "$(dirname "$0")/../.."
@@ -177,6 +180,8 @@ chmod +x "$shim/curl" "$shim/reflex"
 cat > "$shim/hc" <<'EOF'
 #!/bin/sh
 echo "hc $*" >> "$LOG"
+# (A core that cannot answer: -f $HOME/.hc-fail. It says nothing, exits 1.)
+[ -f "$HOME/.hc-fail" ] && exit 1
 case "$1 $2" in
   "machine ls") echo '{"machines":[{"name":"vps","state":"connected","host":"vps.example","temporary":false},{"name":"far","state":"connected","host":"far.example","temporary":true},{"name":"lane-x","state":"connected","temporary":true},{"name":"task-box","state":"connected","temporary":true}]}' ;;
   *) : ;;
@@ -559,6 +564,154 @@ grep -q "The user didn't send it." "$HOME/.reflex/bus/in/6-f.json" || fail "the 
 # A request is one Reflex's only once it is claimed: a second claim takes
 # nothing, so two listeners never answer one request.
 reflex bus claim . 1-a 2> /dev/null && fail "a request was claimable twice"
+
+# ---------------------------------------------------------------------------
+# What agents elsewhere may do (Mesh-1.2). A Mac serves a request at once when
+# Settings allows it, before it asks anyone (Mesh.swift:209-240): runApproval
+# "always", or "macs" for a machine hc lists that is not short-lived and that
+# Reflex did not make; fileApproval "always", or "made" for a machine Reflex
+# made (boat/machines, not boat/shared). Everything else is held for you, as
+# above. On this side the file is $REFLEX_DATA/settings.json, which reflexd
+# writes through the allowlisted POST /api/settings (ADR 0004), and reflex-bus
+# reads it on each request, so a change needs no restart.
+kill "$pid" 2> /dev/null || true
+wait "$pid" 2> /dev/null || true
+pid=
+sleep 1
+mkdir -p "$HOME/.reflex/machines/far/bus/out" "$HOME/.reflex/machines/far/bus/in" \
+  "$HOME/.reflex/machines/far/bus/alive" "$HOME/.reflex/machines/task-box/bus/out" \
+  "$HOME/.reflex/machines/task-box/bus/in" "$HOME/.reflex/machines/task-box/bus/alive"
+printf '{"fileApproval":"made","runApproval":"macs"}\n' > "$REFLEX_DATA/settings.json"
+printf 'sent\n' > "$HOME/sent.txt"
+
+# Every asker's heartbeat, on the bus it asks from.
+beat_all() {
+  for m in . vps far task-box; do
+    case $m in
+      .) a=$HOME/.reflex/bus/alive ;;
+      *) a=$HOME/.reflex/machines/$m/bus/alive ;;
+    esac
+    for id in "$@"; do
+      : > "$a/$id"
+    done
+  done
+}
+
+# A request written into place: a listener's pass never reads half of one.
+drop() { # drop BUSDIR ID  (the request on stdin)
+  cat > "$1/out/$2.json.tmp" && mv "$1/out/$2.json.tmp" "$1/out/$2.json"
+}
+
+# The same beside a listener that is already running: once the request is
+# there, .printed goes, so the next pass prints it.
+bus_req() { # bus_req BUSDIR ID  (the request on stdin)
+  drop "$1" "$2"
+  rm -f "$1/.printed"
+}
+
+# s1: a run from vps, which hc lists and does not call short-lived, allowed by
+# "macs". s2: far, a box Reflex made (temporary), held. s3: task-box, another
+# tool's short-lived box, held. s4: this machine's own bus, always held. s5: a
+# fetch from far, allowed by "made". s6: an ls from vps, held. s7: an ls asked on
+# this machine's bus, held. s8: an allowed run whose asker has no heartbeat.
+beat_all s1 s2 s3 s4 s5 s6 s7
+printf '{"op":"run","id":"s1","pane":"t1","command":"echo allowed","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/vps/bus" s1
+printf '{"op":"run","id":"s2","pane":"t1","command":"echo held","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/far/bus" s2
+printf '{"op":"run","id":"s3","pane":"t1","command":"echo held","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/task-box/bus" s3
+printf '{"op":"run","id":"s4","pane":"t1","command":"echo held","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/bus" s4
+printf '{"op":"fetch","id":"s5","pane":"t1","paths":["~/sent.txt"],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/far/bus" s5
+printf '{"op":"ls","id":"s6","pane":"t1","paths":["~"],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/vps/bus" s6
+printf '{"op":"ls","id":"s7","pane":"t1","paths":["~"],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/bus" s7
+printf '{"op":"run","id":"s8","pane":"t1","command":"echo ghost","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  drop "$HOME/.reflex/machines/vps/bus" s8
+rm -f "$HOME/.reflex/bus/.printed" "$HOME/.reflex/machines/vps/bus/.printed" \
+  "$HOME/.reflex/machines/far/bus/.printed" "$HOME/.reflex/machines/task-box/bus/.printed"
+sh "$subject" >> "$d/helper.log" 2>&1 < /dev/null &
+pid=$!
+
+wait_for "$HOME/.reflex/machines/vps/bus/in/s1.json" "a run from a machine hc lists as yours was never served"
+grep -q '"ok":1' "$HOME/.reflex/machines/vps/bus/in/s1.json" || fail "an allowed run was not ok"
+grep -q '"code":0' "$HOME/.reflex/machines/vps/bus/in/s1.json" || fail "an allowed run did not return its exit code"
+grep -q '^reflex run-at --from \. --cwd ~ --timeout 120 -- echo allowed$' "$LOG" ||
+  fail "an allowed run was not run here:
+$(grep '^reflex run-at' "$LOG" || true)"
+grep -q '^hc machine ls --json$' "$LOG" || fail "runApproval macs did not ask hc which machines are yours"
+[ ! -e "$REFLEX_DATA/bus-held/s1.json" ] || fail "an allowed run was held for you"
+
+wait_for "$REFLEX_DATA/bus-held/s2.json" "a run on a box Reflex made was not held"
+wait_for "$REFLEX_DATA/bus-held/s3.json" "a run on another tool's short-lived box was not held"
+wait_for "$REFLEX_DATA/bus-held/s4.json" "a run on this machine's own bus was not held"
+wait_for "$REFLEX_DATA/bus-held/s6.json" "an ls from a machine Reflex did not make was not held"
+wait_for "$REFLEX_DATA/bus-held/s7.json" "an ls asked on this machine's bus was not held"
+for id in s2 s3 s4 s6 s7; do
+  [ ! -e "$HOME/.reflex/machines/vps/bus/in/$id.json" ] || fail "$id was answered although Settings does not allow it"
+  [ ! -e "$HOME/.reflex/machines/far/bus/in/$id.json" ] || fail "$id was answered although Settings does not allow it"
+done
+[ ! -e "$HOME/.reflex/bus/in/s4.json" ] || fail "a run from this machine's own bus was answered"
+[ ! -e "$HOME/.reflex/bus/in/s7.json" ] || fail "an ls asked on this machine's own bus was answered"
+[ ! -e "$HOME/.reflex/machines/task-box/bus/in/s3.json" ] || fail "a run on another tool's sandbox was answered"
+[ ! -e "$HOME/.reflex/machines/far/bus/in/s2.json" ] || fail "a run on a box Reflex made was answered"
+
+wait_for "$HOME/.reflex/machines/far/bus/in/s5.json" "a fetch from a box Reflex made was never served"
+grep -q '^reflex copy far ~/sent\.txt --from \.$' "$LOG" ||
+  fail "an allowed fetch did not copy to the machine that asked:
+$(grep '^reflex copy ' "$LOG" || true)"
+[ -f "$HOME/machines/far/sent.txt" ] || fail "an allowed fetch did not arrive"
+[ ! -e "$REFLEX_DATA/bus-held/s5.json" ] || fail "an allowed fetch was held for you"
+
+# A run whose session has gone is nobody's: the Mac's words, and nothing run.
+wait_for "$HOME/.reflex/machines/vps/bus/in/s8.json" "an allowed run nobody waits for was never answered"
+grep -q 'The session stopped waiting for this; nothing was run\.' "$HOME/.reflex/machines/vps/bus/in/s8.json" ||
+  fail "an allowed run for a session that had gone did not say so:
+$(cat "$HOME/.reflex/machines/vps/bus/in/s8.json")"
+[ "$(count 'echo ghost')" = 0 ] || fail "a command ran for a session that had gone"
+[ ! -e "$REFLEX_DATA/bus-held/s8.json" ] || fail "a run whose asker had gone was still held"
+
+# Always allow: every op is served, including this machine's own bus.
+beat_all t1 t2
+printf '{"runApproval":"always","fileApproval":"always"}\n' > "$REFLEX_DATA/settings.json"
+printf '{"op":"run","id":"t1","pane":"t1","command":"echo aye","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/far/bus" t1
+printf '{"op":"ls","id":"t2","pane":"t1","paths":["~"],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/bus" t2
+wait_for "$HOME/.reflex/machines/far/bus/in/t1.json" "runApproval always did not serve a run on a box Reflex made"
+grep -q '^reflex run-at --from \. --cwd ~ --timeout 120 -- echo aye$' "$LOG" ||
+  fail "an always-allowed run was not run here"
+[ ! -e "$REFLEX_DATA/bus-held/t1.json" ] || fail "an always-allowed run was held for you"
+wait_for "$HOME/.reflex/bus/in/t2.json" "fileApproval always did not serve an ls on this machine's bus"
+grep -q '^reflex list ~ --from \.$' "$LOG" || fail "an always-allowed ls was not listed here"
+[ ! -e "$REFLEX_DATA/bus-held/t2.json" ] || fail "an always-allowed ls was held for you"
+
+# A value from the other picker ("made" for runApproval), or one neither names
+# ("yes" for fileApproval), is no answer: both stay held.
+beat_all t3 t4
+printf '{"runApproval":"made","fileApproval":"yes"}\n' > "$REFLEX_DATA/settings.json"
+printf '{"op":"run","id":"t3","pane":"t1","command":"echo notforrun","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/vps/bus" t3
+printf '{"op":"ls","id":"t4","pane":"t1","paths":["~"],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/vps/bus" t4
+wait_for "$REFLEX_DATA/bus-held/t3.json" "runApproval made, a file picker's value, let a run through"
+wait_for "$REFLEX_DATA/bus-held/t4.json" "fileApproval yes let an ls through"
+[ ! -e "$HOME/.reflex/machines/vps/bus/in/t3.json" ] || fail "a run was served on a value runApproval does not name"
+[ ! -e "$HOME/.reflex/machines/vps/bus/in/t4.json" ] || fail "an ls was served on a value fileApproval does not name"
+
+# hc not answering is not a yes: the request is asked (fail closed).
+beat_all t5
+printf '{"runApproval":"macs","fileApproval":"ask"}\n' > "$REFLEX_DATA/settings.json"
+: > "$HOME/.hc-fail"
+printf '{"op":"run","id":"t5","pane":"t1","command":"echo unchecked","dir":"~","origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/vps/bus" t5
+wait_for "$REFLEX_DATA/bus-held/t5.json" "a run was served while hc could not answer"
+[ ! -e "$HOME/.reflex/machines/vps/bus/in/t5.json" ] || fail "a run was served while hc could not answer"
+[ "$(count 'echo unchecked')" = 0 ] || fail "a run was served while hc could not answer"
+rm -f "$HOME/.hc-fail"
 
 # The token: to curl on stdin, never in argv, a URL, the reply or the log.
 grep '^curl' "$LOG" | cut -d'|' -f1 | grep -q sekrit && fail "the token was in curl's argv"

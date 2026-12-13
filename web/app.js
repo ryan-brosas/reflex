@@ -477,6 +477,18 @@
   // screen unchecked; a link word this list does not name reads as off.
   let machinesState = null
 
+  // Settings › Machines › What agents elsewhere may do: fileApproval and
+  // runApproval as reflexd has them in settings.json (Mesh-1.2). The
+  // daemon answers GET/POST /api/settings under ADR 0004, allows these two keys
+  // to a loopback caller only, and says local:false to a phone; linux/bin/
+  // reflex-bus reads the file itself before it serves one request. Remembered
+  // as {settings, local, at} so a picker drawn on the next tick does not fetch
+  // again, and never believed for longer than APPROVALS_FRESH_MS.
+  let approvals = null
+  let approvalsError = ''
+  let approvalsBusy = false
+  const APPROVALS_FRESH_MS = 10_000
+
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
   let serverConfig = {
@@ -4731,7 +4743,7 @@
     // Machines (Linux): the machines hc dials, and the one command that adds
     // another. Adding one is a command here, not a daemon feature (ADR 0002).
     if (linuxHubHere()) {
-      if (wants('machines')) h += renderMachinesSection()
+      if (wants('machines')) h += renderMachinesSection() + renderApprovalsSection()
     } else if (wants('machines')) {
       h += renderMachinesNoteSection()
     }
@@ -4740,6 +4752,102 @@
     if (wants('about')) h += renderAboutSection()
 
     return h
+  }
+
+  // Settings › Machines › TrustSection on the Mac (SettingsView.swift:1272):
+  // what a session elsewhere may do here without asking. Both keys live in
+  // settings.json, written only through POST /api/settings (allowlisted, ADR
+  // 0004), and linux/bin/reflex-bus reads them as each request arrives
+  // (Mesh.swift:224). Not drawn on a Mac: its app has the same pickers.
+  function approvalsRegistry() {
+    const r = typeof window !== 'undefined' ? window.ReflexSettingsPanes : null
+    return r && r.APPROVALS && typeof r.approvalValue === 'function' && typeof r.approvalFooter === 'function' ? r : null
+  }
+
+  // What a picker says now, as the helper would read it: a value outside its
+  // key's set is no answer, and "ask" is both defaults' answer.
+  function approvalOf(key) {
+    const rx = approvalsRegistry()
+    if (!rx || !approvals) return 'ask'
+    return rx.approvalValue(approvals.settings, key)
+  }
+
+  async function loadApprovals() {
+    if (approvalsBusy) return
+    approvalsBusy = true
+    let res = null
+    try {
+      res = await api('/api/settings')
+    } catch (e) {
+      if (e && e.message === 'token') approvalsError = 'Sign in again to change these.'
+    } finally {
+      approvalsBusy = false
+    }
+    if (!res || res.ok === false || !res.settings || typeof res.settings !== 'object') return
+    approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
+    approvalsError = ''
+    render()
+  }
+
+  function ensureApprovals() {
+    if (approvalsBusy) return
+    if (!approvals || Date.now() - approvals.at > APPROVALS_FRESH_MS) void loadApprovals()
+  }
+
+  // One picker is one key: the value the daemon's own validator reads for it.
+  // A phone (local:false) gets the daemon's 403 words under the group, and the
+  // picker falls back to what reflexd holds (render redraws it from approvals).
+  async function saveApproval(key, value) {
+    const rx = approvalsRegistry()
+    if (!rx || !Object.prototype.hasOwnProperty.call(rx.APPROVALS, key)) return
+    approvalsError = ''
+    let res = null
+    try {
+      res = await api('/api/settings', {[key]: String(value)})
+    } catch (e) {
+      approvalsError = e && e.message === 'token' ? 'Sign in again to change these.' : 'Could not reach reflexd.'
+    }
+    if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
+      approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
+    } else if (res && res.ok === false) {
+      approvalsError = String(res.error || 'reflexd refused that value.')
+    }
+    render()
+  }
+
+  function renderApprovalsSection() {
+    const rx = approvalsRegistry()
+    if (!rx) return ''
+    ensureApprovals()
+    const locked = !approvals || approvals.local === false
+    const options = (key) => {
+      const cur = approvalOf(key)
+      return (rx.APPROVALS[key] || [])
+        .map(([v, label]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`)
+        .join('')
+    }
+    const row = (key, title, help) =>
+      `<div class="pref-row"><div><b>${esc(title)}</b><span>${esc(help)}</span></div>
+        <select data-approval="${key}"${locked ? ' disabled' : ''}>${options(key)}</select>
+      </div>`
+    const foot = rx.approvalFooter(approvalOf('runApproval'))
+    let h = '<div class="section"><div class="label">What agents elsewhere may do</div><div class="group">'
+    h += row(
+      'fileApproval',
+      'Take files from this desktop',
+      'reflex home fetch and ls: Peek shows Send or Show, and Not Now. Files go to the same ~ path there.',
+    )
+    h += row(
+      'runApproval',
+      'Run commands on this desktop',
+      'reflex home run: Peek shows the command with Run, and Not Now, and its output and exit code go back. Always allow includes sandboxes Reflex made, so what an agent there read could steer what runs here.',
+    )
+    h += `<div class="pref-row"><div><span${foot.warn ? ' style="color:var(--amber)"' : ''}>${esc(foot.text)}</span></div></div>`
+    if (approvals && approvals.local === false) {
+      h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
+    }
+    if (approvalsError) h += `<div class="pref-row"><div><span>${esc(approvalsError)}</span></div></div>`
+    return h + '</div></div>'
   }
 
   // The Machines card: SettingsView's machines pane, in the web app (ADR 0001
@@ -10714,6 +10822,15 @@
         if (fromEl && next) fromEl.value = next
       }
     }
+  })
+
+  // Settings › Machines: what agents elsewhere may do here. One change is one
+  // key in settings.json, through the daemon's allowlisted POST /api/settings
+  // (ADR 0004); linux/bin/reflex-bus reads it on the next request, no restart.
+  $('shell').addEventListener('change', (e) => {
+    const el = e.target
+    if (!el || !el.dataset || !el.dataset.approval) return
+    void saveApproval(el.dataset.approval, el.value)
   })
 
   // Hash routing (#feed, #foryou, #desktops, #desktop/<machine>)
