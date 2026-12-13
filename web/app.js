@@ -79,24 +79,16 @@
     return r.json()
   }
 
-  // Queues one reflex-actions job through ADR 0004's /api/action and waits for
-  // its done receipt: reflexd only writes the queue file, a user service runs
-  // it and drops the result under actions/done (capped at 256 KB, and a result
-  // cut that short carries no `data`).
-  async function runAction(action, args = [], {timeoutMs = 15000, everyMs = 250} = {}) {
-    const q = await api('/api/action', {action, args})
-    if (!q || typeof q.id !== 'string' || !/^[0-9a-f]{16}$/.test(q.id)) {
-      return {ok: false, text: 'reflexd did not queue that action.'}
+  // The page's one way to run a queued action (ADR 0004): queue it, wait for
+  // its done receipt, resolve the job's result. The loop is queueAction in
+  // settings-panes.js, where its tests are; options are {timeoutMs = 15000,
+  // everyMs = 250, tolerant = false}.
+  function runAction(action, args = [], options) {
+    const rx = settingsRegistry()
+    if (!rx || typeof rx.queueAction !== 'function') {
+      return Promise.resolve({ok: false, text: 'The settings helpers did not load.'})
     }
-    const deadline = Date.now() + timeoutMs
-    for (;;) {
-      const r = await api(`/api/action?id=${q.id}`)
-      if (r && r.state === 'done') {
-        return r.result && typeof r.result === 'object' ? r.result : {ok: false, text: 'reflex-actions answered nothing.'}
-      }
-      if (Date.now() >= deadline) return {ok: false, text: 'Timed out waiting for reflex-actions.'}
-      await new Promise((res) => setTimeout(res, everyMs))
-    }
+    return rx.queueAction(api, action, args, options)
   }
 
   async function ensureSessionCookie() {
@@ -889,23 +881,10 @@
     if (activeTab === 'settings') render()
   }
 
-  // One queued action (ADR 0004), through the same /api/action queue the other
-  // Settings rows use: queue it, then read its done record.
-  async function themeAction(action, args = []) {
-    try {
-      const queued = await api('/api/action', {action, args})
-      if (!queued || queued.ok === false || !queued.id) return {ok: false, text: queued?.error || 'Action not queued.'}
-      const id = encodeURIComponent(queued.id)
-      for (let i = 0; i < 60; i++) {
-        await new Promise((r) => setTimeout(r, 250))
-        const r = await api('/api/action?id=' + id)
-        if (!r || r.ok === false) return {ok: false, text: r?.error || 'Action failed.'}
-        if (r.state === 'done') return r.result || {ok: false, text: 'Action gave no result.'}
-      }
-      return {ok: false, text: 'The action did not finish.'}
-    } catch (err) {
-      return {ok: false, text: err?.message === 'token' ? 'Not authorised.' : 'Action failed.'}
-    }
+  // The theme rows show a failed action as a toast, so a thrown fetch becomes
+  // the same {ok, text} a refused action gives.
+  function themeActionFailed(err) {
+    return {ok: false, text: err?.message === 'token' ? 'Not authorised.' : 'Action failed.'}
   }
 
   // /themes.json is static, so a phone reads it too, and it holds names and
@@ -944,7 +923,7 @@
   // dropped in by hand reaches the picker without a restart.
   function rescanThemes() {
     if (!TT || !linuxHubHere() || settingsNav.pane !== 'terminal') return
-    void themeAction('themesList').then((res) => {
+    void runAction('themesList').catch(themeActionFailed).then((res) => {
       if (!res || res.ok === false) return
       const changed = adoptThemes(res.data)
       if (changed === null) return void refreshThemes()
@@ -976,7 +955,7 @@
         toast(bad, {bad: true})
         continue
       }
-      const res = await themeAction('themeImport', args)
+      const res = await runAction('themeImport', args).catch(themeActionFailed)
       if (!res || res.ok === false) {
         toast(res?.text || bad, {bad: true})
         continue
@@ -4940,26 +4919,9 @@
       copyDaemonCommand(what)
       return
     }
-    const rx = settingsRegistry()
-    const poll = rx && typeof rx.pollAction === 'function' ? rx.pollAction : null
-    if (!poll) return
     daemonCtl = {phase: what === 'restart' ? 'restarting' : '', error: ''}
     render()
-    let id = ''
-    try {
-      const r = await api('/api/action', {action: what, args: []})
-      id = r && typeof r.id === 'string' ? r.id : ''
-    } catch {}
-    if (!id) {
-      daemonCtl = {phase: 'failed', error: ''}
-      render()
-      toast("reflexd didn't come back", {bad: true})
-      return
-    }
-    const out = await poll((aid) => api('/api/action?id=' + encodeURIComponent(aid)), id, {
-      timeoutMs: 30000,
-      everyMs: 1000,
-    })
+    const out = await runAction(what, [], {timeoutMs: 30000, everyMs: 1000, tolerant: true})
     if (what === 'log') {
       if (out && out.ok) openTextReader('reflexd log', 'last 200 lines', out.text || '')
       else toast('Could not read the log yet. Try again in a moment.', {bad: true})
@@ -11329,7 +11291,7 @@
       return
     }
     if (target.closest('[data-term-folder]')) {
-      void themeAction('themesFolder').then((res) => {
+      void runAction('themesFolder').catch(themeActionFailed).then((res) => {
         if (res && res.text) toast(res.text, {bad: res.ok === false})
       })
       return

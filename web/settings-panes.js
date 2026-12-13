@@ -255,36 +255,53 @@
     return {line: count === 1 ? '1 agent' : `${count} agents`, tone: 'done'}
   }
 
-  // One queued action's answer (GET /api/action?id=, ADR 0004), polled while
-  // reflexd runs it. A restart stops the reflexd that answers, so a thrown
-  // fetch or a non-ok answer is "not yet", not a failure. Resolves {ok, text}
-  // on done, and {ok:false, text:'', timedOut:true} when it never got there.
-  async function pollAction(fetchStatus, id, opts) {
+  // The one client for queued actions: queues a reflex-actions job through
+  // ADR 0004's /api/action and waits for its done receipt (reflexd only writes
+  // the queue file, a user service runs it and drops the result under
+  // actions/done, capped at 256 KB, and a result cut that short carries no
+  // `data`). `call(path, body)` is the page's api(): a body POSTs, none GETs.
+  // Resolves the job's own result ({ok, text, data?}), or {ok:false, text} when
+  // it was not queued, was refused, or never finished ({timedOut:true}).
+  //
+  // opts: timeoutMs (15000) and everyMs (250) set the wait. `tolerant` is for
+  // a job that stops the reflexd answering (restart): there a thrown fetch or
+  // a non-ok answer is "not yet"; otherwise a throw (the page's 'token' error)
+  // reaches the caller and a non-ok answer ends the wait. now and sleep are the
+  // clock, for tests.
+  const ACTION_ID = /^[0-9a-f]{16}$/
+
+  async function queueAction(call, action, args, opts) {
     const o = opts || {}
-    const timeoutMs = Number.isFinite(o.timeoutMs) ? o.timeoutMs : 30000
-    const everyMs = Number.isFinite(o.everyMs) && o.everyMs > 0 ? o.everyMs : 1000
+    const timeoutMs = Number.isFinite(o.timeoutMs) && o.timeoutMs >= 0 ? o.timeoutMs : 15000
+    const everyMs = Number.isFinite(o.everyMs) && o.everyMs > 0 ? o.everyMs : 250
+    const tolerant = o.tolerant === true
     const now = typeof o.now === 'function' ? o.now : () => Date.now()
     const sleep = typeof o.sleep === 'function' ? o.sleep : (ms) => new Promise((r) => setTimeout(r, ms))
-    const started = now()
-    const tries = Math.max(1, Math.ceil(timeoutMs / everyMs) + 2)
-    for (let i = 0; i < tries; i++) {
-      let answer = null
+    const ask = async (path, body) => {
       try {
-        answer = await fetchStatus(id)
-      } catch {
-        answer = null
+        return await call(path, body)
+      } catch (err) {
+        if (!tolerant) throw err
+        return null
       }
-      if (answer && answer.ok === true && answer.state === 'done') {
-        const result = answer.result && typeof answer.result === 'object' ? answer.result : null
-        return {ok: !!(result && result.ok), text: result && typeof result.text === 'string' ? result.text : ''}
+    }
+    const q = await ask('/api/action', {action, args: Array.isArray(args) ? args : []})
+    if (!q || q.ok === false || typeof q.id !== 'string' || !ACTION_ID.test(q.id)) {
+      return {ok: false, text: (q && typeof q.error === 'string' && q.error) || 'reflexd did not queue that action.'}
+    }
+    const started = now()
+    for (;;) {
+      const r = await ask('/api/action?id=' + q.id)
+      if (r && r.state === 'done' && r.ok !== false) {
+        return r.result && typeof r.result === 'object' ? r.result : {ok: false, text: 'reflex-actions answered nothing.'}
       }
-      if (now() - started >= timeoutMs) break
+      if (!tolerant && r && r.ok === false) return {ok: false, text: (typeof r.error === 'string' && r.error) || 'Action failed.'}
+      if (now() - started >= timeoutMs) return {ok: false, text: 'Timed out waiting for reflex-actions.', timedOut: true}
       await sleep(everyMs)
     }
-    return {ok: false, text: '', timedOut: true}
   }
 
-  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing, aboutVersion, daemonLine, pollAction}
+  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing, aboutVersion, daemonLine, queueAction}
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
 })()

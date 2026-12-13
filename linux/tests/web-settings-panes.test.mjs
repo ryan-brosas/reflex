@@ -207,46 +207,128 @@ test('the reflexd line: stopped, the count, and the two restart phases', () => {
   expect(S.daemonLine({hasState: true, agents: 2, phase: 'nonsense'})).toEqual({line: '2 agents', tone: 'done'})
 })
 
-test('pollAction waits for a done answer and gives up on a clock, not a sleep', async () => {
+// The page's api(): a body POSTs and queues, no body GETs the answer. `status`
+// answers each GET; `posts` and `gets` record what was asked.
+const ID = '0123456789abcdef'
+function fakeApi(status, queue = async () => ({ok: true, id: ID})) {
+  const log = {posts: [], gets: []}
+  const call = async (path, body) => {
+    if (body !== undefined) {
+      log.posts.push({path, body})
+      return queue(body)
+    }
+    log.gets.push(path)
+    return status(log.gets.length)
+  }
+  return {call, log}
+}
+const clockOf = () => {
+  const c = {t: 0, sleeps: []}
+  c.now = () => c.t
+  c.sleep = async (ms) => {
+    c.sleeps.push(ms)
+    c.t += ms
+  }
+  return c
+}
+
+test('queueAction waits for a done answer and gives up on a clock, not a sleep', async () => {
   const queued = {ok: true, state: 'queued'}
   const done = (ok, text) => ({ok: true, state: 'done', result: {ok, text}})
   const answers = [queued, done(true, 'ok done')]
-  let calls = 0
-  const first = await S.pollAction(async () => answers[calls++], 'abc', {timeoutMs: 30000, everyMs: 1000, sleep: async () => {}})
+  const a = fakeApi((n) => answers[n - 1])
+  const first = await S.queueAction(a.call, 'restart', [], {timeoutMs: 30000, everyMs: 1000, sleep: async () => {}})
   expect(first).toEqual({ok: true, text: 'ok done'})
-  expect(calls).toBe(2)
+  expect(a.log.gets).toEqual([`/api/action?id=${ID}`, `/api/action?id=${ID}`])
+  expect(a.log.posts).toEqual([{path: '/api/action', body: {action: 'restart', args: []}}])
   // A done answer that failed keeps what it said.
-  const failed = await S.pollAction(async () => done(false, 'Job failed: no such unit'), 'abc', {sleep: async () => {}})
+  const failed = await S.queueAction(fakeApi(() => done(false, 'Job failed: no such unit')).call, 'x', [], {sleep: async () => {}})
   expect(failed).toEqual({ok: false, text: 'Job failed: no such unit'})
   // A restart stops the reflexd that answers: two thrown fetches are not the end.
-  let n = 0
-  const flaky = await S.pollAction(async () => {
-    n++
-    if (n <= 2) throw new Error('connection refused')
-    return done(true, '')
-  }, 'abc', {sleep: async () => {}})
+  const flaky = await S.queueAction(
+    fakeApi((n) => {
+      if (n <= 2) throw new Error('connection refused')
+      return done(true, '')
+    }).call,
+    'restart',
+    [],
+    {tolerant: true, sleep: async () => {}},
+  )
   expect(flaky.ok).toBe(true)
   // A non-ok answer is "not yet" too.
-  let m = 0
-  const refused = await S.pollAction(async () => (++m < 3 ? {ok: false, error: 'no such action'} : done(true, 'x')), 'abc', {
-    sleep: async () => {},
-  })
+  const refused = await S.queueAction(
+    fakeApi((n) => (n < 3 ? {ok: false, error: 'no such action'} : done(true, 'x'))).call,
+    'restart',
+    [],
+    {tolerant: true, sleep: async () => {}},
+  )
   expect(refused).toEqual({ok: true, text: 'x'})
   // 30 s on the fake clock, every tick an answer, and no real waiting.
-  let clock = 0
-  let ticks = 0
-  const out = await S.pollAction(async () => {
-    ticks++
-    return queued
-  }, 'abc', {
-    timeoutMs: 30000,
-    everyMs: 1000,
-    now: () => clock,
-    sleep: async (ms) => {
-      clock += ms
-    },
+  const c = clockOf()
+  const t = fakeApi(() => queued)
+  const out = await S.queueAction(t.call, 'restart', [], {timeoutMs: 30000, everyMs: 1000, now: c.now, sleep: c.sleep})
+  expect(out).toEqual({ok: false, text: 'Timed out waiting for reflex-actions.', timedOut: true})
+  expect(t.log.gets.length).toBeGreaterThan(29)
+  expect(c.t).toBeGreaterThanOrEqual(30000)
+})
+
+test('queueAction keeps the result whole and polls at 250 ms for 15 s unless told otherwise', async () => {
+  const data = [{id: 'm1'}]
+  const r = await S.queueAction(
+    fakeApi(() => ({ok: true, state: 'done', result: {ok: true, text: 't', data}})).call,
+    'memoryList',
+    undefined,
+    {sleep: async () => {}},
+  )
+  expect(r).toEqual({ok: true, text: 't', data})
+  // No args means an empty list on the wire.
+  const a = fakeApi(() => ({ok: true, state: 'done', result: {ok: true}}))
+  await S.queueAction(a.call, 'openData', undefined, {sleep: async () => {}})
+  expect(a.log.posts[0].body).toEqual({action: 'openData', args: []})
+  // The defaults, on the fake clock: a tick every 250 ms until 15 s are up.
+  const c = clockOf()
+  const t = fakeApi(() => ({ok: true, state: 'running', result: null}))
+  const out = await S.queueAction(t.call, 'doctor', [], {now: c.now, sleep: c.sleep})
+  expect(out).toEqual({ok: false, text: 'Timed out waiting for reflex-actions.', timedOut: true})
+  expect(new Set(c.sleeps)).toEqual(new Set([250]))
+  expect(c.t).toBe(15000)
+  // A done answer with no result object says so instead of passing a hole on.
+  const hole = await S.queueAction(fakeApi(() => ({ok: true, state: 'done', result: null})).call, 'x', [], {sleep: async () => {}})
+  expect(hole).toEqual({ok: false, text: 'reflex-actions answered nothing.'})
+})
+
+test('queueAction says why it was not queued, and lets a thrown fetch through unless tolerant', async () => {
+  const never = () => {
+    throw new Error('asked for status of a job that was never queued')
+  }
+  // An id that is not reflexd's 16 hex is not a queued job, and nothing is polled.
+  for (const q of [null, {}, {ok: true, id: 'abc'}, {ok: true, id: 7}]) {
+    const a = fakeApi(never, async () => q)
+    expect(await S.queueAction(a.call, 'x', [])).toEqual({ok: false, text: 'reflexd did not queue that action.'})
+    expect(a.log.gets).toEqual([])
+  }
+  // A refusal keeps reflexd's own words.
+  const refused = fakeApi(never, async () => ({ok: false, error: 'action not allowed'}))
+  expect(await S.queueAction(refused.call, 'x', [])).toEqual({ok: false, text: 'action not allowed'})
+  // The page's 'token' error reaches the caller, from the queue and from the poll.
+  const down = fakeApi(never, async () => {
+    throw new Error('token')
   })
-  expect(out).toEqual({ok: false, text: '', timedOut: true})
-  expect(ticks).toBeGreaterThan(29)
-  expect(clock).toBeGreaterThanOrEqual(30000)
+  await expect(S.queueAction(down.call, 'x', [])).rejects.toThrow('token')
+  const lost = fakeApi(() => {
+    throw new Error('token')
+  })
+  await expect(S.queueAction(lost.call, 'x', [], {sleep: async () => {}})).rejects.toThrow('token')
+  // A non-ok answer ends the wait with reflexd's reason, where tolerant keeps going.
+  const gone = fakeApi(() => ({ok: false, error: 'action not found'}))
+  expect(await S.queueAction(gone.call, 'x', [], {sleep: async () => {}})).toEqual({ok: false, text: 'action not found'})
+  expect(gone.log.gets.length).toBe(1)
+  // A tolerant call whose queue fetch fails is not queued, not thrown.
+  const dead = fakeApi(never, async () => {
+    throw new Error('connection refused')
+  })
+  expect(await S.queueAction(dead.call, 'restart', [], {tolerant: true})).toEqual({
+    ok: false,
+    text: 'reflexd did not queue that action.',
+  })
 })
