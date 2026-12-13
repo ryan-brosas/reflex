@@ -31,6 +31,7 @@ export const MAX_FEED_POSTS = 500
 export const MAX_FEED_REPLIES = 40
 export const MAX_AGENT_QUEUE = 40
 export const MAX_NUDGES_PER_TURN = 4
+export const MAX_AGENT_AUTO_RESUMES_PER_POST = 4
 
 export function scoreTierOf(scoreBp: number): FeedUrgency {
   if (scoreBp >= FEED_URGENT_THRESHOLD_BP) return 'urgent'
@@ -267,6 +268,76 @@ export type DistributedNudgeInput = {
 // nudge, only for an open explicit actionable urgent post, and at most once.
 export function decideDistributedNudge(input: DistributedNudgeInput): boolean {
   return input.ownsPane && input.isOpen && input.isExplicitPost && !input.isAlreadyNudged && input.isActionableUrgent
+}
+
+// Feed author session open & reply resume policy
+// ----------------------------------------------
+
+export type FeedSessionIntent = 'open' | 'reply'
+export type FeedSessionLiveState = 'ready' | 'busy' | 'offline'
+export type FeedSessionAction = 'attach' | 'prompt' | 'enqueue' | 'resume' | 'none'
+
+export type FeedSessionActionInput = {
+  intent: FeedSessionIntent
+  liveState: FeedSessionLiveState
+  hasResumableTarget: boolean
+}
+
+export const RESUMABLE_FEED_HARNESSES = new Set([
+  'claude',
+  'agy',
+  'pi',
+  'pi-fabric',
+  'codex',
+  'opencode',
+  'amp',
+  'grok',
+])
+
+export function isResumableFeedHarness(kind: string): boolean {
+  return RESUMABLE_FEED_HARNESSES.has(kind.trim().toLowerCase())
+}
+
+// Pure session-resume & delivery policy for opening or replying to a feed post's
+// author session. Guarantees: live sessions never spawn duplicates, busy live
+// sessions always queue replies instead of interrupting, and offline resumable
+// sessions always resume and continue.
+export function decideFeedSessionAction(input: FeedSessionActionInput): FeedSessionAction {
+  if (input.intent === 'open') {
+    if (input.liveState !== 'offline') return 'attach'
+    return input.hasResumableTarget ? 'resume' : 'none'
+  }
+  if (input.liveState === 'ready') return 'prompt'
+  if (input.liveState === 'busy') return 'enqueue'
+  return input.hasResumableTarget ? 'resume' : 'none'
+}
+
+export type DirectReplyDeliveryInput = {
+  isSelf: boolean
+  alreadyDelivered: boolean
+  liveState: FeedSessionLiveState
+  hasResumableTarget: boolean
+  isUserSender: boolean
+  agentAutoResumesInPost: number
+}
+
+export type DirectReplyDeliveryAction = 'prompt' | 'queue_direct' | 'resume' | 'skip'
+
+// Pure delivery policy for direct user->agent and agent->agent feed replies.
+// Guarantees:
+// - Never self-delivers or double-delivers.
+// - Ready live recipients receive the reply payload immediately.
+// - Busy live recipients queue the direct reply payload for immediate flush on idle
+//   (never interrupting mid-turn and never dropping on passive/closed posts).
+// - Offline resumable recipients auto-resume for both user and agent replies, with
+//   a bounded per-post cap on agent-triggered auto-resumes to prevent ping-pong loops.
+export function decideDirectReplyDelivery(input: DirectReplyDeliveryInput): DirectReplyDeliveryAction {
+  if (input.isSelf || input.alreadyDelivered) return 'skip'
+  if (input.liveState === 'ready') return 'prompt'
+  if (input.liveState === 'busy') return 'queue_direct'
+  if (!input.hasResumableTarget) return 'skip'
+  if (input.isUserSender) return 'resume'
+  return input.agentAutoResumesInPost < MAX_AGENT_AUTO_RESUMES_PER_POST ? 'resume' : 'skip'
 }
 
 // Media path detection & resolution (images + videos + explicit file artifacts)

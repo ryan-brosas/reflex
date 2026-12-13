@@ -4397,17 +4397,21 @@ html.feed-mode #feedTop {
 
 .reel-sheet-head {
   width: 100%;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
 
 .reel-sheet-spacer {
+  grid-column: 1;
+  justify-self: start;
   width: 26px;
 }
 
 .reel-sheet-status {
+  grid-column: 1;
+  justify-self: start;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -4435,6 +4439,13 @@ html.feed-mode #feedTop {
 }
 
 .reel-sheet-title {
+  grid-column: 2;
+  justify-self: center;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
   font-size: 14px;
   font-weight: 700;
   color: var(--ink);
@@ -4444,11 +4455,12 @@ html.feed-mode #feedTop {
   font-style: normal;
   font-weight: 600;
   color: var(--ink3);
-  margin-left: 3px;
   font-variant-numeric: tabular-nums;
 }
 
 .reel-sheet-close {
+  grid-column: 3;
+  justify-self: end;
   width: 26px;
   height: 26px;
   border-radius: 99px;
@@ -4719,6 +4731,12 @@ html.feed-mode #feedTop {
   border: 1.5px solid #060609;
   display: grid;
   place-items: center;
+}
+.reel-open-pip.resume {
+  background: #f09424;
+}
+.reel-rbtn.avatar.opening .reel-ricon {
+  opacity: 0.65;
 }
 
 .reel-rbdg {

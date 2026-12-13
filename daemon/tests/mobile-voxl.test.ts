@@ -695,6 +695,9 @@ process.on('SIGTERM', () => {
   test('REMOTE_VOXL_LAUNCHER stays alive while stdin stays open and kills voxl on EOF (no status 143 bug)', async () => {
     const binDir = makeTempDir('reflex-remote-launcher-')
     const outPath = join(binDir, 'seen.txt')
+    // Linux enables the microphone only when PulseAudio is available.
+    // Model a machine with audio even on headless test runners.
+    writeFileSync(join(binDir, 'pactl'), '#!/bin/sh\n[ "$1" = info ]\n', {mode: 0o755})
     const fakeVoxl = join(binDir, 'voxl')
     writeFileSync(
       fakeVoxl,
@@ -1342,6 +1345,9 @@ describe('web client runtime boot smoke tests', () => {
     expect(commentsLayerStub.getAttribute('aria-hidden')).toBe('false')
     expect(currentHtml).toContain('class="reel-comments-sheet"')
     expect(currentHtml).toContain('class="reel-sheet-dock"')
+    const cssText = readFileSync(resolve(import.meta.dir, '../../web/styles.css'), 'utf8')
+    expect(cssText).toMatch(/\.reel-sheet-head\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*1fr auto 1fr;/s)
+    expect(cssText).toMatch(/\.reel-sheet-title\s*\{[^}]*grid-column:\s*2;[^}]*justify-self:\s*center;/s)
     const closeCommentsBtn = {
       dataset: {closeComments: 'p_media1'},
       closest(sel: string) {
@@ -1471,6 +1477,185 @@ describe('web client runtime boot smoke tests', () => {
     expect(els.get('tabbar')!.hidden).toBe(false)
   })
 
+  test('For You feed shows Resume for closed author sessions, resumes via /api/feed/open, and surfaces resumed reply toast with Open button', async () => {
+    const webDir = resolve(import.meta.dir, '../../web')
+    const html = readFileSync(join(webDir, 'index.html'), 'utf8')
+    const code = readFileSync(join(webDir, 'app.js'), 'utf8')
+    const els = new Map<string, any>()
+    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+      els.set(m[1]!, makeStubEl(m[1]!))
+    }
+    let currentHtml = ''
+    const openedPanes: string[] = []
+    const shell = els.get('shell')!
+    Object.defineProperty(shell, 'innerHTML', {
+      get: () => currentHtml,
+      set: (v: string) => {
+        currentHtml = String(v)
+      },
+    })
+    const docEl = makeStubEl('html', 'html')
+    const bodyEl = makeStubEl('body', 'body')
+    const headEl = makeStubEl('head', 'head')
+    const metaTheme = makeStubEl('theme', 'meta')
+    const docListeners: Record<string, Array<(e: any) => void>> = {}
+    const apiPosts: Array<{path: string; body: any}> = []
+    const storageMap = new Map<string, string>([['reflex.token', 'tok-resume']])
+    const closedPost = {
+      id: 'p_closed1',
+      seq: 20,
+      at: Date.now() - 60_000,
+      updatedAt: Date.now() - 60_000,
+      source: 'explicit',
+      kind: 'review',
+      status: 'open',
+      authorPane: 't42',
+      authorName: 'closed-claude',
+      authorKind: 'claude',
+      authorSession: 'sess-closed-1',
+      cwd: '/repo/reflex',
+      project: 'reflex',
+      machine: '',
+      title: 'Closed author post',
+      body: 'Ready for review after session closed.',
+      media: [],
+      options: [],
+      mentions: ['user'],
+      tags: [],
+      replies: [],
+      userScore: 18000,
+      userUrgency: 'urgent',
+      userReason: 'directed to you',
+    }
+    const mockFeed = {ok: true, rev: 5, open: 1, urgent: 1, projects: ['reflex'], forYou: [closedPost], all: [closedPost], resolved: []}
+    const ctx: any = {
+      console,
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      Set,
+      Map,
+      Date,
+      Math,
+      JSON,
+      Promise,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval() {},
+      requestAnimationFrame: (cb: () => void) => cb(),
+      matchMedia: () => ({matches: false, addEventListener() {}}),
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => storageMap.set(k, String(v)),
+        removeItem: (k: string) => storageMap.delete(k),
+      },
+      location: {protocol: 'http:', host: '127.0.0.1:47823', pathname: '/', search: '', hash: '#feed'},
+      history: {state: null, replaceState() {}, pushState() {}, back() {}},
+      navigator: {userAgent: 'Mozilla/5.0 (iPhone)', clipboard: {writeText: async () => {}}},
+      ReflexTerminal: class {
+        open(p: string) {
+          openedPanes.push(p)
+        }
+        close() {}
+        refit() {}
+        takeSize() {}
+        setTheme() {}
+        setFontSize() {}
+        setScale() {}
+        sendText() {}
+        sendKey() {}
+      },
+      fetch: async (url: string, init?: any) => {
+        const path = String(url)
+        if (init?.method === 'POST') apiPosts.push({path, body: JSON.parse(String(init.body || '{}'))})
+        return {
+          status: 200,
+          ok: true,
+          text: async () => '',
+          json: async () => {
+            if (path.startsWith('/api/feed/open')) return {ok: true, pane: 't95', resumed: true}
+            if (path.startsWith('/api/feed/reply')) return {ok: true, delivered: true, resumed: true, pane: 't96'}
+            if (path.startsWith('/api/feed')) return mockFeed
+            if (path.startsWith('/api/desktops')) return {ok: true, desktops: []}
+            if (path.startsWith('/api/config')) return {ok: true, harness: 'claude', choices: ['claude'], machines: []}
+            return {ok: true, herdr: true, agents: [], inbox: [], pending: [], receipts: [], feed: {rev: 5, open: 1, urgent: 1}}
+          },
+        }
+      },
+      WebSocket: class {
+        addEventListener() {}
+        close() {}
+      },
+      document: {
+        documentElement: docEl,
+        body: bodyEl,
+        head: headEl,
+        activeElement: null,
+        fullscreenElement: null,
+        hidden: false,
+        getElementById: (id: string) => els.get(id),
+        querySelector: (sel: string) => (sel.includes('theme-color') ? metaTheme : null),
+        querySelectorAll: () => [],
+        createElement: (tag: string) => makeStubEl('', tag),
+        addEventListener(ev: string, fn: (e: any) => void) {
+          ;(docListeners[ev] ??= []).push(fn)
+        },
+        removeEventListener() {},
+      },
+      visualViewport: {height: 800, offsetTop: 0, addEventListener() {}},
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener() {},
+      removeEventListener() {},
+      open: () => null,
+    }
+    ctx.window = ctx
+    ctx.self = ctx
+    ctx.globalThis = ctx
+
+    vm.runInNewContext(code, ctx, {filename: 'web/app.js'})
+    await new Promise((r) => setTimeout(r, 40))
+
+    // Closed author renders Resume badge and data-feed-open attribute
+    expect(currentHtml).toContain('data-feed-open="p_closed1"')
+    expect(currentHtml).toContain('reel-open-pip resume')
+    expect(currentHtml).toContain('<span class="reel-rlabel">Resume</span>')
+
+    // Clicking Resume calls /api/feed/open and opens the returned resumed pane t95
+    const resumeBtn = {
+      dataset: {feedOpen: 'p_closed1'},
+      closest(sel: string) {
+        return sel === '[data-feed-open]' ? resumeBtn : null
+      },
+    }
+    for (const fn of docListeners.click || []) {
+      await fn({target: resumeBtn, stopPropagation() {}, preventDefault() {}})
+    }
+    await new Promise((r) => setTimeout(r, 25))
+    expect(apiPosts.some((c) => c.path === '/api/feed/open' && c.body.id === 'p_closed1')).toBe(true)
+    expect(openedPanes).toContain('t95')
+
+    // Replying to a closed post shows a Resumed toast with a clickable Open button for the resumed pane
+    const replyInp = {value: 'Continue from here', blur() {}}
+    const replyForm = {
+      dataset: {feedReplyForm: 'p_closed1'},
+      querySelector: () => replyInp,
+      closest(sel: string) {
+        return sel === '[data-feed-reply-form]' ? replyForm : null
+      },
+    }
+    for (const fn of docListeners.submit || []) {
+      await fn({target: replyForm, preventDefault() {}})
+    }
+    await new Promise((r) => setTimeout(r, 25))
+    expect(apiPosts.some((c) => c.path === '/api/feed/reply' && c.body.id === 'p_closed1')).toBe(true)
+    expect(String(els.get('toast')!.innerHTML)).toContain('Resumed session')
+    expect(String(els.get('toast')!.innerHTML)).toContain('data-open="t96"')
+  })
+
   test('web/app.js locks active reel during mobile fullscreen video and blocks background reel playback', async () => {
     const webDir = resolve(import.meta.dir, '../../web')
     const html = readFileSync(join(webDir, 'index.html'), 'utf8')
@@ -1590,8 +1775,16 @@ describe('web client runtime boot smoke tests', () => {
         for (const fn of carListeners[ev] || []) fn({target: carousel})
       }
 
+      const seek: any = makeStubEl('', 'input')
+      seek.value = '0'
+      const vfill: any = makeStubEl('', 'div')
+      const vtime: any = makeStubEl('', 'span')
+
       reel.querySelector = (sel: string) => {
         if (sel === '[data-feed-carousel]') return carousel
+        if (sel === '.reel-seek') return seek
+        if (sel === '[data-reel-vfill]') return vfill
+        if (sel === '[data-reel-vtime]') return vtime
         if (sel === 'video' || sel === 'video.feed-video') return vid
         return null
       }
@@ -1600,7 +1793,7 @@ describe('web client runtime boot smoke tests', () => {
         if (sel === 'video.feed-video' || sel === 'video') return [vid]
         return []
       }
-      return {reel, vid, slide0, carousel, slides}
+      return {reel, vid, slide0, carousel, slides, seek, vfill, vtime}
     }
 
     const r1 = makeInteractiveReel('p_vid1', 'p_vid1', 0, 'std', true)
@@ -1862,6 +2055,8 @@ describe('web client runtime boot smoke tests', () => {
     expect(r1.vid.paused).toBe(false)
     expect(r1.carousel.scrollLeft).toBe(0)
 
+    // Scrubbing inside fullscreen and exiting syncs inline scrubber, timecode, and paused badge immediately
+    r1.vid.currentTime = 26
     // 2. Exit fullscreen -> viewport restores, track realigns to Reel 1, and grace window blocks spurious jumps
     ctx.visualViewport.height = 844
     ctx.document.fullscreenElement = null
@@ -1869,6 +2064,10 @@ describe('web client runtime boot smoke tests', () => {
     expect(trackEl.classList.contains('video-fs')).toBe(false)
     expect(docEl.style.getPropertyValue('--vvh')).toBe('844px')
     expect(trackEl.scrollTop).toBe(0)
+    expect(r1.seek.value).toBe('650')
+    expect(r1.vfill.style.width).toBe('65%')
+    expect(r1.vtime.textContent).toBe('0:26 / 0:40')
+    expect(r1.slide0.classList.contains('paused')).toBe(false)
 
     // Spurious IntersectionObserver event during post-exit rotation animation is ignored
     fireIo([{target: r2.reel, isIntersecting: true, intersectionRatio: 0.9}])
@@ -2259,7 +2458,21 @@ describe('web client runtime boot smoke tests', () => {
     expect(app2.trackEl.scrollTop).toBe(1688)
     expect(app2.posEl.textContent).toBe('3/3')
 
-    // 6. Tapping the already-active Resolved sub-tab pill scrolls cleanly back to top (1/3)
+    // 6. Tapping/double-clicking the already-active Resolved sub-tab pill scrolls cleanly back to top (1/3)
+    //    and ignores intermediate IntersectionObserver ticks during the smooth scroll animation
+    await click(app2.docListeners, clickTarget('[data-feed-subtab]', {feedSubtab: 'resolved'}))
+    expect(app2.trackEl.scrollTop).toBe(0)
+    expect(app2.posEl.textContent).toBe('1/3')
+    app2.fireIo([{target: app2.resReels[1], isIntersecting: true, intersectionRatio: 0.9}])
+    expect(app2.posEl.textContent).toBe('1/3')
+
+    // 7. Double-clicking an inactive tab that has a saved scrolled position switches AND scrolls straight to top
+    app2.trackEl.dispatch('touchstart')
+    app2.trackEl.scrollTop = 1688
+    app2.fireIo([{target: app2.resReels[2], isIntersecting: true, intersectionRatio: 0.95}])
+    expect(app2.posEl.textContent).toBe('3/3')
+    await click(app2.docListeners, clickTarget('[data-feed-subtab]', {feedSubtab: 'forYou'}))
+    await click(app2.docListeners, clickTarget('[data-feed-subtab]', {feedSubtab: 'resolved'}))
     await click(app2.docListeners, clickTarget('[data-feed-subtab]', {feedSubtab: 'resolved'}))
     expect(app2.trackEl.scrollTop).toBe(0)
     expect(app2.posEl.textContent).toBe('1/3')

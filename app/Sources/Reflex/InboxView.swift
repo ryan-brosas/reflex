@@ -159,73 +159,90 @@ struct InboxView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            if reels.isEmpty {
-                emptyStage
-            } else {
-                ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(reels) { entry in
-                            reelRow(entry)
-                                .frame(width: InboxView.width, height: stageHeight)
-                                .id(entry.id)
+        ScrollViewReader { scrollProxy in
+            ZStack(alignment: .top) {
+                if reels.isEmpty {
+                    emptyStage
+                } else {
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(reels) { entry in
+                                reelRow(entry)
+                                    .frame(width: InboxView.width, height: stageHeight)
+                                    .id(entry.id)
+                            }
                         }
+                        .scrollTargetLayout()
                     }
-                    .scrollTargetLayout()
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: $activeReelId)
+                    .frame(width: InboxView.width, height: stageHeight)
                 }
-                .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $activeReelId)
-                .frame(width: InboxView.width, height: stageHeight)
-            }
 
-            floatingHeader
-        }
-        .frame(width: InboxView.width, height: stageHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .raySurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .padding(.vertical, 14)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { model.size = $0 }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .opacity(model.shown ? 1 : 0)
-        .scaleEffect(model.shown || reduce ? 1 : 0.97, anchor: .trailing)
-        .offset(x: model.shown || reduce ? 0 : 14)
-        .blur(radius: model.shown || reduce ? 0 : 3)
-        .animation(model.shown ? Motion.enter : Motion.exit, value: model.shown)
-        .focusable()
-        .focusEffectDisabled()
-        .onKeyPress(phases: .down) { handle($0) }
-        .onChange(of: model.shown, initial: true) { _, shown in
-            if shown {
-                replies.refresh(liveAsks, agents: store.state.agents)
-                Task { await store.refreshFeed() }
-                syncActiveReel()
-            } else {
+                floatingHeader(scrollProxy: scrollProxy)
+            }
+            .frame(width: InboxView.width, height: stageHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .raySurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.vertical, 14)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { model.size = $0 }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .opacity(model.shown ? 1 : 0)
+            .scaleEffect(model.shown || reduce ? 1 : 0.97, anchor: .trailing)
+            .offset(x: model.shown || reduce ? 0 : 14)
+            .blur(radius: model.shown || reduce ? 0 : 3)
+            .animation(model.shown ? Motion.enter : Motion.exit, value: model.shown)
+            .focusable()
+            .focusEffectDisabled()
+            .onKeyPress(phases: .down) { handle($0) }
+            .onChange(of: model.shown, initial: true) { _, shown in
+                if shown {
+                    replies.refresh(liveAsks, agents: store.state.agents)
+                    Task { await store.refreshFeed() }
+                    syncActiveReel()
+                } else {
+                    replyFocusedPostId = nil
+                    model.hudHidden = false
+                    model.commentsOpenPostId = nil
+                }
+            }
+            .onChange(of: model.tab) { _, _ in
                 replyFocusedPostId = nil
-                model.hudHidden = false
+                model.commentsOpenPostId = nil
+                if let firstId = reels.first?.id {
+                    activeReelId = firstId
+                    scrollProxy.scrollTo(firstId, anchor: .top)
+                } else {
+                    activeReelId = nil
+                }
+            }
+            .onChange(of: activeReelId) { _, _ in
                 model.commentsOpenPostId = nil
             }
-        }
-        .onChange(of: model.tab) { _, _ in
-            replyFocusedPostId = nil
-            model.commentsOpenPostId = nil
-            activeReelId = reels.first?.id
-        }
-        .onChange(of: activeReelId) { _, _ in
-            model.commentsOpenPostId = nil
-        }
-        .onChange(of: reels.map(\.id)) { _, _ in
-            syncActiveReel()
-        }
-        .onChange(of: liveAsks.map(\.id)) { _, _ in
-            replies.refresh(liveAsks, agents: store.state.agents)
-        }
-        .task(id: model.shown) {
-            while model.shown && !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.5))
+            .onChange(of: reels.map(\.id)) { _, _ in
+                syncActiveReel()
+            }
+            .onChange(of: liveAsks.map(\.id)) { _, _ in
                 replies.refresh(liveAsks, agents: store.state.agents)
             }
+            .task(id: model.shown) {
+                while model.shown && !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    replies.refresh(liveAsks, agents: store.state.agents)
+                }
+            }
+        }
+    }
+
+    private func scrollToTop(proxy: ScrollViewProxy) {
+        guard let firstId = reels.first?.id else { return }
+        replyFocusedPostId = nil
+        model.commentsOpenPostId = nil
+        withAnimation(Motion.pick(Motion.spring, reduce: reduce)) {
+            activeReelId = firstId
+            proxy.scrollTo(firstId, anchor: .top)
         }
     }
 
@@ -247,7 +264,7 @@ struct InboxView: View {
             LivePromptReelCard(
                 item: item,
                 harness: HarnessLogo.harness(for: item, agent: store.state.agents.first { $0.pane == item.pane }) ?? "",
-                reply: reply(item),
+                reply: item.isQueuedCodexQuestion ? item.body : reply(item),
                 now: nowMs,
                 pending: store.state.pending.first { $0.item == item.id },
                 answer: { store.answer(item: item, key: $0) },
@@ -260,7 +277,7 @@ struct InboxView: View {
                 now: nowMs,
                 isActive: isActive,
                 replyFocus: $replyFocusedPostId,
-                onReply: { text, key, images, imagesOnTarget, resolve, media, mediaIndex, mediaCount in
+                onReply: { text, key, images, imagesOnTarget, resolve, media, mediaIndex, mediaCount, onResult in
                     store.replyFeed(
                         post: post,
                         text: text,
@@ -271,20 +288,27 @@ struct InboxView: View {
                         mediaPath: media?.path,
                         mediaDisplayPath: media?.displayPath,
                         mediaIndex: mediaIndex,
-                        mediaCount: mediaCount
+                        mediaCount: mediaCount,
+                        onResult: onResult
                     )
                 },
                 onResolve: { store.resolveFeed(post) },
                 onSnooze: { store.snoozeFeed(post, minutes: 60) },
                 onDismiss: { less in store.dismissFeed(post, lessLikeThis: less) },
-                onOpen: { if !post.authorPane.isEmpty { openPane(post.authorPane) } }
+                onOpen: { onError in
+                    Task {
+                        if let err = await store.openFeedAuthor(post, openPane: openPane) {
+                            onError(err)
+                        }
+                    }
+                }
             )
         }
     }
 
     // MARK: Floating Adaptive Header & Empty Stage
 
-    private var floatingHeader: some View {
+    private func floatingHeader(scrollProxy: ScrollViewProxy) -> some View {
         let commentsOpen = model.commentsOpenPostId != nil
         let hideChrome = (model.hudHidden || commentsOpen) && !reels.isEmpty
         return HStack(spacing: 6) {
@@ -299,7 +323,11 @@ struct InboxView: View {
                         }
                     }()
                     Button {
-                        withAnimation(Motion.micro) { model.tab = t }
+                        if model.tab == t {
+                            scrollToTop(proxy: scrollProxy)
+                        } else {
+                            withAnimation(Motion.micro) { model.tab = t }
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Text(t.rawValue)
@@ -316,6 +344,7 @@ struct InboxView: View {
                         .background(Color.primary.opacity(active ? 0.13 : 0), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .help(active ? "Scroll to top" : "Show \(t.rawValue)")
                 }
             }
             .padding(3)
@@ -489,7 +518,14 @@ struct InboxView: View {
             model.playToggleTick += 1
             return .handled
         case .return:
-            if let pane = currentReel?.pane, !pane.isEmpty { openPane(pane) }
+            switch currentReel {
+            case .live(let item):
+                if !item.pane.isEmpty { openPane(item.pane) }
+            case .post(let post):
+                Task { _ = await store.openFeedAuthor(post, openPane: openPane) }
+            case nil:
+                break
+            }
             return .handled
         default: break
         }
@@ -509,7 +545,9 @@ struct InboxView: View {
                 }
             }
         case "r":
-            if case .post(let p) = currentReel {
+            if case .live(let item) = currentReel, item.isQueuedCodexQuestion {
+                store.answer(item: item, key: "r")
+            } else if case .post(let p) = currentReel {
                 if model.hudHidden {
                     withAnimation(Motion.micro) { model.hudHidden = false }
                 }
@@ -576,12 +614,13 @@ private struct FeedReelCard: View {
     let now: Int
     let isActive: Bool
     var replyFocus: FocusState<String?>.Binding
-    let onReply: (String, String?, [String], Bool, Bool, FeedMediaInfo?, Int?, Int?) -> Void
+    let onReply: (String, String?, [String], Bool, Bool, FeedMediaInfo?, Int?, Int?, @escaping (FeedReplyResponse?) -> Void) -> Void
     let onResolve: () -> Void
     let onSnooze: () -> Void
     let onDismiss: (Bool) -> Void
-    let onOpen: () -> Void
+    let onOpen: (@escaping (String) -> Void) -> Void
 
+    @ObservedObject private var store = Store.shared
     @ObservedObject private var inbox = InboxModel.shared
     @StateObject private var mediaCtrl = ReelMediaController()
     @Environment(\.colorScheme) private var scheme
@@ -748,7 +787,7 @@ private struct FeedReelCard: View {
                                     media: post.visualMedia,
                                     slideIndex: $slideIndex,
                                     isActive: isActive,
-                                    paused: replyFocus.wrappedValue == post.id || copyingImages || expanded || showComments,
+                                    paused: replyFocus.wrappedValue == post.id || copyingImages || isOpeningAuthor || expanded || showComments,
                                     onDismissFocus: replyFocus.wrappedValue == post.id ? { replyFocus.wrappedValue = nil } : nil,
                                     repliedSlides: repliedSlides,
                                     controller: mediaCtrl
@@ -901,7 +940,7 @@ private struct FeedReelCard: View {
                 mediaControlCapsule
                     .padding(.bottom, 2)
             }
-            if !post.authorPane.isEmpty {
+            if isAuthorLive || canResumeAuthor || !post.authorPane.isEmpty {
                 railAvatarButton
             }
             railButton(
@@ -1018,41 +1057,74 @@ private struct FeedReelCard: View {
         .shadow(color: .black.opacity(isCinema ? 0.4 : 0.08), radius: 8, y: 3)
     }
 
+    private var isAuthorLive: Bool {
+        store.liveAgent(for: post) != nil && (post.machine.isEmpty || !BoatLifetime.shared.needsWake(post.machine))
+    }
+
+    private var canResumeAuthor: Bool {
+        !isAuthorLive && store.canResumeAuthor(post)
+    }
+
+    private var isOpeningAuthor: Bool {
+        store.openingFeedPostIds.contains(post.id)
+    }
+
     private var railAvatarButton: some View {
-        Button(action: onOpen) {
+        let tip = isOpeningAuthor
+            ? "Resuming session…"
+            : (canResumeAuthor ? "Resume session (⏎)" : "Open terminal (⏎)")
+        let label = isOpeningAuthor ? "Resuming" : (canResumeAuthor ? "Resume" : "Open")
+        let badgeColor = canResumeAuthor
+            ? Color(red: 0.94, green: 0.58, blue: 0.14)
+            : Color(red: 0.25, green: 0.45, blue: 0.98)
+        return Button {
+            onOpen { err in
+                showBanner(err)
+            }
+        } label: {
             VStack(spacing: 2) {
                 ZStack(alignment: .bottomTrailing) {
                     HarnessLogo(harness: post.authorKind, size: 20, tile: true)
                         .frame(width: 34, height: 34)
+                        .opacity(isOpeningAuthor ? 0.65 : 1)
                         .background {
                             if isCinema { Circle().fill(Color.black.opacity(0.68)) }
                             else { Circle().fill(.regularMaterial) }
                         }
                         .overlay(Circle().strokeBorder(isCinema ? Color.white.opacity(0.86) : Color.primary.opacity(0.18), lineWidth: 1.5))
                         .shadow(color: .black.opacity(isCinema ? 0.42 : 0.1), radius: 8, y: 3)
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 14, height: 14)
-                        .background(Color(red: 0.25, green: 0.45, blue: 0.98), in: Circle())
-                        .overlay(Circle().strokeBorder(isCinema ? Color(red: 0.03, green: 0.03, blue: 0.05) : Color.white, lineWidth: 1.5))
-                        .offset(x: 2, y: 2)
+                    Group {
+                        if isOpeningAuthor {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.55)
+                        } else {
+                            Image(systemName: canResumeAuthor ? "arrow.clockwise" : "arrow.up.right")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 14, height: 14)
+                    .background(badgeColor, in: Circle())
+                    .overlay(Circle().strokeBorder(isCinema ? Color(red: 0.03, green: 0.03, blue: 0.05) : Color.white, lineWidth: 1.5))
+                    .offset(x: 2, y: 2)
                 }
                 .overlay(alignment: .trailing) {
-                    if hoveredTip == "Open terminal (⏎)" {
-                        railTooltipPill("Open terminal (⏎)")
+                    if hoveredTip == tip {
+                        railTooltipPill(tip)
                             .offset(x: -44)
                     }
                 }
-                Text("Open")
+                Text(label)
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(isCinema ? Color.white : Color.secondary)
                     .shadow(color: isCinema ? .black.opacity(0.95) : .clear, radius: 3, y: 1)
             }
         }
         .buttonStyle(.plain)
+        .disabled(isOpeningAuthor)
         .onHover { h in
-            withAnimation(Motion.micro) { hoveredTip = h ? "Open terminal (⏎)" : (hoveredTip == "Open terminal (⏎)" ? nil : hoveredTip) }
+            withAnimation(Motion.micro) { hoveredTip = h ? tip : (hoveredTip == tip ? nil : hoveredTip) }
         }
     }
 
@@ -1133,7 +1205,7 @@ private struct FeedReelCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(post.options) { opt in
                         Button {
-                            onReply(opt.label, opt.key, [], false, true, nil, nil, nil)
+                            onReply(opt.label, opt.key, [], false, true, nil, nil, nil) { _ in }
                         } label: {
                             HStack(spacing: 9) {
                                 Text(opt.key)
@@ -1445,7 +1517,7 @@ private struct FeedReelCard: View {
                     .padding(.top, 9)
 
                 ZStack {
-                    HStack(spacing: 5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text("Comments")
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(.primary)
@@ -1486,9 +1558,11 @@ private struct FeedReelCard: View {
                         .help("Close comments (Esc)")
                     }
                 }
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
             }
+            .frame(maxWidth: .infinity)
 
             Divider().opacity(0.45)
 
@@ -1877,14 +1951,37 @@ private struct FeedReelCard: View {
             replyFocus.wrappedValue = nil
         }
 
+        let willResume = !isAuthorLive && canResumeAuthor
         let finish: ([String], Bool) -> Void = { paths, onTarget in
-            onReply(t, nil, paths, onTarget, resolveNow, media, idx1, total)
+            let imgNote = paths.isEmpty ? "" : (paths.count == 1 ? " (+1 image)" : " (+\(paths.count) images)")
             if !resolveNow {
-                let imgNote = paths.isEmpty ? "" : (paths.count == 1 ? " (+1 image)" : " (+\(paths.count) images)")
-                let label = media != nil
-                    ? "Sent on \(multi ? "\(idx1 ?? 1)/\(total ?? 1) · " : "")\(shortName)\(imgNote)"
-                    : "Reply sent\(imgNote)"
-                showBanner(label)
+                if willResume {
+                    sentBannerTask?.cancel()
+                    withAnimation(Motion.micro) {
+                        sentBanner = "Resuming \(post.authorName) & sending…"
+                    }
+                } else {
+                    let label = media != nil
+                        ? "Sent on \(multi ? "\(idx1 ?? 1)/\(total ?? 1) · " : "")\(shortName)\(imgNote)"
+                        : "Reply sent\(imgNote)"
+                    showBanner(label)
+                }
+            }
+            onReply(t, nil, paths, onTarget, resolveNow, media, idx1, total) { res in
+                guard !resolveNow else { return }
+                if let res, !res.ok {
+                    showBanner(res.error ?? "Could not send reply")
+                } else if res?.resumed == true {
+                    let label = media != nil
+                        ? "Resumed & sent on \(multi ? "\(idx1 ?? 1)/\(total ?? 1) · " : "")\(shortName)\(imgNote)"
+                        : "Resumed \(post.authorName) & sent\(imgNote)"
+                    showBanner(label)
+                } else if willResume {
+                    let label = media != nil
+                        ? "Sent on \(multi ? "\(idx1 ?? 1)/\(total ?? 1) · " : "")\(shortName)\(imgNote)"
+                        : "Reply sent\(imgNote)"
+                    showBanner(label)
+                }
             }
         }
 
@@ -1946,20 +2043,28 @@ private struct FeedReelCard: View {
     private func openExpandedMedia() {
         guard let item = activeMedia else { return }
         if item.kind == "video" {
-            let resumeSeconds = mediaCtrl.currentTime
-            mediaCtrl.pause()
-            Task {
-                guard let url = await MediaCache.shared.resolvePlayableURL(item) else { return }
+            if FullscreenVideoPresenter.shared.isPresenting {
+                FullscreenVideoPresenter.shared.dismiss()
+                return
+            }
+            if mediaCtrl.loadedMediaId == item.id, mediaCtrl.player != nil {
                 FullscreenVideoPresenter.shared.present(
-                    url: url,
-                    title: item.displayPath,
-                    startSeconds: resumeSeconds,
-                    muted: false
-                ) { endSeconds in
-                    mediaCtrl.seek(toSeconds: endSeconds)
-                    if isActive && inbox.shown {
-                        mediaCtrl.play()
-                    }
+                    controller: mediaCtrl,
+                    title: item.displayPath
+                )
+            } else {
+                Task {
+                    let loaded = await mediaCtrl.ensureLoaded(
+                        media: item,
+                        autoPlay: isActive && inbox.shown && !mediaCtrl.userPaused,
+                        muted: inbox.muted,
+                        loopOnEnd: post.visualMedia.count <= 1
+                    )
+                    guard loaded != nil, activeMedia?.id == item.id, inbox.shown else { return }
+                    FullscreenVideoPresenter.shared.present(
+                        controller: mediaCtrl,
+                        title: item.displayPath
+                    )
                 }
             }
         } else {

@@ -103,6 +103,11 @@ struct Client {
     }
 
     @discardableResult
+    func feedOpen(id: String) async -> FeedOpenResponse? {
+        try? await post("/api/feed/open", ["id": id], as: FeedOpenResponse.self)
+    }
+
+    @discardableResult
     func feedReply(
         id: String,
         body: String,
@@ -114,7 +119,7 @@ struct Client {
         mediaDisplayPath: String? = nil,
         mediaIndex: Int? = nil,
         mediaCount: Int? = nil
-    ) async -> Bool {
+    ) async -> FeedReplyResponse? {
         var payload: [String: Any] = ["id": id, "body": body, "resolve": resolve]
         if let choiceKey, !choiceKey.isEmpty { payload["choiceKey"] = choiceKey }
         if !images.isEmpty {
@@ -125,7 +130,7 @@ struct Client {
         if let mediaDisplayPath, !mediaDisplayPath.isEmpty { payload["mediaDisplayPath"] = mediaDisplayPath }
         if let mediaIndex, mediaIndex > 0 { payload["mediaIndex"] = mediaIndex }
         if let mediaCount, mediaCount > 0 { payload["mediaCount"] = mediaCount }
-        return (try? await post("/api/feed/reply", payload, as: OkReply.self))?.ok ?? false
+        return try? await post("/api/feed/reply", payload, as: FeedReplyResponse.self)
     }
 
     @discardableResult
@@ -507,7 +512,7 @@ final class Store: ObservableObject {
             // `herdr`: whether your agents can be reached (herdr-core, or herdr).
             // Without herdr-core installed, sessions start in herdr: keep it up.
             if Settings.shared.usesCore && CoreServer.installed { CoreServer.ensure() } else { HerdrServer.ensure(reachable: next.herdr) }
-            // Whatever arrives for the session you are looking at, you have seen.
+            // Acknowledge passive notices for the focused session.
             if let pane = watching() { seen(pane) }
             if !connected { connected = true }
         } catch {
@@ -661,6 +666,68 @@ final class Store: ObservableObject {
         }
     }
 
+    @Published var openingFeedPostIds: Set<String> = []
+
+    static let resumableFeedHarnesses: Set<String> = [
+        "claude", "agy", "pi", "pi-fabric", "codex", "opencode", "amp", "grok",
+    ]
+
+    static func sameSession(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return a == b || a.hasSuffix("_" + b + ".jsonl") || b.hasSuffix("_" + a + ".jsonl")
+    }
+
+    func liveAgent(for post: FeedPostInfo) -> AgentInfo? {
+        if !post.authorPane.isEmpty, let byPane = state.agents.first(where: { $0.pane == post.authorPane }) {
+            return byPane
+        }
+        if let sid = post.authorSession, !sid.isEmpty {
+            return state.agents.first(where: { $0.machine == post.machine && Self.sameSession($0.session, sid) })
+        }
+        return nil
+    }
+
+    func canResumeAuthor(_ post: FeedPostInfo) -> Bool {
+        let kind = post.authorKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !post.cwd.isEmpty, Self.resumableFeedHarnesses.contains(kind) else { return false }
+        if kind == "amp", (post.authorSession ?? "").isEmpty { return false }
+        return true
+    }
+
+    /// Open a feed post's author terminal, resuming its closed session (or waking its
+    /// paused sandbox) automatically when the session is not currently live.
+    @discardableResult
+    func openFeedAuthor(_ post: FeedPostInfo, openPane: @escaping (String) -> Void) async -> String? {
+        if let live = liveAgent(for: post), (post.machine.isEmpty || !BoatLifetime.shared.needsWake(post.machine)) {
+            openPane(live.pane)
+            return nil
+        }
+        guard !openingFeedPostIds.contains(post.id) else { return nil }
+        openingFeedPostIds.insert(post.id)
+        defer { openingFeedPostIds.remove(post.id) }
+
+        let waking = !post.machine.isEmpty && BoatLifetime.shared.needsWake(post.machine)
+        let startId = beginStarting(
+            kind: post.authorKind.isEmpty ? "agent" : post.authorKind,
+            profile: post.authorProfile,
+            cwd: Place.on(post.machine, post.cwd),
+            title: post.authorName.isEmpty ? post.title : post.authorName,
+            stage: waking ? "resuming \(post.machine)…" : "resuming…"
+        )
+        let res = await Client.local.feedOpen(id: post.id)
+        endStarting(startId)
+
+        if let res, res.ok, let pane = res.pane, !pane.isEmpty {
+            Task {
+                await self.refresh()
+                await self.refreshFeed()
+            }
+            openPane(pane)
+            return nil
+        }
+        return res?.error ?? "Could not resume session"
+    }
+
     func replyFeed(
         post: FeedPostInfo,
         text: String,
@@ -671,7 +738,8 @@ final class Store: ObservableObject {
         mediaPath: String? = nil,
         mediaDisplayPath: String? = nil,
         mediaIndex: Int? = nil,
-        mediaCount: Int? = nil
+        mediaCount: Int? = nil,
+        onResult: ((FeedReplyResponse?) -> Void)? = nil
     ) {
         if resolve {
             feed.forYou.removeAll { $0.id == post.id }
@@ -703,7 +771,7 @@ final class Store: ObservableObject {
             }
         }
         Task {
-            _ = await Client.local.feedReply(
+            let res = await Client.local.feedReply(
                 id: post.id,
                 body: text,
                 choiceKey: choiceKey,
@@ -715,6 +783,10 @@ final class Store: ObservableObject {
                 mediaIndex: mediaIndex,
                 mediaCount: mediaCount
             )
+            onResult?(res)
+            if res?.resumed == true {
+                await refresh()
+            }
             await refreshFeed()
         }
     }
@@ -898,48 +970,34 @@ final class Store: ObservableObject {
         lastPending = next.pending
 
         let ids = Set(next.inbox.map(\.id))
-        // A question already on screen comes back as a new item whenever its
-        // choices change, and typing an answer into its free-text row changes
-        // them each keystroke. Only a pane's first question in a while, from
-        // a session you are not typing in, surfaces at the edge.
-        let now = Date(), front = watching()
-        let quiet = { (i: ItemInfo) in
-            i.pane != front && now.timeIntervalSince(self.askedAt[i.pane] ?? .distantPast) > 10
-        }
-        defer {
-            for i in next.inbox where i.kind == "ask" && !i.options.isEmpty { askedAt[i.pane] = now }
-            askedAt = askedAt.filter { now.timeIntervalSince($0.value) < 60 }
-        }
-        if let seen = seenItems {
-            if let fresh = next.inbox.first(where: { !seen.contains($0.id) && $0.kind == "ask" && !$0.options.isEmpty && quiet($0) }) {
-                peek = fresh
-                peekClear?.cancel()
-                peekClear = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(6))
-                    if !Task.isCancelled { self?.peek = nil }
-                }
+        let now = Date()
+        if let fresh = next.inbox.first(where: { $0.shouldSurface(seen: seenItems, lastAsked: askedAt[$0.pane], now: now) }) {
+            peek = fresh
+            peekClear?.cancel()
+            peekClear = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                if !Task.isCancelled { self?.peek = nil }
             }
-            seenItems = seen.union(ids)
-        } else {
-            seenItems = ids
         }
+        seenItems = seenItems?.union(ids) ?? ids
+        // Review opens the actual menu. Give that menu its own popup even
+        // when the user clicked near the end of the queue card's six seconds.
+        for i in next.inbox where i.isActionableAsk {
+            askedAt[i.pane] = i.isQueuedCodexQuestion ? nil : now
+        }
+        askedAt = askedAt.filter { now.timeIntervalSince($0.value) < 60 }
         if let p = peek, !ids.contains(p.id) { peek = nil }
     }
 
     /// The session whose terminal has the keys, if any (set by the app).
     var watching: () -> String? = { nil }
 
-    private func clears(_ item: ItemInfo, _ pane: String) -> Bool {
-        !pane.isEmpty && item.pane == pane && item.kind != "route"
-    }
-
-    /// You opened this session: its notifications are read. (Jev's routing
-    /// questions are not the session's, and stay. While a paused sandbox is
-    /// still down or resuming, keep its inbox items until it is actually back.)
+    /// Keep questions available in the rail and Inbox, and leave a paused
+    /// sandbox's notices alone until it is actually back.
     func seen(_ pane: String) {
         let m = Machines.machine(of: pane)
         if !m.isEmpty, BoatLifetime.shared.isDown(m) || BoatLifetime.shared.resuming.contains(m) { return }
-        let ids = state.inbox.filter { clears($0, pane) }.map(\.id)
+        let ids = state.inbox.filter { $0.clearsOnFocus(of: pane) }.map(\.id)
         dismiss(ids)
     }
 

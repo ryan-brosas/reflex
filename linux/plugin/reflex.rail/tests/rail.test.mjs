@@ -902,24 +902,65 @@ test("arrivals: the first listing after the link comes up is quiet", () => {
   expect(plain(Rail.arrivals(odd, { hasOwnProperty: 3 }, false))).toEqual({ known: { t4: 0, hasOwnProperty: 3 }, fresh: ["t4"] })
 })
 
-test("arrivals: a wait on the pane whose terminal has the keys is known, never fresh", () => {
-  const s = (...agents) => ({ now: 1, agents, inbox: [] })
-  const live = s(agent("t1", "blocked"), agent("t2", "blocked"))
-  let r = Rail.arrivals(live, {}, false, "t1")
-  expect(plain(r)).toEqual({ known: { t1: 0, t2: 0 }, fresh: ["t2"] })
-  // Known, not fresh: leaving that terminal must not announce it late.
-  expect(plain(Rail.arrivals(live, r.known, false, ""))).toEqual({ known: { t1: 0, t2: 0 }, fresh: [] })
-  // A new question there is quiet too; the same question on another pane is not.
-  const q = (pane, id) => ({ now: 1, agents: [agent("t1", "blocked")], inbox: [ask({ id, pane })] })
-  r = Rail.arrivals(q("t1", 5), {}, false, "t1")
-  expect(plain(r)).toEqual({ known: { t1: 5 }, fresh: [] })
-  expect(plain(Rail.arrivals(q("t1", 8), r.known, false, "t1").fresh)).toEqual([])
-  expect(plain(Rail.arrivals(q("t1", 8), r.known, false, "t2").fresh)).toEqual(["t1"])
-  // No focused pane: unchanged.
-  expect(plain(Rail.arrivals(live, {}, false, "").fresh)).toEqual(["t1", "t2"])
-  expect(plain(Rail.arrivals(live, {}, false).fresh)).toEqual(["t1", "t2"])
+// Asks.swift shouldSurface (a348ebd, 01bd5b6): a question on the pane whose
+// terminal has the keys is announced; Codex asks while it works; a question
+// renumbered within 10 s is not news; a queued Codex question always is.
+const queued = (extra) => ask({
+  body: "Codex has a question for you.",
+  options: [{ key: "r", label: "Review question", action: { type: "press", pane: "t3", key: "shift-left", expectedQuestion: "Codex has a question for you." } }],
+  ...extra,
 })
 
+test("arrivals: a question on the pane whose terminal has the keys is announced", () => {
+  const live = { now: 1, agents: [agent("t1", "blocked"), agent("t2", "blocked")], inbox: [ask({ id: 5, pane: "t1" })] }
+  expect(plain(Rail.arrivals(live, {}, false, {}, 50000))).toEqual({ known: { t1: 5, t2: 0 }, fresh: ["t1", "t2"] })
+  // Known, then: no second notice for the same question.
+  expect(plain(Rail.arrivals(live, { t1: 5, t2: 0 }, false, {}, 50000).fresh)).toEqual([])
+})
+
+test("arrivals: a question renumbered within 10 s is not news; one after a pause is", () => {
+  const s = (id) => ({ now: 1, agents: [agent("t7", "blocked")], inbox: [ask({ id })] })
+  let asked = Rail.askedAfter(s(5).inbox, {}, 1000)
+  expect(plain(asked)).toEqual({ t7: 1000 })
+  // Typing in its free-text row renumbers it: the same wait, not announced.
+  let r = Rail.arrivals(s(6), { t7: 5 }, false, asked, 3000)
+  expect(plain(r)).toEqual({ known: { t7: 6 }, fresh: [] })
+  asked = Rail.askedAfter(s(6).inbox, asked, 3000)
+  expect(plain(asked)).toEqual({ t7: 3000 })
+  r = Rail.arrivals(s(7), r.known, false, asked, 15001)
+  expect(plain(r.fresh)).toEqual(["t7"])
+  // Entries older than 60 s go.
+  expect(plain(Rail.askedAfter([], { t7: 1000, t9: 30000 }, 62000))).toEqual({ t9: 30000 })
+  expect(plain(Rail.askedAfter(null, null, 1))).toEqual({})
+})
+
+test("arrivals: an agent that asks while it works waits like a blocked one (Codex)", () => {
+  const codex = agent("t3", "working", { kind: "codex" })
+  let r = Rail.arrivals({ agents: [codex], inbox: [] }, {}, false, {}, 50000)
+  expect(plain(r)).toEqual({ known: {}, fresh: [] })
+  r = Rail.arrivals({ agents: [codex], inbox: [ask({ id: 9, pane: "t3" })] }, r.known, false, {}, 50000)
+  expect(plain(r)).toEqual({ known: { t3: 9 }, fresh: ["t3"] })
+  // An ask with no choices is no question.
+  expect(plain(Rail.arrivals({ agents: [codex], inbox: [{ id: 10, kind: "ask", pane: "t3", options: [] }] }, {}, false, {}, 50000))).toEqual({ known: {}, fresh: [] })
+})
+
+test("arrivals: a queued Codex question is news at once, even on the first listing", () => {
+  expect(Rail.isQueuedCodexQuestion(queued())).toBe(true)
+  expect(Rail.isQueuedCodexQuestion(ask())).toBe(false)
+  expect(Rail.isQueuedCodexQuestion(queued({ options: [opt("r", "Review question")] }))).toBe(false)
+  expect(Rail.isQueuedCodexQuestion(null)).toBe(false)
+  const codex = agent("t3", "working", { kind: "codex" })
+  const s = { agents: [codex], inbox: [queued({ id: 11, pane: "t3" })] }
+  // A shell restarted mid-turn still announces it; an ordinary question then is quiet.
+  expect(plain(Rail.arrivals(s, {}, true, {}, 50000))).toEqual({ known: { t3: 11 }, fresh: ["t3"] })
+  expect(plain(Rail.arrivals({ agents: [codex], inbox: [ask({ id: 11, pane: "t3" })] }, {}, true, {}, 50000).fresh)).toEqual([])
+  // The 10 s rule does not hold it back.
+  expect(plain(Rail.arrivals(s, {}, false, { t3: 49000 }, 50000).fresh)).toEqual(["t3"])
+  // Review opens the real menu: the queue clears its pane's time, so the menu is announced on its own.
+  expect(plain(Rail.askedAfter(s.inbox, { t3: 49000 }, 50000))).toEqual({})
+  const menu = { agents: [codex], inbox: [ask({ id: 12, pane: "t3" })] }
+  expect(plain(Rail.arrivals(menu, { t3: 11 }, false, {}, 50500).fresh)).toEqual(["t3"])
+})
 // Route items are announced like a wait, one per item id (Rail.notice), since
 // they have no pane for Rail.arrivals to find.
 test("routeArrivals: one notice per route item, quiet on the first listing", () => {
@@ -972,6 +1013,16 @@ test("readsOf: a pane's own items, never route picks, once each", () => {
   expect(Rail.readsOf(null, "t7", null)).toEqual([])
   expect(Rail.clears({ id: 43, kind: "route", pane: "t7" }, "t7")).toBe(false)
   expect(Rail.clears({ id: 42, kind: "reply", pane: "vps/t7" }, "t7")).toBe(false)
+})
+
+test("readsOf: a question still waiting for its answer stays when its terminal has the keys (Asks.swift clearsOnFocus)", () => {
+  const inbox = [ask({ id: 50, pane: "t7" }), { id: 51, kind: "ready", pane: "t7" }, { id: 52, kind: "ask", pane: "t7", options: [] }]
+  expect(Rail.readsOf(inbox, "t7", null)).toEqual([51, 52])
+  expect(Rail.clears(ask({ id: 50, pane: "t7" }), "t7")).toBe(false)
+  expect(Rail.isActionableAsk(ask())).toBe(true)
+  expect(Rail.isActionableAsk({ kind: "ask", options: [] })).toBe(false)
+  expect(Rail.isActionableAsk({ kind: "note", options: [opt("1", "Yes")] })).toBe(false)
+  expect(Rail.isActionableAsk(null)).toBe(false)
 })
 
 test("pendingOf: what a state still lists is in flight, what it dropped is done", () => {
