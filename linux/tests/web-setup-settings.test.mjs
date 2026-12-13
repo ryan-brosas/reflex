@@ -523,6 +523,11 @@ test('Non-Linux hub hides Linux Setup & Roots UI even from a Linux browser', asy
   expect(shell.innerHTML).not.toContain('data-roots')
   expect(shell.innerHTML).not.toContain('data-setup-harness')
 
+  await openPane('routing')
+  expect(shell.innerHTML).not.toContain('Permission Guard')
+  expect(shell.innerHTML).not.toContain('data-gate-veto')
+  expect(fetches.some((u) => u.includes('/api/gate/'))).toBe(false)
+
   await openPane('setup')
   expect(shell.innerHTML).not.toContain('data-your-setup')
   expect(shell.innerHTML).not.toContain('data-agent-status')
@@ -650,6 +655,21 @@ test('Permission Guard pane renders dedicated guard controls, Harness hooks, and
   })
   await offW.openPane('guard')
   expect(offW.shell.innerHTML).not.toContain('data-hooks-section')
+
+  // Linux hub viewed from iPhone/Mac still loads and renders Permission Guard
+  const iosViewer = await bootWebApp({
+    hubOs: 'linux',
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    platform: 'iPhone',
+    state: SAMPLE_STATE,
+    gate: {mode: 'harmless', away: 'auto', undoMs: 5000, shadow: false, counts: {}, entries: []},
+    answers: {
+      hooksStatus: {ok: true, text: 'Loaded', data: {claude: true, codex: 'tui', pi: false}},
+    },
+  })
+  await iosViewer.openPane('guard')
+  expect(iosViewer.fetches.some((u) => u.includes('/api/gate/status'))).toBe(true)
+  expect(iosViewer.shell.innerHTML).toContain('Permission Guard')
 })
 
 test('Profile choices from /api/config drive Projects default harness tiles', async () => {

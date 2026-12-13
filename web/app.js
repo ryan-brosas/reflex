@@ -269,10 +269,6 @@
   let agentsMounted = false
   let searchQuery = ''
 
-  // The Permission Guard's page (board 13, Models-1.1). Linux is the only place
-  // its settings live here: the Mac app has its own RoutingPane, and this page is
-  // shipped to both, so every row below hangs off this one check.
-  const isLinuxHost = /Linux/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`)
   // Rail.js's own pane pattern, checked here as well so nothing but a pane id
   // ever reaches a Veto body.
   const GATE_PANE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(\/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$/
@@ -4168,7 +4164,7 @@
   // saveGate, and a tick here only re-reads.
   function gateLoop() {
     const want =
-      isLinuxHost && gatePaneVisible() && Boolean(gateStatus) && gateKnobs(gateStatus).mode !== 'off'
+      linuxHubHere() && gatePaneVisible() && Boolean(gateStatus) && gateKnobs(gateStatus).mode !== 'off'
     if (want && !gateTimer) gateTimer = setInterval(() => void loadGate(), 4000)
     else if (!want && gateTimer) {
       clearInterval(gateTimer)
@@ -6103,9 +6099,8 @@
       ${provTilesHtml}
     </div></div>`
 
-    if (wants('routing')) {
-      if (linuxHubHere()) h += renderMemorySection() + keptDisclosureHtml('routing', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/memory.json'])
-      else if (isLinuxHost) h += renderGateSection()
+    if (wants('routing') && linuxHubHere()) {
+      h += renderMemorySection() + keptDisclosureHtml('routing', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/memory.json'])
     }
     if (wants('guard') && linuxHubHere()) {
       h += renderGateSection()
@@ -8300,10 +8295,9 @@
       return `<div class="reel-empty"><b>Loading your feed…</b><span>Fetching decisions, reviews, and media from your agents.</span></div>`
     }
     // Mac InboxView emptyStage: a title and a hint per tab.
-    const forYouHint =
-      isLinuxHost || linuxHubHere()
-        ? 'When an agent asks or posts, it shows here. Press SUPER+R to give one a task.'
-        : 'When an agent asks or posts, it shows here.'
+    const forYouHint = linuxHubHere()
+      ? 'When an agent asks or posts, it shows here. Press SUPER+R to give one a task.'
+      : 'When an agent asks or posts, it shows here.'
     const emptyCopy =
       feedSubTab === 'forYou'
         ? ['Nothing is waiting for you', forYouHint]
@@ -9598,7 +9592,7 @@
       if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
       // The Permission Guard's knobs and verdicts come from reflexd, not from
       // this page's own storage.
-      if (isLinuxHost) void loadGate()
+      if (linuxHubHere()) void loadGate()
       if (linuxHubHere() && routingPaneVisible()) void loadMemory()
       void refreshRemote()
       remoteTimer = setInterval(() => void refreshRemote(), 15000)
@@ -12252,7 +12246,7 @@
       syncPairPoll()
       syncProfilesLoop()
       rescanThemes()
-      if (isLinuxHost && gatePaneVisible()) void loadGate()
+      if (linuxHubHere() && gatePaneVisible()) void loadGate()
       if (linuxHubHere() && routingPaneVisible()) void loadMemory()
       if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
       if (linuxHubHere() && settingsNav.pane === 'rail') {
@@ -13443,7 +13437,7 @@
         void refreshPlanUsage()
         if (linuxHubHere()) void refreshNewKeyword()
         if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetup()
-        if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && routingPaneVisible()) void loadMemory()
       }
     }

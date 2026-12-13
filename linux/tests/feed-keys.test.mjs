@@ -366,7 +366,7 @@ function createEl(tag, doc) {
 
 const MEDIA_ALLOW_RE = /\.(?:md|markdown|mdx|txt|tsv|csv|json|yaml|yml|log|png|jpe?g|webp|gif|heic|avif|bmp|svg|mp4|mov|m4v|webm|mkv|mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf)$/i
 
-async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], pending = [], hash = '#feed', uploadGate = null, sessionReplies = null, reducedMotion = false, noClipboard = false} = {}) {
+async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agents = [], pending = [], hash = '#feed', uploadGate = null, sessionReplies = null, reducedMotion = false, noClipboard = false, hubOs = 'linux'} = {}) {
   const docListeners = {}
   const apiPosts = []
   const fetchCalls = []
@@ -588,6 +588,7 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
         ok: true,
         text: async () => (path.startsWith('/api/media') ? '# Notes\n\nBody text.' : ''),
         json: async () => {
+          if (path === 'linux-hub.json' || path.endsWith('/linux-hub.json')) return hubOs === 'linux' ? {os: 'linux'} : {}
           if (path.startsWith('/api/auth/cookie')) return {ok: true}
           if (path.startsWith('/api/upload')) return {ok: true, path: '/tmp/attached.png'}
           if (path.startsWith('/api/feed/reply')) return {ok: true, delivered: true}
@@ -1783,12 +1784,18 @@ async function runTests() {
       "This page can't open out.pdf. It's at /local/out.pdf.",
     )
 
-    // Empty For You feed copy.
-    const emptyApp = await bootApp({inbox: [], forYou: []})
+    // Empty For You feed copy (Linux hub vs Mac hub viewed from a Linux browser).
+    const emptyApp = await bootApp({inbox: [], forYou: [], hubOs: 'linux'})
     assert.equal(emptyApp.shell.querySelector('.reel-empty b')?.textContent, 'Nothing is waiting for you')
     assert.equal(
       emptyApp.shell.querySelector('.reel-empty span')?.textContent,
       'When an agent asks or posts, it shows here. Press SUPER+R to give one a task.',
+    )
+    const emptyMacHubApp = await bootApp({inbox: [], forYou: [], hubOs: ''})
+    assert.equal(emptyMacHubApp.shell.querySelector('.reel-empty b')?.textContent, 'Nothing is waiting for you')
+    assert.equal(
+      emptyMacHubApp.shell.querySelector('.reel-empty span')?.textContent,
+      'When an agent asks or posts, it shows here.',
     )
   }
 

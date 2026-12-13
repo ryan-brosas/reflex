@@ -4,7 +4,7 @@
 // Ported from the Mac's SettingsPane (app/Sources/Reflex/SettingsView.swift:10):
 // the same titles, keyword lists and blurbs, so the same search words land on
 // the same pane on both platforms. Linux-only rows still hang off
-// isLinuxHost/linuxHubHere in app.js; nothing here is platform-wrong.
+// linuxHubHere() in app.js; nothing here is platform-wrong.
 //
 // Pure: no document, no QML, no storage. The pure functions are covered by
 // linux/tests/web-settings-panes.test.mjs under bun (linux/check.sh).
