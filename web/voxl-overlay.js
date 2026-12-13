@@ -14,6 +14,99 @@
 //    ⌘↔⌃ Mac keyboard mode).
 // 4. Hold-and-release key bar: dispatches real discrete keydown/keyup into voxl
 //    for Homerow (⌘⇧Space), modifiers, and arrows when toggled from #tools.
+//
+// Sound (DesktopsPanel-2.3): Chromium counts no gesture in a window that
+// window.open made, so voxl's AudioContext stays suspended and the stream is
+// silent until a click lands inside it. Track the contexts voxl builds and
+// start them on the first trusted key, click or tap anywhere on the page (the
+// toolbar and the hold-key bar count, not just the remote screen). On a host
+// that allows autoplay the context starts running and none of this shows.
+// This block sits above the overlay so its listeners register first: the
+// overlay's keydown handler can call stopImmediatePropagation.
+(() => {
+  if (window.__reflexVoxlSound) return
+
+  const contexts = new Set()
+  const watchers = new Set()
+  let lastSuspended = false
+
+  function suspended() {
+    for (const ctx of contexts) {
+      if (ctx.state === 'suspended') return true
+    }
+    return false
+  }
+
+  function sync() {
+    const now = suspended()
+    if (now === lastSuspended) return
+    lastSuspended = now
+    for (const fn of watchers) {
+      try {
+        fn(now)
+      } catch (err) {
+        // A hint that throws must not take the stream's sound down with it.
+      }
+    }
+  }
+
+  function track(ctx) {
+    if (!ctx || contexts.has(ctx)) return
+    contexts.add(ctx)
+    if (typeof ctx.addEventListener === 'function') ctx.addEventListener('statechange', sync)
+    sync()
+  }
+
+  function resumeOne(ctx) {
+    if (ctx.state !== 'suspended') return
+    try {
+      const started = ctx.resume()
+      if (started && typeof started.catch === 'function') started.catch(() => {})
+    } catch (err) {
+      // A browser can refuse outside a gesture; the next one asks again.
+    }
+  }
+
+  function unlock() {
+    for (const ctx of contexts) resumeOne(ctx)
+  }
+
+  function wrap(name, onNew) {
+    const Original = window[name]
+    if (typeof Original !== 'function') return
+    window[name] = class extends Original {
+      constructor(...args) {
+        super(...args)
+        onNew(this, args)
+      }
+    }
+  }
+
+  // voxl builds its context before this deferred script runs, or the worklet
+  // node later, once addModule('audio.js') resolves; both paths are caught.
+  wrap('AudioContext', (node) => track(node))
+  wrap('webkitAudioContext', (node) => track(node))
+  wrap('AudioWorkletNode', (node, args) => track(args[0] || node.context))
+
+  const gestureTypes = ['pointerdown', 'pointerup', 'mousedown', 'keydown', 'touchend']
+  if (typeof window.addEventListener === 'function') {
+    for (const type of gestureTypes) {
+      window.addEventListener(type, (e) => {
+        if (!e || !e.isTrusted) return
+        unlock()
+      }, {capture: true, passive: true})
+    }
+  }
+
+  window.__reflexVoxlSound = {
+    contexts,
+    unlock,
+    suspended,
+    onChange(fn) {
+      if (typeof fn === 'function') watchers.add(fn)
+    },
+  }
+})();
 
 (() => {
   if (window.__reflexVoxlOverlay) return
@@ -1274,6 +1367,19 @@
     clearTimeout(camToastTimer)
     camToastTimer = setTimeout(() => camToastEl?.classList.remove('show'), ms)
   }
+
+  // The sound hint lives in the same pill, and only the hint is taken back down
+  // when the sound starts: a camera toast that replaced it stays up.
+  const soundOffHint = 'Sound is off. Click or press a key to turn it on.'
+  function hideCamToast() {
+    if (!camToastEl || camToastEl.textContent !== soundOffHint) return
+    clearTimeout(camToastTimer)
+    camToastEl.classList.remove('show')
+  }
+  window.__reflexVoxlSound?.onChange((off) => {
+    if (off) showCamToast(soundOffHint, 600000)
+    else hideCamToast()
+  })
 
   function camWsUrl() {
     const u = new URL('cam', location.href)
