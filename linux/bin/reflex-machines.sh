@@ -79,8 +79,14 @@ chmod 700 "$data/machines"
 # one outside your home has no twin there, so it is not passed on. None left
 # means $HOME/VCS, the scan's own default. Without this the far scan took the
 # whole of $HOME at the scan's full depth, slower and wider than here.
+# Unset or "auto" is "your home and the mounts" here (linux/bin/reflex-scan),
+# so the machine's own home is what it means there: $HOME, not a $HOME/VCS that
+# a Linux box usually lacks.
 roots=$(setting REFLEX_ROOTS)
 remote_roots=
+case ${roots:-auto} in auto)
+  remote_roots=\$HOME
+  roots= ;; esac
 old_ifs=$IFS
 IFS=:
 for r in ${roots:-}; do

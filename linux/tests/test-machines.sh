@@ -154,12 +154,19 @@ grep -qxF "reflex-machines: $HOME/my work: not passed to other machines (unsuppo
   fail "unsupported root not reported:
 $(cat "$d/err")"
 
-# auto is this box's default and names nothing under home, so the far scan gets
-# $HOME/VCS, the scan's own default, as the Mac's folders do.
+# auto (and an unset REFLEX_ROOTS) is "your home and the mounts" here
+# (linux/bin/reflex-scan), so the far scan gets that machine's $HOME: a Linux
+# machine has no $HOME/VCS to fall back to.
 printf 'REFLEX_TOKEN=tok123\nREFLEX_ROOTS=auto\n' > "$d/roots/reflexd.env"
 : > "$LOG"
 REFLEX_DATA="$d/roots" "$subject" || fail "auto run exited $?"
-grep -qF "REFLEX_ROOTS=\"\$HOME/VCS\"" "$LOG" || fail "auto not narrowed to \$HOME/VCS:
+grep -qF "REFLEX_ROOTS=\"\$HOME\"" "$LOG" || fail "auto not passed as \$HOME:
+$(grep -o 'REFLEX_ROOTS="[^"]*"' "$LOG")"
+
+printf 'REFLEX_TOKEN=tok123\n' > "$d/roots/reflexd.env"
+: > "$LOG"
+REFLEX_DATA="$d/roots" "$subject" || fail "unset roots run exited $?"
+grep -qF "REFLEX_ROOTS=\"\$HOME\"" "$LOG" || fail "unset roots not passed as \$HOME:
 $(grep -o 'REFLEX_ROOTS="[^"]*"' "$LOG")"
 
 # No readable root under home either: still $HOME/VCS, never an empty list.
