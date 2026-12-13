@@ -271,13 +271,12 @@ other machines); settings.json in REFLEX_DATA for harness and default machine.
 
 Keys: Profiles-1.7, ProfilesPane-2.2, ProfilesPane-2.4, ProfilesPane-2.5,
 ProfilesPane-2.7, ProfilesPane-1.4, ProfilesPane-1.5, ProfilesPane-1.6,
-ProfilesPane-1.7, ProfilesPane-1.8, Daemon-1.2, Settings-1.2, Settings-1.5;
+ProfilesPane-1.7, ProfilesPane-1.8, ProfilesPane-2.1, ProfilesPane-1.2,
+Daemon-1.2, Settings-1.2, Settings-1.5; the two usage keys are drawn in the app
+but not on the board (the plan bars sit under each account's status line);
 partly ProfilesPane-2.0 and ProfilesPane-1.3 (login state yes, keeper and token
 lifetime no).
-Not shown: ProfilesPane-2.1 and ProfilesPane-1.2 (plan usage bars and "Week 31%
-used"), the keeper ("Kept fresh by …"), token and sign-in-end times: they come
-from reflex-keys, which does not run on Linux yet. A sandbox ("A new box") as a
-start place is not offered (Mac-only).
+Not shown: a sandbox ("A new box") as a start place (Mac-only).
 
 ## Board 13: Permission Guard
 

@@ -2701,9 +2701,18 @@ const UNREACHABLE_AFTER = 4
 const keptIf = (misses: number, core: boolean, prev: Agent[]) => (misses < GRACE ? kept(core, prev) : [])
 
 // Hold agents on a connected remote machine that suddenly drops to 0 terminals
-// for up to 20s while herdr-core detects a suspended VM's dead SSH socket, so
-// blocked agents and their inbox ask cards are never pruned during suspend.
-export const TRANSIENT_MISSING_MS = 20_000
+// until herdr-core has had time to notice a dead SSH socket. OpenSSH gives up
+// only after (ServerAliveCountMax + 1) x ServerAliveInterval unanswered keeps,
+// not count x interval: hc 0.1.23's count 4 at 15 s is 75 s of silence. hc still
+// has to notice ssh exited after that, and reflexd polls every POLL_EVENTS_MS,
+// so the hold is 90 s, as on the Mac app and in the rail's MissingHold. A
+// suspended VM and a dropped link both read as down within that hold, so
+// blocked agents and their inbox ask cards are never pruned while it lasts. The
+// price is that an agent which exits on its own on a machine still listed as
+// connected also stays listed for 90 s instead of 20 s, here and on the Mac;
+// keeping a blocked agent's ask card through a dead line is worth that. An
+// agent closed on purpose (closedPanes, the last 30 s) is not kept at all.
+export const TRANSIENT_MISSING_MS = 90_000
 
 export function mergeCoreAgents(
   live: Agent[],
@@ -2714,6 +2723,10 @@ export function mergeCoreAgents(
   closedPanes: ReadonlyMap<string, number>,
   nowMs: number,
 ): {agents: Agent[]; effectiveDown: Set<string>} {
+  const closedOnPurpose = (pane: string) => {
+    const at = closedPanes.get(pane)
+    return at !== undefined && nowMs - at <= 30_000
+  }
   const downSet = new Set(down)
   const livePanes = new Set(live.map((a) => a.pane))
   const liveMachines = new Set(live.map((a) => Herdr.machine(a.pane)).filter((m) => !isEmpty(m)))
@@ -2736,10 +2749,7 @@ export function mergeCoreAgents(
 
   for (const [m, prevAgents] of prevByMachine) {
     if (liveMachines.has(m) || effectiveDown.has(m)) continue
-    const allClosed = prevAgents.every((a) => {
-      const at = closedPanes.get(a.pane)
-      return at !== undefined && nowMs - at <= 30_000
-    })
+    const allClosed = prevAgents.every((a) => closedOnPurpose(a.pane))
     if (allClosed) {
       transient.delete(m)
       continue
@@ -2758,7 +2768,7 @@ export function mergeCoreAgents(
 
   const preserved = prevCore.filter((a) => {
     const m = Herdr.machine(a.pane)
-    return !isEmpty(m) && effectiveDown.has(m) && !livePanes.has(a.pane)
+    return !isEmpty(m) && effectiveDown.has(m) && !livePanes.has(a.pane) && !closedOnPurpose(a.pane)
   })
   return {agents: [...live, ...preserved], effectiveDown}
 }

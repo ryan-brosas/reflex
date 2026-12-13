@@ -19,6 +19,12 @@ KeyboardPanel {
 
   readonly property var v: rail ? rail.peekShown : null
   readonly property string phase: rail ? rail.peekPhase : ""
+  // The pin in the header (board 17.6): kept open, a click away yields the
+  // keys instead of closing the card, and the card holds on with nothing left
+  // to answer. Neither state is ever entered by itself (D15).
+  readonly property bool pinned: !!rail && rail.peekPinned === true
+  readonly property bool isEmpty: phase === "empty"
+  yielding: !!panel.rail && panel.rail.peekYielding === true
   // The stopped list (board 7) draws in this card instead of an agent's
   // question: the same panel, an empty ring, and a row for each agent hc
   // lost. rail.stoppedCard is Rail.stoppedCard's rows.
@@ -212,7 +218,7 @@ KeyboardPanel {
     id: keys
     anchors.fill: parent
     implicitHeight: column.implicitHeight
-    blocked: panel.stopping ? false : (panel.phase !== "ask" && panel.phase !== "failed" && panel.phase !== "move")
+    blocked: panel.stopping ? false : (panel.phase !== "ask" && panel.phase !== "failed" && panel.phase !== "move" && panel.phase !== "empty")
     onActiveFocusChanged: if (panel.rail) panel.rail.peekFocused = activeFocus
     onCloseRequested: panel.key("esc")
     onReturnRequested: panel.key("enter")
@@ -238,7 +244,7 @@ KeyboardPanel {
       // the one waiting for you.
       Item {
         id: gateRule
-        visible: !panel.moveCard && panel.gatePane !== "" && panel.gateText !== ""
+        visible: !panel.moveCard && !panel.isEmpty && panel.gatePane !== "" && panel.gateText !== ""
         width: parent.width
         height: gateRow.height + 12
 
@@ -297,7 +303,7 @@ KeyboardPanel {
       // editing a unit.
       Column {
         id: gateSettings
-        visible: !!panel.rail && !panel.moveCard && panel.phase !== "sent"
+        visible: !!panel.rail && !panel.moveCard && !panel.isEmpty && panel.phase !== "sent"
         width: parent.width
         spacing: 8
 
@@ -581,7 +587,7 @@ KeyboardPanel {
       // One card at a time: an agent's question, or the agents hc lost.
       Column {
         id: askColumn
-        visible: !panel.stopping
+        visible: !panel.stopping && !panel.isEmpty
         width: parent.width
         spacing: 12
 
@@ -660,8 +666,8 @@ KeyboardPanel {
             id: headArea
             anchors.left: mark.right
             anchors.leftMargin: 8
-            anchors.right: meta.visible ? meta.left : (clearCap.visible ? clearCap.left : parent.right)
-            anchors.rightMargin: (meta.visible || clearCap.visible) ? 8 : 0
+            anchors.right: meta.visible ? meta.left : (pinCap.visible ? pinCap.left : (clearCap.visible ? clearCap.left : parent.right))
+            anchors.rightMargin: (meta.visible || pinCap.visible || clearCap.visible) ? 8 : 0
             anchors.top: parent.top
             height: 20
             clip: true
@@ -838,11 +844,41 @@ KeyboardPanel {
             }
           }
 
+          // The pin (board 17.6): outline while a click away closes the card,
+          // filled while it stays. Pressing it is the lasting choice, written
+          // at once, so it survives a shell restart.
+          Item {
+            id: pinCap
+            visible: !panel.stopping
+            anchors.right: clearCap.visible ? clearCap.left : parent.right
+            anchors.rightMargin: clearCap.visible ? 4 : 0
+            anchors.top: parent.top
+            width: 18
+            height: 20
+
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: panel.pinned ? "\udb81\udc03" : "\udb82\udd31"
+              color: panel.pinned || pinHit.containsMouse ? panel.foreground : panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: 12
+            }
+
+            MouseArea {
+              id: pinHit
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: if (panel.rail) panel.rail.setPeekPinned(!panel.pinned)
+            }
+          }
+
           Text {
             id: meta
             visible: !panel.routeCard
-            anchors.right: clearCap.visible ? clearCap.left : parent.right
-            anchors.rightMargin: clearCap.visible ? 8 : 0
+            anchors.right: pinCap.visible ? pinCap.left : (clearCap.visible ? clearCap.left : parent.right)
+            anchors.rightMargin: (pinCap.visible || clearCap.visible) ? 8 : 0
             anchors.top: parent.top
             height: 20
             verticalAlignment: Text.AlignVCenter
@@ -1236,7 +1272,7 @@ KeyboardPanel {
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             spacing: 6
-            visible: !panel.onBus && !panel.routeCard
+            visible: !panel.onBus && !panel.routeCard && !panel.yielding
             Text { textFormat: Text.PlainText; text: "enter"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
             Text { textFormat: Text.PlainText; text: panel.t("peek.openTerminal"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
           }
@@ -1246,7 +1282,7 @@ KeyboardPanel {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             spacing: 6
-            visible: !!panel.v
+            visible: !!panel.v && !panel.yielding
             Text { visible: panel.canClear || panel.moveCard; textFormat: Text.PlainText; text: "del"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
             Text {
               visible: panel.canClear || panel.moveCard
@@ -1262,6 +1298,110 @@ KeyboardPanel {
             Text { textFormat: Text.PlainText; text: "esc"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
             Text { textFormat: Text.PlainText; text: panel.t("peek.close"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
           }
+
+          // Yielding (pinned, the keys given back): none of the card's keys is
+          // live, so the footer says what a click does instead.
+          Row {
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            spacing: 6
+            visible: panel.yielding
+            Text { textFormat: Text.PlainText; text: "click"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
+            Text { textFormat: Text.PlainText; text: panel.t("peek.forKeys"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
+          }
+
+          Row {
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            spacing: 6
+            visible: panel.yielding
+            Text { textFormat: Text.PlainText; text: "\udb81\udc03"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: 12 }
+            Text { textFormat: Text.PlainText; text: panel.t("peek.pinnedWord"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
+          }
+        }
+      }
+
+      // The kept-open card with nothing left to answer (board 17.6, state 5):
+      // it holds the place the last question was on, so the next question fills
+      // it, and esc still closes it.
+      Item {
+        id: emptyBox
+        visible: panel.isEmpty
+        width: parent.width
+        height: 92
+
+        // Board 17.6 state 5: "Nothing waits for you" on the left and the
+        // filled pin at the header's right, which is also the way to unpin.
+        Text {
+          id: emptyTitle
+          anchors.left: parent.left
+          anchors.right: emptyPin.left
+          anchors.rightMargin: 8
+          anchors.top: parent.top
+          textFormat: Text.PlainText
+          text: panel.t("peek.emptyTitle")
+          color: panel.foreground
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+
+        Item {
+          id: emptyPin
+          anchors.right: parent.right
+          anchors.top: parent.top
+          width: 18
+          height: 20
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "\udb81\udc03"
+            color: panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: 12
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (panel.rail) panel.rail.setPeekPinned(false)
+          }
+        }
+
+        Text {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: emptyTitle.bottom
+          anchors.topMargin: 6
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: panel.t("peek.emptyBody")
+          color: panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Item {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: 25
+
+          Rectangle {
+            width: parent.width
+            height: 1
+            color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
+          }
+
+          Row {
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            spacing: 6
+            Text { textFormat: Text.PlainText; text: "esc"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
+            Text { textFormat: Text.PlainText; text: panel.t("peek.close"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
+          }
         }
       }
 
@@ -1273,7 +1413,7 @@ KeyboardPanel {
       Column {
         width: parent.width
         spacing: 8
-        visible: !!panel.rail && !panel.moveCard && panel.phase !== "sent" && panel.hookRows.length > 0
+        visible: !!panel.rail && !panel.moveCard && !panel.isEmpty && panel.phase !== "sent" && panel.hookRows.length > 0
 
         Rectangle {
           width: parent.width
@@ -1420,7 +1560,7 @@ KeyboardPanel {
       // deferred and blocked decisions. No pane (a route item, a machine
       // request): nothing to scope to, so no list rather than every agent's.
       Column {
-        visible: !!panel.rail && !panel.moveCard && panel.phase !== "sent" && panel.gatePane !== ""
+        visible: !!panel.rail && !panel.moveCard && !panel.isEmpty && panel.phase !== "sent" && panel.gatePane !== ""
         width: parent.width
         spacing: 6
 
@@ -2169,6 +2309,51 @@ KeyboardPanel {
           cursorShape: Qt.PointingHandCursor
           onClicked: panel.closeAgent()
         }
+      }
+    }
+
+    // Yielding (pinned, keys given back): the card keeps its place but holds
+    // no keys, so a press that reaches it takes them back and still lands on
+    // the row or key under it (mouse.accepted = false). Beside the Column, not
+    // in it: an anchored item inside a positioner stops the Column's layout.
+    MouseArea {
+      id: yieldHit
+      anchors.fill: parent
+      z: 4
+      enabled: panel.yielding
+      acceptedButtons: Qt.AllButtons
+      onPressed: function (mouse) {
+        if (panel.rail) panel.rail.takePeekKeys()
+        mouse.accepted = false
+      }
+    }
+
+    // The pin's tooltip, drawn inside the card: the bar's own tooltip belongs
+    // to bar items and would sit under this overlay.
+    Rectangle {
+      id: pinTip
+      // Worked out on each hover: a mapToItem in a binding is one-shot, and the
+      // pin moves when the gate rule above the header comes or goes.
+      readonly property var at: pinCap.visible && pinHit.containsMouse ? pinCap.mapToItem(keys, 0, 0) : Qt.point(0, 0)
+      visible: pinCap.visible && pinHit.containsMouse && !panel.stopping
+      z: 5
+      x: Math.max(0, Math.min(keys.width - width, at.x + pinCap.width - width))
+      y: at.y + pinCap.height + 2
+      width: pinTipText.implicitWidth + 16
+      height: 20
+      radius: 4
+      color: Commons.Color.popups.background
+      border.width: 1
+      border.color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.2)
+
+      Text {
+        id: pinTipText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: panel.t(panel.pinned ? "peek.pinnedTip" : "peek.pinTip")
+        color: panel.foreground
+        font.family: panel.fontFamily
+        font.pixelSize: Style.font.bodySmall
       }
     }
   }

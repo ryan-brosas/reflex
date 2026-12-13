@@ -26,6 +26,8 @@ const MACHINE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const MOVE_MACHINE_RE = /^(?:\.|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/
 const HOST_RE = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/
 const MEMORY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const THEME_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}$/
+const THEME_COLORS_RE = /^#[0-9A-Fa-f]{6}( #[0-9A-Fa-f]{6}){19}$/
 const PATH_RE = /^\/[^\x00-\x1f\x7f]{0,4095}$/
 const PROFILE_SPEC_EMPTY_OK_RE = /^([a-z-]+)\[([A-Za-z0-9_][A-Za-z0-9._-]{0,63})?\]$/
 const PROFILE_SPEC_REQ_RE = /^([a-z-]+)\[([A-Za-z0-9_][A-Za-z0-9._-]{0,63})\]$/
@@ -83,6 +85,13 @@ function checkProfileLogin(args: readonly string[]): string | null {
   return null
 }
 
+function checkThemeImport(args: readonly string[]): string | null {
+  if (args.length !== 2) return 'expected a theme name and its colours'
+  const name = args[0]!
+  if (!THEME_NAME_RE.test(name) || name.includes('..')) return 'invalid theme name'
+  return THEME_COLORS_RE.test(args[1]!) ? null : 'invalid theme colours'
+}
+
 export const ACTIONS = Object.freeze({
   restart: {desktopOnly: false, validate: noArgs},
   log: {desktopOnly: false, validate: noArgs},
@@ -107,12 +116,17 @@ export const ACTIONS = Object.freeze({
   profileRemove: {desktopOnly: false, validate: checkProfileRemove},
   profileLogin: {desktopOnly: false, validate: checkProfileLogin},
   profilesRefresh: {desktopOnly: false, validate: noArgs},
+  profileUsage: {desktopOnly: false, validate: noArgs},
   memoryList: {desktopOnly: false, validate: noArgs},
   memoryRemove: {desktopOnly: false, validate: oneArg((s) => MEMORY_ID_RE.test(s), 'memory id')},
   memoryForget: {desktopOnly: false, validate: noArgs},
   folderRemove: {desktopOnly: false, validate: oneArg(checkAbsPath, 'folder path')},
   openInList: {desktopOnly: false, validate: noArgs},
   fontsList: {desktopOnly: false, validate: noArgs},
+  openData: {desktopOnly: true, validate: noArgs},
+  themesList: {desktopOnly: false, validate: noArgs},
+  themeImport: {desktopOnly: false, validate: checkThemeImport},
+  themesFolder: {desktopOnly: true, validate: noArgs},
 } satisfies Record<string, ActionSpec>)
 
 export type ActionName = keyof typeof ACTIONS

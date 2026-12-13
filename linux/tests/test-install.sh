@@ -59,6 +59,17 @@ grep -q "\"\$bin/reflex-remote\" status" linux/install.sh ||
 grep -q "\"\$share/bin/reflex-roots\" --refresh" linux/install.sh ||
   fail "install.sh never refreshes setup.json, so the Setup/Roots state waits for a manual run"
 
+# About shows the build this install came from (the Mac's Version line), so the
+# marker beside the page carries version, build and commit from reflex-updates
+# --stamp. A run that cannot read them still writes the OS-only marker.
+# For the two lines below: the $ signs are install.sh's own, matched as text.
+# -e keeps the leading --stamp out of grep's own options.
+# shellcheck disable=SC2016
+grep -qF -e '--stamp "$repo" > "$share/web.new/linux-hub.json"' linux/install.sh ||
+  fail "install.sh does not write the build into linux-hub.json through reflex-updates --stamp"
+grep -qF "printf '%s\\n' '{\"os\":\"linux\"}' > \"\$share/web.new/linux-hub.json\"" linux/install.sh ||
+  fail "install.sh has no OS-only fallback for linux-hub.json"
+
 # Real multi-run install.sh verification in a staged temp repo: REFLEX_ROOTS set
 # on a rerun rewrites REFLEX_ROOTS in reflexd.env at mode 0600, keeps the token,
 # links setup.json into web/, and updates setup.json; a subsequent rerun without
@@ -183,8 +194,29 @@ linkbin="$d/home/.local/share/reflex/bin/reflex-link"
 grep -q 'reflex-link\.service' "$d/sysctl.log" ||
   fail "install.sh did not enable or restart reflex-link.service"
 
+# Plan usage for the Profiles accounts: both units installed, the timer enabled
+# and restarted. Its file (written 0600 by reflex profiles usage) is NOT linked
+# into web/, which reflexd serves without the token; the page reads it through
+# the profileUsage action.
+unitsdir="$d/home/.config/systemd/user"
+[ -f "$unitsdir/reflex-profile-usage.service" ] ||
+  fail "install.sh did not install reflex-profile-usage.service"
+[ -f "$unitsdir/reflex-profile-usage.timer" ] ||
+  fail "install.sh did not install reflex-profile-usage.timer"
+grep -q 'systemctl --user enable --quiet .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
+  fail "install.sh did not enable reflex-profile-usage.timer"
+grep -q 'systemctl --user restart .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
+  fail "install.sh did not restart reflex-profile-usage.timer"
+usagejson="$d/home/.local/share/reflex/web/profile-usage.json"
+[ ! -e "$usagejson" ] && [ ! -L "$usagejson" ] ||
+  fail "install.sh links profile-usage.json into web/, which reflexd serves without a token"
+# A link an earlier install made is gone after the next one.
+ln -s ../profile-usage.json "$usagejson"
+
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"
+[ ! -e "$usagejson" ] && [ ! -L "$usagejson" ] ||
+  fail "a rerun left the stale web/profile-usage.json link"
 [ "$(stat -c %a "$envfile")" = 600 ] || fail "reflexd.env mode changed after rerun"
 grep -qFx "REFLEX_ROOTS=$d/src:$d/work" "$envfile" || fail "rerun ignored REFLEX_ROOTS"
 token2=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)

@@ -678,6 +678,342 @@ test("dots: one per waiting question, at most five, the one on screen wide", () 
   expect(Rail.dots(4, Rail.questionIndex([], "t7"))).toEqual([true, false, false, false])
 })
 
+test("pin: the stored choice, read strictly and written plainly", () => {
+  expect(plain(Rail.peekPrefs('{"pinned":true}'))).toEqual({ pinned: true })
+  expect(plain(Rail.peekPrefs('{"pinned":false}'))).toEqual({ pinned: false })
+  // Missing, unreadable, an array, a string, a word, a number: off, never pinned.
+  for (const t of ["", "null", "[1]", '"pinned"', '{"pinned":"yes"}', '{"pinned":1}', "garbage", undefined, null, '{"other":true}']) {
+    expect(plain(Rail.peekPrefs(t))).toEqual({ pinned: false })
+  }
+  expect(Rail.peekPrefsText(true)).toBe('{"pinned":true}\n')
+  expect(Rail.peekPrefsText(false)).toBe('{"pinned":false}\n')
+  // Anything but true writes off, so nothing forged reads back as pinned.
+  expect(Rail.peekPrefsText("yes")).toBe('{"pinned":false}\n')
+})
+
+test("pin: the question after the one answered, and where the card stops", () => {
+  // Three agents asking at once, reflexd listing the newest first.
+  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 5 })]
+  expect(Rail.pinNext(inbox, "t1")).toBe("t7")
+  expect(Rail.pinNext(inbox, "t7")).toBe("t2")
+  expect(Rail.pinNext(inbox, "t2")).toBe("t1")
+  // A pane that asks nothing any more: the first question waiting.
+  expect(Rail.pinNext(inbox, "t9")).toBe("t2")
+  expect(Rail.pinNext(inbox, "")).toBe("t2")
+  // Nothing else waits, and nothing at all waits.
+  expect(Rail.pinNext([ask()], "t7")).toBe("")
+  expect(Rail.pinNext([], "t7")).toBe("")
+  expect(Rail.pinNext(null, "t7")).toBe("")
+  // A route pick and an address that is not one are never stepped to.
+  expect(Rail.pinNext([{ ...ask({ id: 4 }), kind: "route", pane: "" }, ask({ id: 6, pane: "-x" })], "t7")).toBe("")
+  // Unpinned the card still closes; pinned it steps on, or stops empty.
+  expect(plain(Rail.pinStep(false, inbox, "t1"))).toEqual({ act: "close" })
+  expect(plain(Rail.pinStep(true, inbox, "t1"))).toEqual({ act: "open", pane: "t7" })
+  expect(plain(Rail.pinStep(true, [ask()], "t7"))).toEqual({ act: "empty" })
+  expect(plain(Rail.pinStep(true, [], "t7"))).toEqual({ act: "empty" })
+  // Only the empty card fills, and only from a waiting question.
+  expect(Rail.pinFill("empty", inbox)).toBe("t2")
+  expect(Rail.pinFill("ask", inbox)).toBe("")
+  expect(Rail.pinFill("empty", [])).toBe("")
+  expect(Rail.pinFill("empty", null)).toBe("")
+  expect(Rail.pinFill("empty", [{ ...ask({ id: 4 }), kind: "route", pane: "" }])).toBe("")
+})
+
+test("pin: a click away yields only for a pinned card that may stay", () => {
+  expect(Rail.peekAway({ pinned: false, phase: "ask" })).toBe("close")
+  expect(Rail.peekAway({ pinned: true, phase: "" })).toBe("close")
+  for (const phase of ["ask", "sending", "sent", "failed", "move", "empty"]) {
+    expect(Rail.peekAway({ pinned: true, phase })).toBe("yield")
+  }
+  // The stopped list and another bar popout take the screen: they close it.
+  expect(Rail.peekAway({ pinned: true, phase: "ask", stopping: true })).toBe("close")
+  expect(Rail.peekAway({ pinned: true, phase: "ask", switching: true })).toBe("close")
+  expect(Rail.peekAway({})).toBe("close")
+  expect(Rail.peekAway(null)).toBe("close")
+  // A phase nothing sets is not one the card stands in.
+  expect(Rail.peekAway({ pinned: true, phase: "nonsense" })).toBe("close")
+})
+
+test("pin: only a card you opened takes the keys back", () => {
+  // The pin's own steps (after an answer, filling the empty card) pass "" and
+  // keep the card yielding; every other caller takes the keys.
+  for (const from of ["", undefined, null]) expect(Rail.peekTakesKeys(from)).toBe(false)
+  for (const from of ["click", "notice", "ipc", "keys", " step "]) expect(Rail.peekTakesKeys(from)).toBe(true)
+})
+
+test("pin: the item just answered is not a question waiting until reflexd drops it", () => {
+  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" })]
+  expect(plain(Rail.withoutItem(inbox, 9)).map((i) => i.id)).toEqual([8])
+  // Nothing answered yet, or an id that is not one: the inbox as it is.
+  expect(plain(Rail.withoutItem(inbox, -1)).map((i) => i.id)).toEqual([9, 8])
+  expect(plain(Rail.withoutItem(inbox, 0)).map((i) => i.id)).toEqual([9, 8])
+  expect(plain(Rail.withoutItem(inbox, "x")).map((i) => i.id)).toEqual([9, 8])
+  expect(Rail.withoutItem(null, 9)).toEqual([])
+  // Pinned, the card steps past the answered item instead of back onto it.
+  expect(plain(Rail.pinStep(true, Rail.withoutItem(inbox, 9), "t2"))).toEqual({ act: "open", pane: "t1" })
+  expect(plain(Rail.pinStep(true, Rail.withoutItem([ask({ id: 9, pane: "t2" })], 9), "t2"))).toEqual({ act: "empty" })
+  expect(Rail.pinFill("empty", Rail.withoutItem([ask({ id: 9 })], 9))).toBe("")
+})
+
+test("pin: the IPC word is read as text, never as a bool", () => {
+  // omarchy-shell passes every argument as a string, and Qt turns any
+  // non-empty string into true for a typed bool: "false" must unpin, and an
+  // unknown word must leave the pin alone.
+  expect(Rail.pinWord("true")).toBe(true)
+  expect(Rail.pinWord("false")).toBe(false)
+  expect(Rail.pinWord(true)).toBe(true)
+  expect(Rail.pinWord(false)).toBe(false)
+  for (const w of ["off", "on", "0", "1", "yes", "no", "", " true", "false ", "TRUE", "False", "null", undefined, null, 0, 1, {}, []]) {
+    expect(Rail.pinWord(w)).toBe(null)
+  }
+})
+
+test("pin: several answered items are all held back until the inbox drops them", () => {
+  const inbox = [ask({ id: 9, pane: "t2" }), ask({ id: 8, pane: "t1" }), ask({ id: 7, pane: "t3" })]
+  let done = Rail.doneAdd([], 9)
+  done = Rail.doneAdd(done, 8)
+  expect(plain(done)).toEqual([9, 8])
+  // A later step does not forget the earlier one: reflexd still lists both.
+  expect(plain(Rail.withoutItem(inbox, done)).map((i) => i.id)).toEqual([7])
+  expect(plain(Rail.pinStep(true, Rail.withoutItem(inbox, done), "t1"))).toEqual({ act: "open", pane: "t3" })
+  // The same id twice is held once, newest last; ids that are not item ids never enter.
+  expect(plain(Rail.doneAdd(done, 9))).toEqual([8, 9])
+  expect(plain(Rail.doneAdd([], "1712345678-4242"))).toEqual([])
+  expect(plain(Rail.doneAdd([], true))).toEqual([])
+  expect(plain(Rail.doneAdd([], -3))).toEqual([])
+  expect(plain(Rail.doneAdd(null, undefined))).toEqual([])
+  expect(plain(Rail.doneAdd([], "12"))).toEqual([12])
+  // Short: past the cap the oldest go.
+  let many = []
+  for (let i = 1; i <= Rail.MAX_DONE + 4; i++) many = Rail.doneAdd(many, i)
+  expect(many).toHaveLength(Rail.MAX_DONE)
+  expect(many[0]).toBe(5)
+  expect(many[many.length - 1]).toBe(Rail.MAX_DONE + 4)
+  // The inbox dropping one forgets it; a list still holding it keeps it.
+  expect(plain(Rail.doneKeep(done, [ask({ id: 8, pane: "t1" })]))).toEqual([8])
+  expect(plain(Rail.doneKeep(done, []))).toEqual([])
+  expect(plain(Rail.doneKeep(done, null))).toEqual([])
+  // An answer that did not land is not held back.
+  expect(plain(Rail.doneDrop(done, 9))).toEqual([8])
+  expect(plain(Rail.doneDrop(done, undefined))).toEqual([9, 8])
+  expect(plain(Rail.doneDrop(null, 9))).toEqual([])
+})
+
+test("pin: the header switch, the empty card and the click away are wired", () => {
+  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
+  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const serviceQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
+  expect(peekQml).toContain("panel.rail.peekYielding")
+  expect(peekQml).toContain("\\udb82\\udd31")
+  expect(peekQml).toContain("\\udb81\\udc03")
+  expect(peekQml).toContain('panel.phase !== "empty"')
+  expect(peekQml).toContain("peek.emptyTitle")
+  expect(peekQml).toContain('panel.phase !== "ask" && panel.phase !== "failed" && panel.phase !== "move"')
+  expect(barQml).toContain("acceptsUnderFullscreen: true")
+  expect(barQml).toContain("rail.awayPeek(root.popoutSwitchClosing)")
+  expect(barQml).not.toContain("else if (rail.peekScreen === screenName) rail.closePeek()")
+  expect(serviceQml).toContain('root.dataDir + "/peek.json"')
+  expect(serviceQml).toContain("Rail.pinStep(")
+  expect(serviceQml).toContain("Rail.pinFill(")
+  // The IPC takes the word as text and Rail.pinWord reads it: a typed bool
+  // would turn "false" into true (omarchy-shell sends strings).
+  expect(serviceQml).toContain("function peekPin(on: string): string")
+  expect(serviceQml).not.toContain("function peekPin(on: bool)")
+  expect(serviceQml).toContain("Rail.pinWord(on)")
+  expect(serviceQml).toContain("function applyPeekPinned(on)")
+  expect(serviceQml).toContain("onLoaded: root.applyPeekPinned(Rail.peekPrefs(text()).pinned)")
+  expect(serviceQml).toContain("onLoadFailed: root.applyPeekPinned(false)")
+  // Only the underFullscreen change closes any card; stepping or yielding onto
+  // that screen closes only a card that is yielding.
+  expect(barQml).toContain("onUnderFullscreenChanged: root.dropUnderFullScreen(false)")
+  expect(barQml).toContain("function onPeekPhaseChanged() { root.dropUnderFullScreen(true) }")
+  expect(barQml).toContain("if (yieldingOnly && !rail.peekYielding) return")
+  expect(serviceQml).toContain('peekPhase !== "" && !peekYielding')
+  for (const k of ["peek.pinTip", "peek.pinnedTip", "peek.forKeys", "peek.pinnedWord", "peek.emptyTitle", "peek.emptyBody"]) {
+    expect(typeof en[k]).toBe("string")
+    expect(en[k].length).toBeGreaterThan(0)
+  }
+})
+
+// A request from another machine is keyed by its bus id, which is text: scripts/reflex.sh
+// writes "$(date +%s)-$$", as in "1712345678-4242". Qt 6 throws when one is
+// assigned to an int property, and the answer never leaves the card.
+test("peek: what the card answered is never kept in an int", () => {
+  const serviceQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const ints = [...serviceQml.matchAll(/property int (\w+)/g)].map((m) => m[1])
+  expect(ints.length).toBeGreaterThan(0)
+  for (const name of ints) expect(serviceQml).not.toContain(name + " = peekShown.itemId")
+  expect(serviceQml).not.toMatch(/property int peekDone/)
+  expect(serviceQml).not.toContain("peekDone = peekShown.itemId")
+  expect(serviceQml).toContain("peekDone = Rail.doneAdd(peekDone, peekShown.itemId)")
+  expect(serviceQml).toContain("property var peekDone: []")
+})
+
+// A block's own text: everything except the contents of nested braces, so a
+// check reads the properties of the items it means and not their children's.
+function outerOf(src) {
+  let out = ""
+  let depth = 0
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]
+    if (c === "{") { depth++; out += c; continue }
+    if (c === "}") { depth--; out += c; continue }
+    if (depth === 0) out += c
+  }
+  return out
+}
+
+// The text between the braces opening at `at`.
+function blockAt(src, at) {
+  let depth = 0
+  for (let i = at; i < src.length; i++) {
+    if (src[i] === "{") depth++
+    else if (src[i] === "}") {
+      depth--
+      if (depth === 0) return src.slice(at + 1, i)
+    }
+  }
+  return ""
+}
+
+// QML with comments dropped and strings emptied, so braces count the code's
+// own and never a brace inside a sentence.
+function codeOf(src) {
+  let out = ""
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]
+    if (c === '"') {
+      let j = i + 1
+      while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1
+      out += '""'
+      i = j
+    } else if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++
+      out += "\n"
+    } else {
+      out += c
+    }
+  }
+  return out
+}
+
+// A function's body, found by its name, with the comments stripped.
+function fnBodyOf(code, name) {
+  const at = code.indexOf("function " + name + "(")
+  expect(at).toBeGreaterThan(-1)
+  return blockAt(code, code.indexOf("{", code.indexOf(")", at)))
+}
+
+// The body of each block that opens at the top level of `body`: the direct
+// children of an item, each with its own braces' contents.
+function childrenOf(body) {
+  const out = []
+  let depth = 0
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "{") {
+      if (depth === 0) out.push(blockAt(body, i))
+      depth++
+    } else if (body[i] === "}") depth--
+  }
+  return out
+}
+
+// What a Column (or Row) cannot hold on a direct child: Qt refuses the whole
+// layout ("Column will not function") when a child anchors to it this way.
+const columnAnchor = /anchors\.(fill|top|bottom|verticalCenter|centerIn|baseline)\s*:|anchors\s*\{\s*\}/
+
+// Each direct child's own text (the child's properties, not its children's)
+// that anchors to the Column.
+function anchoredChildren(body) {
+  return childrenOf(body).filter((child) => columnAnchor.test(outerOf(child)))
+}
+
+test("pin: the card's Column holds nothing that anchors to it", () => {
+  const code = codeOf(fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8"))
+  const at = code.indexOf("id: column")
+  expect(at).toBeGreaterThan(0)
+  const body = blockAt(code, code.lastIndexOf("{", at))
+  const own = outerOf(body)
+  expect(own).toContain("spacing: 12")
+  // anchors.fill, top or bottom on a direct child makes Qt refuse the whole
+  // Column ("Column will not function"), and every Peek card draws over its
+  // neighbour. The yield mask and the pin's tooltip live beside it instead.
+  expect(own).not.toMatch(columnAnchor)
+  // A child's anchors sit inside the child's braces, so read each child.
+  expect(childrenOf(body).length).toBeGreaterThan(3)
+  expect(anchoredChildren(body)).toEqual([])
+})
+
+test("pin: the Column check sees an anchored direct child, and not a grandchild's", () => {
+  const column = (inner) => "spacing: 12\n" + inner
+  const bad = [
+    "MouseArea { id: bad; anchors.fill: parent; z: 4 }",
+    "Item { id: bad\n anchors.top: parent.top\n Text { text: \"x\" } }",
+    "Item { anchors.bottom: parent.bottom }",
+    "Item { anchors {} }",
+    "Item { anchors.centerIn: parent }",
+    "Item { anchors.verticalCenter: parent.verticalCenter }",
+    "Text { anchors.baseline: parent.baseline }",
+  ]
+  for (const child of bad) {
+    const body = column("Item { height: 4 }\n" + child + "\nText { text: \"y\" }")
+    expect(anchoredChildren(body).length).toBe(1)
+  }
+  // A grandchild may anchor to its own parent.
+  expect(anchoredChildren(column("Item { Rectangle { anchors.fill: parent } }"))).toEqual([])
+  expect(anchoredChildren(column("Item { height: 4 }\nText { anchors.left: parent.left }"))).toEqual([])
+})
+
+test("pin: both open functions keep the yield unless you opened the card", () => {
+  const code = codeOf(fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8"))
+  for (const name of ["openPeek", "openRoute"]) {
+    const body = fnBodyOf(code, name)
+    expect(body).toContain("if (Rail.peekTakesKeys(from)) peekYielding = false")
+    // A reset with no guard would take the keys back on the pin's own steps.
+    expect(body).not.toMatch(/(^|\n)[ \t]*peekYielding = false/)
+  }
+})
+
+test("pin: after the sent flash the pinned card settles, and never closes outright", () => {
+  const code = codeOf(fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8"))
+  const at = code.indexOf("id: afterSent")
+  expect(at).toBeGreaterThan(-1)
+  const timer = code.slice(at, code.indexOf("}", at))
+  expect(timer).toContain("onTriggered: root.settlePeek(")
+  expect(timer).not.toContain("closePeek(")
+  // settlePeek is the one place that closes an unpinned card after an answer.
+  const settle = fnBodyOf(code, "settlePeek")
+  expect(settle.indexOf("if (!peekPinned)")).toBeGreaterThan(-1)
+  expect(settle.indexOf("closePeek()")).toBeGreaterThan(settle.indexOf("if (!peekPinned)"))
+})
+
+test("pin: the empty pinned card forgets the bus request it answered", () => {
+  const code = codeOf(fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8"))
+  expect(fnBodyOf(code, "emptyPeek")).toMatch(/busShown = ""/)
+})
+
+test("pin: a yielding card refuses answer keys, and esc, del and enter still reach it", () => {
+  const src = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const body = fnBodyOf(src, "peekKey")
+  const guard = body.indexOf('if (peekYielding) return "no keys"')
+  expect(guard).toBeGreaterThan(-1)
+  expect(body.indexOf('if (peekYielding) return "no keys"', guard + 1)).toBe(-1)
+  // Esc, del and enter are the card's own and come before the guard. Every
+  // answer key (tab, backtab, r, 1-9) comes after it, so none presses a key on
+  // an agent while your window holds the keyboard.
+  for (const k of ['key === "esc"', 'key === "del"', 'key === "enter"']) {
+    const at = body.indexOf(k)
+    expect(at).toBeGreaterThan(-1)
+    expect(at).toBeLessThan(guard)
+  }
+  for (const k of ['key === "tab"', 'key === "backtab"', 'key === "r"', "answer(key)", "nextPeek("]) {
+    const at = body.indexOf(k)
+    expect(at).toBeGreaterThan(-1)
+    expect(at).toBeGreaterThan(guard)
+  }
+})
+
 test("peek: keys and labels are checked and clipped, at most nine", () => {
   const many = Array.from({ length: 12 }, (_, i) => opt(String(i + 1), "choice " + i))
   const odd = [opt("0", "zero"), opt("a", "letter"), opt("\u21e5", "Next \u2014 keep these choices"), opt("1", "<b>bold</b>".repeat(30))]
@@ -1774,7 +2110,7 @@ test("bus: one notification and note per request, an agent waiting on you", () =
 })
 
 // A connected machine that lists no agents keeps them as last seen for 90 s
-// (MissingHold.swift:10), which is the rail's own hold, not reflexd's 20 s.
+// (MissingHold.swift:10), which is the rail's own hold, not reflexd's 90 s.
 test("missing hold: a connected machine's agents stay 90 s, nobody else's", () => {
   const mine = agent("t1", "working")
   const theirs = agent("vps/t2", "working")
@@ -2715,4 +3051,42 @@ test("find: QML wiring covers click-away/focus-loss release, menu/query handling
   expect(svcQml).toContain("signal closeMenus()")
   expect(svcQml).toContain("if (!alreadyHere) agentQuery = \"\"")
   expect(svcQml).toContain("focused: beadKeysFocused")
+})
+
+test("slowLine: the three calls the Mac times, and the give-up", () => {
+  expect(Rail.slowLine("POST", "/api/send", 1999, false)).toBe("")
+  expect(Rail.slowLine("POST", "/api/send", 2000, false)).toBe("reflexd took 2.0 s to accept a send")
+  expect(Rail.slowLine("POST", "/api/send", 3449, false)).toBe("reflexd took 3.4 s to accept a send")
+  expect(Rail.slowLine("POST", "/api/spawn", 2500, false)).toBe("reflexd took 2.5 s to accept a spawn")
+  expect(Rail.slowLine("POST", "/api/resume", 9000, false)).toBe("reflexd took 9.0 s to accept a resume")
+  // A routing call is slow by design: not one of the three, so it says nothing.
+  expect(Rail.slowLine("GET", "/api/state", 5000, false)).toBe("")
+  expect(Rail.slowLine("POST", "/api/candidates", 5000, false)).toBe("")
+  // The 90 s give-up is news whatever the call was.
+  expect(Rail.slowLine("GET", "/api/state", 90000, true)).toBe("reflexd gave no answer to GET /api/state in 90 s")
+  expect(Rail.slowLine("POST", "/api/send", 90000, true)).toBe("reflexd gave no answer to POST /api/send in 90 s")
+  // A query string is dropped, so the route is what the line names.
+  expect(Rail.slowLine("POST", "/api/send?x=1", 2000, false)).toBe("reflexd took 2.0 s to accept a send")
+  expect(Rail.slowLine("GET", "/api/state?limit=80", 90000, true)).toBe("reflexd gave no answer to GET /api/state in 90 s")
+  expect(Rail.slowLine("POST", "/api/send?x=1", 2000, false)).not.toContain("x=1")
+  // Junk in never grows a line.
+  expect(Rail.slowLine(undefined, undefined, undefined, false)).toBe("")
+  expect(Rail.slowLine("POST", "/api/send", NaN, false)).toBe("")
+})
+
+test("a ⋯ menu row runs by one rule for the key and the click: faded rows and a second Restart do not", () => {
+  const row = (id, dim = false) => ({ id, dim })
+  // Idle: all three run.
+  for (const id of ["restart", "log", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
+  // Restarting fades Open log and Quit (dim), and a second Restart waits for the first.
+  expect(Rail.daemonRowRuns(row("log", true), "restarting")).toBe(false)
+  expect(Rail.daemonRowRuns(row("quit", true), "restarting")).toBe(false)
+  expect(Rail.daemonRowRuns(row("restart"), "restarting")).toBe(false)
+  // Back or failed: Restart can run again.
+  expect(Rail.daemonRowRuns(row("restart"), "back")).toBe(true)
+  expect(Rail.daemonRowRuns(row("restart"), "failed")).toBe(true)
+  // A row nobody knows, or none at all, runs nothing.
+  expect(Rail.daemonRowRuns(row("nope"), "")).toBe(false)
+  expect(Rail.daemonRowRuns(null, "")).toBe(false)
+  expect(Rail.daemonRowRuns(undefined, "restarting")).toBe(false)
 })

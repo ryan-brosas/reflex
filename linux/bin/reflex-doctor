@@ -15,6 +15,7 @@
 #   reflex-doctor            every check
 #   reflex-doctor --quiet    only what is wrong
 #   reflex-doctor --jev      only the jev-fabric rows (reflex-decision-key)
+#   reflex-doctor --json     the same rows as one JSON array (web Settings)
 set -u
 data=${REFLEX_DATA:-}
 if [ -z "$data" ]; then
@@ -27,9 +28,11 @@ fi
 envfile=$data/reflexd.env
 quiet=0
 jevonly=0
+json=0
 case ${1:-} in
   --quiet) quiet=1 ;;
   --jev) jevonly=1 ;;
+  --json) json=1 ;;
 esac
 
 setting() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "$envfile" 2>/dev/null | tail -n 1; }
@@ -46,19 +49,41 @@ binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
 fails=0
 warns=0
 
+# --json: the same rows for web Settings (SettingsView-1.1's badge and list),
+# one compact jq object each so a detail with a quote, a path or a machine name
+# in it stays escaped. Nothing but the array reaches stdout.
+jsonrows=
+slug() { printf '%s' "$1" | tr 'A-Z ' 'a-z-'; }
+jsonrow() {
+  jsonrows="${jsonrows:+$jsonrows,}$(jq -cn --arg id "$(slug "$1")" --arg title "$1" \
+    --arg state "$2" --arg detail "$3" --arg fix "${4:-}" \
+    '{id: $id, title: $title, state: $state, ok: ($state == "ok" or $state == "info"), detail: $detail, fix: $fix}')"
+}
+jsonout() {
+  if [ "$json" = 1 ]; then printf '[%s]\n' "$jsonrows"; fi
+}
+
 row() {
   if [ "$quiet" = 1 ]; then return 0; fi
   printf '%-20s %s\n' "$1" "$2"
 }
-ok() { row "ok: $1" "$2"; }
-info() { row "$1" "$2"; }
+ok() {
+  if [ "$json" = 1 ]; then jsonrow "$1" ok "$2"; return 0; fi
+  row "ok: $1" "$2"
+}
+info() {
+  if [ "$json" = 1 ]; then jsonrow "$1" info "$2"; return 0; fi
+  row "$1" "$2"
+}
 warn() {
   warns=$((warns + 1))
+  if [ "$json" = 1 ]; then jsonrow "$1" warn "$2" "${3:-}"; return 0; fi
   printf '%-20s %s\n' "warn: $1" "$2"
   if [ $# -ge 3 ] && [ -n "$3" ]; then printf '%-20s %s\n' "" "fix: $3"; fi
 }
 bad() {
   fails=$((fails + 1))
+  if [ "$json" = 1 ]; then jsonrow "$1" fail "$2" "$3"; return 0; fi
   printf '%-20s %s\n' "FAIL: $1" "$2"
   printf '%-20s %s\n' "" "fix: $3"
 }
@@ -168,6 +193,11 @@ fi
 # than failing when it is missing: a good token would then look refused. Stop
 # before the rows instead.
 if ! command -v jq > /dev/null 2>&1; then
+  # The rows are built with jq, so this is the one row that can still be said.
+  if [ "$json" = 1 ]; then
+    printf '%s\n' '[{"id":"jq","title":"jq","state":"fail","ok":false,"detail":"missing, so none of these checks can read reflexd","fix":"sudo pacman -S jq"}]'
+    exit 1
+  fi
   bad jq "missing, so none of these checks can read reflexd" "sudo pacman -S jq"
   echo "not ready: 1 to fix above"
   exit 1
@@ -296,12 +326,13 @@ jevreport
 
 # The decision key: read from your keyring and never printed, then proved
 # with one live call through reflexd (the same ping reflex-decision-key
-# makes).
+# makes). --json skips that call: web Settings runs this every 10 s and a
+# model call each time would queue behind your own actions.
 if ! command -v secret-tool > /dev/null 2>&1; then
   bad "decision key" "secret-tool is missing, so reflexd cannot read a stored key" "sudo pacman -S libsecret"
 elif ! secret-tool lookup service dev.reflex.jev > /dev/null 2>&1; then
   bad "decision key" "none stored, so the Ask bar cannot route a task" "$data/bin/reflex-decision-key"
-elif [ "$tokenok" = 1 ] && [ "$jevok" = 1 ]; then
+elif [ "$tokenok" = 1 ] && [ "$jevok" = 1 ] && [ "$json" = 0 ]; then
   # reflexd's own jevPing gives the model 45 s (daemon/src/main.ts), so wait
   # longer than that or a cold jev-fabric start reads as a bad key.
   ping=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
@@ -404,13 +435,14 @@ else
   warn "Ask bar" "not bound; run linux/install.sh inside Hyprland, or: omarchy-shell reflex.rail ask"
 fi
 
+jsonout
 if [ "$fails" = 0 ]; then
-  if [ "$warns" = 0 ]; then
-    if [ "$quiet" = 0 ]; then echo "ready: everything Reflex needs is here"; fi
-  else
+  if [ "$json" = 0 ] && [ "$warns" = 0 ] && [ "$quiet" = 0 ]; then
+    echo "ready: everything Reflex needs is here"
+  elif [ "$json" = 0 ] && [ "$warns" -gt 0 ]; then
     echo "ready, with $warns to look at above"
   fi
   exit 0
 fi
-echo "not ready: $fails to fix above"
+if [ "$json" = 0 ]; then echo "not ready: $fails to fix above"; fi
 exit 1

@@ -211,13 +211,34 @@ printf '%s\n' "$@" > "$TEST_DETACHED"
 STUB
 
 make_stub reflex-open-in <<'STUB'
-[ "${1:-}" = "--list" ] && [ $# -eq 1 ] || exit 2
-printf '{"preferred":"attach","machine":"","ssh":false,"targets":[{"id":"attach","name":"Open terminal","kind":"herdr"},{"id":"files","name":"Files","kind":"files"}]}\n'
+if [ "${1:-}" = "--list" ] && [ $# -eq 1 ]; then
+  printf '{"preferred":"attach","machine":"","ssh":false,"targets":[{"id":"attach","name":"Open terminal","kind":"herdr"},{"id":"files","name":"Files","kind":"files"}]}\n'
+  exit 0
+fi
+[ $# -eq 5 ] && [ "${1:-}" = "--no-remember" ] && [ "${2:-}" = "--target" ] && \
+  [ "${3:-}" = "files" ] && [ "${4:-}" = "--cwd" ] || exit 2
 STUB
 
 make_stub fc-list <<'STUB'
 [ "${1:-}" = ":spacing=mono" ] && [ "${2:-}" = "family" ] || exit 2
 printf 'JetBrainsMono Nerd Font, JetBrainsMono NF\nDejaVu Sans Mono\nDejaVu Sans Mono\n'
+STUB
+
+make_stub reflex-themes <<'STUB'
+case "${1:-}" in
+  "")
+    printf '{"themes":[{"name":"Rose Pine","background":"#191724","foreground":"#e0def4","cursor":"#e0def4","selection":"#403d52","palette":[]}]}\n'
+    ;;
+  --add)
+    [ $# -eq 3 ] || { echo "bad reflex-themes --add: $*" >&2; exit 2; }
+    printf '{"themes":[{"name":"%s","background":"#101010","foreground":"#eeeeee","cursor":"#eeeeee","selection":"#222222","palette":[]}]}\n' "$2"
+    ;;
+  --open)
+    [ $# -eq 1 ] || exit 2
+    echo "Opened /tmp/themes"
+    ;;
+  *) echo "bad reflex-themes: $*" >&2; exit 2 ;;
+esac
 STUB
 
 make_stub curl <<'STUB'
@@ -233,6 +254,9 @@ STUB
 export TEST_CALLS="$tmp/calls.log"
 export TEST_DETACHED="$tmp/detached.argv"
 : > "$TEST_CALLS"
+
+colors20='#101010 #111111 #222222 #333333 #444444 #555555 #666666 #777777 #888888 #999999 #aaaaaa #bbbbbb #cccccc #dddddd #eeeeee #111111 #222222 #333333 #444444 #555555'
+colors19='#101010 #111111 #222222 #333333 #444444 #555555 #666666 #777777 #888888 #999999 #aaaaaa #bbbbbb #cccccc #dddddd #eeeeee #111111 #222222 #333333 #444444'
 
 enqueue() {
   printf '%s\n' "$2" > "$REFLEX_DATA/actions/queue/$1.json"
@@ -319,6 +343,9 @@ enqueue 000000000000001b '{"id":"000000000000001b","action":"memoryRemove","args
 enqueue 000000000000001c '{"id":"000000000000001c","action":"openInList","args":[],"at":35,"local":true}'
 enqueue 000000000000001d '{"id":"000000000000001d","action":"fontsList","args":[],"at":36,"local":true}'
 enqueue 000000000000001e '{"id":"000000000000001e","action":"folderRemove","args":["/srv/app"],"at":37,"local":true}'
+enqueue 0000000000000024 '{"id":"0000000000000024","action":"themesList","args":[],"at":38,"local":true}'
+enqueue 0000000000000025 "{\"id\":\"0000000000000025\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors20\"],\"at\":39,\"local\":true}"
+enqueue 0000000000000026 '{"id":"0000000000000026","action":"themesFolder","args":[],"at":40,"local":true}'
 run_runner
 
 assert_ok 0000000000000003 '.data.shellActive == true and .data.installed == true and .data.enabled == true and ((.data | has("active")) | not) and .text == "Rail enabled and running."'
@@ -352,11 +379,30 @@ assert_ok 000000000000001b '(.data.sends | length) == 1 and .data.sends[0].text 
 assert_ok 000000000000001c '.data.preferred == "attach" and .data.targets[1].id == "files"'
 assert_ok 000000000000001d '.data == ["DejaVu Sans Mono","JetBrainsMono NF","JetBrainsMono Nerd Font"]'
 assert_ok 000000000000001e '.text | contains("Removed folder /srv/app")'
+assert_ok 0000000000000024 '.text == "Loaded 1 themes." and .data.themes[0].name == "Rose Pine"'
+assert_ok 0000000000000025 '.text == "Imported Rose Pine." and .data.themes[0].background == "#101010"'
+assert_ok 0000000000000026 '.text | contains("Opened /tmp/themes")'
+grep -q '^reflex-themes --add Rose Pine ' "$TEST_CALLS" || fail "themeImport never ran reflex-themes --add"
+grep -qxF 'reflex-themes --open' "$TEST_CALLS" || fail "themesFolder never ran reflex-themes --open"
 
 assert_mode_0600 "$REFLEX_DATA/memory.json"
 jq -e '(.sends | length) == 1 and ((.sends[0] | has("id")) | not)' "$REFLEX_DATA/memory.json" >/dev/null || fail "memoryRemove persisted wrong shape"
 grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove accidentally removed /srv/app2"
 ! grep -qxF '/srv/app' "$REFLEX_DATA/folders.txt" || fail "folderRemove did not remove /srv/app"
+
+# About's Show in Files: one reflex-open-in call that opens the data folder in
+# Files, refused off the desktop and refused with an argument.
+enqueue 0000000000000040 '{"id":"0000000000000040","action":"openData","args":[],"at":60,"local":true}'
+enqueue 0000000000000041 '{"id":"0000000000000041","action":"openData","args":[],"at":61,"local":false}'
+enqueue 0000000000000042 '{"id":"0000000000000042","action":"openData","args":["x"],"at":62,"local":true}'
+run_runner
+assert_ok 0000000000000040 ".text == \"Opened $REFLEX_DATA in Files.\""
+grep -qxF "reflex-open-in --no-remember --target files --cwd $REFLEX_DATA" "$TEST_CALLS" ||
+  fail "openData ran: $(cat "$TEST_CALLS")"
+assert_fail 0000000000000041
+jq -e '.text == "Change this on the desktop itself."' "$REFLEX_DATA/actions/done/0000000000000041.json" >/dev/null ||
+  fail "openData off the desktop said: $(cat "$REFLEX_DATA/actions/done/0000000000000041.json")"
+assert_fail 0000000000000042
 
 i=0
 while [ "$i" -lt 40 ] && [ ! -s "$TEST_DETACHED" ]; do
@@ -398,6 +444,76 @@ PATH="$tmp/bin:$tmp/sysbin" REFLEX_TOKEN="should-be-stripped" HC_TERMINAL_ID="99
 mv "$tmp/reflex-rail-sync.bak" "$tmp/bin/reflex-rail-sync"
 assert_ok 0000000000000023 '.data.synced == false and (.text | contains("Skipped reflex-rail-sync"))'
 
+# 2d. Memory removal by id and timestamp: a × on a Routing memory row sends
+# `send|corr:<i>:<at>`, which deletes the entry the page listed even after the
+# rail has appended and trimmed sends (the Mac's lastIndex(of:)). The `at` values
+# are real: 13-digit millisecond clocks, which a mawk-style awk cannot print with
+# %d (its cap is 2^31), so an `awk` that caps like it stands first on PATH here.
+cat > "$tmp/bin/awk" <<'SHIM'
+#!/bin/sh
+for a in "$@"; do
+  case $a in
+    *'%d'*) big=1 ;;
+  esac
+done
+if [ "${big:-0}" = 1 ]; then
+  for a in "$@"; do
+    case $a in
+      n=[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) echo 2147483647; exit 0 ;;
+    esac
+  done
+fi
+exec /usr/bin/awk "$@"
+SHIM
+chmod +x "$tmp/bin/awk"
+cat > "$REFLEX_DATA/memory.json" <<'MEM'
+{"sends":[{"at":1765584000000,"text":"hi","target":"proj"},{"at":1765584001000,"text":"run tests","target":"api"}],"corrections":[{"at":1765584002000,"text":"fix","jev":"no","chose":"yes"},{"at":1765584003000,"text":"ship","jev":"ask","chose":"approve"}]}
+MEM
+chmod 600 "$REFLEX_DATA/memory.json"
+enqueue 0000000000000030 '{"id":"0000000000000030","action":"memoryRemove","args":["corr:1:1765584003000"],"at":50,"local":true}'
+run_runner
+assert_ok 0000000000000030 '(.data.corrections | length) == 1 and (.data.corrections[0].text == "fix") and (.text | contains("Removed memory entry corr:1:1765584003000"))'
+
+enqueue 0000000000000031 '{"id":"0000000000000031","action":"memoryRemove","args":["send:0:1765584001000"],"at":51,"local":true}'
+run_runner
+assert_ok 0000000000000031 '(.data.sends | length) == 1 and (.data.sends[0].text == "hi")'
+assert_mode_0600 "$REFLEX_DATA/memory.json"
+jq -e '[(.sends // []), (.corrections // [])] | map(map(has("id")) | any) | any | not' "$REFLEX_DATA/memory.json" >/dev/null \
+  || fail "memory.json kept an id field"
+
+cp "$REFLEX_DATA/memory.json" "$tmp/mem.keep.json"
+enqueue 0000000000000032 '{"id":"0000000000000032","action":"memoryRemove","args":["send:0:1765584009999"],"at":52,"local":true}'
+run_runner
+assert_fail 0000000000000032
+jq -e '.text | contains("Memory entry not found")' "$REFLEX_DATA/actions/done/0000000000000032.json" >/dev/null \
+  || fail "wrong text for a timestamp that matches no entry: $(cat "$REFLEX_DATA/actions/done/0000000000000032.json")"
+cmp -s "$tmp/mem.keep.json" "$REFLEX_DATA/memory.json" || fail "a failed memoryRemove rewrote memory.json"
+
+# 2e. Plan usage for the Profiles cards: profile-usage.json is private (0600),
+# so the page reads it through this action behind its token, a phone included
+# (not desktop-only), never from a web/ link. No file, or one that is not a
+# list, answers ok without data; an argument is refused.
+cat > "$REFLEX_DATA/profile-usage.json" <<'USAGE'
+[{"profile":"claude[work]","plan":"Max 20x","windows":[{"label":"Week","percent":31,"resetsAt":null}],"at":1765000000123}]
+USAGE
+chmod 600 "$REFLEX_DATA/profile-usage.json"
+enqueue 0000000000000050 '{"id":"0000000000000050","action":"profileUsage","args":[],"at":70,"local":false}'
+run_runner
+assert_ok 0000000000000050 '.text == "Read plan usage." and .data[0].profile == "claude[work]" and .data[0].windows[0].percent == 31'
+[ "$(stat -c %a "$REFLEX_DATA/profile-usage.json")" = 600 ] || fail "profileUsage changed profile-usage.json's mode"
+[ ! -e "$REFLEX_WEB/profile-usage.json" ] || fail "profile-usage.json is under web/, where reflexd serves it without a token"
+printf '{"not":"a list"}\n' > "$REFLEX_DATA/profile-usage.json"
+enqueue 0000000000000051 '{"id":"0000000000000051","action":"profileUsage","args":[],"at":71,"local":true}'
+run_runner
+assert_ok 0000000000000051 '.text == "No plan usage saved yet." and (has("data") | not)'
+rm -f "$REFLEX_DATA/profile-usage.json"
+enqueue 0000000000000052 '{"id":"0000000000000052","action":"profileUsage","args":[],"at":72,"local":true}'
+run_runner
+assert_ok 0000000000000052 '.text == "No plan usage saved yet." and (has("data") | not)'
+enqueue 0000000000000053 '{"id":"0000000000000053","action":"profileUsage","args":["x"],"at":73,"local":true}'
+run_runner
+assert_fail 0000000000000053
+
 # 3. Refusal tests: zero stub calls allowed!
 : > "$TEST_CALLS"
 enqueue bad0000000000001 '{"id":"bad0000000000001","action":"exec","args":["id"],"at":1,"local":true}'
@@ -421,18 +537,28 @@ enqueue bad0000000000012 '{"id":"bad0000000000012","action":"profileDefault","ar
 enqueue bad0000000000013 '{"id":"bad0000000000013","action":"update","args":["--help"],"at":1,"local":true}'
 enqueue bad0000000000014 '{"id":"bad0000000000014","action":"update","args":["reflex"],"at":1,"local":true}'
 enqueue bad0000000000015 '{"id":"bad0000000000015","action":"pair","args":[],"at":1,"local":false}'
+enqueue bad0000000000016 '{"id":"bad0000000000016","action":"memoryRemove","args":["send:0:abc"],"at":1,"local":true}'
+enqueue bad0000000000017 '{"id":"bad0000000000017","action":"memoryRemove","args":["send:0:"],"at":1,"local":true}'
+enqueue bad0000000000018 '{"id":"bad0000000000018","action":"memoryRemove","args":["send:0:12345678901234567"],"at":1,"local":true}'
+enqueue bad0000000000019 '{"id":"bad0000000000019","action":"themesFolder","args":[],"at":1,"local":false}'
+enqueue bad000000000001a '{"id":"bad000000000001a","action":"themeImport","args":["Rose Pine"],"at":1,"local":true}'
+enqueue bad000000000001b "{\"id\":\"bad000000000001b\",\"action\":\"themeImport\",\"args\":[\"../x\",\"$colors20\"],\"at\":1,\"local\":true}"
+enqueue bad000000000001c "{\"id\":\"bad000000000001c\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors19\"],\"at\":1,\"local\":true}"
 run_runner
 [ ! -s "$TEST_CALLS" ] || fail "refused requests still called stubs: $(cat "$TEST_CALLS")"
-for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15; do
+for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c; do
   case "$bid" in
     ?) assert_fail "bad000000000000$bid" ;;
     ??) assert_fail "bad00000000000$bid" ;;
   esac
 done
+for bid in 16 17 18; do assert_fail "bad00000000000$bid"; done
 jq -e '.text == "Change this on the desktop itself." and ((.text | contains("running/")) | not)' \
   "$REFLEX_DATA/actions/done/bad0000000000004.json" >/dev/null || fail "bad error message on rotateToken refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000004.json")"
 jq -e '.text == "Change this on the desktop itself."' \
   "$REFLEX_DATA/actions/done/bad0000000000015.json" >/dev/null || fail "bad error message on non-local pair refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000015.json")"
+jq -e '.text == "Change this on the desktop itself."' \
+  "$REFLEX_DATA/actions/done/bad0000000000019.json" >/dev/null || fail "bad error message on non-local themesFolder refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000019.json")"
 
 # 4. Pruning: keep at most 50 recent files, and delete > 1 hour old independently
 rm -f "$REFLEX_DATA/actions/done"/*.json
@@ -556,4 +682,4 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 29 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 34 actions, refusals, pruning, and unit wiring verified."

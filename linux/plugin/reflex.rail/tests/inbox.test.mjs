@@ -268,3 +268,67 @@ test("the reply words the row builds do not need every catalog entry", () => {
   const notes = plain(Inbox.rows({ tab: "notes", state, words: {} }))
   expect(notes[0].head).toBe("reflex \u00b7 failed: Start pi in api")
 })
+
+const daemonWords = {
+  running: "reflexd running \u00b7 {n} agents",
+  runningOne: "reflexd running \u00b7 1 agent",
+  stopped: "reflexd stopped",
+  restart: "Restart reflexd",
+  start: "Start reflexd",
+  restarting: "Restarting reflexd\u2026",
+  back: "reflexd is back",
+  failed: "reflexd didn't come back",
+  log: "Open log",
+  quit: "Quit Reflex"
+}
+
+test("the ⋯ menu: a running reflexd, its three rows, and the count", () => {
+  const m = plain(Inbox.daemonMenu(true, 12, "", daemonWords))
+  expect(m.status).toEqual({ tone: "done", text: "reflexd running \u00b7 12 agents" })
+  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log", "quit"])
+  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log", "Quit Reflex"])
+  expect(m.rows.every((r) => r.dim === false && r.tone === "")).toBe(true)
+  expect(m.rows[0].glyph).toBe(Inbox.DAEMON_GLYPH.restart)
+  expect(m.rows[1].glyph).toBe(Inbox.DAEMON_GLYPH.log)
+  // One agent reads as one.
+  expect(plain(Inbox.daemonMenu(true, 1, "", daemonWords)).status.text).toBe("reflexd running \u00b7 1 agent")
+  expect(plain(Inbox.daemonMenu(true, 0, "", daemonWords)).status.text).toBe("reflexd running \u00b7 0 agents")
+})
+
+test("the ⋯ menu while reflexd is down: amber, and Start rather than Restart", () => {
+  const m = plain(Inbox.daemonMenu(false, 0, "", daemonWords))
+  expect(m.status).toEqual({ tone: "waiting", text: "reflexd stopped" })
+  expect(m.rows[0].label).toBe("Start reflexd")
+  expect(m.rows[0].glyph).toBe(Inbox.DAEMON_GLYPH.start)
+  expect(m.rows[0].dim).toBe(false)
+})
+
+test("the ⋯ menu's three phases: restarting holds the others back, back and failed say so", () => {
+  const held = plain(Inbox.daemonMenu(true, 12, "restarting", daemonWords))
+  expect(held.rows[0].label).toBe("Restarting reflexd\u2026")
+  expect(held.rows[0].glyph).toBe("")
+  expect(held.rows[0].dim).toBe(false)
+  expect(held.rows.slice(1).every((r) => r.dim === true)).toBe(true)
+  expect(plain(Inbox.daemonMenu(true, 12, "back", daemonWords)).rows[0]).toEqual({
+    id: "restart",
+    glyph: Inbox.DAEMON_GLYPH.check,
+    label: "reflexd is back",
+    dim: false,
+    tone: "done"
+  })
+  const failed = plain(Inbox.daemonMenu(false, 0, "failed", daemonWords))
+  expect(failed.rows[0].label).toBe("reflexd didn't come back")
+  expect(failed.rows[0].tone).toBe("waiting")
+  expect(failed.rows.slice(1).every((r) => r.dim === false)).toBe(true)
+})
+
+test("the ⋯ menu without a catalog still reads, and never grows a row", () => {
+  const m = plain(Inbox.daemonMenu(true, 2, "", {}))
+  expect(m.status.text).toBe("reflexd running \u00b7 2 agents")
+  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log", "Quit Reflex"])
+  expect(plain(Inbox.daemonMenu(true, 3, "nonsense", {})).rows[0].label).toBe("Restart reflexd")
+  expect(plain(Inbox.daemonMenu(undefined, undefined, undefined, {})).status.tone).toBe("waiting")
+  expect(plain(Inbox.daemonMenu(true, -4, "", {})).status.text).toBe("reflexd running \u00b7 0 agents")
+  expect(plain(Inbox.daemonMenu(true, "7 agents", "", {})).status.text).toBe("reflexd running \u00b7 0 agents")
+  expect(plain(Inbox.daemonMenu(true, 2.7, "", {})).status.text).toBe("reflexd running \u00b7 2 agents")
+})

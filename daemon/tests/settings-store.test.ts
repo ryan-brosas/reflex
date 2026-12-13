@@ -114,6 +114,7 @@ test('writeSettings validates every allowlisted key and refuses bad values witho
       defaultMachine: 'vps-1.tail',
       roots: ['/home/u/code', '/mnt/work/repo'],
       newRoot: '/home/u/code',
+      newKeyword: 'start fresh',
       remote: true,
       remoteLAN: true,
       moveApproval: 'made',
@@ -149,6 +150,9 @@ test('writeSettings validates every allowlisted key and refuses bad values witho
       ['roots', ['/bad\npath']],
       ['newRoot', 'relative/path'],
       ['newRoot', '/bad\x00path'],
+      ['newKeyword', 42],
+      ['newKeyword', 'x'.repeat(65)],
+      ['newKeyword', 'a\nb'],
       ['moveApproval', 'macs'],
       ['fileApproval', 'macs'],
       ['runApproval', 'made'],
@@ -158,6 +162,28 @@ test('writeSettings validates every allowlisted key and refuses bad values witho
       expect(r.ok).toBe(false)
       if (!r.ok) expect(r.key).toBe(key)
     }
+    expect(readFileSync(file, 'utf8')).toBe(snapshot)
+  }))
+
+test('newKeyword reads as "new project" until set, takes a phrase or "", and needs no desktop', () =>
+  withTempDir((dir) => {
+    const file = join(dir, 'settings.json')
+    expect(readSettings(dir).newKeyword).toBe('new project')
+    writeFileSync(file, '{}')
+    expect(readSettings(dir).newKeyword).toBe('new project')
+
+    const set = writeSettings(dir, {newKeyword: 'start fresh', harness: 'pi'}, false)
+    expect(set).toMatchObject({ok: true, restart: false, settings: {newKeyword: 'start fresh', harness: 'pi'}})
+    expect(readSettings(dir).newKeyword).toBe('start fresh')
+
+    const off = writeSettings(dir, {newKeyword: ''}, false)
+    expect(off).toMatchObject({ok: true, settings: {newKeyword: '', harness: 'pi'}})
+
+    const snapshot = readFileSync(file, 'utf8')
+    const bad = writeSettings(dir, {newKeyword: 'x'.repeat(65)}, false)
+    expect(bad).toEqual({ok: false, error: 'expected a phrase of 64 characters or fewer, with no control characters', key: 'newKeyword'})
+    expect(writeSettings(dir, {newKeyword: 'a\nb'}, false).ok).toBe(false)
+    expect(writeSettings(dir, {newKeyword: 42}, false).ok).toBe(false)
     expect(readFileSync(file, 'utf8')).toBe(snapshot)
   }))
 

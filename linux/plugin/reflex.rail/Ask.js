@@ -838,14 +838,36 @@ function machineAway(machines, name) {
   return st !== "" && st !== "connected"
 }
 
-// The folder a new project gets: up to three of the request's words
-// (CommandModel.suggestedName; no keyword setting on Linux).
+// The folder a new project gets: up to three words, after your New project
+// phrase when the request contains it (CommandModel.suggestedName).
 var STOP = setOf(["a", "an", "the", "called", "named", "for", "to", "of", "and", "with", "in", "on", "new", "project",
   "please", "make", "create", "start", "build", "me", "my", "that", "this", "it", "folder", "i", "want"])
-function suggestedName(request) {
-  var words = String(request || "").toLowerCase().split(/[^a-z0-9]+/).filter(function (x) { return x !== "" && STOP[x] !== true }).slice(0, 3)
+function suggestedName(request, keyword) {
+  var text = String(request || "")
+  var k = String(keyword || "").trim().toLowerCase()
+  var at = k === "" ? -1 : text.toLowerCase().indexOf(k)
+  var words = (at < 0 ? text : text.slice(at + k.length)).toLowerCase()
+    .split(/[^a-z0-9]+/).filter(function (x) { return x !== "" && STOP[x] !== true }).slice(0, 3)
   var name = words.join("-").slice(0, 64).replace(/-+$/, "")
   return name || "new-project"
+}
+
+// Settings' New project phrase: any ask-mode request that contains it is a
+// new folder (CommandBar.swift:397). Trimmed, lowercased, "" is off.
+function keywordHit(keyword, request) {
+  var k = String(keyword || "").trim().toLowerCase()
+  return k !== "" && String(request || "").toLowerCase().indexOf(k) >= 0
+}
+
+// The phrase in $REFLEX_DATA/settings.json, under the daemon's rule
+// (settings-store.ts): a string of 64 characters or fewer with no control
+// characters, "" included; otherwise the default, as the daemon fills it.
+function keywordOf(text) {
+  try {
+    var v = JSON.parse(String(text === undefined || text === null ? "" : text)).newKeyword
+    if (typeof v === "string" && v.length <= 64 && !/[\x00-\x1f\x7f]/.test(v)) return v
+  } catch (e) {}
+  return "new project"
 }
 
 // A name as you type it: spaces and / become -, anything else outside
@@ -888,10 +910,10 @@ function envPaths(text) {
   return out
 }
 
-// The new folder's row. o: { request, parent, home, kind }.
+// The new folder's row. o: { request, keyword, parent, home, kind }.
 function newRow(o, w) {
   var kind = o.kind || "pi"
-  var name = suggestedName(o.request)
+  var name = suggestedName(o.request, o.keyword)
   var path = o.parent + "/" + name
   return {
     id: "new", kind: "newFolder", name: name, path: path, title: Rail.fill(w["ask.newFolder"], { name: name }),
@@ -1320,11 +1342,14 @@ function localNamed(list, request) {
 // TypeSafe's pick (CommandModel.pick): what Enter sends to unless you
 // choose otherwise. "s:<pane>", "f:<path>", "r:<session>" (an earlier
 // session), "new" (nothing fits: a new folder), or "". o: { mode, request,
-// answer, answerText, local, indexed, machine }.
+// answer, answerText, local, indexed, machine, keyword }.
 function pickOf(o) {
   if (o.mode !== "ask") return ""
   // /new: a new folder, whatever TypeSafe would say (here only).
   if (o.newFolder && !o.machine) return "new"
+  // Your New project phrase: that folder is the best guess before TypeSafe is
+  // read at all, and TypeSafe is still asked (CommandBar.swift:658, :605).
+  if (!o.machine && o.request && keywordHit(o.keyword, o.request)) return "new"
   var r = fresh(o)
   if (!r) return ""
   // No TypeSafe (no key, or no answer): the index's top folder when your
@@ -1540,7 +1565,8 @@ function moveRows(list, machine, words) {
 // this scope), answer, answerText, kind (the harness the bar will start: a
 // token's spec, else the default), harness (the default), manual (/harness
 // token typed), machines (for a machine that is down), resumeOnly (/resume),
-// pick, unsure, held (ids in the order you last chose from, or null) }.
+// pick, unsure, held (ids in the order you last chose from, or null),
+// keyword (Settings' New project phrase) }.
 // Search: the sessions matching every word, then the earlier sessions, then
 // the folders that do (to start a fresh session in); /resume leaves the live
 // ones out until you type, and its own folders then. Ask: every session,
@@ -2272,6 +2298,7 @@ if (typeof module !== "undefined") {
     validHost: validHost, machineHost: machineHost, machineArgv: machineArgv, machineFix: machineFix,
     machineCause: machineCause, machineVerdict: machineVerdict, machineRows: machineRows, machineSteps: machineSteps,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
+    keywordOf: keywordOf, keywordHit: keywordHit,
     numberOf: numberOf, isImageFile: isImageFile, imagePaths: imagePaths, uriPath: uriPath, clipPaths: clipPaths,
     chipName: chipName, fileUrl: fileUrl, promptWith: promptWith, machineState: machineState, machineAway: machineAway, IMAGE_EXT: IMAGE_EXT,
     newParent: newParent, newRow: newRow, envPaths: envPaths, draftOf: draftOf, summary: summary,

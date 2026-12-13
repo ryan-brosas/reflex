@@ -246,11 +246,12 @@ validate_action() {
     and (.action | type == "string")
     and ((.args == null) or ((.args | type == "array") and (.args | length <= 3) and all(.args[]; (type == "string") and (ctrl | not))))
     and (. as $doc | (.args // []) as $a | .action as $act |
-      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff") and ($doc.local != true) then
+      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder") and ($doc.local != true) then
         error("Change this on the desktop itself.")
       elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
-                      "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList")) then
+                      "profilesRefresh", "profileUsage", "memoryList", "memoryForget", "openInList", "fontsList",
+                      "openData", "themesList", "themesFolder")) then
         ($a | length == 0)
       elif $act == "update" then
         ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "all"))
@@ -275,9 +276,14 @@ validate_action() {
         (($a | length == 1) or (($a | length == 2) and ($a[1] | test(machine_re))))
         and ($a[0] | spec_split("^(?<h>[a-z-]+)(\\[(?<p>[A-Za-z0-9_][A-Za-z0-9._-]{0,63})\\])?$"))
       elif $act == "memoryRemove" then
-        ($a | length == 1) and ($a[0] | test("^(send|corr|correction|s|c):[0-9]{1,6}$"))
+        ($a | length == 1) and ($a[0] | test("^(send|corr|correction|s|c):[0-9]{1,6}(:[0-9]{1,16})?$"))
       elif $act == "folderRemove" then
         ($a | length == 1) and ($a[0] | path_ok)
+      elif $act == "themeImport" then
+        ($a | length == 2)
+        and ($a[0] | test("^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}$"))
+        and (($a[0] | contains("..")) | not)
+        and ($a[1] | test("^#[0-9A-Fa-f]{6}( #[0-9A-Fa-f]{6}){19}$"))
       else
         error("Unknown or disallowed action.")
       end)
@@ -701,6 +707,16 @@ dispatch_action() {
         write_done "$id" false "$out"
       fi
       ;;
+    profileUsage)
+      # reflex-profiles writes this 0600, so the page reads it here, behind its
+      # token, and never from web/, which reflexd serves to anyone.
+      usage_file="$REFLEX_DATA/profile-usage.json"
+      if [ -s "$usage_file" ] && jq -e 'type == "array"' "$usage_file" >/dev/null 2>&1; then
+        write_done_text "$id" true "Read plan usage." "$usage_file"
+      else
+        write_done_text "$id" true "No plan usage saved yet."
+      fi
+      ;;
     memoryList)
       norm="$TMP_DIR/$id.mem.norm.json"
       memory_norm_to "$REFLEX_DATA/memory.json" "$norm"
@@ -714,10 +730,33 @@ dispatch_action() {
         c:*|corr:*|correction:*) field=corrections ;;
         *) write_done_text "$id" false "Invalid memory entry ID."; return 0 ;;
       esac
-      idx=$(awk -v n="${arg0#*:}" 'BEGIN { printf "%d", n }')
+      rest=${arg0#*:}
+      idx=$(awk -v n="${rest%%:*}" 'BEGIN { printf "%d", n }')
+      want_at=''
+      case "$rest" in
+        *:*) want_at=${rest#*:} ;;
+      esac
       norm="$TMP_DIR/$id.mem.norm.json"
       updated="$TMP_DIR/$id.mem.next.json"
       memory_norm_to "$REFLEX_DATA/memory.json" "$norm"
+      if [ -n "$want_at" ]; then
+        # The row the page saw, not the position it had then: reflex-actions
+        # rewrites nothing between a list and a click, but the rail appends and
+        # trims sends independently, so an index alone can name a new entry.
+        # (`at` is a 13-digit millisecond clock: it stays a digit string here,
+        # as awk's printf "%d" stops at 2^31 on mawk. jq reads it as a number.)
+        want_ms=$(printf '%s' "$want_at" | sed 's/^0*\(.\)/\1/')
+        idx=$(jq -r --arg f "$field" --argjson idx "$idx" --arg atw "$want_ms" '
+          ($atw | tonumber) as $at
+          | .[$f] as $l
+          | if ($idx >= 0 and $idx < ($l | length) and $l[$idx].at == $at) then $idx
+            else ([range(0; ($l | length)) | select($l[.].at == $at)])[-1] // "" end
+        ' "$norm")
+        if [ -z "$idx" ]; then
+          write_done_text "$id" false "Memory entry not found: $arg0"
+          return 0
+        fi
+      fi
       if ! jq -e --arg f "$field" --argjson idx "$idx" '.[$f] | ($idx >= 0 and $idx < length)' "$norm" >/dev/null 2>&1; then
         write_done_text "$id" false "Memory entry not found: $arg0"
         return 0
@@ -747,6 +786,14 @@ dispatch_action() {
       oi=$(find_cmd reflex-open-in) || { write_done_text "$id" false "reflex-open-in not found."; return 0; }
       run_json_action "$id" "Loaded editors and apps." "$oi" --list
       ;;
+    openData)
+      oi=$(find_cmd reflex-open-in) || { write_done_text "$id" false "reflex-open-in not found."; return 0; }
+      if run_capture "$out" "$oi" --no-remember --target files --cwd "$REFLEX_DATA"; then
+        write_done_text "$id" true "Opened $REFLEX_DATA in Files."
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
     fontsList)
       fc=$(find_cmd fc-list) || { write_done_text "$id" false "fc-list not found."; return 0; }
       if ! run_capture "$out" "$fc" :spacing=mono family; then
@@ -760,6 +807,31 @@ dispatch_action() {
         | LC_ALL=C sort -u > "$fonts_txt"
       jq -R -s 'split("\n") | map(select(length > 0))' "$fonts_txt" > "$data"
       write_done "$id" true "$fonts_txt" "$data"
+      ;;
+    themesList)
+      th=$(find_cmd reflex-themes) || { write_done_text "$id" false "reflex-themes not found."; return 0; }
+      if ! run_capture "$out" "$th"; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      if ! jq -e -s 'length == 1 and (.[0].themes | type) == "array"' "$out" >/dev/null 2>&1; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      n_themes=$(jq -r '.themes | length' "$out")
+      write_done_text "$id" true "Loaded $n_themes themes." "$out"
+      ;;
+    themeImport)
+      th=$(find_cmd reflex-themes) || { write_done_text "$id" false "reflex-themes not found."; return 0; }
+      run_json_action "$id" "Imported $arg0." "$th" --add "$arg0" "$arg1"
+      ;;
+    themesFolder)
+      th=$(find_cmd reflex-themes) || { write_done_text "$id" false "reflex-themes not found."; return 0; }
+      if run_capture "$out" "$th" --open; then
+        write_done "$id" true "$out"
+      else
+        write_done "$id" false "$out"
+      fi
       ;;
     *)
       write_done_text "$id" false "Unknown or disallowed action: $action"

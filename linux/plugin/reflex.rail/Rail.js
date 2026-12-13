@@ -536,9 +536,11 @@ function findCard(beads, sel, query, words, opts) {
 // empty) and forgot (pane -> when it was dropped). Nothing here mutates:
 // each call returns a fresh map, so a QML binding sees a new value.
 var HOLD_MS = 90 * 1000
-// reflexd's own hold on a missing machine is 20 s (daemon/src/hc.ts,
-// TRANSIENT_MISSING_MS), so a dropped pane stays out longer than that and no
-// listing can put it back.
+// reflexd's own hold on a machine whose terminals vanished is the same 90 s
+// (daemon/src/main.ts, TRANSIENT_MISSING_MS), and its closedPanes window is the
+// same 30 s. Past both, a pane closed here while another agent on that machine
+// vanished uncounted can come back on the bar until reflexd gives the machine
+// up; closing it again drops it for good.
 var FORGET_MS = 30 * 1000
 
 function emptyHold() {
@@ -1274,6 +1276,148 @@ function stepQuestion(inbox, pane, dir) {
   for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) at = i
   if (at < 0) return qs[d < 0 ? qs.length - 1 : 0].pane
   return qs[(at + d + qs.length) % qs.length].pane
+}
+
+// Pinned Peek (board 17.6)
+// ----------------------
+// The Mac's "Keep the rail open" (railAlways, Settings.swift:50): with it on,
+// a click away gives the keys back but leaves the card, an answer steps the
+// card to whatever still waits, and nothing waiting leaves an empty card for
+// the next question. What each step means is here; Service.qml holds the
+// state and the file.
+
+// $REFLEX_DATA/peek.json, written only by the rail plugin. Missing, unreadable,
+// non-object or non-boolean reads as off, so a hand edit or a half-written
+// file never pins the card.
+function peekPrefs(text) {
+  var v = null
+  try { v = JSON.parse(String(text === undefined || text === null ? "" : text)) } catch (e) { return { pinned: false } }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { pinned: false }
+  return { pinned: v.pinned === true }
+}
+
+function peekPrefsText(pinned) {
+  return JSON.stringify({ pinned: pinned === true }) + "\n"
+}
+
+// The question waiting after this one, wrapping, never the one just answered;
+// the first when that pane asks nothing any more; "" when nothing else waits.
+// Route picks and pane ids that are not addresses never come back.
+function pinNext(inbox, pane) {
+  var qs = questions(inbox)
+  if (qs.length === 0) return ""
+  var at = -1
+  for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) at = i
+  if (at < 0) return qs[0].pane
+  return qs.length < 2 ? "" : qs[(at + 1) % qs.length].pane
+}
+
+// What the card does once an answer, a dismiss, or a question answered in the
+// terminal leaves it: show the next question, or stop with the empty card.
+// Unpinned, it closes as it always did.
+function pinStep(pinned, inbox, pane) {
+  if (pinned !== true) return { act: "close" }
+  var p = pinNext(inbox, pane)
+  return p === "" ? { act: "empty" } : { act: "open", pane: p }
+}
+
+// An empty pinned card fills from the first question waiting, and only then:
+// a card showing a question is not replaced under you.
+function pinFill(phase, inbox) {
+  if (String(phase) !== "empty") return ""
+  var qs = questions(inbox)
+  return qs.length > 0 ? qs[0].pane : ""
+}
+
+// The word the IPC `peekPin` takes. omarchy-shell hands every argument over as
+// a string, and Qt turns any non-empty string into true when it is given to a
+// typed bool, so "false" and "off" would both pin. The IPC takes the text and
+// this reads it: exactly "true" or "false" (or a real boolean), and null for
+// anything else, which leaves the pin as it was.
+function pinWord(s) {
+  if (s === true || s === false) return s
+  if (s === "true") return true
+  if (s === "false") return false
+  return null
+}
+
+// The item ids the card has answered or dismissed and reflexd may still list.
+// reflexd drops each on its next poll; until then it is not a question
+// waiting, or the card would step back onto the question you just took. A set,
+// not one id: the card steps on after each answer, and a slow reflexd can list
+// an earlier one still when the next settles. Only real item ids (positive
+// numbers) count; a request from another machine is keyed by a text bus id and
+// is never in the inbox this reads.
+var MAX_DONE = 16
+function doneIds(v) {
+  var src = Array.isArray(v) ? v : [v]
+  var out = []
+  for (var i = 0; i < src.length; i++) {
+    var x = src[i]
+    if (typeof x !== "number" && typeof x !== "string") continue
+    var n = Math.floor(Number(x))
+    if (n > 0 && out.indexOf(n) < 0) out.push(n)
+  }
+  return out
+}
+
+// The set with one more id, newest last, the oldest dropped past MAX_DONE.
+function doneAdd(done, id) {
+  var all = doneIds(done)
+  var add = doneIds(id)
+  for (var i = 0; i < add.length; i++) {
+    var at = all.indexOf(add[i])
+    if (at >= 0) all.splice(at, 1)
+    all.push(add[i])
+  }
+  return all.slice(-MAX_DONE)
+}
+
+// The ids reflexd still lists: once the inbox drops one, it is forgotten.
+function doneKeep(done, inbox) {
+  var list = Array.isArray(inbox) ? inbox : []
+  var out = []
+  var ids = doneIds(done)
+  for (var i = 0; i < ids.length; i++) {
+    for (var j = 0; j < list.length; j++) {
+      if (list[j] && list[j].id === ids[i]) { out.push(ids[i]); break }
+    }
+  }
+  return out
+}
+
+// The set without one id: an answer or dismiss that failed did not take it.
+function doneDrop(done, id) {
+  var drop = doneIds(id)
+  return doneIds(done).filter(function (n) { return drop.indexOf(n) < 0 })
+}
+
+// The inbox without the items just answered or dismissed: one id, or the set.
+function withoutItem(inbox, ids) {
+  var list = Array.isArray(inbox) ? inbox : []
+  var gone = doneIds(ids)
+  if (gone.length === 0) return list
+  var out = []
+  for (var i = 0; i < list.length; i++) if (!list[i] || gone.indexOf(list[i].id) < 0) out.push(list[i])
+  return out
+}
+
+// The phases a click away may leave standing. A stopping list and another
+// bar popout take the screen, as the Mac's forced hides do.
+var PEEK_STAYS = { ask: true, sending: true, sent: true, failed: true, move: true, empty: true }
+function peekAway(o) {
+  var v = o || {}
+  if (v.pinned !== true) return "close"
+  if (v.stopping === true || v.switching === true) return "close"
+  return PEEK_STAYS[String(v.phase)] === true ? "yield" : "close"
+}
+
+// Whether a card opened by this caller takes the keys. Only the pin's own steps
+// pass "" (after an answer, or filling the empty card), so a card that steps on
+// by itself never takes the keyboard back; a click, a notice, a key or the IPC
+// does.
+function peekTakesKeys(from) {
+  return String(from === undefined || from === null ? "" : from) !== ""
 }
 
 // One mark per waiting question beside the card's title, at most five, the one
@@ -3467,6 +3611,37 @@ function peekMove(state, pane, notes, queue) {
   }
 }
 
+// The Mac's Diag.slow (Daemon.swift:231-242): a send, spawn or resume that
+// reflexd took 2 s or more to accept is one line, and so is a call the rail
+// gave up on. Only those three are timed: a routing call is slow by design and
+// would flood the journal. The query string is dropped, so a path with one
+// still reads by its route.
+var SLOW_MS = 2000
+var CALL_MS = 90000
+var SLOW_WHAT = { "/api/send": "send", "/api/spawn": "spawn", "/api/resume": "resume" }
+
+function slowLine(method, path, ms, gaveUp) {
+  var m = String(method === undefined || method === null ? "" : method).toUpperCase()
+  var p = String(path === undefined || path === null ? "" : path).split("?")[0]
+  if (gaveUp) return "reflexd gave no answer to " + m + " " + p + " in " + String(CALL_MS / 1000) + " s"
+  if (m !== "POST") return ""
+  if (!Object.prototype.hasOwnProperty.call(SLOW_WHAT, p)) return ""
+  var took = Number(ms)
+  if (!(took >= SLOW_MS)) return ""
+  return "reflexd took " + (Math.round(took / 100) / 10).toFixed(1) + " s to accept a " + SLOW_WHAT[p]
+}
+
+// Whether a ⋯ menu row may run now: one rule for the keyboard (Service's
+// daemonMenuKey) and the mouse (Inbox's runDaemonRow). A faded row (dim) is
+// refused, and so is Restart while a restart is already under way, whose own
+// row only reads "Restarting…" and is not faded.
+function daemonRowRuns(row, phase) {
+  if (!row || typeof row !== "object") return false
+  if (row.dim === true) return false
+  if (row.id === "restart" && phase === "restarting") return false
+  return row.id === "restart" || row.id === "log" || row.id === "quit"
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, validPane: validPane, machineOf: machineOf, markOf: markOf,
@@ -3483,6 +3658,9 @@ if (typeof module !== "undefined") {
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, menuOf: menuOf, peek: peek, peekRoute: peekRoute, routeOf: routeOf, choice: choice,
     questions: questions, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
+    peekPrefs: peekPrefs, peekPrefsText: peekPrefsText, pinNext: pinNext, pinStep: pinStep, pinFill: pinFill,
+    withoutItem: withoutItem, pinWord: pinWord, doneAdd: doneAdd, doneKeep: doneKeep, doneDrop: doneDrop, doneIds: doneIds, MAX_DONE: MAX_DONE,
+    peekAway: peekAway, peekTakesKeys: peekTakesKeys, PEEK_STAYS: PEEK_STAYS,
     LINE_KEYS: LINE_KEYS,
     fill: fill, arrivals: arrivals, notice: notice, routeArrivals: routeArrivals, routeNotice: routeNotice,
     stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, keyList: keyList,
@@ -3511,6 +3689,7 @@ if (typeof module !== "undefined") {
     awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
     holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,
     holdForget: holdForget, holdForgetMachine: holdForgetMachine, withHeld: withHeld,
+    daemonRowRuns: daemonRowRuns,
     SHELLS: SHELLS, paneJson: paneJson, paneGone: paneGone,
     busRequests: busRequests, busView: busView, busNote: busNote, busWhat: busWhat, busFrom: busFrom,
     busPane: busPane, busRunNote: busRunNote,
@@ -3521,6 +3700,7 @@ if (typeof module !== "undefined") {
     adoptMoveQueue: adoptMoveQueue, mergeMoveNotes: mergeMoveNotes, moveStep: moveStep, moveStepForState: moveStepForState,
     moveCancellablePhase: moveCancellablePhase, moveAgentLabel: moveAgentLabel,
     moveStateEnqueue: moveStateEnqueue, moveStateDropPane: moveStateDropPane, moveStatePending: moveStatePending,
-    moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove
+    moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove,
+    slowLine: slowLine, SLOW_MS: SLOW_MS, CALL_MS: CALL_MS
   }
 }

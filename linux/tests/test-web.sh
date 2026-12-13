@@ -234,6 +234,12 @@ node linux/tests/optimistic-echo.test.mjs || fail "optimistic echo secret-prompt
 # (its row/column reading, the punctuation after a link, and the schemes that
 # open), and term.js asks it for the cell a tap lands on.
 node linux/tests/term-links.test.mjs || fail "terminal link rules"
+# A stream's sound starts on the first key or click (DesktopsPanel-2.3): the
+# stream window comes from window.open, so Chromium counts no gesture in it and
+# voxl's AudioContext stays suspended. voxl-overlay.js tracks the contexts voxl
+# builds, starts them on a trusted gesture anywhere on the page, and the overlay
+# says why the sound is off until then.
+node linux/tests/voxl-sound.test.mjs || fail "stream sound starts on the first key or click"
 # The web-links addon is vendored beside the other addons, so the page needs no
 # CDN under the served CSP; a page that names it and a folder without it would
 # leave a URL printed on a row with no underline and no hand.

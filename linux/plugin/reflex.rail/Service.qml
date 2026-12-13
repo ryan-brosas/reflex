@@ -98,8 +98,8 @@ Item {
   // A connected machine that listed agents and now lists none keeps them as
   // last seen for 90 s (Rail.js's MissingHold section, {lastOn, since,
   // forgot}). Only machines /api/config calls connected are held, and a pane
-  // dropped on purpose leaves at once. reflexd's own 20 s hold on a missing
-  // machine is left alone (ADR 0002): this one is the rail's.
+  // dropped on purpose leaves at once. reflexd's own 90 s hold on a machine
+  // that stopped answering is left alone (ADR 0002): this one is the rail's.
   property var missingHold: Rail.emptyHold()
   // The agents the last state listed, before the hold merged any in: the
   // hold's own clock applies the map to these, so a held agent never counts
@@ -197,7 +197,7 @@ Item {
   property var pointerScreens: ({})
   readonly property bool railPointerOn: Object.keys(pointerScreens).length > 0
   property bool beadMenuOpen: false
-  readonly property bool freezeActive: railPointerOn || peekPhase !== "" || stoppedOpen || inboxScreen !== "" || beadKeysHeld || beadMenuOpen
+  readonly property bool freezeActive: railPointerOn || (peekPhase !== "" && !peekYielding) || stoppedOpen || inboxScreen !== "" || beadKeysHeld || beadMenuOpen
   property var frozenKeys: null
 
   onFreezeActiveChanged: {
@@ -695,6 +695,20 @@ Item {
     onFileChanged: reload()
   }
 
+  // Peek's pin, the rail's own small file: the Mac keeps railAlways in
+  // UserDefaults, not in reflexd's settings.json, and a new allowlisted key
+  // there would need a daemon edit (ADR 0004) for a pure UI preference.
+  FileView {
+    id: peekFile
+    path: root.dataDir + "/peek.json"
+    atomicWrites: true
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.applyPeekPinned(Rail.peekPrefs(text()).pinned)
+    onLoadFailed: root.applyPeekPinned(false)
+    onFileChanged: reload()
+  }
+
   // The target a row id ("s:<pane>", "f:<path>", "new") went to, in the
   // words Jev reads (CommandBar.describe); "" when that session has gone.
   function targetOf(id, kind) {
@@ -789,6 +803,9 @@ Item {
   property bool machinesReading: false
   property int machinesReq: 0
   property string newParent: ""
+  // The New project phrase (Settings.swift:21, :108): an ask-mode request with
+  // it in starts in a new folder. Read from settings.json, like the daemon.
+  property string newKeyword: "new project"
   property string checkedKinds: ""
 
   // The machines as reflexd has them now, for a lone "@" typed in the bar
@@ -827,14 +844,21 @@ Item {
   }
 
   // settings.json holds the default harness and default target machine
-  // (written by `reflex settings`, read by reflexd on every /api/config).
+  // (written by `reflex settings`, read by reflexd on every /api/config), and
+  // your New project phrase (read from the file, so an edit lands at once).
   FileView {
     id: settingsFile
     path: root.dataDir + "/settings.json"
     printErrors: false
     watchChanges: true
-    onLoaded: if (root.connected) root.readConfig()
-    onLoadFailed: if (root.connected) root.readConfig()
+    onLoaded: {
+      root.newKeyword = Ask.keywordOf(text())
+      if (root.connected) root.readConfig()
+    }
+    onLoadFailed: {
+      root.newKeyword = Ask.keywordOf("")
+      if (root.connected) root.readConfig()
+    }
     onFileChanged: reload()
   }
 
@@ -1840,7 +1864,7 @@ Item {
   // and the Ask bar's list, and out of its place, so its bead leaves at once
   // rather than at the next state (the Mac's removePaneLocally, Client.swift
   // :812). Rail.js keeps it out of the next merges for a while, and reflexd
-  // stops listing it with its own 20 s hold.
+  // has its own 90 s hold for a machine whose terminals vanished.
   function dropPane(pane) {
     if (!Rail.validPane(pane)) return false
     missingHold = Rail.holdForget(missingHold, pane, Date.now())
@@ -2407,7 +2431,8 @@ Item {
   }
 
   // Peek: one card at a time, drawn by the bar copy on
-  // peekScreen. peekPhase: "" closed, "ask", "sending", "sent", "failed";
+  // peekScreen. peekPhase: "" closed, "ask", "sending", "sent", "failed",
+  // "move", or "empty" (the pinned card with nothing left to answer);
   // peekFailure: "moved" (the question went before the answer did) or
   // "send" (the answer did not go; peekDetail says why). peekShown is the
   // PeekView on the card: live while asking, frozen once a key is pressed.
@@ -2424,6 +2449,20 @@ Item {
   property var peekSent: null
   property var peekShown: null
   property bool peekFocused: false
+  // The pin in the card's header (board 17.6), a lasting choice kept in
+  // $REFLEX_DATA/peek.json by the plugin itself. While it is on a click away
+  // no longer closes the card: it yields the keys and stays, the way the Mac's
+  // railAlways keeps its side card up.
+  property bool peekPinned: false
+  property bool peekYielding: false
+  // The items this card has answered or dismissed. reflexd drops each on its
+  // next poll, so until then the same question is still in the inbox and the
+  // card would step back onto it. A set (Rail.doneAdd), not one id: each step
+  // would otherwise forget the one before while reflexd still lists it. A var,
+  // not an int: a request from another machine is keyed by its bus id, which
+  // is text ("1712345678-4242"), and Rail.doneAdd ignores an id that is not a
+  // number.
+  property var peekDone: []
   property int peekDispatch: -1
   property int answered: 0
   // Peeks opened, by what opened them: a bead click, a notification's
@@ -2546,6 +2585,11 @@ Item {
   onPeekLiveChanged: {
     if (peekPhase !== "ask") return
     if (peekLive) peekShown = peekLive
+    // Pinned and connected, a question that has left the inbox (answered in
+    // its terminal, or dropped by reflexd) is one the card follows past. A
+    // lost link is a failed send, and so is a pane that still asks: its item
+    // was replaced, so the answer this card held never landed.
+    else if (peekPinned && connected && Rail.questionIndex(agentState ? agentState.inbox : null, peekPane) < 0) settlePeek(peekPane)
     else failPeek(connected ? "moved" : "send", connected ? "" : "down")
   }
 
@@ -2564,6 +2608,9 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
+    // A card opened by a click, a notice, a key or the IPC takes the keys;
+    // the pin's own steps pass "" and keep the card yielding.
+    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = pane
     peekRouteItem = -1
     peekScreen = String(screen || "")
@@ -2607,6 +2654,7 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
+    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = ""
     peekRouteItem = id
     peekScreen = String(screen || "")
@@ -2635,6 +2683,7 @@ Item {
   function closePeek() {
     afterSent.stop()
     receiptWait.stop()
+    peekYielding = false
     peekPhase = ""
     peekPane = ""
     peekRouteItem = -1
@@ -2644,8 +2693,86 @@ Item {
     busShown = ""
   }
 
+  // The pin's own switch, from the card's header or the IPC. It is a lasting
+  // choice, so it is written at once; turning it off while the card is
+  // yielding or empty closes it, as the Mac lets the rail hide on its next
+  // tick. Pinning never opens a card (D15).
+  function setPeekPinned(on) {
+    applyPeekPinned(on === true)
+    peekFile.setText(Rail.peekPrefsText(peekPinned))
+    return peekPinned ? "pinned" : "unpinned"
+  }
+
+  // The pin as it now is, from the switch or from peek.json changing under the
+  // plugin: off with the card yielding or empty closes it either way, so a
+  // hand edit never leaves an unpinned card that only a click away would close.
+  function applyPeekPinned(on) {
+    peekPinned = on
+    if (!peekPinned && (peekYielding || peekPhase === "empty")) closePeek()
+  }
+
+  // A click away from the card. Pinned, it gives the keys back and stays
+  // (Omarchy's own KeyboardPanel.yielding); a stopping list or another bar
+  // popout takes the screen, so those still close it, as the Mac's forced
+  // hides do.
+  function awayPeek(switching) {
+    var s = Rail.peekAway({ pinned: peekPinned, phase: peekPhase, stopping: stoppedOpen, switching: switching === true })
+    if (s !== "yield") {
+      closePeek()
+      return "closed"
+    }
+    peekYielding = true
+    return "yielded"
+  }
+
+  // A click on the yielding card takes the keys back; the click still reaches
+  // the row or key under it (Peek's own MouseArea).
+  function takePeekKeys() {
+    if (peekPhase === "") return "closed"
+    peekYielding = false
+    return "ok"
+  }
+
+  // The pinned card with nothing left to answer (board 17.6, state 5): it
+  // holds the screen the last question was on, and the next question fills it.
+  // The phase goes first, so clearing the pane is not read as "moved on".
+  function emptyPeek() {
+    afterSent.stop()
+    receiptWait.stop()
+    peekPhase = "empty"
+    peekPane = ""
+    peekRouteItem = -1
+    peekShown = null
+    peekSent = null
+    peekDispatch = -1
+    busShown = ""
+  }
+
+  // Once the question leaves the card (answered, dismissed, or answered in
+  // its terminal): pinned, the card steps to the next question or stops empty;
+  // unpinned, it closes as it always did.
+  function settlePeek(pane) {
+    if (!peekPinned) {
+      closePeek()
+      return
+    }
+    // The inbox without the item just answered: reflexd may still list it
+    // until its next poll, and stepping back onto it would show the answered
+    // question again.
+    var inbox = Rail.withoutItem(agentState ? agentState.inbox : null, peekDone)
+    var s = Rail.pinStep(true, inbox, pane)
+    if (s.act === "open" && openPeek(s.pane, peekScreen, "")) return
+    // The same agent asking again is not "nothing waits": pinStep skips the
+    // pane it stepped from, so the card takes its next question too.
+    if (pane !== "" && Rail.questionIndex(inbox, pane) >= 0 && openPeek(pane, peekScreen, "")) return
+    emptyPeek()
+  }
+
   function failPeek(failure, detail) {
     receiptWait.stop()
+    // Not answered after all: its question still waits, so it is not hidden
+    // from the pin's next step.
+    if (peekShown) peekDone = Rail.doneDrop(peekDone, peekShown.itemId)
     peekFailure = failure
     peekDetail = Rail.clip(Rail.redact(detail, token), 160)
     peekPhase = "failed"
@@ -2692,6 +2819,7 @@ Item {
     // agent (approve), or says you didn't (decline).
     if (peekShown.via === "bus") {
       peekSent = { key: o.key, label: o.label }
+      peekDone = Rail.doneAdd(peekDone, peekShown.itemId)
       peekPhase = "sending"
       busAnswer.command = [busBin, o.key === "1" ? "approve" : "decline", peekShown.itemId]
       busAnswer.running = true
@@ -2701,6 +2829,7 @@ Item {
     // machine) would be taken for this one's, and this one never sent.
     if (peekShown.via === "keys" && press.running) return "busy"
     peekSent = { key: o.key, label: o.label }
+    peekDone = Rail.doneAdd(peekDone, peekShown.itemId)
     peekPhase = "sending"
     if (peekShown.via === "keys") {
       if (!pressKeys(peekShown.pane, o.keys, null)) {
@@ -2739,11 +2868,19 @@ Item {
     // A dismissal reflexd took is gone from its inbox; one a failed call left
     // is forgotten, so the next look posts it again.
     if (agentState) dismissing = Rail.pendingOf(agentState.inbox, dismissing || {})
+    // An answered item reflexd has dropped is forgotten.
+    if (agentState && peekDone.length > 0) peekDone = Rail.doneKeep(peekDone, agentState.inbox)
     checkReceipt()
     checkStarts()
     moveFile.reload()
     checkMoves()
     syncMovePeek()
+    // The pinned card with nothing waiting fills from the first question that
+    // arrives, without taking your keys back by itself (D15: it is already up).
+    if (peekPhase === "empty") {
+      var fillPane = Rail.pinFill(peekPhase, Rail.withoutItem(agentState ? agentState.inbox : null, peekDone))
+      if (fillPane !== "") openPeek(fillPane, peekScreen, "")
+    }
     // Whatever arrives for the session whose terminal has the keys, you have
     // seen (Client.swift:511): a reply, a note or a new ask that lands while
     // you sit there is dismissed on this refresh, not when you look away.
@@ -2782,7 +2919,7 @@ Item {
   // not answering" everywhere above.
   function request(method, path, body, done) {
     var x = new XMLHttpRequest()
-    var call = { x: x, done: done, guard: null, settled: false }
+    var call = { x: x, done: done, guard: null, settled: false, started: Date.now(), gaveUp: false }
     call.finish = function (status, text) {
       if (call.settled) return
       call.settled = true
@@ -2790,6 +2927,10 @@ Item {
         dropGuard(call.guard)
         call.guard = null
       }
+      // The Mac's Diag.slow (Daemon.swift:231): a send, spawn or resume that
+      // took 2 s, or any call given up on, is one line in the journal.
+      var line = Rail.slowLine(method, path, Date.now() - call.started, call.gaveUp)
+      if (line !== "") root.noteSlow(line)
       var v = null
       try { v = JSON.parse(text) } catch (e) {}
       done(status, v)
@@ -2807,6 +2948,7 @@ Item {
       giveUp: function () {
         // reflexd kept the socket and never answered: as if it were down.
         if (call.settled) return
+        call.gaveUp = true
         try { x.abort() } catch (e) {}
         call.finish(0, "")
       }
@@ -2875,11 +3017,12 @@ Item {
     onTriggered: if (root.peekPhase === "sending") root.sentPeek()
   }
 
-  // "Sent" shows briefly, then the card closes and the bead turns blue.
+  // "Sent" shows briefly, then the card closes and the bead turns blue. Pinned,
+  // it stays: it steps to whatever still waits, or stops on the empty card.
   Timer {
     id: afterSent
     interval: 900
-    onTriggered: root.closePeek()
+    onTriggered: root.settlePeek(root.peekPane)
   }
 
   // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
@@ -2903,6 +3046,9 @@ Item {
       closePeek()
       return open(pane) ? "ok" : "refused"
     }
+    // Yielding (pinned, a click away): your window has the keys, so an answer
+    // key cannot reach the card until a click on it takes them back.
+    if (peekYielding) return "no keys"
     if (key === "tab") {
       // reflexd's ⇥ ("Next", after a checkbox list's choices) is the agent's
       // own answer, so it keeps the key while the card offers one; a card
@@ -2946,12 +3092,13 @@ Item {
     if (peekShown.via === "bus") return "refused"
     var id = peekShown.itemId
     if (typeof id !== "number" || !(id > 0)) return "refused"
+    peekDone = Rail.doneAdd(peekDone, id)
     peekPhase = "sending"
     post("/api/dismiss", { item: id }, function (status, v) {
       if (peekPhase !== "sending") return
       // Cleared once reflexd took it (an item already gone is cleared too), so
       // the card has nothing left to show; anything else keeps it, saying why.
-      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) closePeek()
+      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) settlePeek(peekPane)
       else failPeek("dismiss", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))
     })
     return "ok"
@@ -3007,6 +3154,162 @@ Item {
   readonly property int inboxQuestionAt: inboxQuestions.length ? Math.min(inboxQuestion, inboxQuestions.length - 1) : -1
   readonly property var inboxQuestionShown: inboxQuestionAt >= 0 ? inboxQuestions[inboxQuestionAt] : null
 
+  // Restart reflexd, open its log, quit Reflex: the rail's ⋯ menu (board 17.8,
+  // the Mac's ⋯ at the foot of its menu bar panel). linux/bin/reflex-daemon
+  // runs as an argv inside the shell, so it works while reflexd is down, which
+  // a queued action cannot (POST /api/action needs the reflexd it restarts).
+  // One run at a time: a second ask while one is out says "busy".
+  property bool daemonMenuOpen: false
+  property int daemonMenuSel: -1
+  property string daemonPhase: ""
+  property string daemonError: ""
+  property var daemonRuns: ({ restart: 0, log: 0, quit: 0 })
+  // Which verb daemonCtl is running, so its exit is read as that one's.
+  property string daemonVerb: ""
+  // The Mac's Diag.slow lines (Daemon.swift:231): the journal has them all,
+  // dump() the last ten.
+  property var slowCalls: []
+
+  readonly property string daemonBin: dataDir + "/bin/reflex-daemon"
+  readonly property int daemonAgents: agentState && Array.isArray(agentState.agents) ? agentState.agents.length : 0
+  readonly property var daemonMenuWords: ({
+    running: strings.t("daemon.running"),
+    runningOne: strings.t("daemon.runningOne"),
+    stopped: strings.t("daemon.stopped"),
+    restart: strings.t("daemon.restart"),
+    start: strings.t("daemon.start"),
+    restarting: strings.t("daemon.restarting"),
+    back: strings.t("daemon.back"),
+    failed: strings.t("daemon.failed"),
+    log: strings.t("daemon.log"),
+    quit: strings.t("daemon.quit")
+  })
+  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords)
+
+  function openDaemonMenu() {
+    daemonMenuOpen = true
+    daemonMenuSel = -1
+    return "open"
+  }
+
+  function closeDaemonMenu() {
+    daemonMenuOpen = false
+    daemonMenuSel = -1
+    return "closed"
+  }
+
+  function toggleDaemonMenu() {
+    if (daemonMenuOpen) return closeDaemonMenu()
+    return openDaemonMenu()
+  }
+
+  function daemonCounted(verb) {
+    var next = {}
+    for (var k in daemonRuns) next[k] = daemonRuns[k] || 0
+    next[verb] = (next[verb] || 0) + 1
+    daemonRuns = next
+  }
+
+  function runDaemon(verb) {
+    if (daemonCtl.running) return "busy"
+    daemonError = ""
+    daemonVerb = verb
+    daemonCtl.command = [daemonBin, verb]
+    daemonCounted(verb)
+    daemonCtl.running = true
+    return "ok"
+  }
+
+  // The Mac's restart(): stop, reset the counter, start. systemd owns the
+  // process here, so the helper clears a spent start limit before restarting.
+  function restartReflexd() {
+    if (daemonCtl.running) return "busy"
+    var out = runDaemon("restart")
+    if (out !== "ok") return out
+    daemonPhase = "restarting"
+    daemonGiveUp.restart()
+    return "ok"
+  }
+
+  function openReflexdLog() {
+    var out = runDaemon("log")
+    if (out === "ok") closeDaemonMenu()
+    return out
+  }
+
+  // Quit Reflex: the daemon and Machines' tunnels stop, the popup closes, and
+  // the rail draws its own down state from the socket going away.
+  function quitReflex() {
+    if (daemonCtl.running) return "busy"
+    daemonGiveUp.stop()
+    daemonPhase = "quit"
+    closeDaemonMenu()
+    closeInbox()
+    return runDaemon("quit")
+  }
+
+  function failDaemon(detail) {
+    daemonGiveUp.stop()
+    daemonPhase = "failed"
+    daemonError = Rail.clip(Rail.redact(String(detail || ""), token), 160)
+    // Open log is the one you want next, so it is picked for you.
+    daemonMenuSel = 1
+    notices = notices.concat([noticeArgv({
+      title: strings.t("daemon.failed"),
+      body: strings.t("daemon.failedBody"),
+      actions: [{ label: strings.t("daemon.log"), ipc: "openReflexdLog" }]
+    })])
+    sendNotice()
+    return "failed"
+  }
+
+  // The menu's keys, and the down card's two rows, which are these rows
+  // without Quit: up and down move the plate, enter runs it, and esc closes
+  // the menu rather than the popup. A bare enter in the down card starts
+  // reflexd (board 17.8).
+  function daemonMenuKey(key) {
+    var k = String(key || "")
+    var rows = daemonMenuRows.rows
+    var n = daemonMenuOpen ? rows.length : Math.min(2, rows.length)
+    if (n === 0) return "nothing"
+    if (k === "esc") {
+      if (!daemonMenuOpen) return "nothing"
+      closeDaemonMenu()
+      return "closed"
+    }
+    if (k === "up" || k === "down") {
+      var step = k === "up" ? -1 : 1
+      var sel = daemonMenuSel
+      if (sel < 0) sel = step > 0 ? 0 : n - 1
+      else sel = ((sel + step) % n + n) % n
+      daemonMenuSel = sel
+      return "ok"
+    }
+    if (k !== "enter") return "no such key"
+    var i = daemonMenuSel
+    if (i < 0) {
+      if (daemonMenuOpen) return "nothing"
+      i = 0
+    }
+    var row = i < n ? rows[i] : null
+    if (!row) return "nothing"
+    if (!Rail.daemonRowRuns(row, daemonPhase)) return "busy"
+    if (row.id === "restart") return restartReflexd()
+    if (row.id === "log") return openReflexdLog()
+    if (row.id === "quit") return quitReflex()
+    return "nothing"
+  }
+
+  // A slow call's line: the shell's own output, so it lands in the user journal
+  // under omarchy-shell (journalctl --user -t omarchy-shell), and the last ten
+  // stay in dump().
+  function noteSlow(line) {
+    if (line === "") return ""
+    console.warn("reflex.rail: " + line)
+    slowCalls = slowCalls.concat([line]).slice(-10)
+    return line
+  }
+
   function openInbox(screen) {
     var name = String(screen || "")
     if (name === "") return false
@@ -3022,6 +3325,8 @@ Item {
     inboxFilter = ""
     inboxFailure = ""
     inboxOpened++
+    daemonMenuOpen = false
+    daemonMenuSel = -1
     readFeed()
     return true
   }
@@ -3029,6 +3334,7 @@ Item {
   function closeInbox() {
     if (inboxScreen === "") return
     inboxScreen = ""
+    closeDaemonMenu()
     inboxCursor = -1
     inboxFilter = ""
     inboxFailure = ""
@@ -3191,24 +3497,22 @@ Item {
     return "ok"
   }
 
-  // The down state's Enter: a terminal, so you can start reflexd with the
-  // command the card shows.
-  function inboxOpenTerminal() {
-    closeInbox()
-    Util.execArgv(["xdg-terminal-exec"])
-    return "ok"
-  }
-
   // What a key on the card does. The card and `omarchy-shell reflex.rail
   // inboxKey` both come here, as Peek's keys do.
   function inboxKey(key) {
     if (inboxScreen === "") return "closed"
     var k = String(key || "")
+    // The ⋯ menu has the keys while it is open (board 17.8): its up, down,
+    // enter and esc never reach the rows under it, and esc closes the menu,
+    // not the popup.
+    if (daemonMenuOpen) return daemonMenuKey(k)
     if (k === "esc") {
       closeInbox()
       return "ok"
     }
-    if (k === "enter" && !connected) return inboxOpenTerminal()
+    // With reflexd down the card's two rows take up, down and enter, and a
+    // bare enter starts reflexd (board 17.8) instead of opening a terminal.
+    if (!connected && (k === "enter" || k === "up" || k === "down")) return daemonMenuKey(k)
     if (k === "tab") return inboxForward()
     if (k === "backtab") return inboxBack()
     if (k === "up") return inboxMove(-1)
@@ -3277,6 +3581,9 @@ Item {
       if (root.askOpen) {
         if (root.beadKeysHeld) root.closeBeadKeys()
         memoryFile.reload()
+        // An open Ask bar closes the card, pinned or not: it takes the
+        // screen, and a card under it would sit there with no keys.
+        if (root.peekPhase !== "") root.closePeek()
       }
     }
   }
@@ -3503,6 +3810,67 @@ Item {
     }
   }
 
+  // linux/bin/reflex-daemon, one run at a time: an argv, never a shell, and
+  // the helper drops reflexd's token before it calls systemctl.
+  Process {
+    id: daemonCtl
+    stderr: StdioCollector { id: daemonErr }
+    onExited: function (code) {
+      var verb = root.daemonVerb
+      root.daemonVerb = ""
+      var detail = Rail.clip(String(daemonErr.text || "").trim().split("\n")[0] || "", 160)
+      if (verb === "restart") {
+        if (code !== 0) {
+          root.failDaemon(detail !== "" ? detail : ("reflex-daemon restart exited " + code))
+          return
+        }
+        // systemctl is back: the link is what says reflexd answers.
+        root.failures = 0
+        root.connect()
+        return
+      }
+      if (code !== 0 && detail !== "") root.daemonError = detail
+    }
+  }
+
+  // Back: the menu says so for 1.2 s, then closes and the beads return.
+  Timer {
+    id: daemonBack
+    interval: 1200
+    repeat: false
+    onTriggered: {
+      root.daemonPhase = ""
+      root.closeDaemonMenu()
+    }
+  }
+
+  // A restart reflexd did not come back from in 30 s is said in the menu and
+  // in one notification, with Open log picked.
+  Timer {
+    id: daemonGiveUp
+    interval: 30000
+    repeat: false
+    onTriggered: if (root.daemonPhase === "restarting") root.failDaemon("")
+  }
+
+  onConnectedChanged: {
+    if (!connected) return
+    if (daemonPhase === "restarting") {
+      daemonGiveUp.stop()
+      daemonPhase = "back"
+      daemonBack.restart()
+      return
+    }
+    // Back by another road (a login, a `systemctl start`): the menu stops
+    // saying it did not come back.
+    if (daemonPhase === "failed" || daemonPhase === "quit") {
+      daemonBack.stop()
+      daemonPhase = ""
+      daemonError = ""
+      if (daemonMenuSel === 1) daemonMenuSel = -1
+    }
+  }
+
   // ---------------------------------------------------------------------
   // The mesh bus: what another machine asks this one (`reflex home ...`,
   // `reflex move self --to M`), which linux/bin/reflex-bus claims and holds
@@ -3516,11 +3884,9 @@ Item {
   // nothing for anyone, so Peek says that instead of "sent". A move is not
   // checked: its asker ends its turn as soon as Reflex accepts it.
   //
-  // Every machine request is asked here: the Mac's Settings pre-approval
-  // (`runApproval` / `fileApproval`, Mesh.swift:225-233) has no Linux
-  // counterpart yet, so nothing is run, listed or sent from another machine
-  // without your click. A deliberate deferral, not a silent gap
-  // (MoveButton-1.3).
+  // reflex-bus serves what Settings allows (settings.json fileApproval and
+  // runApproval, Mesh.swift:224) and holds the rest for you, so a request that
+  // reached here is one it is asking about, not one it already ran.
   readonly property string busBin: root.dataDir + "/bin/reflex-bus"
   // The requests waiting for you, as Rail.busRequests reads them.
   property var busPending: []
@@ -3587,6 +3953,9 @@ Item {
       afterSent.stop()
       receiptWait.stop()
       peekPhase = ""
+      // A machine request's card is opened by its mark or its notification: it
+      // takes the keys, pinned or not.
+      peekYielding = false
       peekPane = v.pane
       peekRouteItem = -1
       peekScreen = String(screen || "")
@@ -4110,6 +4479,7 @@ Item {
       answered: answered,
       updates: { behind: behindTools, target: updateTarget, runs: updateRuns },
       peeked: peeked,
+      peekPinned: peekPinned,
       waits: Object.keys(waits),
       settled: settled,
       arrivals: arrivals,
@@ -4129,6 +4499,7 @@ Item {
         failure: peekFailure,
         detail: peekDetail,
         focused: peekFocused,
+        yielding: peekYielding,
         count: peekCount,
         index: peekIndex,
         sent: peekSent,
@@ -4166,6 +4537,15 @@ Item {
         counts: inboxCounts,
         rows: inboxRows.map(function (r) { return r.type + " " + (r.head !== "" ? r.head : r.title) })
       },
+      // The ⋯ menu (board 17.8): what it shows now, and the last slow calls.
+      daemon: {
+        menu: daemonMenuOpen ? "open" : "closed",
+        sel: daemonMenuSel,
+        phase: daemonPhase,
+        error: daemonError,
+        runs: daemonRuns
+      },
+      slowCalls: slowCalls,
       inboxCount: view.inboxCount,
       inboxAsks: view.asks,
       feedOpen: view.posts,
@@ -4377,6 +4757,18 @@ Item {
     // Tab and shift+tab on the card: the next or previous waiting question,
     // the way the card's own ⇥ steps through them.
     function nextPeek(dir: int): string { return root.nextPeek(dir) }
+    // The pin (board 17.6): the lasting "keep Peek open" switch, which the
+    // card's header presses too. peekAway and peekTakeKeys stand in for the
+    // clicks the e2e has no pointer for. omarchy-shell passes the word as a
+    // string and Qt reads any non-empty string as true for a typed bool, so
+    // this takes a string and Rail.pinWord reads it: "true" pins, "false"
+    // unpins, any other word is refused and leaves the pin as it was.
+    function peekPin(on: string): string {
+      var w = Rail.pinWord(on)
+      return w === null ? "refused" : root.setPeekPinned(w)
+    }
+    function peekAway(): string { return root.awayPeek(false) }
+    function peekTakeKeys(): string { return root.takePeekKeys() }
     // A route item (reflexd asking where a request should go): Peek on it by
     // item id, and the Answer of its notice. No pane, so no terminal behind it.
     function peekRoute(item: string): string {
@@ -4428,6 +4820,12 @@ Item {
     }
     function inboxKey(key: string): string { return root.inboxKey(key) }
     function inboxSelectAt(i: int): string { return root.inboxSelect(i) ? "ok" : "refused" }
+    // The ⋯ menu (board 17.8), and its three verbs for the failed-restart
+    // notification's Open log and for the e2e.
+    function daemonMenu(): string { return root.daemonMenuOpen ? "open" : "closed" }
+    function restartReflexd(): string { return root.restartReflexd() }
+    function openReflexdLog(): string { return root.openReflexdLog() }
+    function quitReflex(): string { return root.quitReflex() }
     // A machine request's Answer: Peek on it, on the focused monitor.
     function bus(id: string): string {
       return root.openBus(id, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "") ? "ok" : "gone"

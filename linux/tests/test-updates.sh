@@ -220,4 +220,42 @@ REFLEX_DATA="$d/data2" PATH="$d/nojev:/usr/bin:/bin" sh "$subject" ||
 [ "$(cut -f1 "$d/data2/updates.tsv" | tr '\n' ' ')" = "herdr-core herdr " ] || fail "rows without jev-fabric:
 $(cat "$d/data2/updates.tsv")"
 
+# --stamp: the build install.sh writes into linux-hub.json, which About shows
+# (scripts/build-app.sh:81-85). The number of commits and the short commit come
+# from the checkout itself; a field of the wrong shape becomes "", so a
+# hand-made VERSION cannot put its own text in About.
+if command -v git > /dev/null 2>&1; then
+  mkdir -p "$d/repo"
+  printf '9.8.7\n' > "$d/repo/VERSION"
+  git -C "$d/repo" init --quiet
+  git -C "$d/repo" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m one
+  git -C "$d/repo" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m two
+  stamped=$(sh "$subject" --stamp "$d/repo") || fail "--stamp exited $?"
+  printf '%s\n' "$stamped" | jq -e . > /dev/null || fail "--stamp is not JSON: $stamped"
+  [ "$(printf '%s\n' "$stamped" | wc -l)" = 1 ] || fail "--stamp printed more than one line: $stamped"
+  [ "$(printf '%s\n' "$stamped" | jq -r .os)" = linux ] || fail "--stamp os: $stamped"
+  [ "$(printf '%s\n' "$stamped" | jq -r .version)" = 9.8.7 ] || fail "--stamp version: $stamped"
+  [ "$(printf '%s\n' "$stamped" | jq -r .build)" = 2 ] || fail "--stamp build: $stamped"
+  head=$(git -C "$d/repo" rev-parse --short HEAD)
+  [ "$(printf '%s\n' "$stamped" | jq -r .commit)" = "$head" ] || fail "--stamp commit: $stamped (want $head)"
+else
+  echo "skip: --stamp against a real checkout needs git"
+fi
+
+# A folder that is not a checkout and has no VERSION still answers, with every
+# field empty: install.sh's fallback is for a run that cannot answer at all.
+plain=$(sh "$subject" --stamp "$d/nowhere") || fail "--stamp on a plain folder exited $?"
+printf '%s\n' "$plain" | jq -e '.os == "linux" and .version == "" and .build == "" and .commit == ""' > /dev/null ||
+  fail "--stamp on a plain folder: $plain"
+
+# A VERSION that is not a version is dropped rather than printed, and the
+# whitespace around a real one is trimmed off.
+mkdir -p "$d/badver" "$d/trimver"
+printf '<b>x\n' > "$d/badver/VERSION"
+printf '  9.8.7  \n' > "$d/trimver/VERSION"
+bad=$(sh "$subject" --stamp "$d/badver") || fail "--stamp on a bad VERSION exited $?"
+[ "$(printf '%s\n' "$bad" | jq -r .version)" = "" ] || fail "a bad VERSION reached the hub file: $bad"
+trimmed=$(sh "$subject" --stamp "$d/trimver") || fail "--stamp on a padded VERSION exited $?"
+[ "$(printf '%s\n' "$trimmed" | jq -r .version)" = 9.8.7 ] || fail "a padded VERSION was not trimmed: $trimmed"
+
 echo "ok: reflex-updates"

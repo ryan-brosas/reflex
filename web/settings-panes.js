@@ -27,7 +27,7 @@
       glyph: '❯',
       tint: '#5c8cff',
       blurb: 'The tab and rail at the right edge of your screen.',
-      keywords: 'edge tab rail hover delay rest questions surface visible sliver menu bar menubar status icon dock',
+      keywords: 'edge tab rail hover delay rest questions surface visible sliver menu bar menubar status icon dock keep the rail open keep peek open pin pinned',
     },
     {
       id: 'terminal',
@@ -153,7 +153,158 @@
     }
   }
 
-  const api = {PANES, matches, filterPanes, paneById, openPane, travel}
+  // Settings › Machines › TrustSection (SettingsView.swift:1272): what a
+  // session on another machine may do here without asking you. Same values,
+  // same order, and "this desktop" for the Mac's "this Mac" (GLOSSARY:
+  // Machine, Hub). reflexd already stores and validates both (ADR 0004).
+  const APPROVALS = {
+    fileApproval: [
+      ['ask', 'Ask every time'],
+      ['made', 'Allow for sandboxes Reflex made'],
+      ['always', 'Always allow'],
+    ],
+    runApproval: [
+      ['ask', 'Ask every time'],
+      ['macs', 'Allow from my machines'],
+      ['always', 'Always allow'],
+    ],
+  }
+
+  // A stored value outside its key's set is no answer at all: the picker falls
+  // back to the first one, and reflex-bus treats it as ask (fail closed).
+  function approvalValue(settings, key) {
+    const choices = Object.prototype.hasOwnProperty.call(APPROVALS, key) ? APPROVALS[key] : []
+    const raw = settings && typeof settings === 'object' ? settings[key] : undefined
+    return choices.some((c) => c[0] === raw) ? raw : 'ask'
+  }
+
+  // SettingsView.swift:1303-1305, the TrustSection footer and whether it reads
+  // as a warning: "always" runs a sandbox's commands here without asking.
+  function approvalFooter(run) {
+    return run === 'always'
+      ? {text: 'Commands from boat and instabox sandboxes run here without asking.', warn: true}
+      : {text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.', warn: false}
+  }
+
+
+  // Setup's live checks (SettingsView.swift:2446 CheckRow), as
+  // reflex-doctor --json prints them through the allowlisted `doctor` action.
+  // ok is recomputed from state, so a hand-written row cannot claim a pass,
+  // and an unknown state counts as a failure rather than a quiet pass.
+  const CHECK_STATES = ['ok', 'info', 'warn', 'fail']
+
+  function parseSetupChecks(data) {
+    if (!Array.isArray(data)) return null
+    const rows = []
+    for (const raw of data) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+      const title = typeof raw.title === 'string' ? raw.title.trim() : ''
+      if (!id || !title) continue
+      const state = CHECK_STATES.includes(raw.state) ? raw.state : 'fail'
+      rows.push({
+        id,
+        title,
+        state,
+        ok: state === 'ok' || state === 'info',
+        detail: typeof raw.detail === 'string' ? raw.detail : '',
+        fix: typeof raw.fix === 'string' ? raw.fix : '',
+      })
+    }
+    return rows
+  }
+
+  function setupMissing(rows) {
+    return Array.isArray(rows) ? rows.filter((r) => r && r.ok === false).length : 0
+  }
+
+  // SettingsView.swift:2480 — About's one line naming the build this is:
+  // `Version 0.1.203 (1234 · 52d957a)`, with the Mac's own fallbacks dev, –
+  // and dev. linux-hub.json is a plain file beside the page, so each field is
+  // re-checked here and a value of the wrong shape reads as unknown rather
+  // than being printed.
+  const ABOUT_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/
+  const ABOUT_BUILD_RE = /^[0-9]+$/
+  const ABOUT_COMMIT_RE = /^[0-9a-f]{4,40}$/
+
+  function aboutVersion(hub) {
+    if (!hub || typeof hub !== 'object' || Array.isArray(hub)) return ''
+    if (hub.os !== 'linux') return ''
+    const pick = (value, re) => (typeof value === 'string' && re.test(value) ? value : '')
+    const version = pick(hub.version, ABOUT_VERSION_RE)
+    const build = pick(hub.build, ABOUT_BUILD_RE)
+    const commit = pick(hub.commit, ABOUT_COMMIT_RE)
+    return `Version ${version || 'dev'} (${build || '–'} · ${commit || 'dev'})`
+  }
+
+  // SettingsView.swift:380-392 — the reflexd section's line: the count while it
+  // runs, 'reflexd stopped' when it does not, and the two restart phases. The
+  // Mac puts lastError under 'Stopped', so a failed restart keeps its first
+  // line here. Tone is the identity dot's colour: done, idle or waiting.
+  function daemonLine(s) {
+    const v = s || {}
+    const phase = String(v.phase == null ? '' : v.phase)
+    const err = String(v.error == null ? '' : v.error).trim()
+    if (phase === 'restarting') return {line: 'Restarting reflexd\u2026', tone: 'idle'}
+    if (phase === 'failed') {
+      return {line: err ? `reflexd didn't come back \u00b7 ${err}` : "reflexd didn't come back", tone: 'waiting'}
+    }
+    if (v.offline) return {line: 'reflexd stopped', tone: 'idle'}
+    // Not offline and no state yet is the page still connecting, as at every
+    // boot: it has not heard that reflexd is down.
+    if (!v.hasState) return {line: 'connecting\u2026', tone: 'idle'}
+    const n = Math.floor(Number(v.agents))
+    const count = Number.isFinite(n) && n > 0 ? n : 0
+    return {line: count === 1 ? '1 agent' : `${count} agents`, tone: 'done'}
+  }
+
+  // The one client for queued actions: queues a reflex-actions job through
+  // ADR 0004's /api/action and waits for its done receipt (reflexd only writes
+  // the queue file, a user service runs it and drops the result under
+  // actions/done, capped at 256 KB, and a result cut that short carries no
+  // `data`). `call(path, body)` is the page's api(): a body POSTs, none GETs.
+  // Resolves the job's own result ({ok, text, data?}), or {ok:false, text} when
+  // it was not queued, was refused, or never finished ({timedOut:true}).
+  //
+  // opts: timeoutMs (15000) and everyMs (250) set the wait. `tolerant` is for
+  // a job that stops the reflexd answering (restart): there a thrown fetch or
+  // a non-ok answer is "not yet"; otherwise a throw (the page's 'token' error)
+  // reaches the caller and a non-ok answer ends the wait. now and sleep are the
+  // clock, for tests.
+  const ACTION_ID = /^[0-9a-f]{16}$/
+
+  async function queueAction(call, action, args, opts) {
+    const o = opts || {}
+    const timeoutMs = Number.isFinite(o.timeoutMs) && o.timeoutMs >= 0 ? o.timeoutMs : 15000
+    const everyMs = Number.isFinite(o.everyMs) && o.everyMs > 0 ? o.everyMs : 250
+    const tolerant = o.tolerant === true
+    const now = typeof o.now === 'function' ? o.now : () => Date.now()
+    const sleep = typeof o.sleep === 'function' ? o.sleep : (ms) => new Promise((r) => setTimeout(r, ms))
+    const ask = async (path, body) => {
+      try {
+        return await call(path, body)
+      } catch (err) {
+        if (!tolerant) throw err
+        return null
+      }
+    }
+    const q = await ask('/api/action', {action, args: Array.isArray(args) ? args : []})
+    if (!q || q.ok === false || typeof q.id !== 'string' || !ACTION_ID.test(q.id)) {
+      return {ok: false, text: (q && typeof q.error === 'string' && q.error) || 'reflexd did not queue that action.'}
+    }
+    const started = now()
+    for (;;) {
+      const r = await ask('/api/action?id=' + q.id)
+      if (r && r.state === 'done' && r.ok !== false) {
+        return r.result && typeof r.result === 'object' ? r.result : {ok: false, text: 'reflex-actions answered nothing.'}
+      }
+      if (!tolerant && r && r.ok === false) return {ok: false, text: (typeof r.error === 'string' && r.error) || 'Action failed.'}
+      if (now() - started >= timeoutMs) return {ok: false, text: 'Timed out waiting for reflex-actions.', timedOut: true}
+      await sleep(everyMs)
+    }
+  }
+
+  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing, aboutVersion, daemonLine, queueAction}
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
 })()

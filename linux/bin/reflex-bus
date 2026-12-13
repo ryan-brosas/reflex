@@ -40,10 +40,12 @@
 #              where it was. A turn that started while the files went is
 #              waited out: nothing is closed mid-turn.
 #   run, ls, fetch
-#              yours to approve (Run / Show / Send, or Not Now, in Peek): the
-#              command runs there (`reflex run-at`), the folder is listed
-#              there (`reflex list`), each file copied to the same ~ path on
-#              the machine that asked, where its session waits (`reflex
+#              yours to approve unless Settings allows it (settings.json
+#              fileApproval/runApproval, Mesh.swift:224): the Peek card
+#              offers Run / Show / Send, or Not Now. The command runs there
+#              (`reflex run-at`), the folder is listed there (`reflex list`),
+#              each file copied to the same ~ path on the
+#              machine that asked, where its session waits (`reflex
 #              copy`: a Mac copies to r.machine, the bus the request was read
 #              from, Mesh.swift:289). The machine the request names (`on`,
 #              from `reflex on MACHINE ...`) is where they happen; one
@@ -174,6 +176,72 @@ machines() {
 made_here() { # made_here NAME
   [ -n "$1" ] || return 1
   [ -f "$data/boat/machines/$1" ] || [ -f "$data/boat/shared/$1" ]
+}
+
+# A machine Reflex made here: a record of its own, and not one another Reflex
+# made and shared, which only says that (HerdrCore.madeByReflex, :283-287).
+# "made" in Settings means this, not `made_here`.
+made_by_us() { # made_by_us NAME
+  case ${1:-} in "" | .* | */*) return 1 ;; esac
+  [ -f "$data/boat/machines/$1" ]
+}
+
+# A call that hangs must not hold the bus: hc gets a deadline, as a Mac's
+# HerdrCore.call and a machine row's own commands give it one.
+tmo() { # tmo SECONDS COMMAND...
+  n=$1
+  shift
+  if command -v timeout > /dev/null 2>&1; then timeout "$n" "$@"; else "$@"; fi
+}
+
+# A machine hc lists and does not call short-lived: one of yours, as a Mac's
+# CoreMachines.known reads it (HerdrCore.swift:233, :257). Not this machine, and
+# any failure means no, so a request is asked (fail closed).
+my_machine() { # my_machine NAME
+  case ${1:-} in "" | .) return 1 ;; esac
+  list=$(tmo 10 hc machine ls --json 2> /dev/null) || return 1
+  [ -n "$list" ] || return 1
+  printf '%s\n' "$list" | jq -e --arg n "$1" '(.machines // [])
+    | map(select(type == "object" and .name == $n and (.temporary != true)))
+    | length > 0' > /dev/null 2>&1
+}
+
+# What Settings allows from another machine (the Mac's HomeRequests.allowed,
+# Mesh.swift:224-240), read on every request so a change needs no restart. A
+# file, key or value this does not know reads as ask: nothing is allowed by
+# accident. "made" and "macs" for the other key are unknown values here too.
+approval() { # approval KEY
+  v=
+  [ -f "$data/settings.json" ] &&
+    v=$(jq -r --arg k "$1" '.[$k] // "ask" | tostring' "$data/settings.json" 2> /dev/null)
+  case $v in ask | made | macs | always) printf '%s\n' "$v" ;; *) printf 'ask\n' ;; esac
+}
+
+# Whether this request may be served now (0) or is yours to approve (1).
+# MACHINE is the bus it was found on: "." for this machine, the asker's name
+# otherwise (a Mac's r.machine). For run, "always" is everything and "macs" is
+# another machine hc lists that Reflex did not make; for ls and fetch, "always"
+# is everything and "made" is a machine Reflex made.
+allowed() { # allowed MACHINE OP
+  case $2 in
+    run)
+      case $(approval runApproval) in
+        always) return 0 ;;
+        macs)
+          if [ "$1" != . ] && ! made_by_us "$1" && my_machine "$1"; then return 0; fi
+          ;;
+      esac
+      ;;
+    ls | fetch)
+      case $(approval fileApproval) in
+        always) return 0 ;;
+        made)
+          if made_by_us "$1"; then return 0; fi
+          ;;
+      esac
+      ;;
+  esac
+  return 1
 }
 
 # The machine list as the answer to `machines` has it: each name marked the
@@ -450,6 +518,24 @@ $(machine_list)"
       on=$(field "$1" on)
       if [ -n "$on" ] && ! resolve_machine "$on" > /dev/null 2>&1; then
         no_machine "$id" "$on"
+        return 0
+      fi
+      # What Settings allows is served now, as a Mac serves one before it asks
+      # anyone (Mesh.swift:209-224); the rest waits for you.
+      if allowed "$bus_machine" "$op"; then
+        if ! asking "$bus_machine" "$id"; then
+          stopped "$id" "$op"
+          return 0
+        fi
+        # (Its own turn: a long run does not hold the batch or the listener the
+        # request came through, as a Mac serves one in a Task.)
+        (
+          case $op in
+            run) do_run "$1" ;;
+            ls) do_ls "$1" ;;
+            fetch) do_fetch "$1" ;;
+          esac
+        ) < /dev/null &
         return 0
       fi
       keep "$bus_machine" "$id" "$1" "$pane" || say "could not keep $id for you"
@@ -767,7 +853,12 @@ do_fetch() { # do_fetch JSON
       # which is no answer to give the agent. It goes to the machine that
       # asked, not to this one, even when the files are here: a session this
       # machine moved to another machine asks for them from there.)
-      errf=$data/copy.$$.err
+      # (One file per request: requests run in background subshells that
+      # share $$, so a pid-named file would be shared between them.)
+      if ! errf=$(mktemp "$data/copy.XXXXXX" 2> /dev/null); then
+        reply "$id" 0 "Reflex couldn't send it: no room to work in $data"
+        return 1
+      fi
       if ! got=$("$reflex_bin" copy "$bus_machine" "$p" --from "$origin" 2> "$errf"); then
         why=$(head -n 1 "$errf" 2> /dev/null)
         rm -f "$errf"

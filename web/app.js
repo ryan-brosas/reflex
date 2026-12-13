@@ -79,6 +79,18 @@
     return r.json()
   }
 
+  // The page's one way to run a queued action (ADR 0004): queue it, wait for
+  // its done receipt, resolve the job's result. The loop is queueAction in
+  // settings-panes.js, where its tests are; options are {timeoutMs = 15000,
+  // everyMs = 250, tolerant = false}.
+  function runAction(action, args = [], options) {
+    const rx = settingsRegistry()
+    if (!rx || typeof rx.queueAction !== 'function') {
+      return Promise.resolve({ok: false, text: 'The settings helpers did not load.'})
+    }
+    return rx.queueAction(api, action, args, options)
+  }
+
   async function ensureSessionCookie() {
     if (!token) return
     try {
@@ -132,8 +144,6 @@
   }
 
   let appearance = store.get('reflex.appearance', 'system')
-  let themeName = store.get('reflex.term', 'Auto')
-  if (themeName !== 'Auto' && !THEMES[themeName]) themeName = 'Auto'
   let fontSize = Number(store.get('reflex.fs', '12')) || 12
   let kbdScale = store.get('reflex.kbdScale', 'normal')
   let kbdHaptics = store.get('reflex.haptics', '1') !== '0'
@@ -160,7 +170,44 @@
 
   const mq = matchMedia('(prefers-color-scheme: dark)')
   const isDark = () => appearance === 'dark' || (appearance === 'system' && mq.matches)
-  const termTheme = () => THEMES[themeName === 'Auto' ? (isDark() ? 'Tokyo Night' : 'Tokyo Night Day') : themeName]
+  // Two theme slots (Themes.swift:93-99). reflex.term is the single theme of
+  // earlier versions: term-themes.js migrate() fills the slot its background
+  // suits, and reflex.term is never written again.
+  const TT = globalThis.ReflexTermThemes
+  const initialSlots = TT
+    ? TT.migrate(
+        {
+          legacy: store.get('reflex.term', ''),
+          dark: store.get('reflex.termDark', ''),
+          light: store.get('reflex.termLight', ''),
+        },
+        THEMES,
+      )
+    : {dark: 'Tokyo Night', light: 'Tokyo Night Day'}
+  let termDark = initialSlots.dark
+  let termLight = initialSlots.light
+  let termLinked = store.get('reflex.termLinked', '1') !== '0'
+  let termEditSlot = isDark() ? 'dark' : 'light'
+  // Themes in $REFLEX_DATA/themes, listed in /themes.json by reflex-themes: an
+  // imported file wins over a built-in of the same name (Themes.swift:260-289).
+  let importedThemes = {}
+  const allThemes = () => ({...THEMES, ...importedThemes})
+  const activeSlot = () => (isDark() ? 'dark' : 'light')
+  const editingSlot = () => (termEditSlot === 'light' ? 'light' : 'dark')
+  const termTheme = () => {
+    const name = activeSlot() === 'dark' ? termDark : termLight
+    return allThemes()[name] || THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
+  }
+
+  function applyTermSlot(name, slot) {
+    if (!TT) return
+    const next = TT.select({dark: termDark, light: termLight}, name, slot, Object.keys(allThemes()), termLinked)
+    termDark = next.dark
+    termLight = next.light
+    store.set('reflex.termDark', termDark)
+    store.set('reflex.termLight', termLight)
+    applyTheme()
+  }
   const isLightHex = (hex) => {
     const n = parseInt(hex.slice(1), 16)
     return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.6
@@ -477,6 +524,22 @@
   // screen unchecked; a link word this list does not name reads as off.
   let machinesState = null
 
+  // Settings › Machines › What agents elsewhere may do: fileApproval and
+  // runApproval as reflexd has them in settings.json (Mesh-1.2). The
+  // daemon answers GET/POST /api/settings under ADR 0004, allows these two keys
+  // to a loopback caller only, and says local:false to a phone; linux/bin/
+  // reflex-bus reads the file itself before it serves one request. Remembered
+  // as {settings, local, at} so a picker drawn on the next tick does not fetch
+  // again, and never believed for longer than APPROVALS_FRESH_MS.
+  let approvals = null
+  // Whether reflexd saw this page as the desktop itself (GET /api/settings says
+  // `local`), null until it has said. Desktop-only actions (Show in Files, Show
+  // themes folder) are drawn only for true: a phone gets a 403 from them.
+  let hubLocal = null
+  let approvalsError = ''
+  let approvalsBusy = false
+  const APPROVALS_FRESH_MS = 10_000
+
   // Main Reflex computer config (default harness/profile, signed-in choices, default machine)
   const DEFAULT_HARNESS_CHOICES = ['claude', 'codex', 'agy', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok']
   let serverConfig = {
@@ -507,6 +570,7 @@
     grok: '#8c8c8c',
   }
   let profilesSnap = null
+  let planUsage = null
   let profilesReadAt = 0
   let profilesReading = false
   let profilesDraft = ''
@@ -806,8 +870,10 @@
     termCtrl?.setTheme(t)
     const sel = $('sTheme')
     if (sel) {
-      sel.innerHTML = ['Auto', ...Object.keys(THEMES)]
-        .map((n) => `<option value="${esc(n)}"${n === themeName ? ' selected' : ''}>${esc(n)}</option>`)
+      const inUse = activeSlot() === 'dark' ? termDark : termLight
+      sel.innerHTML = Object.keys(allThemes())
+        .sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
+        .map((n) => `<option value="${esc(n)}"${n === inUse ? ' selected' : ''}>${esc(n)}</option>`)
         .join('')
     }
   }
@@ -817,6 +883,99 @@
     else document.documentElement.dataset.theme = appearance
     applyTheme()
     if (activeTab === 'settings') render()
+  }
+
+  // The theme rows show a failed action as a toast, so a thrown fetch becomes
+  // the same {ok, text} a refused action gives.
+  function themeActionFailed(err) {
+    return {ok: false, text: err?.message === 'token' ? 'Not authorised.' : 'Action failed.'}
+  }
+
+  // /themes.json is static, so a phone reads it too, and it holds names and
+  // colours only (ADR 0004). A Mac's copy of web/ has no such file: that is no
+  // imported themes, not an error.
+  function themeMap(doc) {
+    const list = Array.isArray(doc?.themes) ? doc.themes : []
+    const out = {}
+    for (const t of list) {
+      if (!t || typeof t.name !== 'string' || !t.name || typeof t.background !== 'string') continue
+      out[t.name] = TT ? TT.toTuple(t) : [t.background, t.foreground || '', '']
+    }
+    return out
+  }
+
+  // A record that carries no list (the queue drops one once it passes its
+  // size cap) is not an empty list: null tells the caller to read the static
+  // /themes.json, which is always complete.
+  function adoptThemes(doc) {
+    if (!doc || !Array.isArray(doc.themes)) return null
+    const next = themeMap(doc)
+    const changed = JSON.stringify(next) !== JSON.stringify(importedThemes)
+    importedThemes = next
+    return changed
+  }
+
+  async function refreshThemes() {
+    try {
+      const r = await fetch('themes.json', {cache: 'no-store', credentials: 'same-origin'})
+      if (!r.ok) return
+      if (adoptThemes(await r.json())) applyTheme()
+    } catch {}
+  }
+
+  // The terminal pane rescans the folder each time it opens, so a theme
+  // dropped in by hand reaches the picker without a restart.
+  function rescanThemes() {
+    if (!TT || !linuxHubHere() || settingsNav.pane !== 'terminal') return
+    void runAction('themesList').catch(themeActionFailed).then((res) => {
+      if (!res || res.ok === false) return
+      const changed = adoptThemes(res.data)
+      if (changed === null) return void refreshThemes()
+      if (!changed) return
+      applyTheme()
+      if (activeTab === 'settings') render()
+    })
+  }
+
+  // Import Theme… (Themes.swift:17-41): the browser reads the file, the helper
+  // writes it. A file whose first background line is missing is not a theme.
+  async function importThemeFiles(files) {
+    if (!TT || !linuxHubHere()) return
+    const bad = "Couldn't import it. That file isn't a Ghostty theme."
+    let first = ''
+    let firstBg = ''
+    let stale = false
+    for (const file of files) {
+      let text = ''
+      try {
+        text = await file.text()
+      } catch {
+        toast(bad, {bad: true})
+        continue
+      }
+      const theme = TT.parseGhostty(file.name || '', text)
+      const args = theme && TT.importArgs(file.name || '', theme)
+      if (!args) {
+        toast(bad, {bad: true})
+        continue
+      }
+      const res = await runAction('themeImport', args).catch(themeActionFailed)
+      if (!res || res.ok === false) {
+        toast(res?.text || bad, {bad: true})
+        continue
+      }
+      if (adoptThemes(res.data) === null) stale = true
+      if (!first) {
+        first = args[0]
+        firstBg = theme.background
+      }
+      toast(res.text || `Imported ${args[0]}.`)
+    }
+    if (!first) return
+    termEditSlot = TT.isDarkBg(firstBg) ? 'dark' : 'light'
+    applyTermSlot(first, termEditSlot)
+    render()
+    if (stale) void refreshThemes()
   }
 
   mq.addEventListener('change', () => {
@@ -968,6 +1127,7 @@
         if (Array.isArray(msg.agents)) {
           state = applyIncomingState(msg)
           offline = false
+          noteDaemonBack()
           reconcileStarts()
           void refreshStopped()
           const nextRev = msg.feed && typeof msg.feed.rev === 'number' ? msg.feed.rev : -1
@@ -993,6 +1153,7 @@
       authed = true
       state = applyIncomingState(next)
       offline = false
+      noteDaemonBack()
       reconcileStarts()
       void refreshStopped()
       const nextRev = next?.feed && typeof next.feed.rev === 'number' ? next.feed.rev : -1
@@ -1950,6 +2111,37 @@
       if (!opts.fromPop) syncNavHistory()
       syncFeedKeys()
     }
+  }
+
+  // A text the page already holds, in the same sheet a file is read in: the
+  // daemon log comes back as text from GET /api/action, and nothing of it is
+  // written under web/, which is served without the token (ADR 0004).
+  function openTextReader(title, sub, text) {
+    const modal = $('docReader')
+    const titleEl = $('docReaderTitle')
+    const pathEl = $('docReaderPath')
+    const bodyEl = $('docReaderBody')
+    const copyBtn = $('docReaderCopy')
+    if (!modal || !bodyEl) return
+    if (docReaderCloseTimer) {
+      clearTimeout(docReaderCloseTimer)
+      docReaderCloseTimer = null
+    }
+    docReaderSeq++
+    docReaderRawText = String(text == null ? '' : text)
+    if (titleEl) titleEl.textContent = String(title || 'Document')
+    if (pathEl) pathEl.textContent = String(sub || '')
+    if (copyBtn) {
+      copyBtn.disabled = docReaderRawText === ''
+      copyBtn.textContent = 'Copy'
+    }
+    bodyEl.innerHTML = docReaderRawText.trim()
+      ? `<pre class="doc-reader-raw">${esc(docReaderRawText)}</pre>`
+      : `<div class="doc-reader-state">Nothing in it.</div>`
+    docReaderOpen = true
+    modal.hidden = false
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => modal.classList?.add('open'))
+    else modal.classList?.add('open')
   }
 
   // ---------- Desktops (Voxl) API ----------
@@ -3271,6 +3463,47 @@
     return Boolean(profilesSnap && profilesSnap.keys && profilesSnap.keys.available)
   }
 
+  function planUsageSignature(map) {
+    if (!map) return ''
+    return [...map.values()]
+      .map(
+        (u) =>
+          `${u.profile}|${u.plan || ''}|${u.at}|${u.error || ''}|` +
+          u.windows.map((w) => `${w.label}:${w.percent}:${w.resetsAt}`).join(','),
+      )
+      .join(';')
+  }
+
+  // Only the Profiles pane draws the plan bars, so only it asks for them.
+  function profilesPaneVisible() {
+    if (!authed || activeTab !== 'settings') return false
+    const rx = settingsRegistry()
+    return Boolean(rx) && settingsNav.pane === 'profiles'
+  }
+
+  // Each profile's plan, as reflex-keys reports it: `reflex profiles usage`
+  // saves that answer to profile-usage.json every 3 min (its timer), mode 0600.
+  // reflexd serves web/ to anyone, so the page reads the file through the
+  // `profileUsage` action, behind its token. Like Memory, it runs when the pane
+  // opens and when the page comes back, never on a timer: each call is a
+  // systemd path activation of reflex-actions. A Mac has no runner and no file,
+  // so the cards stay as they are there. A call that failed keeps the last bars.
+  async function refreshPlanUsage() {
+    if (!linuxHubHere() || !profilesPaneVisible()) return
+    let next = null
+    try {
+      const res = await runAction('profileUsage')
+      const plan = globalThis.ReflexPlanUsage
+      if (!res || !res.ok) return
+      if (plan && Array.isArray(res.data)) next = plan.parse(res.data)
+    } catch {
+      return
+    }
+    const before = planUsageSignature(planUsage)
+    planUsage = next
+    if (activeTab === 'settings' && planUsageSignature(planUsage) !== before) render()
+  }
+
   // What reflex-keys says about one profile's login: true, false, or null
   // while nothing is known (the Mac's ProfilesModel.signedIn).
   function loginWorks(row) {
@@ -3394,6 +3627,7 @@
     const parts = splitHarnessSpec(spec)
     const kind = parts.kind
     const login = profileLoginRows().find((r) => r.profile === spec) || null
+    const usage = planUsage ? planUsage.get(spec) || null : null
     const works = loginWorks(login)
     const isDefault = placeDefaults({name: ''})[kind] === parts.profile
     const missing = works === false
@@ -3409,7 +3643,9 @@
       // A rotating login is a placeholder on every machine but the holder: no
       // token of its own here, refreshed by the machine that keeps it.
       const placeholder = String(login.login || '') === 'placeholder'
-      const says = [placeholder ? `Kept fresh by ${login.holder || 'the machine that holds it'}` : 'Signed in']
+      const says = []
+      if (usage && usage.plan) says.push(String(usage.plan))
+      says.push(placeholder ? `Kept fresh by ${login.holder || 'the machine that holds it'}` : 'Signed in')
       if (isDefault) says.push(`a bare ${kind} here starts as ${spec}`)
       if (login.holder && !placeholder) {
         says.push(login.here === 'holder' ? 'kept fresh here' : `kept fresh by ${login.holder}`)
@@ -3459,6 +3695,9 @@
       '</span></div>' +
       warnings.map((w) => `<div class="prof-warn">${esc(String(w))}</div>`).join('') +
       (behind.length ? `<div class="prof-warn">Behind on ${esc(behind.join(', '))}</div>` : '') +
+      (usage && globalThis.ReflexPlanUsage
+        ? globalThis.ReflexPlanUsage.barsHtml(usage, kind, HARNESS_TINT[kind] || '', Date.now(), esc)
+        : '') +
       '</div>'
     )
   }
@@ -3551,7 +3790,12 @@
     h += '<div class="section"><div class="label">Accounts'
     h +=
       '<button type="button" class="prof-refresh" data-prof-run="reflex profiles" title="Copy: reflex profiles — writes the file this page reads; open Settings again to see it">Copy · refresh</button>'
-    h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div></div></div>'
+    h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div>'
+    h +=
+      '<div class="prof-detail">Usage is each plan\'s, as Claude, ChatGPT and Antigravity report it, ' +
+      'read every few minutes: where a plan has both, a bar is its week and the bright line through it ' +
+      'its 5 hours. Hover a bar for its numbers.</div>'
+    h += '</div></div>'
 
     h += '<div class="section"><div class="label">Default on each machine</div><div class="group">'
     for (const place of machinePlaces()) h += machinePlaceRow(place)
@@ -3932,6 +4176,189 @@
     </div></div>`
   }
 
+  // ---------- Settings › Routing: memory (Linux hub only) ----------
+  // memory.json holds the Ask bar's recent sends and every route you overrode.
+  // This page never reads that file: ADR 0004 keeps it behind the token, so
+  // memoryList, memoryRemove and memoryForget travel through /api/action and
+  // this block renders what reflex-actions answered.
+  let memoryData = null
+  let memoryBusy = false
+  let memoryNote = ''
+  let memoryExpanded = false
+  let memoryConfirm = false
+
+  // An ID the queue accepts: the entry's id plus its own `at`, so a list and a
+  // click cannot disagree about which row the × meant.
+  const MEMORY_ID = /^(send|corr|correction|s|c):[0-9]{1,6}(:[0-9]{1,16})?$/
+
+  function memoryLists(d) {
+    if (!d || typeof d !== 'object') return null
+    if (!Array.isArray(d.sends) || !Array.isArray(d.corrections)) return null
+    return {sends: d.sends, corrections: d.corrections}
+  }
+
+  // The Mac's memorySummary (RoutingPane.swift:871), whose last sentence names
+  // the hub because this page may be on a phone.
+  function memorySummary() {
+    const l = memoryLists(memoryData) || {sends: [], corrections: []}
+    const nc = l.corrections.length
+    const ns = l.sends.length
+    if (!nc && !ns) {
+      return 'Remembers your recent sends (6 hours) so follow-ups like \u201calso add tests there\u201d land in the same session, plus any route you override. Kept on the hub.'
+    }
+    const parts = []
+    if (nc > 0) parts.push(`${nc} learned ${nc === 1 ? 'correction' : 'corrections'}`)
+    if (ns > 0) parts.push(`${ns} recent ${ns === 1 ? 'send' : 'sends'}`)
+    return parts.join(' \u00b7 ') + '. Kept on the hub.'
+  }
+
+  // How many entries the confirm row promises to clear, with the Mac's plurals.
+  function memoryClearLine() {
+    const l = memoryLists(memoryData) || {sends: [], corrections: []}
+    const nc = l.corrections.length
+    const ns = l.sends.length
+    return `Clears ${nc} learned ${nc === 1 ? 'correction' : 'corrections'} and ${ns} recent ${ns === 1 ? 'send' : 'sends'}.`
+  }
+
+  function memoryArg(e, id) {
+    return Number.isInteger(e && e.at) ? `${id}:${e.at}` : id
+  }
+
+  // One list of memory rows: newest first, capped the way the Mac caps them
+  // (RoutingPane.swift:833-864). gateAgo is the Mac's Memory.relative.
+  function memoryRows(list, kind) {
+    const cap = kind === 'corrections' ? 20 : 10
+    return list
+      .slice()
+      .reverse()
+      .slice(0, cap)
+      .map((e) => {
+        const id = String((e && e.id) || '')
+        if (!id) return ''
+        const age = gateAgo(e && e.at)
+        const body =
+          kind === 'corrections'
+            ? `<b class="mem-text mem-two">\u201c${esc(String((e && e.text) || ''))}\u201d</b><span><span class="mem-chose">Chose ${esc(
+                String((e && e.chose) || ''),
+              )}</span> instead of ${esc(String((e && e.jev) || ''))}</span>`
+            : `<b class="mem-text mem-one">\u201c${esc(String((e && e.text) || ''))}\u201d</b><span>\u2192 ${esc(
+                String((e && e.target) || ''),
+              )}</span>`
+        const title = kind === 'corrections' ? 'Forget this correction' : 'Remove from recent sends'
+        return `<div class="pref-row gate-decision mem-row"><div class="mem-body">${body}</div>${
+          age ? `<span class="mem-when">${esc(age)}</span>` : ''
+        }<button type="button" class="mem-x" data-memory-remove="${esc(memoryArg(e, id))}" title="${title}" aria-label="${title}"${
+          memoryBusy ? ' disabled' : ''
+        }>\u00d7</button></div>`
+      })
+      .join('')
+  }
+
+  function renderMemorySection() {
+    const l = memoryLists(memoryData) || {sends: [], corrections: []}
+    const total = l.corrections.length + l.sends.length
+    const empty = total === 0
+    const off = memoryBusy ? ' disabled' : ''
+    const provider = (setupState && setupState.providerName) || 'The decision model'
+
+    const confirmRow = memoryConfirm
+      ? `<div class="pref-row mem-confirm"><div><b>Forget all routing memory?</b><span>${esc(memoryClearLine())} ${esc(
+          provider,
+        )} will start fresh on the hub.</span></div><div class="mem-confirm-actions"><button type="button" class="btn sm danger" data-memory-forget-yes${off}>Forget All</button><button type="button" class="btn sm" data-memory-forget-no${off}>Cancel</button></div></div>`
+      : ''
+
+    const lists = !memoryExpanded
+      ? ''
+      : `${l.corrections.length ? `<div class="mem-sub">Learned corrections (${l.corrections.length})</div>${memoryRows(l.corrections, 'corrections')}` : ''}${
+          l.sends.length ? `<div class="mem-sub">Recent sends (${l.sends.length})</div>${memoryRows(l.sends, 'sends')}` : ''
+        }`
+
+    return `<div class="section"><div class="label">Memory</div><div class="group" data-memory>
+      <div class="pref-row"><div><b>Routing memory</b><span>${esc(memorySummary())}</span></div><button type="button" class="btn sm danger" data-memory-forget${
+        empty || !memoryData || memoryBusy ? ' disabled' : ''
+      }>Forget All</button></div>
+      ${confirmRow}
+      ${
+        empty
+          ? ''
+          : `<div class="pref-row"><div><button type="button" class="gate-more" data-memory-expand aria-expanded="${memoryExpanded}"${off}>Inspect learned routes (${total})</button></div></div>${lists}`
+      }
+      ${memoryNote ? `<div class="pref-row"><div><span>${esc(memoryNote)}</span></div></div>` : ''}
+    </div></div>`
+  }
+
+  // memoryList on Routing open, never on a timer: each call is a systemd path
+  // activation of reflex-actions, and new sends arrive from the Ask bar.
+  async function loadMemory() {
+    if (!authed || memoryBusy) return
+    const before = JSON.stringify([memoryData, memoryNote])
+    try {
+      const r = await runAction('memoryList')
+      const l = r && r.ok ? memoryLists(r.data) : null
+      if (l) {
+        memoryData = l
+        memoryNote = ''
+      } else if (r && r.ok) {
+        memoryNote = 'Routing memory is too large to list here; Forget All still works.'
+      } else {
+        memoryNote = (r && r.text) || 'Could not read routing memory.'
+      }
+    } catch (e) {
+      memoryNote =
+        e && e.message === 'token' ? 'Sign in again to read routing memory.' : 'Could not reach routing memory.'
+    }
+    if (gatePaneVisible() && JSON.stringify([memoryData, memoryNote]) !== before) render()
+  }
+
+  function memoryErrorNote(e) {
+    return e && e.message === 'token' ? 'Sign in again to read routing memory.' : 'Could not reach routing memory.'
+  }
+
+  async function removeMemoryEntry(arg) {
+    const id = String(arg || '')
+    if (memoryBusy || !MEMORY_ID.test(id)) return
+    memoryBusy = true
+    memoryNote = ''
+    if (gatePaneVisible()) render()
+    let failed = false
+    try {
+      const r = await runAction('memoryRemove', [id])
+      const l = r && r.ok ? memoryLists(r.data) : null
+      if (l) memoryData = l
+      else {
+        memoryNote = (r && r.text) || 'Could not remove that entry.'
+        failed = true
+      }
+    } catch (e) {
+      memoryNote = memoryErrorNote(e)
+      failed = true
+    }
+    memoryBusy = false
+    if (gatePaneVisible()) render()
+    if (failed) void loadMemory()
+  }
+
+  async function forgetMemory() {
+    if (memoryBusy) return
+    memoryBusy = true
+    memoryNote = ''
+    memoryConfirm = false
+    if (gatePaneVisible()) render()
+    try {
+      const r = await runAction('memoryForget')
+      if (r && r.ok) {
+        memoryData = {sends: [], corrections: []}
+        memoryExpanded = false
+      } else {
+        memoryNote = (r && r.text) || 'Could not clear routing memory.'
+      }
+    } catch (e) {
+      memoryNote = memoryErrorNote(e)
+    }
+    memoryBusy = false
+    if (gatePaneVisible()) render()
+  }
+
   // remote.json, as linux/bin/reflex-remote writes it: the bind, the address a
   // phone would use, and whether a pairing code is live. Nothing from that file
   // reaches a screen unchecked, and a file that is not this shape is null, so
@@ -4155,20 +4582,48 @@
 
   // linux-hub.json sits beside the page only in Reflex's Linux install, so
   // Linux-only rows never appear in the Mac app's copy of web/ (ADR 0001).
-  // It is kept on <html data-hub-os>, not in a binding of this scope: another
-  // Linux wave probes the same marker in this same scope, and two `let` of one
-  // name there is a SyntaxError that blanks the whole shared page.
+  // It is kept on <html data-hub-os> and its build label on
+  // <html data-reflex-build>, not in a binding of this scope: another Linux
+  // wave probes the same marker in this same scope, and two `let` of one name
+  // there is a SyntaxError that blanks the whole shared page.
   function linuxHubHere() {
     return document.documentElement.dataset.hubOs === 'linux'
   }
 
+  // The one gate for what only the desktop the hub runs on can do (the daemon
+  // refuses openData and themesFolder with a 403 anywhere else). The browser's
+  // user agent cannot say it: Android reports Linux.
+  function desktopHere() {
+    return linuxHubHere() && hubLocal === true
+  }
+
+  // Remembers what a /api/settings answer says about this page; true when it
+  // changed what the page should draw.
+  function noteHubLocal(res) {
+    const next = res && res.ok !== false && typeof res.local === 'boolean' ? res.local : null
+    if (next === null || next === hubLocal) return false
+    hubLocal = next
+    return true
+  }
+
+  function reflexBuildLabel() {
+    return document.documentElement.dataset.reflexBuild || ''
+  }
+
   async function refreshHubMarker() {
     let os = ''
+    let build = ''
     try {
       const r = await fetch('linux-hub.json', {cache: 'no-store'})
-      if (r.ok) os = (await r.json())?.os === 'linux' ? 'linux' : ''
+      if (r.ok) {
+        const hub = await r.json()
+        os = hub && hub.os === 'linux' ? 'linux' : ''
+        const reg = settingsRegistry()
+        if (os && reg) build = reg.aboutVersion(hub)
+      }
     } catch {}
     document.documentElement.dataset.hubOs = os
+    document.documentElement.dataset.reflexBuild = build
   }
 
   // Linux setup snapshot (linux/bin/reflex-roots -> setup.json): account name,
@@ -4186,8 +4641,19 @@
     vercel: 'Vercel',
   }
   let setupState = null
+  // Setup's live checks (SettingsView-1.1, SetupState.update): the doctor's
+  // rows through the allowlisted `doctor` action, re-run while Settings is
+  // open so the sidebar badge and the list stay live.
+  let setupChecks = null
+  let setupChecksBusy = false
+  let setupChecksTimer = null
+  let setupChecksSig = ''
   let rootsAddPath = ''
   let renderedSetupKey = ''
+  // Settings › Projects › New projects: the phrase the Ask bar treats as a new
+  // folder (Settings.swift:21,108). null until GET /api/settings answers.
+  let newKeyword = null
+  let newKeywordDraft = ''
 
   function parseSetup(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -4234,6 +4700,7 @@
 
   async function refreshSetup() {
     if (!linuxHubHere()) return
+    await refreshNewKeyword()
     let next = null
     try {
       const r = await fetch('setup.json', {cache: 'no-store'})
@@ -4263,10 +4730,92 @@
     }
   }
 
+  // The New project phrase: the daemon's settings.json is the one copy the rail
+  // reads too (Service.qml watches the file), so it is fetched there.
+  async function refreshNewKeyword() {
+    if (!linuxHubHere()) return
+    try {
+      const r = await api('/api/settings')
+      if (noteHubLocal(r) && activeTab === 'settings') render()
+      const next = r && r.ok !== false && r.settings ? r.settings.newKeyword : null
+      if (typeof next !== 'string' || next === newKeyword) return
+      newKeyword = next
+      // A live field updates in place; anything else picks it up on its next draw.
+      // Re-rendering here would land mid-render, and would drop the caret.
+      const field = document.getElementById('newKeyword')
+      if (field && field !== document.activeElement) field.value = next
+    } catch {}
+  }
+
+  async function saveNewKeyword(value) {
+    newKeywordDraft = String(value === undefined || value === null ? newKeywordDraft : value)
+    let res = null
+    try {
+      res = await api('/api/settings', {newKeyword: newKeywordDraft})
+    } catch {}
+    if (!res || res.ok === false) {
+      toast((res && res.error) || 'Could not save the New project keyword.', {bad: true})
+      return
+    }
+    if (res.settings && typeof res.settings.newKeyword === 'string') newKeyword = res.settings.newKeyword
+    newKeywordDraft = ''
+    toast('Saved')
+    if (activeTab === 'settings') render()
+  }
+
   function indexedFolderCount() {
     return typeof state?.folders === 'number' && Number.isFinite(state.folders)
       ? Math.max(0, Math.floor(state.folders))
       : null
+  }
+
+  // SettingsView's SetupState.update, as far as this page can run it: one
+  // doctor run, queued behind your own actions. Skipped when the page is in
+  // the background and never twice at once, so the oneshot runner is not
+  // asked for a run it cannot start.
+  async function refreshSetupChecks() {
+    if (!linuxHubHere() || setupChecksBusy || document.hidden) return
+    const rx = settingsRegistry()
+    if (!rx || typeof rx.parseSetupChecks !== 'function') return
+    setupChecksBusy = true
+    let changed = false
+    try {
+      const result = await runAction('doctor', [], {timeoutMs: 30000})
+      if (result && result.ok) {
+        const rows = rx.parseSetupChecks(result.data)
+        if (rows) {
+          const sig = JSON.stringify(rows.map((r) => [r.id, r.state, r.detail, r.fix]))
+          changed = sig !== setupChecksSig
+          setupChecks = rows
+          setupChecksSig = sig
+        }
+      }
+    } catch {}
+    setupChecksBusy = false
+    if (changed && activeTab === 'settings') render()
+  }
+
+  // The Mac re-checks when the Setup pane appears and while the app runs
+  // (SetupState.start, SettingsView.swift:2036). Here every check is a systemd
+  // path activation that runs hc, curl and secret-tool, so the page does it when
+  // Settings opens, when the Setup pane opens or is acted on, and on this timer
+  // only while the Setup pane is the one on screen, as gateLoop does for Routing.
+  const SETUP_CHECKS_MS = 10000
+  function setupChecksLoop() {
+    const rx = settingsRegistry()
+    const want =
+      linuxHubHere() && authed && activeTab === 'settings' && Boolean(rx) && settingsNav.pane === 'setup'
+    if (want && !setupChecksTimer) setupChecksTimer = setInterval(() => void refreshSetupChecks(), SETUP_CHECKS_MS)
+    else if (!want && setupChecksTimer) {
+      clearInterval(setupChecksTimer)
+      setupChecksTimer = null
+    }
+  }
+
+  function setupMissingCount() {
+    const rx = settingsRegistry()
+    if (!rx || !linuxHubHere() || !setupChecks) return 0
+    return rx.setupMissing(setupChecks)
   }
 
   function repoCountText(n) {
@@ -4382,20 +4931,91 @@
   }
 
   // The Mac's identity row: Reflex itself, and whether its daemon is up
-  // (SettingsView.swift:222).
+  // (SettingsView.swift:222). On a Linux hub it also carries Restart and Open
+  // log (SettingsView-1.2, SettingsView.swift:380-392), which are the two
+  // actions the queue already runs (ADR 0004).
+  let daemonCtl = {phase: '', error: ''}
+  const DAEMON_CMDS = {restart: 'systemctl --user restart reflexd', log: 'journalctl --user -u reflexd -n 200 -f'}
+  const DAEMON_DOWN =
+    "reflexd is down, so this page can't reach it. Copied the command, or use \u22ef in the rail's inbox."
+
   function settingsIdentityHtml() {
     const n = state && Array.isArray(state.agents) ? state.agents.length : 0
-    const line = !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
-    const tone = state && !offline ? 'done' : 'idle'
-    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span></div>`
+    const rx = settingsRegistry()
+    const linux = linuxHubHere()
+    const d = linux && rx && typeof rx.daemonLine === 'function'
+      ? rx.daemonLine({hasState: !!state, offline, agents: n, phase: daemonCtl.phase, error: daemonCtl.error})
+      : null
+    const line = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
+    const tone = d ? d.tone : state && !offline ? 'done' : 'idle'
+    // A restart in flight kills the reflexd its own poll waits on: a second one
+    // would restart it again, so both buttons wait for the first.
+    const busy = daemonCtl.phase === 'restarting' ? ' disabled' : ''
+    const buttons = linux
+      ? `<span class="set-ident-btns"><button type="button" class="btn sm" data-daemon="restart"${busy}>Restart</button><button type="button" class="btn sm" data-daemon="log"${busy}>Open log</button></span>`
+      : ''
+    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span>${buttons}</div>`
+  }
+
+  // With reflexd down the page has nothing to call: it is served by the reflexd
+  // it would restart. Then the command is copied, as the Machines card does.
+  function copyDaemonCommand(what) {
+    const text = DAEMON_CMDS[what] || ''
+    if (!text) return
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {})
+    toast(DAEMON_DOWN, {bad: true})
+  }
+
+  // Restart and Open log (SettingsView-1.2). Online both go through
+  // POST /api/action and are polled until the runner is done; a restart kills
+  // the reflexd answering the poll, so a failed fetch there is "not yet".
+  async function daemonControl(what) {
+    if (what !== 'restart' && what !== 'log') return
+    if (daemonCtl.phase === 'restarting') return
+    if (offline || !state) {
+      copyDaemonCommand(what)
+      return
+    }
+    daemonCtl = {phase: what === 'restart' ? 'restarting' : '', error: ''}
+    render()
+    const out = await runAction(what, [], {timeoutMs: 30000, everyMs: 1000, tolerant: true})
+    if (what === 'log') {
+      if (out && out.ok) openTextReader('reflexd log', 'last 200 lines', out.text || '')
+      else toast('Could not read the log yet. Try again in a moment.', {bad: true})
+      return
+    }
+    if (out && out.ok) {
+      daemonCtl = {phase: '', error: ''}
+      render()
+      toast('reflexd is back')
+      return
+    }
+    const first = String((out && out.text) || '').split('\n')[0]
+    daemonCtl = {phase: 'failed', error: out && out.timedOut ? '' : first}
+    render()
+    toast("reflexd didn't come back", {bad: true})
+  }
+
+  // A state frame or a /api/state answer means reflexd is up. A restart that
+  // was given up on ('failed', whether it errored or timed out) is over then:
+  // the row goes back to the count, as the Mac's does when its daemon returns.
+  function noteDaemonBack() {
+    if (daemonCtl.phase !== 'failed') return
+    daemonCtl = {phase: '', error: ''}
+    toast('reflexd is back')
   }
 
   function renderSettingsSidebar(rx) {
     const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
+    // The Mac's `.badge(p == .setup ? SetupState.shared.missing : 0)`: how many
+    // checks are missing, once a run has said.
+    const missing = setupMissingCount()
     const row = (p) =>
       `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === settingsNav.pane}"${ids.has(p.id) ? '' : ' hidden'}>
         <span class="set-ico" style="background:${esc(p.tint)}" aria-hidden="true">${esc(p.glyph)}</span>
-        <span class="set-row-title">${esc(p.title)}</span>
+        <span class="set-row-title">${esc(p.title)}</span>${
+          p.id === 'setup' && missing > 0 ? `<span class="set-badge" aria-label="${missing} missing">${missing}</span>` : ''
+        }
       </button>`
     return `<aside class="set-side" aria-label="Settings">
       <label class="set-search">
@@ -4494,9 +5114,13 @@
   // which is the fallback when a stale index.html has no settings-panes.js.
   function renderSettingsSections(only) {
     const wants = (id) => !only || only === id
-    const autoTheme = THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
-    const themeTile = (name, t, label) =>
-      `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${themeName === name}"><span class="swatch" style="background:${t[0]};color:${t[2].split(' ')[4]}">Aa</span><span>${esc(label)}</span></button>`
+    const all = allThemes()
+    const editSlot = editingSlot()
+    const slotName = editSlot === 'dark' ? termDark : termLight
+    const inUseSlot = activeSlot()
+    const themeNameList = Object.keys(all).sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
+    const themeTile = (name) =>
+      `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="swatch" style="background:${esc(all[name][0])};color:${esc(all[name][2].split(' ')[4] || all[name][1])}">Aa</span><span class="tlabel">${esc(name)}</span></button>`
 
     let h = only ? '' : renderTopBar()
     if (wants('general')) h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
@@ -4525,11 +5149,39 @@
         }</span></div></div></div></div>`
     }
 
-    if (wants('terminal')) h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
-      <div class="themes">${themeTile('Auto', autoTheme, 'Auto')}${Object.keys(THEMES)
-        .map((n) => themeTile(n, THEMES[n], n))
+    if (wants('terminal')) {
+      const pairs = TT ? TT.pairsAvailable(themeNameList) : []
+      h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
+      <div class="seg term-slots">${[
+        ['dark', `Dark · ${termDark}`],
+        ['light', `Light · ${termLight}`],
+      ]
+        .map(
+          ([v, l]) =>
+            `<button type="button" data-term-slot="${v}" aria-pressed="${editSlot === v}">${esc(l)}${inUseSlot === v ? ' · In use' : ''}</button>`,
+        )
         .join('')}</div>
+      <div class="themes">${themeNameList.map(themeTile).join('')}</div>
+      <div class="pref-row" style="padding:0"><div><b>Keep pairs together</b><span>Picking Tokyo Night picks Tokyo Night Day, and back.</span></div>
+        <button type="button" class="btn sm" data-toggle-term-link>${termLinked ? 'On' : 'Off'}</button>
+      </div>
     </div></div>`
+      if (pairs.length) {
+        h += `<div class="section"><div class="label">Start from a pair</div><div class="group" style="padding:14px"><div class="themes">${pairs
+          .map(
+            (p) =>
+              `<button type="button" class="theme" data-term-pair="${esc(p.name)}" aria-pressed="${termDark === p.dark && termLight === p.light}"><span class="pair-pips"><i style="background:${esc(all[p.dark][0])}"></i><i style="background:${esc(all[p.light][0])}"></i></span><span class="tlabel">${esc(p.name)}</span></button>`,
+          )
+          .join('')}</div></div></div>`
+      }
+      if (linuxHubHere()) {
+        h += `<div class="section"><div class="label">Themes</div><div class="group"><div class="pref-row"><div><b>Import theme…</b><span>Ghostty format, with a <code>background</code> line.</span></div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <label class="btn sm">Import theme…<input type="file" multiple data-term-import hidden></label>
+            ${desktopHere() ? '<button type="button" class="btn sm" data-term-folder>Show themes folder</button>' : ''}
+          </div></div></div></div>`
+      }
+    }
 
     if (wants('terminal')) h += `<div class="section"><div class="label">Mobile Terminal & Code Keyboard</div><div class="group">
       <div class="pref-row">
@@ -4625,6 +5277,14 @@
       ? '<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>'
       : routeCardHtml()
 
+    // The Mac prompts this field with Onboarding.trialSuggestion: a request
+    // about a folder you have, else the dark-mode example (Onboarding.swift:1016,
+    // RoutingPane.swift:469).
+    const probeFolder = (foldersCache || []).find((f) => f && f.name && !f.machine)
+    const probeHint = probeFolder
+      ? `fix the flaky test in ${probeFolder.name}`
+      : 'add a dark mode toggle to the settings page'
+
     if (wants('routing')) h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
       <div class="pref-row">
         <div><b>Test the model</b><span id="routeTest">${esc(routeTestLine())}</span></div>
@@ -4632,7 +5292,7 @@
       </div>
       <div class="pref-row route-probe">
         <div><b>Try routing</b><span>Dry run · nothing sent: the model ranks your live agents and folders, and nothing goes to one.</span>
-          <input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="fix the flaky test in reflex" value="${esc(routeProbeText)}" />
+          <input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(probeHint)}" value="${esc(routeProbeText)}" />
         </div>
         <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
       </div>
@@ -4644,6 +5304,7 @@
     // web/), and its Permission Guard lives in RoutingPane.
     if (wants('routing')) {
       if (isLinuxHost) h += renderGateSection()
+      if (linuxHubHere()) h += renderMemorySection()
     }
 
     // Tailscale, Linux only: how a phone or another browser reaches this
@@ -4731,7 +5392,7 @@
     // Machines (Linux): the machines hc dials, and the one command that adds
     // another. Adding one is a command here, not a daemon feature (ADR 0002).
     if (linuxHubHere()) {
-      if (wants('machines')) h += renderMachinesSection()
+      if (wants('machines')) h += renderMachinesSection() + renderApprovalsSection()
     } else if (wants('machines')) {
       h += renderMachinesNoteSection()
     }
@@ -4740,6 +5401,104 @@
     if (wants('about')) h += renderAboutSection()
 
     return h
+  }
+
+  // Settings › Machines › TrustSection on the Mac (SettingsView.swift:1272):
+  // what a session elsewhere may do here without asking. Both keys live in
+  // settings.json, written only through POST /api/settings (allowlisted, ADR
+  // 0004), and linux/bin/reflex-bus reads them as each request arrives
+  // (Mesh.swift:224). Not drawn on a Mac: its app has the same pickers.
+  function approvalsRegistry() {
+    const r = typeof window !== 'undefined' ? window.ReflexSettingsPanes : null
+    return r && r.APPROVALS && typeof r.approvalValue === 'function' && typeof r.approvalFooter === 'function' ? r : null
+  }
+
+  // What a picker says now, as the helper would read it: a value outside its
+  // key's set is no answer, and "ask" is both defaults' answer.
+  function approvalOf(key) {
+    const rx = approvalsRegistry()
+    if (!rx || !approvals) return 'ask'
+    return rx.approvalValue(approvals.settings, key)
+  }
+
+  async function loadApprovals() {
+    if (approvalsBusy) return
+    approvalsBusy = true
+    let res = null
+    try {
+      res = await api('/api/settings')
+    } catch (e) {
+      if (e && e.message === 'token') approvalsError = 'Sign in again to change these.'
+    } finally {
+      approvalsBusy = false
+    }
+    if (!res || res.ok === false || !res.settings || typeof res.settings !== 'object') return
+    noteHubLocal(res)
+    approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
+    approvalsError = ''
+    render()
+  }
+
+  function ensureApprovals() {
+    if (approvalsBusy) return
+    if (!approvals || Date.now() - approvals.at > APPROVALS_FRESH_MS) void loadApprovals()
+  }
+
+  // One picker is one key: the value the daemon's own validator reads for it.
+  // A phone (local:false) gets the daemon's 403 words under the group, and the
+  // picker falls back to what reflexd holds (render redraws it from approvals).
+  async function saveApproval(key, value) {
+    const rx = approvalsRegistry()
+    if (!rx || !Object.prototype.hasOwnProperty.call(rx.APPROVALS, key)) return
+    approvalsError = ''
+    let res = null
+    try {
+      res = await api('/api/settings', {[key]: String(value)})
+    } catch (e) {
+      approvalsError = e && e.message === 'token' ? 'Sign in again to change these.' : 'Could not reach reflexd.'
+    }
+    if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
+      noteHubLocal(res)
+      approvals = {settings: res.settings, local: res.local !== false, at: Date.now()}
+    } else if (res && res.ok === false) {
+      approvalsError = String(res.error || 'reflexd refused that value.')
+    }
+    render()
+  }
+
+  function renderApprovalsSection() {
+    const rx = approvalsRegistry()
+    if (!rx) return ''
+    ensureApprovals()
+    const locked = !approvals || approvals.local === false
+    const options = (key) => {
+      const cur = approvalOf(key)
+      return (rx.APPROVALS[key] || [])
+        .map(([v, label]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`)
+        .join('')
+    }
+    const row = (key, title, help) =>
+      `<div class="pref-row"><div><b>${esc(title)}</b><span>${esc(help)}</span></div>
+        <select data-approval="${key}"${locked ? ' disabled' : ''}>${options(key)}</select>
+      </div>`
+    const foot = rx.approvalFooter(approvalOf('runApproval'))
+    let h = '<div class="section"><div class="label">What agents elsewhere may do</div><div class="group">'
+    h += row(
+      'fileApproval',
+      'Take files from this desktop',
+      'reflex home fetch and ls: Peek shows Send or Show, and Not Now. Files go to the same ~ path there.',
+    )
+    h += row(
+      'runApproval',
+      'Run commands on this desktop',
+      'reflex home run: Peek shows the command with Run, and Not Now, and its output and exit code go back. Always allow includes sandboxes Reflex made, so what an agent there read could steer what runs here.',
+    )
+    h += `<div class="pref-row"><div><span${foot.warn ? ' style="color:var(--amber)"' : ''}>${esc(foot.text)}</span></div></div>`
+    if (approvals && approvals.local === false) {
+      h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
+    }
+    if (approvalsError) h += `<div class="pref-row"><div><span>${esc(approvalsError)}</span></div></div>`
+    return h + '</div></div>'
   }
 
   // The Machines card: SettingsView's machines pane, in the web app (ADR 0001
@@ -4895,6 +5654,12 @@
     if (linux) {
       h += `<div class="pref-row"><div><b>Enable on the bar</b><span>Turns the rail plugin back on in the Omarchy bar if it was disabled.</span><code class="route-cmd">${esc(enable)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(enable)}">Copy</button></div>`
       h += `<div class="pref-row"><div><b>Reload the plugin</b><span>Restarts the Omarchy shell so the enabled rail plugin reloads.</span><code class="route-cmd">${esc(reload)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(reload)}">Copy</button></div>`
+      // Peek's pin (board 17.6): the Mac's "Keep the rail open", a lasting
+      // choice the rail plugin keeps in $REFLEX_DATA/peek.json. Both commands
+      // are handed over to copy; this page does not switch it itself.
+      const pinOn = 'omarchy-shell reflex.rail peekPin true'
+      const pinOff = 'omarchy-shell reflex.rail peekPin false'
+      h += `<div class="pref-row"><div><b>Keep Peek open</b><span>The pin in Peek's header keeps the card on screen while you work; esc still closes it.</span><code class="route-cmd">${esc(pinOn)}</code><code class="route-cmd">${esc(pinOff)}</code></div><div class="setup-scan-act"><button type="button" class="btn sm" data-copy-cmd="${esc(pinOn)}" data-copy-label="Copy \u00b7 on" title="Copy: ${esc(pinOn)}">Copy \u00b7 on</button><button type="button" class="btn sm" data-copy-cmd="${esc(pinOff)}" data-copy-label="Copy \u00b7 off" title="Copy: ${esc(pinOff)}">Copy \u00b7 off</button></div></div>`
     }
     return h + '</div></div>'
   }
@@ -4932,6 +5697,13 @@
     }
     h += `<div class="pref-row roots-add"><div><b>Add folder</b><span>Adds a folder to REFLEX_ROOTS in reflexd.env (mode 0600) and restarts reflexd.</span><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" /><code id="rootsAddCmd" class="route-cmd">${esc(rootsAddCommand(rootsAddPath))}</code></div><button type="button" class="btn sm primary" data-roots-add data-copy-label="Copy Add">Copy Add</button></div>`
     h += '</div></div>'
+
+    // New projects (SettingsView.swift:797-805, SettingsView-2.4): the words that
+    // ask the Ask bar for a new folder, saved through POST /api/settings. Empty
+    // turns it off.
+    h += `<div class="section" data-new-projects><div class="label">New projects</div><div class="group">
+      <div class="pref-row"><div><b>New project keyword</b><span>Say this in a request to start in a new folder. Otherwise Reflex picks an existing one — or suggests a new folder only when nothing fits, and asks you to name it.</span><input id="newKeyword" type="text" maxlength="64" placeholder="new project" autocomplete="off" spellcheck="false" value="${esc(newKeyword === null ? '' : newKeyword)}" /></div></div>
+    </div></div>`
 
     const activeSpec = effectiveSetupHarness()
     const harnessChoices = setupHarnessChoices()
@@ -5005,25 +5777,67 @@
       linux && !hasToolUpdates
         ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
         : ''
-    return `${h}<div class="section"><div class="label">Checks</div><div class="group">
-      <div class="pref-row"><div><b>${esc(title)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
+    // The list the doctor's --json mode prints, in its own order, one row per
+    // check (the Mac's CheckRow): a pass is a tick, a miss is a dashed circle
+    // beside the command that fixes it.
+    const missing = setupMissingCount()
+    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}`
+    const checks = linux && setupChecks
+      ? setupChecks
+          .map((r) => {
+            const fix = !r.ok && r.fix ? r.fix : ''
+            return `<div class="pref-row">${glyph(r.ok ? 'done' : 'blocked')}<div><b>${esc(r.title)}</b><span>${esc(r.detail)}</span>${
+              fix ? `<code class="route-cmd">${esc(fix)}</code>` : ''
+            }</div>${
+              fix ? `<button type="button" class="btn sm" data-copy-cmd="${esc(fix)}">Copy</button>` : ''
+            }</div>`
+          })
+          .join('')
+      : ''
+    if (checks) {
+      return `${h}<div class="section"><div class="label">${label}</div><div class="group">
+        ${checks}
+        <div class="pref-row"><div><b>Same checks in a terminal</b><span>Prints these one line each, in this order, with the fix under each problem.</span>${cmd}</div>${copy}</div>
+        ${versions}
+      </div></div>`
+    }
+    // Before the first answer, or when the action could not run: the command
+    // to copy, as before (the Mac shows its rows only once a check has run).
+    const shown = linux && setupChecksBusy ? 'Checking…' : title
+    return `${h}<div class="section"><div class="label">${label}</div><div class="group">
+      <div class="pref-row"><div><b>${esc(shown)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
       ${versions}
     </div></div>`
   }
 
-  // About: what this page is and where its parts live. No app version is
-  // served to it, so it names the command that prints the installed CLIs
-  // rather than guessing a number.
+  // The one line About's Data folder row answers with when reflex-open-in
+  // failed. Kept in this binding, not on the shared <html>, because only this
+  // pane reads it.
+  let aboutNote = ''
+
+  // About: which Reflex this is, and where its parts live. linux-hub.json
+  // carries the build (reflex-updates --stamp), so this row reads like the
+  // Mac's (SettingsView.swift:2480-2482); the Mac app's copy of web/ has no
+  // such file and keeps the rows it always had.
   function renderAboutSection() {
     const linux = linuxHubHere()
+    const build = linux ? reflexBuildLabel() : ''
+    const dataFolder = '~/.local/share/reflex'
     const versions = '~/.local/share/reflex/bin/reflex-updates --versions'
     let h = '<div class="section"><div class="label">Reflex</div><div class="group">'
+    if (build) {
+      h += `<div class="pref-row"><div><b>Reflex</b><code class="route-cmd">${esc(build)}</code><span>One reflex to every coding agent in herdr-core. Routed by System 1 decision models, with pure core laws proven by gdp-wired.</span></div></div>`
+    }
     h += '<div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>'
     h += '<div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents\u2019 terminals, on this machine and the machines hc reaches.</span></div></div>'
     h += '<div class="pref-row"><div><b>Decision model</b><span>A System 1 model routes requests and can guard agent permissions; its provider and key are set in Routing.</span></div><button type="button" class="btn sm" data-set-pane="routing">Open Routing</button></div>'
     h += linux
       ? `<div class="pref-row"><div><b>Tool versions</b><span>The installed herdr-core, herdr and jev-fabric, read by running them.</span><code class="route-cmd">${esc(versions)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(versions)}">Copy</button></div>`
       : '<div class="pref-row"><div><b>Version</b><span>On a Mac, Reflex → About has the app, herdr-core and decision-model versions.</span></div></div>'
+    if (linux) {
+      h += `<div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div>${desktopHere() ? '<button type="button" class="btn sm" data-open-data>Show in Files</button>' : ''}</div>`
+      if (aboutNote) h += `<div class="pref-row"><div><span>${esc(aboutNote)}</span></div></div>`
+    }
     return h + '</div></div>'
   }
 
@@ -7688,6 +8502,7 @@
     if (!authed) {
       agentsMounted = false
       gateLoop()
+      setupChecksLoop()
       teardownFeed()
       shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with Reflex'}</b>${
         pairError
@@ -7719,7 +8534,8 @@
       // switching windows.
       const activeEl = document.activeElement
       const editingRoots = activeEl?.id === 'rootsAddPath' && (typeof document.hasFocus !== 'function' || document.hasFocus())
-      if (!force && (editingRoots || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
+      const editingNewKeyword = activeEl?.id === 'newKeyword' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      if (!force && (editingRoots || editingNewKeyword || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
       shell.innerHTML = renderSettingsTab()
       renderedSetupKey = setupRenderKey()
     }
@@ -7748,6 +8564,8 @@
     remoteTimer = null
     clearInterval(gateTimer)
     gateTimer = null
+    clearInterval(setupChecksTimer)
+    setupChecksTimer = null
     if (next === 'feed') {
       feedActiveReelId = feedActiveReelByTab[feedSubTab] || feedActiveReelId || ''
       feedNeedsScrollRestore = Boolean(feedActiveReelId)
@@ -7761,6 +8579,11 @@
       void refreshTailscale()
       void refreshMachines()
       if (linuxHubHere()) void refreshSetup()
+      void refreshPlanUsage()
+      // One doctor run when Settings opens, so the sidebar badge has a count;
+      // the timer that follows it runs only while the Setup pane is open.
+      if (linuxHubHere()) void refreshSetupChecks()
+      setupChecksLoop()
       awakeTimer = setInterval(() => {
         void refreshAwake()
         void refreshTailscale()
@@ -7777,6 +8600,7 @@
       // The Permission Guard's knobs and verdicts come from reflexd, not from
       // this page's own storage.
       if (isLinuxHost) void loadGate()
+      if (linuxHubHere() && gatePaneVisible()) void loadMemory()
       void refreshRemote()
       remoteTimer = setInterval(() => void refreshRemote(), 15000)
     }
@@ -9230,11 +10054,7 @@
     $('sMenu').hidden = !willOpen
     if (!willOpen) disarmMenuClose()
   }
-  $('sTheme').onchange = (e) => {
-    themeName = e.target.value
-    store.set('reflex.term', themeName)
-    applyTheme()
-  }
+  $('sTheme').onchange = (e) => applyTermSlot(e.target.value, activeSlot())
   $('sSmaller').onclick = () => termCtrl?.setFontSize(fontSize - 1)
   $('sLarger').onclick = () => termCtrl?.setFontSize(fontSize + 1)
   $('sScaleToggle').onclick = () => {
@@ -9404,6 +10224,13 @@
   })
 
   document.addEventListener('change', (e) => {
+    const themeInp = e.target?.closest?.('[data-term-import]')
+    if (themeInp) {
+      const chosen = Array.from(themeInp.files || [])
+      themeInp.value = ''
+      if (chosen.length) void importThemeFiles(chosen)
+      return
+    }
     const fileInp = e.target?.closest?.('[data-feed-file]')
     if (!fileInp) return
     const postId = fileInp.dataset.feedFile
@@ -10369,6 +11196,38 @@
       return
     }
 
+    // Settings › Routing memory (Linux hub): the disclosure, a × on one row,
+    // Forget All and its inline confirm (the web has no dialogs).
+    const memExpand = target.closest('[data-memory-expand]')
+    if (memExpand) {
+      memoryExpanded = !memoryExpanded
+      render(true)
+      return
+    }
+    const memRemove = target.closest('[data-memory-remove]')
+    if (memRemove) {
+      void removeMemoryEntry(memRemove.dataset.memoryRemove)
+      return
+    }
+    const memForget = target.closest('[data-memory-forget]')
+    if (memForget) {
+      memoryConfirm = true
+      memoryNote = ''
+      render(true)
+      return
+    }
+    const memForgetYes = target.closest('[data-memory-forget-yes]')
+    if (memForgetYes) {
+      void forgetMemory()
+      return
+    }
+    const memForgetNo = target.closest('[data-memory-forget-no]')
+    if (memForgetNo) {
+      memoryConfirm = false
+      render(true)
+      return
+    }
+
     const openPaneLink = target.closest('[data-open-settings-pane]')
     if (openPaneLink) {
       e.preventDefault()
@@ -10379,8 +11238,13 @@
         settingsNav = rx.openPane(settingsNav, paneId)
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
       }
       window.scrollTo?.(0, 0)
       return
@@ -10395,8 +11259,13 @@
         settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane)
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
         window.scrollTo?.(0, 0)
       }
       return
@@ -10408,8 +11277,13 @@
         settingsNav = rx.travel(settingsNav, 'back')
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
         window.scrollTo?.(0, 0)
       }
       return
@@ -10421,8 +11295,13 @@
         settingsNav = rx.travel(settingsNav, 'forward')
         render(true)
         gateLoop()
+        rescanThemes()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
+        setupChecksLoop()
+        void refreshPlanUsage()
         window.scrollTo?.(0, 0)
       }
       return
@@ -10459,10 +11338,42 @@
     }
     const setTermBtn = target.closest('[data-set-term]')
     if (setTermBtn) {
-      themeName = setTermBtn.dataset.setTerm
-      store.set('reflex.term', themeName)
-      applyTheme()
+      applyTermSlot(setTermBtn.dataset.setTerm, editingSlot())
       render()
+      return
+    }
+    const termSlotBtn = target.closest('[data-term-slot]')
+    if (termSlotBtn) {
+      termEditSlot = termSlotBtn.dataset.termSlot === 'light' ? 'light' : 'dark'
+      render()
+      return
+    }
+    const termPairBtn = target.closest('[data-term-pair]')
+    if (termPairBtn) {
+      const pair = TT
+        ? TT.pairsAvailable(Object.keys(allThemes())).find((p) => p.name === termPairBtn.dataset.termPair)
+        : null
+      if (pair) {
+        const next = TT.choose(pair)
+        termDark = next.dark
+        termLight = next.light
+        store.set('reflex.termDark', termDark)
+        store.set('reflex.termLight', termLight)
+        applyTheme()
+      }
+      render()
+      return
+    }
+    if (target.closest('[data-toggle-term-link]')) {
+      termLinked = !termLinked
+      store.set('reflex.termLinked', termLinked ? '1' : '0')
+      render()
+      return
+    }
+    if (target.closest('[data-term-folder]')) {
+      void runAction('themesFolder').catch(themeActionFailed).then((res) => {
+        if (res && res.text) toast(res.text, {bad: res.ok === false})
+      })
       return
     }
     const fsDelta = target.closest('[data-fs-delta]')
@@ -10585,6 +11496,25 @@
       else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
       return
     }
+    // About's Data folder row: the one action a browser cannot do itself, so
+    // it queues ADR 0004's openData and shows why when that fails.
+    if (target.closest('[data-open-data]')) {
+      try {
+        const r = await runAction('openData')
+        aboutNote = r && r.ok ? '' : (r && r.text) || 'Could not open the data folder.'
+      } catch (e) {
+        aboutNote =
+          e && e.message === 'token' ? 'Sign in again to open the data folder.' : 'Could not reach reflexd.'
+      }
+      render()
+      return
+    }
+    // Settings → General → reflexd: Restart and Open log (SettingsView-1.2).
+    const daemonBtn = target.closest('[data-daemon]')
+    if (daemonBtn) {
+      daemonControl(daemonBtn.dataset.daemon)
+      return
+    }
     const copyCmd = target.closest('[data-copy-cmd]')
     if (copyCmd) {
       const text = copyCmd.dataset.copyCmd || ''
@@ -10603,6 +11533,7 @@
       token = ''
       authed = false
       gateLoop()
+      setupChecksLoop()
       store.set('reflex.token', '')
       stateWs?.close()
       render()
@@ -10642,10 +11573,18 @@
       rootsAddPath = el.value
       const preview = $('rootsAddCmd')
       if (preview) preview.textContent = rootsAddCommand(rootsAddPath)
+    } else if (el.id === 'newKeyword') {
+      newKeywordDraft = el.value
     } else if (el.id === 'setSearch') {
       settingsQuery = el.value
       filterSettingsRows()
     }
+  })
+  // Leaving the field or pressing Enter saves the New project phrase.
+  $('shell').addEventListener('change', (e) => {
+    const el = e.target
+    if (!el || el.id !== 'newKeyword') return
+    void saveNewKeyword(el.value)
   })
   $('shell').addEventListener('keydown', (e) => {
     const el = e.target
@@ -10658,6 +11597,11 @@
         el.value = ''
         filterSettingsRows()
       }
+      return
+    }
+    if (e.key === 'Enter' && el && el.id === 'newKeyword') {
+      e.preventDefault()
+      el.blur()
       return
     }
     if (e.key === 'Enter' && el && el.id === 'rootsAddPath') {
@@ -10716,6 +11660,15 @@
     }
   })
 
+  // Settings › Machines: what agents elsewhere may do here. One change is one
+  // key in settings.json, through the daemon's allowlisted POST /api/settings
+  // (ADR 0004); linux/bin/reflex-bus reads it on the next request, no restart.
+  $('shell').addEventListener('change', (e) => {
+    const el = e.target
+    if (!el || !el.dataset || !el.dataset.approval) return
+    void saveApproval(el.dataset.approval, el.value)
+  })
+
   // Hash routing (#feed, #foryou, #desktops, #desktop/<machine>)
   function handleHash() {
     if (!authed) return
@@ -10752,8 +11705,10 @@
       if (activeTab === 'desktops') void refreshDesktops(true)
       if (activeTab === 'settings') {
         void refreshProfiles(true)
+        void refreshPlanUsage()
         if (linuxHubHere()) void refreshSetup()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
+        if (linuxHubHere() && gatePaneVisible()) void loadMemory()
       }
     }
   })
@@ -10779,6 +11734,7 @@
       await ensureSessionCookie()
     }
     await refreshHubMarker()
+    await refreshThemes()
     await refreshState()
     if (authed) {
       connectStateWs()

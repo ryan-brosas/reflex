@@ -1,8 +1,11 @@
 # The rows web Settings' Machines card reads: machines.json, written by
 # linux/bin/reflex-machines-ui from herdr's saved machines, the link words
-# reflex-machines-tunnel writes, and hc's state/why/version. reflexd serves the
-# web folder and nothing else (ADR 0002), so install.sh links the file beside
-# the page as machines.json. A oneshot: it asks both lists and writes once.
+# reflex-machines-tunnel writes, and hc's state/why/version. It also posts the
+# one-time '<name> stopped answering' inbox note when a machine it had seen
+# connected goes unanswered for 10 minutes, and dismisses that note when the
+# machine answers again. reflexd serves the web folder and nothing else
+# (ADR 0002), so install.sh links the file beside the page as machines.json. A
+# oneshot: it asks both lists and writes once.
 [Unit]
 Description=Reflex: the machines web Settings reads
 After=reflexd.service

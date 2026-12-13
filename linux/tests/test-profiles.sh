@@ -54,6 +54,21 @@ EOF
 cat > "$d/bin/reflex-keys" <<'EOF'
 #!/bin/sh
 echo "reflex-keys $*" >> "$LOG"
+env | grep -q '^REFLEX_TOKEN=' && echo "reflex-keys saw token" >> "$LOG"
+if [ "$1 $2" = 'usage --json' ]; then
+  case ${KEYS_USAGE:-ok} in
+    fail)
+      echo "usage failed" >&2
+      exit 1
+      ;;
+    junk)
+      echo nope
+      exit 0
+      ;;
+  esac
+  printf '%s\n' '[{"profile":"claude[work]","plan":"Max 20x","windows":[{"label":"Week","percent":31,"resetsAt":null},{"label":"5 hours","percent":47,"resetsAt":null}],"at":1700000000000},{"profile":"claude","plan":"Pro","windows":[],"at":1700000000000},{"profile":42,"plan":null,"windows":[],"at":0}]'
+  exit 0
+fi
 [ "$1 $2" = 'status --json' ] || exit 2
 printf '%s\n' '[{"profile":"claude[work]","holder":"this desktop","here":"holder","login":"usable","expires":null,"loginEnds":null,"current":[],"behind":[],"warnings":[]},{"profile":"codex[team]","holder":"vps","here":"receiver","login":"placeholder","expires":null,"loginEnds":null,"current":[],"behind":[],"warnings":[]}]'
 EOF
@@ -129,6 +144,30 @@ grep -qF "profile default 'claude[tom]'" "$LOG" || fail "the far default isn't t
 if "$profiles" default 'claude' 2>/dev/null; then fail "accepted a spec with no profile name"; fi
 if "$profiles" default "claude[a'; rm -rf /]" 2>/dev/null; then fail "accepted a quoted spec"; fi
 if "$profiles" bogus 2>/dev/null; then fail "accepted an unknown subcommand"; fi
+
+# Plan usage for the Accounts cards: reflex-keys' answer is saved as the
+# Mac's [LoginUsage], named profiles only, private, and a failed read leaves
+# the last one alone.
+ujs=$REFLEX_DATA/profile-usage.json
+: > "$LOG"
+REFLEX_TOKEN=leak "$profiles" usage || fail "profiles usage exited $?"
+[ -f "$ujs" ] || fail "no profile-usage.json"
+[ "$(jq -r 'length' "$ujs")" = 1 ] || fail "usage rows: $(cat "$ujs")"
+[ "$(jq -r '.[0].profile' "$ujs")" = 'claude[work]' ] || fail "the named profile was lost"
+[ "$(stat -c %a "$ujs")" = 600 ] || fail "profile-usage.json isn't private"
+[ "$(count '^reflex-keys usage --json$')" = 1 ] || fail "expected one reflex-keys usage call"
+[ "$(count 'reflex-keys saw token')" = 0 ] || fail "reflex-keys got REFLEX_TOKEN"
+[ "$(count '^curl')" = 0 ] || fail "usage called curl"
+[ "$(count '^hc')" = 0 ] || fail "usage called hc"
+cp "$ujs" "$d/usage.keep"
+KEYS_USAGE=fail "$profiles" usage || fail "usage with a failed read exited $?"
+cmp -s "$ujs" "$d/usage.keep" || fail "a failed read changed profile-usage.json"
+KEYS_USAGE=junk "$profiles" usage || fail "usage with bad JSON exited $?"
+cmp -s "$ujs" "$d/usage.keep" || fail "bad JSON changed profile-usage.json"
+rm -f "$ujs"
+mkdir -p "$d/empty"
+PATH="$d/empty" "$profiles" usage || fail "usage without reflex-keys exited $?"
+[ ! -e "$ujs" ] || fail "usage without reflex-keys wrote a file"
 
 # The settings reflexd reads for new work.
 f=$REFLEX_DATA/settings.json

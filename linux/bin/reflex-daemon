@@ -1,0 +1,92 @@
+#!/bin/sh
+# Reflex's own controls: restart reflexd, open its log, quit Reflex.
+#
+# The rail runs these as an argv from a Process inside omarchy-shell, so they
+# work while reflexd is down, which the action queue cannot do: POST /api/action
+# needs the reflexd it would restart. The Mac's ⋯ menu has the same three
+# (Daemon.restart and Daemon.logURL, Daemon.swift:204-213, and NSApp.terminate).
+set -u
+
+unset REFLEX_TOKEN
+
+if [ -d /usr/share/omarchy ] && [ -z "${OMARCHY_PATH:-}" ]; then
+  OMARCHY_PATH=/usr/share/omarchy
+  export OMARCHY_PATH
+fi
+
+cd "${HOME:-/}" || exit 1
+
+say_err() {
+  printf 'reflex-daemon: %s\n' "$1" >&2
+}
+
+first_line() {
+  printf '%s\n' "$1" | sed -n '1p'
+}
+
+# The Mac's restart() stops reflexd, kills it if it is stuck, and starts it
+# with the restart counter reset. Here systemd owns the process, so the pair
+# is reset-failed and restart: after StartLimitIntervalSec a failed unit
+# refuses a plain restart with "start request repeated too quickly", and
+# reflexd-crash-notify:59 already tells users to run this pair by hand.
+restart() {
+  systemctl --user reset-failed reflexd.service > /dev/null 2>&1 || true
+  err=$(systemctl --user restart reflexd.service 2>&1 > /dev/null)
+  code=$?
+  if [ "$code" -ne 0 ]; then
+    msg=$(first_line "$err")
+    [ -n "$msg" ] || msg="systemctl exited $code"
+    say_err "$msg"
+    exit 1
+  fi
+  # Machines' tunnels are a separate unit, and reflexd restarted is not the
+  # same as a tunnel reopened: an enabled one is started again, a disabled one
+  # stays off.
+  if systemctl --user is-enabled --quiet reflex-machines-tunnel.service; then
+    systemctl --user start --no-block reflex-machines-tunnel.service > /dev/null 2>&1 || true
+  fi
+}
+
+# The Mac's Open log: reflexd.log in a window, the last 200 lines then new
+# ones. --app-id is reflexd-log, not reflex.log: the window pattern is a \b
+# regex, and a dot there would also match other reflex.<pane> classes.
+open_log() {
+  if command -v omarchy-launch-or-focus > /dev/null 2>&1; then
+    exec omarchy-launch-or-focus reflexd-log -- omarchy-launch-tui \
+      --app-id=reflexd-log '--title=reflexd log' \
+      journalctl --user -u reflexd.service -n 200 -f
+  fi
+  if command -v xdg-terminal-exec > /dev/null 2>&1; then
+    exec xdg-terminal-exec --app-id=reflexd-log '--title=reflexd log' -- \
+      journalctl --user -u reflexd.service -n 200 -f
+  fi
+  say_err "no terminal launcher: no omarchy-launch-or-focus, no xdg-terminal-exec"
+  exit 1
+}
+
+# The Mac's quit: stop the daemon and Machines' tunnels. The rail stays on the
+# bar in its down state, and the next login starts both again (WantedBy in the
+# units), as the Mac's login item does. herdr-core keeps the agents running,
+# and the bus, the timers and the rail itself are not Reflex's to stop here.
+quit() {
+  err=$(systemctl --user stop reflexd.service reflex-machines-tunnel.service 2>&1 > /dev/null)
+  code=$?
+  if [ "$code" -ne 0 ]; then
+    msg=$(first_line "$err")
+    [ -n "$msg" ] || msg="systemctl exited $code"
+    say_err "$msg"
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+  restart) restart ;;
+  log) open_log ;;
+  quit) quit ;;
+  *)
+    say_err "usage: reflex-daemon restart|log|quit"
+    exit 2
+    ;;
+esac
+
+exit 0

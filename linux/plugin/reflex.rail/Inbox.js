@@ -388,12 +388,64 @@ function newestWait(beads) {
   return best ? best.pane : ""
 }
 
+// The ⋯ menu in the header (Board 17.8/17.9): the Mac's ⋯ at the foot of its
+// menu bar panel, which restarts reflexd, opens its log and quits Reflex. The
+// first row is not a row: it says what reflexd is doing right now, so the menu
+// still reads while every other entry waits. The Mac times its own restart
+// (Daemon.restart), so the three phases here are its three states: restarting,
+// back, and did not come back.
+var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", quit: "\uf011", check: "\uf00c", warn: "\uf071" }
+
+function daemonMenu(connected, agents, phase, w) {
+  var words = w || {}
+  var up = connected === true
+  var n = Math.max(0, Math.min(9999, Math.floor(Number(agents) || 0)))
+  var ph = String(phase === undefined || phase === null ? "" : phase)
+  var status = up
+    ? (n === 1
+      ? text(words.runningOne || "reflexd running \u00b7 1 agent", MAX_TITLE)
+      : text(Rail.fill(words.running || "reflexd running \u00b7 {n} agents", { n: n }), MAX_TITLE))
+    : text(words.stopped || "reflexd stopped", MAX_TITLE)
+  var restart = {
+    id: "restart",
+    glyph: up ? DAEMON_GLYPH.restart : DAEMON_GLYPH.start,
+    label: up ? (words.restart || "Restart reflexd") : (words.start || "Start reflexd"),
+    dim: false,
+    tone: ""
+  }
+  if (ph === "restarting") {
+    restart.glyph = ""
+    restart.label = words.restarting || "Restarting reflexd\u2026"
+  } else if (ph === "back") {
+    restart.glyph = DAEMON_GLYPH.check
+    restart.label = words.back || "reflexd is back"
+    restart.tone = "done"
+  } else if (ph === "failed") {
+    restart.glyph = DAEMON_GLYPH.warn
+    restart.label = words.failed || "reflexd didn't come back"
+    restart.tone = "waiting"
+  }
+  restart.label = text(restart.label, MAX_TITLE)
+  // Restarting holds the menu open, and the two entries that would race it
+  // fade: Open log and Quit Reflex are one click away once it is back.
+  var held = ph === "restarting"
+  return {
+    status: { tone: up ? "done" : "waiting", text: status },
+    rows: [
+      restart,
+      { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "" },
+      { id: "quit", glyph: DAEMON_GLYPH.quit, label: text(words.quit || "Quit Reflex", MAX_TITLE), dim: held, tone: "" }
+    ]
+  }
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     TABS: TABS, MAX_ROWS: MAX_ROWS, MAX_POSTS: MAX_POSTS, MAX_FILTER: MAX_FILTER,
     text: text, bodyOf: bodyOf, ageMs: ageMs, questions: questions, posts: posts,
     replies: replies, notes: notes, agentRows: agentRows, postRows: postRows,
     rows: rows, counts: counts, quiet: quiet,
-    tabIndex: tabIndex, nextTab: nextTab, newestWait: newestWait, unread: unread
+    tabIndex: tabIndex, nextTab: nextTab, newestWait: newestWait, unread: unread,
+    daemonMenu: daemonMenu, DAEMON_GLYPH: DAEMON_GLYPH
   }
 }

@@ -243,8 +243,12 @@ cp -R "$repo/linux/plugin/reflex.rail" "$share/plugin.new/reflex.rail"
 rm -rf "$share/plugin.new/reflex.rail/tests"
 # The web UI is shared with the Mac app (scripts/build-app.sh ships it), so the
 # Linux-only rows show only where this marker sits beside the page: the row
-# that names reflex-pair, and Tailscale. The Mac app's copy of web/ has none.
-printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
+# that names reflex-pair, Tailscale, and the build this install came from, which
+# About shows as the Mac's `Version V (B · C)` line. The Mac app's copy of web/
+# has none. reflex-updates --stamp reads VERSION and the git log of $repo; when
+# it cannot, the marker still says which OS it is.
+sh "$repo/linux/bin/reflex-updates" --stamp "$repo" > "$share/web.new/linux-hub.json" ||
+  printf '%s\n' '{"os":"linux"}' > "$share/web.new/linux-hub.json"
 mkdir -p "$share/scripts.new" "$share/bin.new" "$share/skills.new/reflex"
 # The reflex skill goes beside the scripts, where `reflex skill install`
 # looks for it ($share/integrations/skills/reflex/SKILL.md), and pi's
@@ -280,7 +284,8 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-integrations" \
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \
-  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$share/bin.new/"
+  "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$repo/linux/bin/reflex-themes" \
+  "$repo/linux/bin/reflex-daemon" "$share/bin.new/"
 # The skill a moved session follows (`reflex skill install` looks for it next
 # to scripts/reflex.sh): without it a session Reflex moves here arrives with no
 # `reflex home`, and the install only fails in a line nobody sees.
@@ -326,6 +331,11 @@ ln -sfn ../tailscale.json "$share/web/tailscale.json"
 # The Machines card's rows: reflex-machines-ui rewrites $share/machines.json
 # every 30 s (its own timer), and web Settings reads it as a plain file.
 ln -sfn ../machines.json "$share/web/machines.json"
+# The Accounts cards' plan usage (reflex-profile-usage.timer saves it to
+# $share/profile-usage.json, mode 0600) is not linked into web/: reflexd serves
+# web/ without the token. The page reads it through the `profileUsage` action.
+# An earlier install of this branch did link it, so that link goes.
+rm -f "$share/web/profile-usage.json"
 # Setup summary for web Settings (account name, roots, installed harnesses,
 # default harness, decision provider; no secrets). Written by reflex-roots.
 ln -sfn ../setup.json "$share/web/setup.json"
@@ -511,6 +521,7 @@ mv "$tmp" "$envfile"
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \
   reflex-machines-ui.service reflex-machines-ui.timer \
+  reflex-profile-usage.service reflex-profile-usage.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
   reflexd-crash-notify.service reflex-stall.service reflex-stall.timer \
   reflex-updates.service reflex-updates.timer \
@@ -525,10 +536,11 @@ systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-machines-ui.timer \
+  reflex-profile-usage.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
-  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
+  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-profile-usage.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 # reflex-keys' service starts the binary this install just linked, so a build
@@ -628,6 +640,12 @@ echo "Add another machine for agents: reflex machine add <host>"
 # here, so the section has its empty state from the first time it is opened.
 REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-profiles" > /dev/null 2>&1 ||
   echo "Profiles: not written yet; run: $share/bin/reflex-profiles" >&2
+
+# Settings › Terminal reads $share/web/themes.json for what is in
+# $share/themes. Written once here, so the picker lists those themes from the
+# first time the pane opens; the pane rescans each time it is opened.
+REFLEX_DATA=$share REFLEX_WEB=$share/web "$share/bin/reflex-themes" > /dev/null 2>&1 ||
+  echo "Themes: not written yet; run: $share/bin/reflex-themes" >&2
 
 # The tailnet, read and never configured here: a Serve port exposes reflexd on
 # your tailnet, so turning it on is your command (reflex-tailscale --on).

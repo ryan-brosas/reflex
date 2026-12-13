@@ -146,7 +146,7 @@ Item {
   property var answer: null
   property string answerText: ""
   readonly property bool fresh: answer !== null && request !== "" && answerText === request
-  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew }) : ""
+  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew, keyword: service ? service.newKeyword : "" }) : ""
   readonly property bool sure: Ask.confident({ answer: answer, answerText: answerText, request: request }, rawPick)
   // The order when you last chose a row yourself: an answer landing after
   // that adds its weights but moves nothing under you, until you type.
@@ -157,6 +157,7 @@ Item {
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
     machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
+    keyword: service ? service.newKeyword : "",
     verdict: service ? service.machineVerdict : null, busy: service ? service.machineBusy : ""
   }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })

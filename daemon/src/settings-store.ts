@@ -29,6 +29,7 @@ export type Settings = {
   defaultMachine: string
   roots: 'auto' | string[]
   newRoot: string
+  newKeyword: string
   remote: boolean
   remoteLAN: boolean
   moveApproval: MadeApproval
@@ -51,6 +52,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   defaultMachine: '',
   roots: 'auto',
   newRoot: '',
+  newKeyword: 'new project',
   remote: false,
   remoteLAN: false,
   moveApproval: 'ask',
@@ -129,6 +131,10 @@ const VALIDATORS = new Map<keyof Settings, Validator>([
   ['defaultMachine', (v) => (typeof v === 'string' && SHORT_ID_RE.test(v) ? null : 'invalid machine name')],
   ['roots', checkRoots],
   ['newRoot', (v) => (v === '' || checkAbsPath(v, true) ? null : 'expected an empty string or an absolute path')],
+  ['newKeyword', (v) =>
+    typeof v === 'string' && v.length <= 64 && !CONTROL_CHAR_RE.test(v)
+      ? null
+      : 'expected a phrase of 64 characters or fewer, with no control characters'],
   ['remote', checkBool],
   ['remoteLAN', checkBool],
   ['moveApproval', (v) => (typeof v === 'string' && MADE_APPROVALS.has(v) ? null : 'expected ask, made, or always')],

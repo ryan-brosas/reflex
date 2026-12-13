@@ -1629,7 +1629,10 @@ test("ask bar state: default target, a fresh machine list on @, a draft that sur
   // "@" refresh, and that is where the default target is set.
   expect(service).toMatch(/function readConfig\(machinesOnly\) \{[\s\S]{0,400}?applyMachines\(v\)/)
   expect(service).toMatch(/function applyMachines\(v\) \{[\s\S]{0,800}?root\.defaultMachine = Ask\.defaultMachineOf\(v, root\.machineList\)/)
-  expect(service).toMatch(/FileView \{[\s\S]{0,160}?path: root\.dataDir \+ "\/settings\.json"[\s\S]{0,200}?onLoaded: if \(root\.connected\) root\.readConfig\(\)/)
+  expect(service).toMatch(/FileView \{[\s\S]{0,160}?path: root\.dataDir \+ "\/settings\.json"[\s\S]{0,400}?onLoaded: \{[\s\S]{0,160}?root\.newKeyword = Ask\.keywordOf\(text\(\)\)[\s\S]{0,60}?if \(root\.connected\) root\.readConfig\(\)/)
+  expect(service).toMatch(/property string newKeyword: "new project"/)
+  expect(service).toMatch(/onLoadFailed: \{\n\s*root\.newKeyword = Ask\.keywordOf\(""\)/)
+  expect(bar).toContain('keyword: service ? service.newKeyword : ""')
   expect(bar).toMatch(/readonly property string defaultMachine: service \? service\.defaultMachine : ""/)
   expect(bar).toMatch(/function clearRequest\(\) \{\n\s*tokMachine = defaultMachine/)
   expect(bar).toMatch(/Ask\.keepOnOpen\(\{[\s\S]{0,140}?defaultMachine: defaultMachine/)
@@ -2301,4 +2304,98 @@ test("H-ask-folder: /folder command, folderTitle, search choose row, and QML wir
   expect(bar).toContain("radiusX: 5; radiusY: 5")
   expect(bar).toContain("width: 12")
   expect(bar).toContain("property bool addedNote: false")
+})
+
+test("New project keyword: read from settings.json under the daemon's rule", () => {
+  // Missing, empty, broken, or not the file's shape: the daemon's default.
+  for (const text of [undefined, null, "", "  ", "{not json", "{}", "null", "[]", '"new project"'])
+    expect([text, Ask.keywordOf(text)]).toEqual([text, "new project"])
+  // The phrase, kept as typed; "" turns it off, as in settings-store.ts.
+  expect(Ask.keywordOf('{"newKeyword":""}')).toBe("")
+  expect(Ask.keywordOf('{"newKeyword":"Fresh Start"}')).toBe("Fresh Start")
+  expect(Ask.keywordOf('{"newKeyword":"  new project  "}')).toBe("  new project  ")
+  expect(Ask.keywordOf('{"newKeyword":"start fresh","harness":"pi"}')).toBe("start fresh")
+  // A non-string, longer than 64, or a control character is the default.
+  expect(Ask.keywordOf('{"newKeyword":42}')).toBe("new project")
+  expect(Ask.keywordOf('{"newKeyword":["new project"]}')).toBe("new project")
+  expect(Ask.keywordOf(JSON.stringify({ newKeyword: "x".repeat(64) }))).toBe("x".repeat(64))
+  expect(Ask.keywordOf(JSON.stringify({ newKeyword: "x".repeat(65) }))).toBe("new project")
+  expect(Ask.keywordOf(JSON.stringify({ newKeyword: "a\nb" }))).toBe("new project")
+  expect(Ask.keywordOf(JSON.stringify({ newKeyword: "a\u007fb" }))).toBe("new project")
+})
+
+test("New project keyword: a hit is case-insensitive, trimmed, and never empty", () => {
+  expect(Ask.keywordHit("new project", "start a New Project for the status page")).toBe(true)
+  expect(Ask.keywordHit("  New Project ", "a new project")).toBe(true)
+  expect(Ask.keywordHit("fresh thing", "fresh thing for a status page")).toBe(true)
+  expect(Ask.keywordHit("new project", "fix the flaky rail test")).toBe(false)
+  expect(Ask.keywordHit("", "new project")).toBe(false)
+  expect(Ask.keywordHit("   ", "new project")).toBe(false)
+  expect(Ask.keywordHit(null, "new project")).toBe(false)
+  expect(Ask.keywordHit(undefined, undefined)).toBe(false)
+})
+
+test("New project keyword: the folder name is the words after the phrase", () => {
+  expect(Ask.suggestedName("new project called status page", "new project")).toBe("status-page")
+  expect(Ask.suggestedName("make me a new project", "new project")).toBe("new-project")
+  expect(Ask.suggestedName("New Project: ops sheet", "new project")).toBe("ops-sheet")
+  expect(Ask.suggestedName("new project", "new project")).toBe("new-project")
+  // Trimmed in the phrase too, and only the first match cuts.
+  expect(Ask.suggestedName("fresh thing for a status page", "  fresh thing  ")).toBe("status-page")
+  expect(Ask.suggestedName("new project x new project y", "new project")).toBe("x-y")
+  // A phrase the request lacks, or none: today's words.
+  expect(Ask.suggestedName("a status page for the vps", "new project")).toBe("status-page-vps")
+  expect(Ask.suggestedName("a status page for the vps")).toBe("status-page-vps")
+  expect(Ask.suggestedName("a status page for the vps", "")).toBe("status-page-vps")
+  // The same 64-character cut after the phrase.
+  expect(Ask.suggestedName("new project " + "x".repeat(80), "new project").length).toBe(64)
+})
+
+test("New project keyword: the new folder becomes the best guess, not a token", () => {
+  const kw = (over = {}) => ({
+    mode: "ask", request: "new project for a status page", keyword: "new project",
+    local: Ask.folders(folderList), indexed: true, machine: "", answer: null, answerText: "", ...over
+  })
+  // Ask mode, this machine, words with the phrase in them: a new folder.
+  expect(Ask.pickOf(kw())).toBe("new")
+  expect(Ask.keywordHit(kw().keyword, kw().request)).toBe(true)
+  // Not a lookup, not without words, not on another machine.
+  expect(Ask.pickOf(kw({ mode: "search" }))).toBe("")
+  expect(Ask.pickOf(kw({ request: "" }))).toBe("")
+  expect(Ask.pickOf(kw({ machine: "vps" }))).toBe("")
+  // No phrase (""), or words without it: today's pick.
+  expect(Ask.pickOf(kw({ keyword: "", answer: answer(), answerText: kw().request }))).toBe("s:t7")
+  expect(Ask.pickOf(kw({ keyword: "fresh thing", answer: answer(), answerText: kw().request }))).toBe("s:t7")
+  expect(Ask.pickOf(kw({ keyword: "fresh thing" }))).toBe("")
+  // And TypeSafe's answer does not override the phrase.
+  expect(Ask.pickOf(kw({ answer: answer(), answerText: kw().request }))).toBe("new")
+  // Jev is still asked, and "new" is never confident: the pill says best guess.
+  expect(Ask.wantsAnswer("ask", kw().request, tok())).toBe(true)
+  const go = { ...kw(), answerText: kw().request, answer: answer({ decision: { decision: "go", action: { type: "prompt", pane: "t5" } } }) }
+  expect(Ask.confident(go, "new")).toBe(false)
+})
+
+test("New project keyword: the full ask list stays, new folder on top, best guess", () => {
+  const s = Ask.sessions(state, ord, [], "/home/me")
+  const o = {
+    mode: "ask", request: "new project for a status page", sessions: s, folders: Ask.folders(folderList),
+    kind: "pi", home: "/home/me", parent: "/mnt/hdd2/projects", keyword: "new project",
+    answer: null, answerText: "", indexed: true, machine: ""
+  }
+  const pick = Ask.pickOf(o)
+  expect(pick).toBe("new")
+  const rows = plain(Ask.rows({ ...o, pick, unsure: true }, en))
+  expect(rows[0].id).toBe("new")
+  expect(rows[0].pick).toBe(true)
+  expect(rows[0].name).toBe("status-page")
+  expect(rows[0].title).toBe("New folder \u201cstatus-page\u201d")
+  expect(rows[0].header).toBe(en["ask.bestGuess"])
+  expect(rows[0].header).toBe("TypeSafe\u2019s best guess")
+  // Sessions and folders are still listed, not the /new-only list.
+  expect(rows.some((r) => r.kind === "session")).toBe(true)
+  expect(rows.some((r) => r.kind === "folder")).toBe(true)
+  expect(rows.filter((r) => r.kind === "newFolder")).toHaveLength(1)
+  expect(rows.filter((r) => r.pick)).toHaveLength(1)
+  // The inline name field starts with the name cut after the phrase.
+  expect(rows[0].name).toBe(Ask.suggestedName(o.request, o.keyword))
 })
