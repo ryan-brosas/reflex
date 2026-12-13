@@ -148,12 +148,14 @@ PATH="$d/bare" "$subject" --check > "$d/out" 2>&1 && code=0 || code=$?
 [ "$code" = 0 ] || fail "--check without secret-tool should pass on a good ping (exit $code)"
 ! grep -q "secret-tool is missing" "$d/out" || fail "--check asked for secret-tool"
 
-# A key for another model goes under that model's own keyring entry.
+# A key for another model goes under that model's own keyring entry and names that provider.
 rm -f "$STORE"
 runp "$key" --service dev.reflex.jev.gemini
 [ "$code" = 0 ] || fail "--service should pass on a good ping (exit $code)"
 grep -q "secret-tool store --label=Reflex decision key service dev.reflex.jev.gemini" "$LOG" ||
   fail "--service used the wrong keyring entry: $(cat "$LOG")"
+grep -q "the Gemini API key" "$d/out" || fail "--service gemini prompt still hardcoded TypeSafe: $(cat "$d/out")"
+grep -q "https://aistudio.google.com/apikey" "$d/out" || fail "--service gemini URL missing"
 [ "$(cat "$STORE")" = "$key" ] || fail "--service did not store the key"
 grep -q "systemctl --user restart reflexd" "$LOG" || fail "--service did not restart reflexd"
 

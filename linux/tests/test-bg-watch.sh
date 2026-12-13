@@ -241,13 +241,19 @@ if "$remove" 2> /dev/null; then fail "no id exited 0"; fi
 "$remove" '../../etc/passwd' 2> /dev/null && fail "a path was taken as a session id"
 
 # --- a running one is stopped first, then removed; a stopped one only removed
+printf 'claude\ts1\t/home/you/app\tSession 1\t\t1\tbackground\t\nclaude\ts2\t/home/you/app\tSession 2\t\t2\tpast\t\n' > "$d/data/sessions.tsv"
 : > "$LOG"
 bg s1 working idle
 "$remove" s1 || fail "removing a running session exited $?"
+grep -qx 'claude agents --json --all' "$LOG" || fail "did not call claude agents --json --all"
 grep -qx 'claude stop s1' "$LOG" || fail "a running session was not stopped first"
 grep -qx 'claude rm s1' "$LOG" || fail "a running session was not removed"
 [ "$(grep -n 'claude stop s1' "$LOG" | cut -d: -f1)" -lt "$(grep -n 'claude rm s1' "$LOG" | cut -d: -f1)" ] ||
   fail "rm ran before stop"
+! grep -q '^claude	s1	' "$d/data/sessions.tsv" || fail "s1 row was not removed from sessions.tsv"
+grep -q '^claude	s2	' "$d/data/sessions.tsv" || fail "s2 row was accidentally removed from sessions.tsv"
+grep -q 'http://127.0.0.1:47999/api/reindex | X-Reflex-Token: tok123' "$LOG" ||
+  fail "removing bg session did not trigger /api/reindex with stdin token"
 : > "$LOG"
 bg s1 'done' idle
 "$remove" s1 || fail "removing a stopped session exited $?"

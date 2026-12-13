@@ -746,12 +746,31 @@ wait_for "$HOME/.reflex/machines/vps/bus/in/m1.json" "moveApproval made did not 
 printf '{"op":"move","id":"m2","pane":"t1","to":"vps","paths":[],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
   bus_req "$HOME/.reflex/machines/vps/bus" m2
 wait_for "$REFLEX_DATA/bus-held/m2.json" "moveApproval made did not hold move to non-made machine vps"
+wait_for "$HOME/.reflex/machines/vps/bus/in/m2.json" "held move m2 did not get initial reply"
+rm -f "$HOME/.reflex/machines/vps/bus/in/m2.json"
+sh "$subject" decline m2 || fail "decline m2 exited $?"
+[ ! -e "$REFLEX_DATA/bus-held/m2.json" ] || fail "declined move m2 stayed held"
+[ ! -e "$HOME/.reflex/machines/vps/bus/in/m2.json" ] || fail "decline on held move sent a second reply"
+
+mkdir -p "$REFLEX_DATA/boat/shared"
+: > "$REFLEX_DATA/boat/shared/task-box"
+printf '{"agents":[{"pane":"vps/t1","kind":"pi","cwd":"~/w","session":"sess-1","profile":"","status":"working"}]}\n' > "$HOME/state.json"
+# Shared-machine destination auto-approves under moveApproval=made; when pane stays working
+# it replies once and posts an inbox note instead of double-replying.
+printf '{"op":"move","id":"m4","pane":"t1","to":"task-box","paths":[],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
+  bus_req "$HOME/.reflex/machines/vps/bus" m4
+wait_for "$HOME/.reflex/machines/vps/bus/in/m4.json" "moveApproval made did not auto-approve shared machine task-box"
+[ ! -e "$REFLEX_DATA/bus-held/m4.json" ] || fail "moveApproval made held shared machine m4"
+grep -q 'Reflex has it' "$HOME/.reflex/machines/vps/bus/in/m4.json" || fail "m4 did not reply Reflex has it"
 
 printf '{"moveApproval":"always"}\n' > "$REFLEX_DATA/settings.json"
+printf '{"agents":[{"pane":"vps/t1","kind":"pi","cwd":"~/w","session":"sess-1","profile":"","status":"idle"}]}\n' > "$HOME/state.json"
 printf '{"op":"move","id":"m3","pane":"t1","to":"vps","paths":[],"origin":".","at":%s,"until":%s}\n' "$now" "$ends" |
   bus_req "$HOME/.reflex/machines/vps/bus" m3
 wait_for "$HOME/.reflex/machines/vps/bus/in/m3.json" "moveApproval always did not auto-approve move to vps"
 [ ! -e "$REFLEX_DATA/bus-held/m3.json" ] || fail "moveApproval always held m3"
+sleep 0.3
+grep -q 'Reflex has it' "$HOME/.reflex/machines/vps/bus/in/m3.json" || fail "m3 overwrote Reflex has it with a second reply: $(cat "$HOME/.reflex/machines/vps/bus/in/m3.json")"
 
 # The token: to curl on stdin, never in argv, a URL, the reply or the log.
 grep '^curl' "$LOG" | cut -d'|' -f1 | grep -q sekrit && fail "the token was in curl's argv"

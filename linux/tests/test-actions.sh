@@ -88,22 +88,12 @@ make_stub reflex-rail-sync <<'STUB'
 echo "synced rail"
 STUB
 
-make_stub reflex-doctor <<'STUB'
-[ $# -eq 1 ] && [ "${1:-}" = "--json" ] || { echo "reflex-doctor expected --json, got: $*" >&2; exit 2; }
-if [ "${DOCTOR_PLAIN:-0}" = "1" ]; then
-  echo "doctor: plain fallback output"
-  exit 1
-fi
-printf '[{"id":"hc","ok":true,"title":"hc running"}]\n'
-exit 1
-STUB
-
 make_stub reflex-updates <<'STUB'
 case "${1:-}" in
   "") printf 'herdr\t1.0\t1.1\tbehind\n' > "$REFLEX_DATA/updates.tsv"; echo "checked" ;;
   "--update")
     case "${2:-}" in
-      herdr-core|herdr|jev-fabric|jev|reflex|all) echo "updated ${2}" ;;
+      herdr-core|herdr|jev-fabric|jev|instabox|boat|reflex|all) echo "updated ${2}" ;;
       *) echo "bad update tool: ${2:-}" >&2; exit 2 ;;
     esac
     ;;
@@ -159,11 +149,24 @@ case "${1:-}" in
 esac
 STUB
 
+make_stub reflex-pair <<'STUB'
+[ "${1:-}" = "--yes" ] && [ "${2:-}" = "--no-wait" ] && [ $# -eq 2 ] || { echo "bad reflex-pair: $*" >&2; exit 2; }
+printf '\nTake Reflex with you\nhttp://192.168.1.50:8080/?p=paircode999\n\n'
+STUB
+
 make_stub reflex-remote <<'STUB'
 case "${1:-}" in
-  pair) printf 'Open this:\n  http://192.168.1.50:8080/?p=paircode999\n' ;;
   sign-out) echo "signed out" ;;
   *) echo "bad reflex-remote: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub reflex-profiles <<'STUB'
+case "${1:-}" in
+  usage)
+    printf '{"profiles":{"work":{"used":42}}}\n' > "$REFLEX_DATA/profile-usage.json"
+    ;;
+  *) echo "bad reflex-profiles: $*" >&2; exit 2 ;;
 esac
 STUB
 
@@ -347,9 +350,9 @@ first_call=$(head -n 1 "$TEST_CALLS")
 [ "$first_call" = "systemctl --user restart reflexd" ] || fail "expected at=100 restart first, got: $first_call"
 rm -rf "$REFLEX_DATA/actions/rejected"/*
 
-enqueue 0000000000000003 '{"id":"0000000000000003","action":"railStatus","args":[],"at":10,"local":true}'
-enqueue 0000000000000004 '{"id":"0000000000000004","action":"railEnable","args":[],"at":11,"local":true}'
-enqueue 0000000000000005 '{"id":"0000000000000005","action":"doctor","args":[],"at":12,"local":true}'
+enqueue 0000000000000003 '{"id":"0000000000000003","action":"foldersList","args":[],"at":10,"local":true}'
+enqueue 0000000000000004 '{"id":"0000000000000004","action":"update","args":["instabox"],"at":11,"local":true}'
+enqueue 0000000000000005 '{"id":"0000000000000005","action":"update","args":["boat"],"at":12,"local":true}'
 enqueue 0000000000000006 '{"id":"0000000000000006","action":"updatesCheck","args":[],"at":13,"local":true}'
 enqueue 0000000000000007 '{"id":"0000000000000007","action":"update","args":["jev-fabric"],"at":14,"local":true}'
 enqueue 0000000000000008 '{"id":"0000000000000008","action":"machineRetry","args":["vps1"],"at":15,"local":true}'
@@ -380,9 +383,9 @@ enqueue 0000000000000025 "{\"id\":\"0000000000000025\",\"action\":\"themeImport\
 enqueue 0000000000000026 '{"id":"0000000000000026","action":"themesFolder","args":[],"at":40,"local":true}'
 run_runner
 
-assert_ok 0000000000000003 '.data.shellActive == true and .data.installed == true and .data.enabled == true and ((.data | has("active")) | not) and .text == "Rail enabled and running."'
-assert_ok 0000000000000004 '(.text | contains("enabled reflex.rail")) and (.text | contains("synced rail")) and .data.synced == true'
-assert_ok 0000000000000005 '.data[0].id == "hc" and .data[0].ok == true'
+assert_ok 0000000000000003 '.data == ["/srv/app","/srv/app2","/srv/a\\nb"]'
+assert_ok 0000000000000004 '.text | contains("updated instabox")'
+assert_ok 0000000000000005 '.text | contains("updated boat")'
 assert_ok 0000000000000006 '.data[0].tool == "herdr" and .data[0].state == "behind"'
 assert_ok 0000000000000007 '.text | contains("updated jev-fabric")'
 assert_ok 0000000000000008 '.text | contains("machines --retry vps1")'
@@ -406,6 +409,8 @@ assert_ok 0000000000000016 '.text | contains("default claude[] on vps1")'
 assert_ok 0000000000000017 '.text | contains("removed claude[work]")'
 assert_ok 0000000000000018 '.text | contains("pi[work]")'
 assert_ok 0000000000000019 '.data.profiles[0] == "claude[work]"'
+[ -s "$REFLEX_DATA/profile-usage.json" ] || fail "profilesRefresh did not create profile-usage.json"
+grep -qxF 'reflex-profiles usage' "$TEST_CALLS" || fail "profilesRefresh did not invoke reflex-profiles usage"
 assert_ok 000000000000001a '.data.sends[0].id == "send:0" and .data.sends[1].id == "send:1" and .data.corrections[0].id == "corr:0"'
 assert_ok 000000000000001b '(.data.sends | length) == 1 and .data.sends[0].text == "run tests"'
 assert_ok 000000000000001c '.data.preferred == "attach" and .data.targets[1].id == "files"'
@@ -446,7 +451,7 @@ grep -qxF 'pi[work]' "$TEST_DETACHED" || fail "missing profile spec in detached 
 grep -qxF 'anthropic' "$TEST_DETACHED" || fail "missing provider in detached argv"
 
 # Test default REFLEX_PORT=47823 when REFLEX_PORT is unset in reflexd.env, missing qrencode,
-# backslash folderRemove, doctor plain-text fallback, and railEnable without reflex-rail-sync
+# backslash folderRemove, and 180s throttle on profilesRefresh profile-usage.json
 printf 'REFLEX_TOKEN=tok-secret-123\n' > "$REFLEX_DATA/reflexd.env"
 enqueue 000000000000001f '{"id":"000000000000001f","action":"memoryForget","args":[],"at":38,"local":true}'
 rm -f "$tmp/bin/qrencode"
@@ -456,25 +461,18 @@ for util in awk basename cat chmod cp date dirname find grep head id jq mkdir mk
 done
 enqueue 0000000000000020 '{"id":"0000000000000020","action":"pair","args":[],"at":39,"local":true}'
 enqueue 0000000000000021 '{"id":"0000000000000021","action":"folderRemove","args":["/srv/a\\nb"],"at":40,"local":true}'
-enqueue 0000000000000022 '{"id":"0000000000000022","action":"doctor","args":[],"at":41,"local":true}'
-DOCTOR_PLAIN=1 run_runner "$tmp/sysbin"
+enqueue 0000000000000022 '{"id":"0000000000000022","action":"profilesRefresh","args":[],"at":41,"local":true}'
+: > "$TEST_CALLS"
+run_runner "$tmp/sysbin"
 assert_ok 000000000000001f '(.data.sends | length) == 0 and (.data.corrections | length) == 0'
 assert_mode_0600 "$REFLEX_DATA/memory.json"
 assert_ok 0000000000000020 '.data.url == "http://192.168.1.50:8080/?p=paircode999" and .data.svg == null'
 assert_ok 0000000000000021 '.text | contains("Removed folder /srv/a\\nb")'
 ! grep -qxF '/srv/a\nb' "$REFLEX_DATA/folders.txt" || fail "folderRemove did not remove backslash path"
 grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove removed /srv/app2"
-assert_ok 0000000000000022 '.data.exitCode == 1 and (.text | contains("doctor: plain fallback output"))'
+assert_ok 0000000000000022 '.data.profiles[0] == "claude[work]"'
+! grep -qxF 'reflex-profiles usage' "$TEST_CALLS" || fail "profilesRefresh re-ran profile usage within 180s"
 grep -q '127\.0\.0\.1:47823/api/reindex' "$TEST_CALLS" || fail "expected default port 47823 in reindex curl call"
-
-mkdir -p "$tmp/nosync/bin"
-cp "$runner" "$tmp/nosync/bin/reflex-actions"
-chmod +x "$tmp/nosync/bin/reflex-actions"
-mv "$tmp/bin/reflex-rail-sync" "$tmp/reflex-rail-sync.bak"
-enqueue 0000000000000023 '{"id":"0000000000000023","action":"railEnable","args":[],"at":42,"local":true}'
-PATH="$tmp/bin:$tmp/sysbin" REFLEX_TOKEN="should-be-stripped" HC_TERMINAL_ID="999" OMARCHY_PATH="/usr/share/omarchy" "$tmp/nosync/bin/reflex-actions"
-mv "$tmp/reflex-rail-sync.bak" "$tmp/bin/reflex-rail-sync"
-assert_ok 0000000000000023 '.data.synced == false and (.text | contains("Skipped reflex-rail-sync"))'
 
 # 2d. Memory removal by id and timestamp: a × on a Routing memory row sends
 # `send|corr:<i>:<at>`, which deletes the entry the page listed even after the
@@ -559,9 +557,12 @@ enqueue bad000000000001a '{"id":"bad000000000001a","action":"themeImport","args"
 enqueue bad000000000001b "{\"id\":\"bad000000000001b\",\"action\":\"themeImport\",\"args\":[\"../x\",\"$colors20\"],\"at\":1,\"local\":true}"
 enqueue bad000000000001c "{\"id\":\"bad000000000001c\",\"action\":\"themeImport\",\"args\":[\"Rose Pine\",\"$colors19\"],\"at\":1,\"local\":true}"
 enqueue bad000000000001d '{"id":"bad000000000001d","action":"profileUsage","args":[],"at":1,"local":true}'
+enqueue bad0000000000025 '{"id":"bad0000000000025","action":"railStatus","args":[],"at":1,"local":true}'
+enqueue bad0000000000026 '{"id":"bad0000000000026","action":"railEnable","args":[],"at":1,"local":true}'
+enqueue bad0000000000027 '{"id":"bad0000000000027","action":"doctor","args":[],"at":1,"local":true}'
 run_runner
 [ ! -s "$TEST_CALLS" ] || fail "refused requests still called stubs: $(cat "$TEST_CALLS")"
-for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d; do
+for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 25 26 27; do
   case "$bid" in
     ?) assert_fail "bad000000000000$bid" ;;
     ??) assert_fail "bad00000000000$bid" ;;

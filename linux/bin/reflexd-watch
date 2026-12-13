@@ -64,17 +64,21 @@ last=$(sed 's/^0*//' "$stamp" 2> /dev/null | tail -n 1)
 case $last in ''|*[!0-9]*) last=0 ;; esac
 [ $((now - last)) -ge 120 ] || exit 0
 
-# Whether herdr-core is up. reflexd's own test is a `server.status` round trip
-# (hc.ts: up), but no hc call can stand in for it here: any hc call starts a
-# stopped core (linux/docs/design/MAP.md), which would make this probe always
-# say yes and restart a reflexd that is right. So it reads the kernel's AF_UNIX
-# table instead: a listening entry (flags 00010000, accepting connections) on
-# the core's socket path means a live core is there, and the socket file a dead
-# core leaves behind has none.
+# Whether herdr-core is up. First check socket existence on disk and a
+# listening AF_UNIX entry in $procnet so we never invoke `hc` against a
+# missing or stale socket (any `hc` call auto-starts a stopped core). Then
+# probe the live core via `timeout 3 hc ls --json` (`terminal.list` RPC) so
+# `/proc/net/unix` alone cannot report a wedged core as healthy.
 core_up() {
-  [ -n "$core" ] || return 1
-  awk -v p=" $core" '$4 == "00010000" && substr($0, length($0) - length(p) + 1) == p { live = 1 } END { exit !live }' \
-    "$procnet" 2> /dev/null
+  [ -n "$core" ] && [ -S "$core" ] || return 1
+  if [ -r "$procnet" ]; then
+    real_core=$(readlink -f "$core" 2> /dev/null || printf '%s' "$core")
+    awk -v p1=" $core" -v p2=" $real_core" \
+      '$4 == "00010000" && (substr($0, length($0) - length(p1) + 1) == p1 || substr($0, length($0) - length(p2) + 1) == p2) { live = 1 } END { exit !live }' \
+      "$procnet" 2> /dev/null || return 1
+  fi
+  command -v hc > /dev/null 2>&1 || return 1
+  HC_SOCKET="$core" timeout 3 hc ls --json > /dev/null 2>&1
 }
 
 nl='

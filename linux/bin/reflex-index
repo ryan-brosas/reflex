@@ -58,8 +58,11 @@ if command -v flock > /dev/null 2>&1; then
 fi
 
 rows=$tmp/rows
+cache_file=$data/.sessions-cache.tsv
+cache_new=$tmp/cache.new
 : > "$rows"
 : > "$tmp/db"
+: > "$cache_new"
 
 # A session file's start and end, read by one jq: it prints the sessions.tsv
 # row, or nothing when the file is not a session worth offering. The marker
@@ -155,21 +158,43 @@ profile_of() {
 
 # session_row AGENT FILE MTIME ID (the file's name: Claude's id is its own).
 session_row() {
+  _agent=${1:-}
   _file=${2:-}
+  _mtime=${3:-0}
+  _id=${4:-}
   [ -f "$_file" ] || return 0
-  _size=$(wc -c < "$_file" 2>/dev/null) || return 0
+  _size=$(wc -c < "$_file" 2>/dev/null | tr -d '[:space:]') || return 0
+  case $_size in '' | *[!0-9]*) return 0 ;; esac
+  _age=$((now - _mtime))
+  [ "$_age" -gt 0 ] || _age=0
+  _age=$((_age / 3600))
+  _cached=
+  if [ -f "$cache_file" ]; then
+    _cached=$(grep -m1 -F "$_agent$tab$_file$tab$_mtime$tab$_size$tab" "$cache_file" 2>/dev/null || true)
+  fi
+  if [ -n "$_cached" ]; then
+    printf '%s\n' "$_cached" >> "$cache_new"
+    _has=$(printf '%s' "$_cached" | cut -f5)
+    if [ "$_has" = 1 ]; then
+      printf '%s\n' "$_cached" | awk -F '\t' -v OFS='\t' -v age="$_age" '
+        { print $6, $7, $8, $9, $10, age, $11, $12 }'
+    fi
+    return 0
+  fi
   head -c "$head_bytes" "$_file" > "$tmp/part" 2>/dev/null || return 0
   if [ "${_size:-0}" -gt "$head_bytes" ]; then
     printf '\n<<<reflex-tail>>>\n' >> "$tmp/part"
     tail -c "$tail_bytes" "$_file" >> "$tmp/part" 2>/dev/null || return 0
   fi
-  _age=$((now - ${3:-0}))
-  [ "$_age" -gt 0 ] || _age=0
-  _age=$((_age / 3600))
-  _row=$(jq -Rrn --arg agent "${1:-}" --arg id "${4:-}" --arg age "$_age" \
+  _row=$(jq -Rrn --arg agent "$_agent" --arg id "$_id" --arg age "$_age" \
     --arg state past --arg profile "$(profile_of "$_file")" "$jqprog" < "$tmp/part" 2>/dev/null) || return 0
-  [ -n "$_row" ] || return 0
-  printf '%s\n' "$_row"
+  if [ -n "$_row" ]; then
+    printf '%s\t%s\t%s\t%s\t1\t' "$_agent" "$_file" "$_mtime" "$_size" >> "$cache_new"
+    printf '%s\n' "$_row" | awk -F '\t' -v OFS='\t' '{ print $1, $2, $3, $4, $5, $7, $8 }' >> "$cache_new"
+    printf '%s\n' "$_row"
+  else
+    printf '%s\t%s\t%s\t%s\t0\t\t\t\t\t\t\t\n' "$_agent" "$_file" "$_mtime" "$_size" >> "$cache_new"
+  fi
 }
 
 # collect AGENT DIR DEPTH: the most recent 150 session files under DIR.
@@ -225,6 +250,9 @@ done
 for _p in "$profiles"/codex/*/codex/sessions; do
   collect codex "$_p" "4" >> "$rows"
 done
+
+(umask 077; mv "$cache_new" "$cache_file") 2>/dev/null || :
+chmod 600 "$cache_file" 2>/dev/null || :
 
 # agy's, opencode's and amp's keep theirs in a database or one file per thread
 # (SessionArchive.swift:285). Read-only: sqlite3 -readonly never writes, and a
@@ -363,8 +391,40 @@ agy_rows() { # agy_rows DB FALLBACK_CWD
   sqlite_rows "${1}" "select conversation_id, coalesce(nullif(title, ''), preview), preview, case when json_valid(workspace_uris) then coalesce(json_extract(workspace_uris, '\$[0]'), '') else '' end, coalesce(cast(strftime('%s', substr(last_modified_time, 1, 19)) as integer), 0) from conversation_summaries where parent_conversation_id = '' and killed = 0 and (title != '' or preview != '') and last_modified_time > '0001-01-02' order by last_modified_time desc limit $per_agent" |
     tr "$rs" '\n' |
     awk -F "$us" -v OFS="$us" -v hist="$_hist" '
-      BEGIN { while ((getline l < hist) > 0) { if (split(l, p, "\t") >= 2 && p[2] != "") H[p[1]] = p[2] } }
-      function uri(u) { sub(/^file:\/\//, "", u); return (u ~ /^\//) ? u : "" }
+      BEGIN {
+        while ((getline l < hist) > 0) { if (split(l, p, "\t") >= 2 && p[2] != "") H[p[1]] = p[2] }
+        for (i = 0; i < 16; i++) {
+          hex[substr("0123456789abcdef", i + 1, 1)] = i
+          hex[substr("0123456789ABCDEF", i + 1, 1)] = i
+        }
+      }
+      function dec(s,   out, i, n, c, c1, c2) {
+        out = ""
+        i = 1
+        n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "%" && i + 2 <= n) {
+            c1 = substr(s, i + 1, 1)
+            c2 = substr(s, i + 2, 1)
+            if ((c1 in hex) && (c2 in hex)) {
+              out = out sprintf("%c", hex[c1] * 16 + hex[c2])
+              i += 3
+              continue
+            }
+          }
+          out = out c
+          i++
+        }
+        return out
+      }
+      function uri(u) {
+        if (index(u, "file://") != 1) return (u ~ /^\//) ? u : ""
+        sub(/^file:\/\/localhost/, "", u)
+        sub(/^file:\/\//, "", u)
+        u = dec(u)
+        return (u ~ /^\//) ? u : ""
+      }
       NF >= 5 && $1 != "" {
         t = $2
         gsub(/[\t\n\r]/, " ", t)
@@ -411,15 +471,50 @@ amp_rows() { # amp_rows DIR
           | select(((startswith("<") or startswith("This session is being continued") or startswith("Caveat:")) | not))
           | (if length > 300 then .[0:300] else . end);
         ((.id? // "") | tostring) as $id
-        | (((((.env? // {}) | (.initial? // {})) | ((.trees? // []) | .[0]? // {})) | (.uri? // "")) | tostring | sub("^file://"; "")) as $cwd
+        | (((((.env? // {}) | (.initial? // {})) | ((.trees? // []) | .[0]? // {})) | (.uri? // "")) | tostring) as $cwd
         | ([((.messages? // [])[] | select(((.role?) // "") == "user") | (.content? // null) | prompt)]) as $ps
         | ((.title? // "") | tostring | clean) as $t
         | ((if $t != "" then $t else (($ps | .[0]) // "") end)) as $title
         | if $id == "" or $cwd == "" then empty
           elif $title == "" then empty
           else ["amp", $id, $cwd, ($title | if length > 120 then .[0:120] else . end), ((($ps | .[-1]) // "") | clean), $epoch, $prof] | join("\u001f")
-          end' < "$_file" 2>/dev/null >> "$tmp/db"
-    done
+          end' < "$_file" 2>/dev/null
+    done |
+    awk -F "$us" -v OFS="$us" '
+      BEGIN {
+        for (i = 0; i < 16; i++) {
+          hex[substr("0123456789abcdef", i + 1, 1)] = i
+          hex[substr("0123456789ABCDEF", i + 1, 1)] = i
+        }
+      }
+      function dec(s,   out, i, n, c, c1, c2) {
+        out = ""
+        i = 1
+        n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "%" && i + 2 <= n) {
+            c1 = substr(s, i + 1, 1)
+            c2 = substr(s, i + 2, 1)
+            if ((c1 in hex) && (c2 in hex)) {
+              out = out sprintf("%c", hex[c1] * 16 + hex[c2])
+              i += 3
+              continue
+            }
+          }
+          out = out c
+          i++
+        }
+        return out
+      }
+      NF >= 6 {
+        if (index($3, "file://") == 1) {
+          sub(/^file:\/\/localhost/, "", $3)
+          sub(/^file:\/\//, "", $3)
+          $3 = dec($3)
+        }
+        if (substr($3, 1, 1) == "/") print
+      }' >> "$tmp/db"
 }
 
 # Your own, then each profile's (its home is …/profiles/<harness>/<name>/home,

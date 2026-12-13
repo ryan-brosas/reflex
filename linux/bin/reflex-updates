@@ -1,6 +1,6 @@
 #!/bin/sh
-# reflex-updates: hear about a newer herdr-core, herdr or jev-fabric, and run
-# their own updater under a deadline.
+# reflex-updates: hear about a newer herdr-core, herdr, jev-fabric, instabox
+# or boat, and run their own updater under a deadline.
 #
 # The Linux side of app/Sources/Reflex/CLIUpdates.swift and Onboarding.swift's
 # tool rows: each installed tool's version is read by running it, the newest
@@ -37,8 +37,14 @@ data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 state=$data/updates.tsv
 notified=$data/updates.notified
 limit=${REFLEX_UPDATE_TIMEOUT:-180}
-tools="herdr-core herdr jev"
+tools="herdr-core herdr jev instabox boat"
 esc=$(printf '\033')
+tools_cmd=
+if command -v reflex-tools > /dev/null 2>&1; then
+  tools_cmd=$(command -v reflex-tools)
+elif [ -x "$here/reflex-tools" ]; then
+  tools_cmd=$here/reflex-tools
+fi
 
 # Configured Reflex checkout path (explicit REFLEX_REPO or install.sh's repo-path).
 repo_dir() {
@@ -126,6 +132,13 @@ read_version() {
   case $1 in
     # jev-fabric needs the `--` pass-through, as readVersion's default pair does.
     jev) v_out=$(with_deadline 10 "$v_bin" -- --version 2> /dev/null) ;;
+    instabox | boat)
+      if [ -n "$tools_cmd" ]; then
+        v_out=$(with_deadline 10 "$tools_cmd" version "$1" 2> /dev/null)
+      else
+        v_out=
+      fi
+      ;;
     *) v_out=$(with_deadline 10 "$v_bin" --version 2> /dev/null) ;;
   esac
   printf '%s\n' "$v_out" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
@@ -172,6 +185,12 @@ latest_of() {
     herdr-core) release_json https://releases.herdr.dev/core/latest.json ;;
     herdr) release_json https://herdr.dev/latest.json ;;
     jev) release_jev ;;
+    instabox | boat)
+      [ -n "$tools_cmd" ] || return 0
+      r_v=$("$tools_cmd" latest "$1" 2> /dev/null || :)
+      printf '%s\n' "$r_v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || return 0
+      printf '%s\n' "$r_v"
+      ;;
     reflex) release_reflex ;;
   esac
 }
@@ -274,6 +293,8 @@ run_update() {
   case $1 in
     herdr-core) with_deadline "$limit" hc update ;;
     herdr) with_deadline "$limit" herdr update ;;
+    instabox) with_deadline "$limit" instabox update ;;
+    boat) with_deadline "$limit" env -u BOAT_NO_UPDATE boat self-update ;;
     jev)
       with_deadline "$limit" sh -c \
         'curl -fsSL https://raw.githubusercontent.com/fabric-runtime/jev-fabric/main/install.sh | sh'
@@ -320,7 +341,7 @@ update_one() {
 tool_of() {
   case ${1:-} in
     jev-fabric | jev) printf 'jev\n' ;;
-    herdr-core | herdr | reflex) printf '%s\n' "$1" ;;
+    herdr-core | herdr | instabox | boat | reflex) printf '%s\n' "$1" ;;
   esac
 }
 
@@ -358,7 +379,7 @@ update() {
       # click goes through the same map update_all uses.
       u_tool=$(tool_of "${1:-}")
       [ -n "$u_tool" ] || {
-        echo "reflex-updates: update what? herdr-core, herdr, jev-fabric, jev, reflex or all" >&2
+        echo "reflex-updates: update what? herdr-core, herdr, jev-fabric, jev, instabox, boat, reflex or all" >&2
         return 2
       }
       update_one "$u_tool"
@@ -423,7 +444,7 @@ case ${1:-} in
   --reason) reason "${2:-}" ;;
   --stamp) stamp "${2:-}" ;;
   -h | --help)
-    echo "usage: reflex-updates [--versions | --update herdr-core|herdr|jev-fabric|jev|reflex|all | --failure STATUS FILE | --reason FILE | --stamp REPO]"
+    echo "usage: reflex-updates [--versions | --update herdr-core|herdr|jev-fabric|jev|instabox|boat|reflex|all | --failure STATUS FILE | --reason FILE | --stamp REPO]"
     ;;
   *)
     echo "reflex-updates: $1: not a thing it does (try --help)" >&2

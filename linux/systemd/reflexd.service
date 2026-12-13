@@ -50,7 +50,7 @@ Environment=REFLEX_START_CORE=1
 # line below), so nothing here listens on the network by itself.
 Environment=REFLEX_BIND=127.0.0.1
 Environment=REFLEX_PORT=47823
-Environment=REFLEX_HARNESS=pi
+Environment=REFLEX_HARNESS=claude
 Environment=REFLEX_ROOTS=auto
 Environment=REFLEX_THRESHOLD=6000
 # The Permission Guard is not pinned here: reflexd keeps its own defaults (off,

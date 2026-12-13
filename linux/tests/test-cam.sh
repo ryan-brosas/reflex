@@ -142,12 +142,64 @@ const args = readFileSync(join(workDir, 'ffmpeg.args'), 'utf8')
 if (!args.includes('-f h264') || !args.includes(`-f v4l2 ${devPath}`)) {
   throw new Error(`unexpected ffmpeg args: ${args}`)
 }
+if (!args.includes('scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=#141418')) {
+  throw new Error(`missing 1280x720 #141418 letterbox filter: ${args}`)
+}
 const payload = readFileSync(join(workDir, 'ffmpeg.stdin'))
 const expected = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42])
 if (!payload.equals(expected)) {
   throw new Error(`ffmpeg stdin payload mismatch: ${payload.toString('hex')} vs ${expected.toString('hex')} (stderr=${stderr})`)
 }
 BUNEOF
+
+  # 4b. Standby frame emission after idle threshold (1.5s default; 200ms in test).
+  rm -f "$d/ffmpeg.args" "$d/ffmpeg.stdin"
+  bun - "$subject" "$d/video10" "$d" <<'STANDBYEOF'
+import {spawn} from 'node:child_process'
+import {readFileSync, existsSync} from 'node:fs'
+import {join} from 'node:path'
+
+const [subject, devPath, workDir] = process.argv.slice(2)
+const srv = Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  fetch(req, server) {
+    if (server.upgrade(req)) return undefined
+    return new Response('Upgrade failed', {status: 400})
+  },
+  websocket: {
+    open() {},
+    message() {},
+  },
+})
+
+const child = spawn('sh', [subject, '--device', devPath], {
+  env: {...process.env, REFLEX_PORT: String(srv.port), REFLEX_CAM_STANDBY_MS: '200'},
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
+
+const deadline = Date.now() + 5000
+while (Date.now() < deadline) {
+  if (existsSync(join(workDir, 'ffmpeg.stdin'))) {
+    const data = readFileSync(join(workDir, 'ffmpeg.stdin'))
+    if (data.length >= 16) break
+  }
+  await Bun.sleep(40)
+}
+
+child.kill('SIGTERM')
+await new Promise((r) => child.once('exit', r))
+srv.stop(true)
+
+const args = readFileSync(join(workDir, 'ffmpeg.args'), 'utf8')
+if (!args.includes('-vcodec ppm')) {
+  throw new Error(`standby did not emit ppm frame: ${args}`)
+}
+const standbyBuf = readFileSync(join(workDir, 'ffmpeg.stdin'))
+if (!standbyBuf.subarray(0, 16).toString('ascii').startsWith('P6\n1280 720\n255\n')) {
+  throw new Error(`unexpected standby ppm header: ${standbyBuf.subarray(0, 20).toString('ascii')}`)
+}
+STANDBYEOF
 fi
 
 # 5. Systemd unit & install.sh checks.

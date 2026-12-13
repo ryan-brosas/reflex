@@ -130,7 +130,7 @@ reply=$(printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
 grant=$(printf '%s' "$reply" | jq -r '.grant // empty' 2> /dev/null)
 if ! printf '%s' "$grant" | grep -Eqx '[0-9a-f]{32}'; then
   # Up but no grant: it refused the token, and restarting would not help.
-  if curl -fs -m 2 -o /dev/null "$base/api/health" > /dev/null 2>&1; then
+  if curl -fs -m 2 -o /dev/null "$base/api/health" < /dev/null > /dev/null 2>&1; then
     say "Reflex is running but refused its token. Check REFLEX_TOKEN in $envfile, then: systemctl --user restart reflexd"
   else
     say "Reflex is not running. Start it: systemctl --user start reflexd"

@@ -120,6 +120,11 @@ api_post() { # api_post PATH JSON
     curl -fsS -m 120 -H @- -d "$2" "http://127.0.0.1:$port$1"
 }
 
+note_post() { # note_post TITLE BODY
+  _pl=$(jq -nc --arg t "$1" --arg b "$2" '{pane: "", agent: "reflex", title: $t, body: $b}' 2>/dev/null) || return 1
+  api_post /api/note "$_pl" > /dev/null 2>&1 || say "could not post note: $1"
+}
+
 # A value out of a request, as text ("" when it is not there).
 field() { # field JSON KEY
   printf '%s' "$1" | jq -r --arg k "$2" '.[$k] // "" | tostring' 2>/dev/null
@@ -174,7 +179,7 @@ machines() {
 # (HerdrCore.swift:283). What herdr-core calls short-lived but no Reflex made
 # is another tool's sandbox, and stays bare, as a Mac leaves it (Mesh.swift:125).
 made_here() { # made_here NAME
-  [ -n "$1" ] || return 1
+  case ${1:-} in "" | .* | */*) return 1 ;; esac
   [ -f "$data/boat/machines/$1" ] || [ -f "$data/boat/shared/$1" ]
 }
 
@@ -244,7 +249,7 @@ allowed() { # allowed MACHINE OP
       case $(approval moveApproval) in
         always) return 0 ;;
         made)
-          if made_by_us "$1"; then return 0; fi
+          if made_here "$1"; then return 0; fi
           ;;
       esac
       ;;
@@ -442,18 +447,47 @@ listen_loop() {
   rm -rf "$run"
   mkdir -p "$run" || die "cannot write $run"
   trap 'for p in "$run"/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done; rm -rf "$run"' EXIT
+  loop_sleep=${REFLEX_BUS_LOOP_SLEEP:-30}
   while :; do
     listen_for > "$run/machines" 2>/dev/null || : > "$run/machines"
+    active_keys=" "
     while IFS= read -r m; do
       [ -n "$m" ] || continue
       key=$(machine_key "$m")
-      # (Started already, in this process: one listener per machine.)
-      [ -f "$run/$key.pid" ] && continue
+      active_keys="$active_keys$key "
+      if [ -f "$run/$key.pid" ]; then
+        oldpid=$(cat "$run/$key.pid" 2>/dev/null || true)
+        dead=0
+        if [ -z "$oldpid" ] || ! kill -0 "$oldpid" 2>/dev/null; then
+          dead=1
+        elif command -v ps > /dev/null 2>&1; then
+          case "$(ps -o stat= -p "$oldpid" 2>/dev/null)" in
+            '' | Z*) dead=1 ;;
+          esac
+        fi
+        if [ "$dead" = 0 ]; then continue; fi
+        rm -f "$run/$key.pid"
+        [ -n "$oldpid" ] && wait "$oldpid" 2>/dev/null || true
+      fi
       # (Its own stdin: the machine list above is this loop's to read.)
       listener "$m" < /dev/null &
       echo $! > "$run/$key.pid"
     done < "$run/machines"
-    sleep 30
+    for pidfile in "$run"/*.pid; do
+      [ -f "$pidfile" ] || continue
+      k=${pidfile##*/}
+      k=${k%.pid}
+      case $active_keys in
+        *" $k "*) continue ;;
+      esac
+      oldpid=$(cat "$pidfile" 2>/dev/null || true)
+      if [ -n "$oldpid" ]; then
+        kill "$oldpid" 2>/dev/null || true
+        wait "$oldpid" 2>/dev/null || true
+      fi
+      rm -f "$pidfile"
+    done
+    sleep "$loop_sleep"
   done
 }
 
@@ -516,9 +550,9 @@ answer() { # answer MACHINE REQUEST_JSON
       reply "$id" 1 "Machines Reflex reaches:" "here ($host, where Reflex runs)
 $(machine_list)"
       ;;
-    gate_log) gate_log "$1" "$pane" ;;
-    lane) lane "$1" ;;
-    feed) feed "$1" "$pane" ;;
+    gate_log) (gate_log "$1" "$pane") < /dev/null & ;;
+    lane) (lane "$1") < /dev/null & ;;
+    feed) (feed "$1" "$pane") < /dev/null & ;;
     move) move_request "$1" "$pane" ;;
     run | ls | fetch)
       # A machine reflexd does not list is answered now, in a Mac's words,
@@ -705,15 +739,28 @@ move_request() { # move_request JSON PANE
       (
         # Wait briefly for the agent to finish its turn before closing & resuming.
         i=0
-        while [ "$i" -lt 60 ]; do
+        max_polls=${REFLEX_MOVE_WAIT_POLLS:-60}
+        ready=0
+        while [ "$i" -lt "$max_polls" ]; do
           now=$(agent_of "$pane")
           case $(field "$now" status) in
-            idle | finished | done) break ;;
+            idle | finished | done)
+              ready=1
+              break
+              ;;
           esac
           sleep 0.5
           i=$((i + 1))
         done
-        do_move "$json" > /dev/null 2>&1 || :
+        if [ "$ready" = 0 ]; then
+          say "$id: $pane stayed busy after waiting; not moving to $target"
+          note_post "Move waited on $pane" "$pane stayed busy after waiting, so it wasn't moved to $target."
+          exit 0
+        fi
+        if ! do_move "$json" 1 > /dev/null 2>&1; then
+          say "$id: auto-move of $pane to $target failed"
+          note_post "Move of $pane didn't finish" "$pane didn't move to $target; check the session."
+        fi
       ) < /dev/null &
     fi
     return 0
@@ -784,11 +831,14 @@ decline() { # decline ID
   [ -n "$bus_machine" ] || bus_machine=.
   op=$(field "$json" op)
   if [ "$op" = move ]; then
-    reply "$1" 0 "The user didn't move it."
-  else
-    reply "$1" 0 "The user didn't send it."
+    rm -f "$f"
+    return 0
   fi
-  rm -f "$f"
+  if reply "$1" 0 "The user didn't send it."; then
+    rm -f "$f"
+    return 0
+  fi
+  die "$1: the answer never reached $bus_machine: reflex bus reply failed"
 }
 
 # The command as this machine may run it (`reflex run-at`): its output and
@@ -931,12 +981,15 @@ session_copy() { # session_copy MACHINE KIND SESSION CWD PROFILE
 # here knows it ("<machine>/<pane>", `answer`): the project, what the agent
 # named and the conversation are read from there, and `--to here` from there
 # moves it here (HerdrMove.swift:225-275).
-do_move() { # do_move JSON
+do_move() { # do_move JSON [NO_REPLY=0]
   id=$(field "$1" id)
+  no_reply=${2:-0}
+  _bm=$(field "$1" machine)
+  [ -n "$_bm" ] && bus_machine=$_bm
   pane=$(field "$1" pane)
   to=$(field "$1" to)
   if ! m=$(resolve_machine "$to"); then
-    no_machine "$id" "$to"
+    [ "$no_reply" = 1 ] || no_machine "$id" "$to"
     return 1
   fi
   # (Only one that is really here has nothing to do: `reflex home machines`
@@ -944,7 +997,7 @@ do_move() { # do_move JSON
   # on another machine names when it comes back.)
   if [ "$m" = . ] && [ "$bus_machine" = . ]; then
     say "$id: $pane is already here"
-    reply "$id" 1 "It is already here: nothing to move."
+    [ "$no_reply" = 1 ] || reply "$id" 1 "It is already here: nothing to move."
     return 0
   fi
   place=$(if [ "$m" = . ]; then echo "this machine"; else echo "$m"; fi)
@@ -1027,7 +1080,7 @@ do_move() { # do_move JSON
       done_note=" The reflex skill isn't installed on $m: reflex skill install --on $m, or run linux/install.sh there."
       say "$id: the reflex skill isn't on $m: reflex skill install --on $m"
     fi
-    reply "$id" 1 "Moved $kind to $place.$done_note"
+    [ "$no_reply" = 1 ] || reply "$id" 1 "Moved $kind to $place.$done_note"
     return 0
   fi
   # Not there: it comes back here, where it was.
@@ -1037,11 +1090,11 @@ do_move() { # do_move JSON
     '{cwd: $cwd, kind: $kind, session: $session, label: $label}
       + (if $profile == "" then {} else {profile: $profile} end)')
   if api_post /api/resume "$body" > /dev/null 2>&1; then
-    reply "$id" 0 "$place did not start it: $pane is back where it was."
+    [ "$no_reply" = 1 ] || reply "$id" 0 "$place did not start it: $pane is back where it was."
     return 1
   fi
   say "$id: $pane did not come back: resume it from Recent sessions"
-  reply "$id" 0 "$pane did not come back: resume it from Recent sessions."
+  [ "$no_reply" = 1 ] || reply "$id" 0 "$pane did not come back: resume it from Recent sessions."
   return 1
 }
 

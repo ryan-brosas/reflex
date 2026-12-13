@@ -137,12 +137,11 @@ esac
 grep -q 'reflex-link\.service' linux/install.sh || fail "install.sh never references reflex-link.service"
 
 # Plan usage for the Profiles accounts: reflex-keys asks each harness's usage
-# endpoint, this oneshot saves the answer where web Settings reads it, and the
-# timer re-reads a few minutes later. A box without reflex-keys skips cleanly.
+# reflex-profile-usage.service: kept as a oneshot unit (timer removed in favor
+# of lazy profilesRefresh). A box without reflex-keys skips cleanly.
 pu=linux/systemd/reflex-profile-usage.service
-pt=linux/systemd/reflex-profile-usage.timer
 [ -f "$pu" ] || fail "no $pu"
-[ -f "$pt" ] || fail "no $pt"
+[ ! -e linux/systemd/reflex-profile-usage.timer ] || fail "reflex-profile-usage.timer should be removed"
 grep -qx 'Type=oneshot' "$pu" || fail "$pu is not a oneshot"
 grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-profiles usage' "$pu" ||
   fail "$pu does not run reflex profiles usage"
@@ -151,15 +150,9 @@ grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-profiles usage' "$pu" ||
 sed -n '/^\[Unit\]$/,/^\[/p' "$pu" | grep -qx 'ConditionPathExists=%h/.local/bin/reflex-keys' ||
   fail "$pu does not skip a machine without reflex-keys in [Unit]"
 grep -q '^TimeoutStartSec=' "$pu" || fail "$pu has no TimeoutStartSec"
-grep -qx 'OnUnitActiveSec=3min' "$pt" || fail "$pt is not every 3 min"
-grep -qx 'WantedBy=timers.target' "$pt" || fail "$pt is not wanted by timers.target"
 case "$unit_list" in
   *reflex-profile-usage.service*) ;;
   *) fail "install.sh never copies reflex-profile-usage.service into the units folder" ;;
-esac
-case "$unit_list" in
-  *reflex-profile-usage.timer*) ;;
-  *) fail "install.sh never copies reflex-profile-usage.timer into the units folder" ;;
 esac
 
 if command -v systemd-analyze > /dev/null 2>&1; then
@@ -241,11 +234,11 @@ case "$unit_list" in
   *) fail "install.sh missing reflex-mesh.{service,timer}" ;;
 esac
 
-# reflex-updates.timer: hourly CLI update check.
+# reflex-updates.timer: daily CLI update check.
 upd_t=linux/systemd/reflex-updates.timer
 [ -f "$upd_t" ] || fail "no $upd_t"
 grep -qx 'OnStartupSec=15min' "$upd_t" || fail "$upd_t OnStartupSec is not 15min"
-grep -qx 'OnUnitActiveSec=1h' "$upd_t" || fail "$upd_t OnUnitActiveSec is not 1h"
+grep -qx 'OnUnitActiveSec=24h' "$upd_t" || fail "$upd_t OnUnitActiveSec is not 24h"
 grep -qx 'RandomizedDelaySec=5m' "$upd_t" || fail "$upd_t RandomizedDelaySec is not 5m"
 grep -qx 'WantedBy=timers.target' "$upd_t" || fail "$upd_t is not wanted by timers.target"
 case "$unit_list" in

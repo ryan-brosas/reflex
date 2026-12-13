@@ -105,17 +105,33 @@ AWK
 
 scan_records() {
   : > "$records"
-  [ -d "$themes_dir" ] || return 0
-  find -L "$themes_dir" -maxdepth 1 -type f -print 2>/dev/null | LC_ALL=C sort | head -n "$max_files" > "$files"
-  while IFS= read -r f; do
-    [ -f "$f" ] || continue
-    base=${f##*/}
-    case $base in .*) continue ;; esac
-    size=$(wc -c < "$f" 2>/dev/null | tr -d '[:space:]')
-    case $size in '' | *[!0-9]*) continue ;; esac
-    [ "$size" -le "$max_bytes" ] || continue
-    REFLEX_THEME_NAME=$base REFLEX_THEME_FILE=$f awk -f "$parser" >> "$records"
-  done < "$files"
+  user_ghostty=${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/themes
+  sys_ghostty=${REFLEX_GHOSTTY_THEMES_DIR:-/usr/share/ghostty/themes}
+  seen_file=$tmpdir/seen_names
+  : > "$seen_file"
+  count=0
+  for dir in "$themes_dir" "$user_ghostty" "$sys_ghostty"; do
+    [ -n "$dir" ] && [ -d "$dir" ] || continue
+    find -L "$dir" -maxdepth 1 -type f -print 2>/dev/null | LC_ALL=C sort > "$files"
+    while IFS= read -r f; do
+      [ "$count" -lt "$max_files" ] || break 2
+      [ -f "$f" ] || continue
+      base=${f##*/}
+      case $base in .*) continue ;; esac
+      if grep -qxF "$base" "$seen_file"; then
+        continue
+      fi
+      size=$(wc -c < "$f" 2>/dev/null | tr -d '[:space:]')
+      case $size in '' | *[!0-9]*) continue ;; esac
+      [ "$size" -le "$max_bytes" ] || continue
+      out_row=$(REFLEX_THEME_NAME=$base REFLEX_THEME_FILE=$f awk -f "$parser")
+      if [ -n "$out_row" ]; then
+        printf '%s\n' "$base" >> "$seen_file"
+        printf '%s\n' "$out_row" >> "$records"
+        count=$((count + 1))
+      fi
+    done < "$files"
+  done
 }
 
 list_json() {

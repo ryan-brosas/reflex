@@ -1,10 +1,10 @@
 #!/bin/sh
 # reflex-open-in: open an agent's folder somewhere other than its terminal.
 # The Linux side of app/Sources/Reflex/OpenIn.swift: the session's own
-# terminal (attach), the folder in the file manager (Files), in an editor
-# ($VISUAL/$EDITOR in a terminal, or an installed GUI editor), or a shell in
-# it. On another machine a shell is a throw-away terminal there through hc,
-# and an editor that speaks ssh opens it over ssh.
+# terminal (attach), the folder in the file manager (Files), an installed
+# terminal (foot, alacritty, kitty, ghostty, wezterm, xdg-terminal-exec),
+# or an installed GUI editor. On another machine a terminal opens a throw-away
+# shell there through hc, and an editor that speaks ssh opens it over ssh.
 #
 #   reflex-open-in --list [--machine M]      the places this machine has, JSON
 #   reflex-open-in --preferred t7            the place picked last (attach first)
@@ -27,8 +27,7 @@
 # checks it, a machine is a plain name (the Mac's rule: an ssh target with a
 # space in it, a command like "boat ssh", opens nothing over ssh,
 # OpenIn.swift:95), and a folder is an absolute path with no control
-# character or ";" in it. An editor is $VISUAL/$EDITOR split on spaces, so
-# "code --wait" is a program and its flag.
+# character or ";" in it.
 set -u
 
 self=$0
@@ -207,8 +206,6 @@ place_name() {
   case $1 in
     attach) printf '%s\n' "Open terminal" ;;
     files) printf '%s\n' "Files" ;;
-    shell) printf '%s\n' "Shell" ;;
-    editor) printf 'Editor \302\267 %s\n' "$(basename "$(terminal_editor)" | cut -d ' ' -f 1)" ;;
     code) printf '%s\n' "VS Code" ;;
     cursor) printf '%s\n' "Cursor" ;;
     zed) printf '%s\n' "Zed" ;;
@@ -224,26 +221,6 @@ ssh_place() {
     code | cursor | windsurf) return 0 ;;
   esac
   return 1
-}
-
-# The editor this machine opens a folder with, from $VISUAL/$EDITOR, else the
-# first of nvim, vim, nano. Empty: no terminal editor.
-terminal_editor() {
-  if [ -n "${VISUAL:-}" ]; then
-    printf '%s\n' "$VISUAL"
-    return 0
-  fi
-  if [ -n "${EDITOR:-}" ]; then
-    printf '%s\n' "$EDITOR"
-    return 0
-  fi
-  for c in nvim vim nano; do
-    if have "$c"; then
-      printf '%s\n' "$c"
-      return 0
-    fi
-  done
-  return 0
 }
 
 # The machine's ssh host: $REFLEX_DATA/open-in.tsv ("<machine><TAB><host>"),
@@ -267,26 +244,26 @@ ssh_host() {
 }
 
 # The places for a machine ("" = this one), "place<TAB>name" per line.
-# Another machine gets a shell through hc, and only the editors that speak
-# ssh, and only when hc reaches it with plain ssh.
+# Another machine gets installed terminals (running a shell through hc), and
+# only the GUI editors that speak ssh when hc reaches it with plain ssh.
 places() {
   printf '%s\t%s\n' attach "$(place_name attach)"
   if [ -z "$1" ]; then
     printf '%s\t%s\n' files "$(place_name files)"
-    # A $VISUAL that is not installed, or is a name with a flag in it, is not
-    # a place: it is offered only when its first word is a command here.
-    ed=$(terminal_editor)
-    if [ -n "$ed" ] && have "${ed%% *}"; then
-      printf '%s\t%s\n' editor "$(place_name editor)"
-    fi
+    # shellcheck disable=SC2046 # one word per installed terminal, fixed names
+    for c in $(terminals); do
+      printf '%s\t%s\n' "$c" "$(term_name "$c")"
+    done
     # shellcheck disable=SC2046 # one word per installed editor, fixed names
     for c in $(editors); do
       printf '%s\t%s\n' "$c" "$(place_name "$c")"
     done
-    printf '%s\t%s\n' shell "$(place_name shell)"
     return 0
   fi
-  printf '%s\t%s\n' shell "$(place_name shell)"
+  # shellcheck disable=SC2046 # one word per installed terminal, fixed names
+  for c in $(terminals); do
+    printf '%s\t%s\n' "$c" "$(term_name "$c")"
+  done
   if [ -n "$(ssh_host "$1")" ]; then
     # shellcheck disable=SC2046 # one word per installed editor, fixed names
     for c in $(editors); do
@@ -297,9 +274,10 @@ places() {
 }
 
 # Whether a machine's listing offers a place: a place that cannot run there
-# (Files, a terminal editor, an editor with no ssh) is not offered, and a
-# click that asks for it anyway falls back to the terminal.
+# (Files, an editor with no ssh) is not offered, and a click that asks for it
+# anyway falls back to the terminal. --shell stays valid as a CLI shortcut.
 place_runs() { # place_runs MACHINE PLACE
+  [ "$2" = shell ] && return 0
   places "$1" | cut -f 1 | grep -qFx -- "$2"
 }
 
@@ -310,6 +288,9 @@ read_pref() {
   if [ -f "$pref_file" ]; then
     p=$(jq -r '.preferred // empty' "$pref_file" 2> /dev/null | head -n 1)
   fi
+  case ${p:-} in
+    shell | editor) p= ;;
+  esac
   if valid_place "${p:-}"; then
     printf '%s\n' "$p"
   else
@@ -337,19 +318,14 @@ if [ "$list" = 1 ]; then
   if [ -n "$machine" ] && ! printf '%s\n' "$listed" | cut -f 1 | grep -qFx -- "$keep"; then
     keep=attach
   fi
-  terms_json=$(
-    for c in $(terminals); do
-      printf '%s\t%s\n' "$c" "$(term_name "$c")"
-    done | jq -Rn '[inputs | split("\t") | select(length >= 2) | { id: .[0], name: .[1], kind: "terminal" }]'
-  )
   printf '%s\n' "$listed" |
-    jq -Rn --arg preferred "$keep" --arg machine "$machine" --argjson ssh "$ssh" --argjson terminals "$terms_json" '
-      [inputs | split("\t") | { id: .[0], name: .[1], kind: (
+    jq -Rn --arg preferred "$keep" --arg machine "$machine" --argjson ssh "$ssh" '
+      [inputs | split("\t") | select(length >= 2) | { id: .[0], name: .[1], kind: (
           if .[0] == "attach" then "herdr"
           elif .[0] == "files" then "files"
-          elif .[0] == "shell" then "shell"
+          elif (.[0] == "foot" or .[0] == "alacritty" or .[0] == "kitty" or .[0] == "ghostty" or .[0] == "wezterm" or .[0] == "xdg-terminal-exec") then "terminal"
           else "editor" end) }]
-      | { preferred: $preferred, machine: $machine, ssh: $ssh, targets: ., terminals: $terminals }'
+      | { preferred: $preferred, default: $preferred, machine: $machine, ssh: $ssh, targets: . }'
   exit 0
 fi
 
@@ -398,22 +374,45 @@ open_local_shell() {
     < /dev/null > /dev/null 2>&1
 }
 
-open_terminal_editor() { # open_terminal_editor EDITOR [ARG...]
-  require_cwd
-  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
-  setsid -f xdg-terminal-exec --app-id=reflex.editor --title="$(folder_name "$cwd")" \
-    --dir="$cwd" -- "$@" "$cwd" \
-    < /dev/null > /dev/null 2>&1
-}
-
 open_gui_editor() { # open_gui_editor COMMAND
   require_cwd
   setsid -f "$1" "$cwd" < /dev/null > /dev/null 2>&1
 }
 
-open_remote_shell() {
+is_terminal_place() {
+  case $1 in
+    foot | alacritty | kitty | ghostty | wezterm | xdg-terminal-exec) return 0 ;;
+  esac
+  return 1
+}
+
+pick_remote_terminal() { # pick_remote_terminal [CHOSEN]
+  chosen=${1:-}
+  if [ -n "$chosen" ] && is_terminal_place "$chosen" && have "$chosen"; then
+    printf '%s\n' "$chosen"
+    return 0
+  fi
+  pref=$(read_pref)
+  if is_terminal_place "$pref" && have "$pref"; then
+    printf '%s\n' "$pref"
+    return 0
+  fi
+  if have xdg-terminal-exec; then
+    printf '%s\n' xdg-terminal-exec
+    return 0
+  fi
+  for c in foot alacritty kitty ghostty wezterm; do
+    if have "$c"; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+open_remote_shell() { # open_remote_shell [TERMINAL]
   have hc || die "herdr-core isn't running or isn't installed" 1
-  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
+  term=$(pick_remote_terminal "${1:-}") || die "no terminal installed (foot, alacritty, kitty, ghostty, wezterm, or xdg-terminal-exec)" 1
   # shellcheck disable=SC2016 # $SHELL expands on that machine, not here
   login='exec "${SHELL:-/bin/sh}" -l'
   if [ -n "$cwd" ]; then
@@ -431,9 +430,34 @@ open_remote_shell() {
     esac
     die "Couldn't open a shell on $machine${why:+: $why}" 1
   fi
-  setsid -f xdg-terminal-exec --app-id="reflex.$address" \
-    --title="$(folder_name "${cwd:-$address}")" -- hc attach "$address" \
-    < /dev/null > /dev/null 2>&1
+  title=$(folder_name "${cwd:-$address}")
+  case $term in
+    foot)
+      setsid -f foot --app-id="reflex.$address" --title="$title" hc attach "$address" \
+        < /dev/null > /dev/null 2>&1
+      ;;
+    alacritty)
+      setsid -f alacritty --class "reflex.$address" -T "$title" -e hc attach "$address" \
+        < /dev/null > /dev/null 2>&1
+      ;;
+    kitty)
+      setsid -f kitty --class="reflex.$address" --title="$title" hc attach "$address" \
+        < /dev/null > /dev/null 2>&1
+      ;;
+    ghostty)
+      setsid -f ghostty --class="reflex.$address" --title="$title" -e hc attach "$address" \
+        < /dev/null > /dev/null 2>&1
+      ;;
+    wezterm)
+      setsid -f wezterm start --class "reflex.$address" -- hc attach "$address" \
+        < /dev/null > /dev/null 2>&1
+      ;;
+    xdg-terminal-exec)
+      setsid -f xdg-terminal-exec --app-id="reflex.$address" \
+        --title="$title" -- hc attach "$address" \
+        < /dev/null > /dev/null 2>&1
+      ;;
+  esac
 }
 
 open_remote_editor() { # open_remote_editor EDITOR
@@ -478,7 +502,7 @@ fi
 if [ "$place" != attach ]; then
   read_cwd
   needs_cwd=1
-  if [ "$place" = shell ] && [ -n "$machine" ]; then needs_cwd=0; fi
+  if [ -n "$machine" ] && { [ "$place" = shell ] || is_terminal_place "$place"; }; then needs_cwd=0; fi
   if [ "$needs_cwd" = 1 ] && [ -z "$cwd" ]; then
     [ -n "$pane" ] || die "no folder known for this machine; pass --cwd PATH" 1
     echo "reflex-open-in: no folder known for $pane; opening its terminal instead" >&2
@@ -510,13 +534,12 @@ case $place in
     remember_place files
     ;;
   shell)
-    if [ -n "$machine" ]; then open_remote_shell; else open_local_shell; fi
-    remember_place shell
+    if [ -n "$machine" ]; then open_remote_shell ""; else open_local_shell; fi
     ;;
   foot | alacritty | kitty | ghostty | wezterm | xdg-terminal-exec)
     have "$place" || die "$place isn't installed" 1
     if [ -n "$machine" ]; then
-      open_remote_shell
+      open_remote_shell "$place"
     else
       require_cwd
       case $place in
@@ -530,17 +553,8 @@ case $place in
     remember_place "$place"
     ;;
   editor)
-    ed=$(terminal_editor)
-    [ -n "$ed" ] || die "no editor: set \$VISUAL or \$EDITOR" 1
-    [ -n "$machine" ] && die "a terminal editor can't open another machine's folder; a GUI editor can" 1
-    # "$VISUAL=code --wait" is a program and its flags: one argv word each,
-    # split on spaces but never globbed, and never through a shell.
-    set -f
-    # shellcheck disable=SC2086 # deliberate word splitting of the editor name
-    set -- $ed
-    set +f
-    open_terminal_editor "$@"
-    remember_place editor
+    write_pref attach || true
+    die "editor target is no longer supported; pick a terminal or GUI editor" 1
     ;;
   *)
     # An editor that is gone: say so, and put the click back on its terminal

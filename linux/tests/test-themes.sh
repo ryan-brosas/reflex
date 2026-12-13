@@ -13,9 +13,12 @@ subject=$PWD/linux/bin/reflex-themes
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 
+export HOME="$d/home"
+export XDG_CONFIG_HOME="$d/config"
+export REFLEX_GHOSTTY_THEMES_DIR="$d/sys"
 export REFLEX_DATA="$d/data"
 export REFLEX_WEB="$d/web"
-mkdir -p "$REFLEX_DATA" "$REFLEX_WEB" "$d/bin"
+mkdir -p "$REFLEX_DATA" "$REFLEX_WEB" "$d/bin" "$HOME" "$XDG_CONFIG_HOME/ghostty/themes" "$REFLEX_GHOSTTY_THEMES_DIR"
 export PATH="$d/bin:$PATH"
 log=$d/xdg.log
 
@@ -149,5 +152,23 @@ n=$(jq '.themes | length' "$d/many.json")
 [ "$(wc -l < "$d/many.json" | tr -d '[:space:]')" = 1 ] || fail "the list is pretty-printed, not one line"
 size=$(wc -c < "$d/many.json" | tr -d '[:space:]')
 [ $((size / n)) -le 400 ] || fail "a theme costs $((size / n)) bytes, too many for the queue record"
+
+# Also scans ~/.config/ghostty/themes and /usr/share/ghostty/themes with priority
+# deduplication: REFLEX_DATA/themes > XDG_CONFIG_HOME/ghostty/themes > system.
+mkdir -p "$themes"
+printf 'background = #101010\n' > "$themes/Ghostty Sample"
+printf 'background = #202020\n' > "$XDG_CONFIG_HOME/ghostty/themes/User Only"
+printf 'background = #303030\n' > "$XDG_CONFIG_HOME/ghostty/themes/Ghostty Sample"
+printf 'background = #404040\n' > "$REFLEX_GHOSTTY_THEMES_DIR/Sys Only"
+printf 'background = #505050\n' > "$REFLEX_GHOSTTY_THEMES_DIR/User Only"
+"$subject" > "$d/multi.json" || fail "multi-dir listing exited $?"
+jq -e '.themes[] | select(.name == "Ghostty Sample") | .background == "#101010"' "$d/multi.json" > /dev/null ||
+  fail "REFLEX_DATA/themes did not beat user ghostty dir"
+jq -e '.themes[] | select(.name == "User Only") | .background == "#202020"' "$d/multi.json" > /dev/null ||
+  fail "user ghostty dir did not beat system ghostty dir"
+jq -e '.themes[] | select(.name == "Sys Only") | .background == "#404040"' "$d/multi.json" > /dev/null ||
+  fail "system ghostty dir was not scanned"
+[ "$(jq '[.themes[] | select(.name == "User Only")] | length' "$d/multi.json")" = 1 ] ||
+  fail "duplicate theme User Only was not deduplicated"
 
 echo "PASS: reflex-themes lists, adds, refuses and opens."
