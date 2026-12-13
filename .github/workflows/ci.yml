@@ -83,10 +83,64 @@ jobs:
 
       - name: Run daemon tests and laws
         working-directory: daemon
-        run: bun test tests
+        run: |
+          bun test tests
+          bun run laws
 
       - name: Build reflexd for Linux x64
         working-directory: daemon
         run: |
           bun run build:linux
           test -x ../build/reflexd-linux-x64
+
+      - name: Upload reflexd-linux-x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: reflexd-linux-x64
+          path: build/reflexd-linux-x64
+          if-no-files-found: error
+
+  web-e2e:
+    name: Disposable Web UI E2E (Playwright)
+    runs-on: ubuntu-latest
+    needs: daemon
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ensure jq and curl
+        run: |
+          if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq curl
+          fi
+
+      - name: Download reflexd-linux-x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: reflexd-linux-x64
+          path: build
+
+      - name: Install Playwright Chromium
+        run: |
+          chmod +x build/reflexd-linux-x64
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright-core
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright-core" install chromium --with-deps
+
+      - name: Run disposable Web E2E
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright-core/index.js
+          E2E_OUT: ${{ runner.temp }}/reflex-e2e
+        run: ./linux/tests/e2e/web.sh --disposable
+
+      - name: Upload Web E2E proof artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-proof
+          path: ${{ runner.temp }}/reflex-e2e
+          if-no-files-found: ignore
