@@ -12,6 +12,7 @@
 #
 #   reflex profiles                     write the file (the page's Refresh)
 #   reflex profiles --json              the same, on stdout
+#   reflex profiles usage               write profile-usage.json (the cards' plan bars)
 #   reflex profiles default SPEC        a bare harness here starts in SPEC
 #   reflex profiles default --on M SPEC the same, on machine M
 set -u
@@ -30,6 +31,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: reflex profiles                      write profiles.json for web Settings
        reflex profiles --json               the same, on stdout
+       reflex profiles usage                write profile-usage.json for the Accounts cards
        reflex profiles default SPEC         a bare harness here starts in SPEC
        reflex profiles default --on M SPEC  the same, on machine M (hc exec)
 EOF
@@ -86,6 +88,31 @@ sub=${1:-}
 case $sub in
   -h | --help | help)
     usage
+    exit 0
+    ;;
+  usage)
+    # reflex-keys reads each plan's own usage endpoints; this only asks it and
+    # keeps the last good answer when it cannot. The file is the Mac's
+    # [LoginUsage] (keys/src/usage.ts), named profiles only, so the web cards
+    # read the same shape on either platform. A box without reflex-keys (one
+    # that only receives logins) writes nothing and is still a success.
+    _kb=$(keys_bin) || exit 0
+    unset REFLEX_TOKEN
+    raw=$("$_kb" usage --json 2>/dev/null) || exit 0
+    printf '%s\n' "$raw" | jq -e 'type == "array"' > /dev/null 2>&1 || exit 0
+    rows=$(printf '%s\n' "$raw" | jq -c '
+      [.[] | select((.profile | type) == "string")
+           | select(.profile | test("^[a-z-]+\\[[^\\]]+\\]$"))]' 2>/dev/null) || exit 0
+    out=$share/profile-usage.json
+    if (umask 077 && printf '%s\n' "$rows" > "$out.new"); then
+      mv "$out.new" "$out" || {
+        rm -f "$out.new"
+        die "couldn't write $out"
+      }
+    else
+      rm -f "$out.new"
+      die "couldn't write $out"
+    fi
     exit 0
     ;;
   default)

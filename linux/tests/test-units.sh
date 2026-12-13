@@ -136,18 +136,46 @@ case "$unit_list" in
 esac
 grep -q 'reflex-link\.service' linux/install.sh || fail "install.sh never references reflex-link.service"
 
+# Plan usage for the Profiles accounts: reflex-keys asks each harness's usage
+# endpoint, this oneshot saves the answer where web Settings reads it, and the
+# timer re-reads a few minutes later. A box without reflex-keys skips cleanly.
+pu=linux/systemd/reflex-profile-usage.service
+pt=linux/systemd/reflex-profile-usage.timer
+[ -f "$pu" ] || fail "no $pu"
+[ -f "$pt" ] || fail "no $pt"
+grep -qx 'Type=oneshot' "$pu" || fail "$pu is not a oneshot"
+grep -qx 'ExecStart=%h/.local/share/reflex/bin/reflex-profiles usage' "$pu" ||
+  fail "$pu does not run reflex profiles usage"
+# Only [Unit] is read for Condition*: the same line under [Service] is ignored
+# with an "Unknown key" warning and the oneshot runs anyway.
+sed -n '/^\[Unit\]$/,/^\[/p' "$pu" | grep -qx 'ConditionPathExists=%h/.local/bin/reflex-keys' ||
+  fail "$pu does not skip a machine without reflex-keys in [Unit]"
+grep -q '^TimeoutStartSec=' "$pu" || fail "$pu has no TimeoutStartSec"
+grep -qx 'OnUnitActiveSec=3min' "$pt" || fail "$pt is not every 3 min"
+grep -qx 'WantedBy=timers.target' "$pt" || fail "$pt is not wanted by timers.target"
+case "$unit_list" in
+  *reflex-profile-usage.service*) ;;
+  *) fail "install.sh never copies reflex-profile-usage.service into the units folder" ;;
+esac
+case "$unit_list" in
+  *reflex-profile-usage.timer*) ;;
+  *) fail "install.sh never copies reflex-profile-usage.timer into the units folder" ;;
+esac
+
 if command -v systemd-analyze > /dev/null 2>&1; then
   u=$d/unit
   mkdir -p "$u/run" "$u/.local/share/reflex/bin" "$u/.local/bin"
   printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-core-up"
   printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-link"
+  printf '#!/bin/sh\n' > "$u/.local/share/reflex/bin/reflex-profiles"
   printf '#!/bin/sh\n' > "$u/.local/bin/reflex-keys"
-  chmod +x "$u/.local/share/reflex/bin/reflex-core-up" "$u/.local/share/reflex/bin/reflex-link" "$u/.local/bin/reflex-keys"
+  chmod +x "$u/.local/share/reflex/bin/reflex-core-up" "$u/.local/share/reflex/bin/reflex-link" "$u/.local/share/reflex/bin/reflex-profiles" "$u/.local/bin/reflex-keys"
   env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$u/run" HOME="$u" \
     systemd-analyze --user verify \
     linux/systemd/reflex-core.service linux/systemd/reflex-core.timer \
     linux/systemd/reflex-link.service \
-    linux/systemd/reflex-keys.service > /dev/null
+    linux/systemd/reflex-keys.service \
+    linux/systemd/reflex-profile-usage.service linux/systemd/reflex-profile-usage.timer > /dev/null
 fi
 
 # The daily update check is its own unit, with its own PATH: a hc or jev-fabric

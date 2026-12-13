@@ -326,6 +326,9 @@ ln -sfn ../tailscale.json "$share/web/tailscale.json"
 # The Machines card's rows: reflex-machines-ui rewrites $share/machines.json
 # every 30 s (its own timer), and web Settings reads it as a plain file.
 ln -sfn ../machines.json "$share/web/machines.json"
+# The Accounts cards' plan usage: reflex-profile-usage.timer runs
+# `reflex profiles usage`, which saves reflex-keys' answer here every 3 min.
+ln -sfn ../profile-usage.json "$share/web/profile-usage.json"
 # Setup summary for web Settings (account name, roots, installed harnesses,
 # default harness, decision provider; no secrets). Written by reflex-roots.
 ln -sfn ../setup.json "$share/web/setup.json"
@@ -511,6 +514,7 @@ mv "$tmp" "$envfile"
 for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-machines-tunnel.service \
   reflex-machines-ui.service reflex-machines-ui.timer \
+  reflex-profile-usage.service reflex-profile-usage.timer \
   reflex-core.service reflex-core.timer reflexd-watch.service reflexd-watch.timer \
   reflexd-crash-notify.service reflex-stall.service reflex-stall.timer \
   reflex-updates.service reflex-updates.timer \
@@ -525,10 +529,11 @@ systemctl --user daemon-reload
 systemctl --user enable --quiet reflexd.service reflex-machines.timer \
   reflex-machines-tunnel.service reflex-core.timer reflexd-watch.timer \
   reflex-machines-ui.timer \
+  reflex-profile-usage.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 systemctl --user restart reflexd.service reflex-machines.timer \
-  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-core.timer reflexd-watch.timer \
+  reflex-machines-tunnel.service reflex-machines-ui.timer reflex-profile-usage.timer reflex-core.timer reflexd-watch.timer \
   reflex-updates.timer reflex-sessions.timer reflex-bg-watch.timer \
   reflex-stall.timer reflex-actions.path reflex-settings-apply.path reflex-bus.service reflex-link.service reflex-mesh.timer
 # reflex-keys' service starts the binary this install just linked, so a build

@@ -519,6 +519,7 @@
     grok: '#8c8c8c',
   }
   let profilesSnap = null
+  let planUsage = null
   let profilesReadAt = 0
   let profilesReading = false
   let profilesDraft = ''
@@ -3283,6 +3284,34 @@
     return Boolean(profilesSnap && profilesSnap.keys && profilesSnap.keys.available)
   }
 
+  function planUsageSignature(map) {
+    if (!map) return ''
+    return [...map.values()]
+      .map(
+        (u) =>
+          `${u.profile}|${u.plan || ''}|${u.at}|${u.error || ''}|` +
+          u.windows.map((w) => `${w.label}:${w.percent}:${w.resetsAt}`).join(','),
+      )
+      .join(';')
+  }
+
+  // Each profile's plan, as reflex-keys reports it: `reflex profiles usage`
+  // saves that answer to profile-usage.json every 3 min (its timer). A Mac has
+  // no such file, so the cards stay as they are there.
+  async function refreshPlanUsage() {
+    let next = null
+    try {
+      const res = await fetch('profile-usage.json', {cache: 'no-store'})
+      const api = globalThis.ReflexPlanUsage
+      if (res.ok && api) next = api.parse(await res.json())
+    } catch {
+      // No read yet: the accounts show their login state without bars.
+    }
+    const before = planUsageSignature(planUsage)
+    planUsage = next
+    if (activeTab === 'settings' && planUsageSignature(planUsage) !== before) render()
+  }
+
   // What reflex-keys says about one profile's login: true, false, or null
   // while nothing is known (the Mac's ProfilesModel.signedIn).
   function loginWorks(row) {
@@ -3406,6 +3435,7 @@
     const parts = splitHarnessSpec(spec)
     const kind = parts.kind
     const login = profileLoginRows().find((r) => r.profile === spec) || null
+    const usage = planUsage ? planUsage.get(spec) || null : null
     const works = loginWorks(login)
     const isDefault = placeDefaults({name: ''})[kind] === parts.profile
     const missing = works === false
@@ -3421,7 +3451,9 @@
       // A rotating login is a placeholder on every machine but the holder: no
       // token of its own here, refreshed by the machine that keeps it.
       const placeholder = String(login.login || '') === 'placeholder'
-      const says = [placeholder ? `Kept fresh by ${login.holder || 'the machine that holds it'}` : 'Signed in']
+      const says = []
+      if (usage && usage.plan) says.push(String(usage.plan))
+      says.push(placeholder ? `Kept fresh by ${login.holder || 'the machine that holds it'}` : 'Signed in')
       if (isDefault) says.push(`a bare ${kind} here starts as ${spec}`)
       if (login.holder && !placeholder) {
         says.push(login.here === 'holder' ? 'kept fresh here' : `kept fresh by ${login.holder}`)
@@ -3471,6 +3503,9 @@
       '</span></div>' +
       warnings.map((w) => `<div class="prof-warn">${esc(String(w))}</div>`).join('') +
       (behind.length ? `<div class="prof-warn">Behind on ${esc(behind.join(', '))}</div>` : '') +
+      (usage && globalThis.ReflexPlanUsage
+        ? globalThis.ReflexPlanUsage.barsHtml(usage, kind, HARNESS_TINT[kind] || '', Date.now(), esc)
+        : '') +
       '</div>'
     )
   }
@@ -3563,7 +3598,12 @@
     h += '<div class="section"><div class="label">Accounts'
     h +=
       '<button type="button" class="prof-refresh" data-prof-run="reflex profiles" title="Copy: reflex profiles — writes the file this page reads; open Settings again to see it">Copy · refresh</button>'
-    h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div></div></div>'
+    h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div>'
+    h +=
+      '<div class="prof-detail">Usage is each plan\'s, as Claude, ChatGPT and Antigravity report it, ' +
+      'read every few minutes: where a plan has both, a bar is its week and the bright line through it ' +
+      'its 5 hours. Hover a bar for its numbers.</div>'
+    h += '</div></div>'
 
     h += '<div class="section"><div class="label">Default on each machine</div><div class="group">'
     for (const place of machinePlaces()) h += machinePlaceRow(place)
@@ -7869,11 +7909,13 @@
       void refreshTailscale()
       void refreshMachines()
       if (linuxHubHere()) void refreshSetup()
+      if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
       awakeTimer = setInterval(() => {
         void refreshAwake()
         void refreshTailscale()
         void refreshMachines()
         if (linuxHubHere()) void refreshSetup()
+        if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
       }, 5000)
       void refreshToolUpdates()
       // The Ask bar's chord: install.sh records it in ask-key, so the row is
@@ -10869,6 +10911,7 @@
       if (activeTab === 'desktops') void refreshDesktops(true)
       if (activeTab === 'settings') {
         void refreshProfiles(true)
+        if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
         if (linuxHubHere()) void refreshSetup()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
       }
@@ -10905,6 +10948,7 @@
       void refreshFeed(true)
       void refreshDesktops(true)
       void refreshProfiles()
+      if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
       void refreshTailscale()
       if (linuxHubHere()) void refreshSetup()
       handleHash()

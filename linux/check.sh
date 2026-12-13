@@ -52,6 +52,7 @@ if command -v systemd-analyze > /dev/null 2>&1; then
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-updates"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-index"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-bus"
+  printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-profiles"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-link"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex"
   printf '#!/bin/sh\n' > "$tmp/.local/share/reflex/bin/reflex-roots"
@@ -62,6 +63,7 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     "$tmp/.local/share/reflex/bin/reflex-index" \
     "$tmp/.local/share/reflex/bin/reflex-updates" \
     "$tmp/.local/share/reflex/bin/reflex-bus" \
+    "$tmp/.local/share/reflex/bin/reflex-profiles" \
     "$tmp/.local/share/reflex/bin/reflex-link" \
     "$tmp/.local/share/reflex/bin/reflex" \
     "$tmp/.local/share/reflex/bin/reflex-roots"
@@ -72,6 +74,8 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     linux/systemd/reflex-machines.timer \
     linux/systemd/reflex-machines-ui.service \
     linux/systemd/reflex-machines-ui.timer \
+    linux/systemd/reflex-profile-usage.service \
+    linux/systemd/reflex-profile-usage.timer \
     linux/systemd/reflex-updates.service \
     linux/systemd/reflex-updates.timer \
     linux/systemd/reflex-sessions.service \
@@ -122,6 +126,7 @@ for f in \
   web/keyboard.js \
   web/optimistic-echo.js \
   web/settings-panes.js \
+  web/plan-usage.js \
   web/term.js \
   web/voxl-audio.js \
   web/voxl-overlay.js; do
@@ -147,6 +152,9 @@ bun test linux/tests/web-settings-panes.test.mjs
 
 step "web setup settings unit tests"
 bun test linux/tests/web-setup-settings.test.mjs
+
+step "web plan usage unit tests"
+bun test linux/tests/web-plan-usage.test.mjs
 
 step "link socket unit tests"
 bun test linux/link

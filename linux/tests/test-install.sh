@@ -183,6 +183,23 @@ linkbin="$d/home/.local/share/reflex/bin/reflex-link"
 grep -q 'reflex-link\.service' "$d/sysctl.log" ||
   fail "install.sh did not enable or restart reflex-link.service"
 
+# Plan usage for the Profiles accounts: both units installed, the timer enabled
+# and restarted, and its file (written by reflex profiles usage) linked beside
+# the page so web Settings reads it as /profile-usage.json.
+unitsdir="$d/home/.config/systemd/user"
+[ -f "$unitsdir/reflex-profile-usage.service" ] ||
+  fail "install.sh did not install reflex-profile-usage.service"
+[ -f "$unitsdir/reflex-profile-usage.timer" ] ||
+  fail "install.sh did not install reflex-profile-usage.timer"
+grep -q 'systemctl --user enable --quiet .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
+  fail "install.sh did not enable reflex-profile-usage.timer"
+grep -q 'systemctl --user restart .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
+  fail "install.sh did not restart reflex-profile-usage.timer"
+usagejson="$d/home/.local/share/reflex/web/profile-usage.json"
+[ -L "$usagejson" ] || fail "web/profile-usage.json symlink missing"
+[ "$(readlink "$usagejson")" = "../profile-usage.json" ] ||
+  fail "web/profile-usage.json symlink target mismatch"
+
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"
 [ "$(stat -c %a "$envfile")" = 600 ] || fail "reflexd.env mode changed after rerun"
