@@ -27,7 +27,7 @@
       glyph: '❯',
       tint: '#5c8cff',
       blurb: 'The tab and rail at the right edge of your screen.',
-      keywords: 'edge tab rail hover delay rest questions surface visible sliver menu bar menubar status icon dock',
+      keywords: 'edge tab rail hover delay rest questions surface visible sliver menu bar menubar status icon dock keep the rail open keep peek open pin pinned',
     },
     {
       id: 'terminal',

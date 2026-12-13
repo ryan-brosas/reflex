@@ -84,9 +84,15 @@ extra=""
 gone=""
 stopped=0
 mon=""
+# Peek's pin (board 17.6) as you had it: this run sets it off, because the
+# steps below answer, wait for the card to close, and open a terminal.
+pinned_was=
 cleanup() {
   [ -n "$mon" ] && kill "$mon" 2> /dev/null
   omarchy-shell reflex.rail peekKey esc > /dev/null 2>&1
+  # Always put the saved pin back, on or off, so an interrupted run never
+  # leaves an unpinned user pinned (step 3c3 pins).
+  [ -n "${pinned_was:-}" ] && omarchy-shell reflex.rail peekPin "$pinned_was" > /dev/null 2>&1
   omarchy-shell reflex.rail stoppedKey esc > /dev/null 2>&1
   omarchy-shell reflex.rail askClose > /dev/null 2>&1
   omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
@@ -472,6 +478,12 @@ until_rail 5 '.ask.open == false' || bad "the Ask bar did not close"
 #     first, the card says it moved on. Enter opens the terminal. Keys go
 #     through peekKey, the call the card's keys make: typing into the card
 #     for real would type into your windows if focus moved.
+# The pin is a lasting choice: save yours, run these steps unpinned as they
+# were written, and put it back in cleanup.
+if dump; then
+  if jq -e '.peekPinned == true' "$w/dump" > /dev/null 2>&1; then pinned_was=true; else pinned_was=false; fi
+fi
+omarchy-shell reflex.rail peekPin false > /dev/null 2>&1
 peek_on() {
   type_word blocked
   until_rail 20 'any(.beads[]; .pane == $pane and .mark == "waiting" and .askId != null)' &&
@@ -551,6 +563,43 @@ fi
 omarchy-shell reflex.rail peekKey 3 > /dev/null 2>&1
 if until_rail 10 '.peek == null' && sleep 0.3 && hc read "$agent" 2> /dev/null | grep -q 'answered 3'; then ok "3 from the permission card reached the agent"; else bad "3 did not reach the agent"; fi
 until_rail 10 'any(.beads[]; .pane == $pane and .mark == "working")' || bad "bead did not turn blue after the permission answer"
+
+# 3c3. The pin (board 17.6): kept open, a click away no longer closes the
+#      card, it gives the keys back and stays (your window has them, so an
+#      answer key cannot reach it); a click on the card takes them back and
+#      still answers. After that the card steps to whatever still waits, or
+#      stops on the empty card, and esc closes it.
+omarchy-shell reflex.rail peekPin true > /dev/null 2>&1
+if peek_on && [ "$(omarchy-shell reflex.rail peekAway 2> /dev/null)" = yielded ] &&
+  until_rail 5 '.peekPinned and .peek.yielding and .peek.phase == "ask"'; then
+  ok "pinned: a click away yields the keys and keeps the card"
+else
+  bad "pinned card did not yield: $(jq -c '{peekPinned, peek}' "$w/dump" 2> /dev/null)"
+fi
+answered=$(jq '.answered' "$w/dump")
+said=$(omarchy-shell reflex.rail peekKey 2 2> /dev/null)
+sleep 1
+dump && answered_now=$(jq '.answered' "$w/dump" 2> /dev/null)
+if [ "$said" != ok ] && [ "${answered_now:-0}" = "${answered:-0}" ]; then
+  ok "yielding: answer key 2 was refused (\"$said\") and nothing was answered"
+else
+  bad "yielding card took a key: peekKey said \"$said\", answered $answered -> ${answered_now:-}"
+fi
+if [ "$(omarchy-shell reflex.rail peekTakeKeys 2> /dev/null)" = ok ] && until_rail 5 '.peek != null and (.peek.yielding | not)'; then
+  ok "a click on the card takes the keys back"
+else
+  bad "peekTakeKeys did not take the keys back: $(jq -c .peek "$w/dump" 2> /dev/null)"
+fi
+omarchy-shell reflex.rail peekKey 2 > /dev/null 2>&1
+if until_rail 10 --argjson n "${answered:-0}" '.answered == $n + 1' &&
+  until_rail 10 '.peek != null and (.peek.phase == "empty" or (.peek.phase == "ask" and .peek.pane != $pane))'; then
+  ok "pinned: the answer landed, and the card stepped to $(jq -c '.peek | {phase, pane}' "$w/dump")"
+else
+  bad "pinned card did not step on: $(jq -c '.peek | {phase, pane, yielding}' "$w/dump" 2> /dev/null)"
+fi
+omarchy-shell reflex.rail peekKey esc > /dev/null 2>&1
+until_rail 5 '.peek == null' || bad "esc did not close the pinned card"
+omarchy-shell reflex.rail peekPin false > /dev/null 2>&1
 
 # 3d. The v1 proof, with a real pi: pi blocks on its own select list
 #     ("→ Yes"), which reflexd gives no options for; the card reads the

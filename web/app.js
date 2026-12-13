@@ -5586,6 +5586,12 @@
     if (linux) {
       h += `<div class="pref-row"><div><b>Enable on the bar</b><span>Turns the rail plugin back on in the Omarchy bar if it was disabled.</span><code class="route-cmd">${esc(enable)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(enable)}">Copy</button></div>`
       h += `<div class="pref-row"><div><b>Reload the plugin</b><span>Restarts the Omarchy shell so the enabled rail plugin reloads.</span><code class="route-cmd">${esc(reload)}</code></div><button type="button" class="btn sm" data-copy-cmd="${esc(reload)}">Copy</button></div>`
+      // Peek's pin (board 17.6): the Mac's "Keep the rail open", a lasting
+      // choice the rail plugin keeps in $REFLEX_DATA/peek.json. Both commands
+      // are handed over to copy; this page does not switch it itself.
+      const pinOn = 'omarchy-shell reflex.rail peekPin true'
+      const pinOff = 'omarchy-shell reflex.rail peekPin false'
+      h += `<div class="pref-row"><div><b>Keep Peek open</b><span>The pin in Peek's header keeps the card on screen while you work; esc still closes it.</span><code class="route-cmd">${esc(pinOn)}</code><code class="route-cmd">${esc(pinOff)}</code></div><div class="setup-scan-act"><button type="button" class="btn sm" data-copy-cmd="${esc(pinOn)}" data-copy-label="Copy \u00b7 on" title="Copy: ${esc(pinOn)}">Copy \u00b7 on</button><button type="button" class="btn sm" data-copy-cmd="${esc(pinOff)}" data-copy-label="Copy \u00b7 off" title="Copy: ${esc(pinOff)}">Copy \u00b7 off</button></div></div>`
     }
     return h + '</div></div>'
   }

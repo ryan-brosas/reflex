@@ -45,6 +45,28 @@ BarWidget {
   readonly property var updateRows: rail && !preview ? rail.updateRows : []
   readonly property bool updateShown: !!rail && !preview && rail.behindTools.length > 0
 
+  // The bar says whether a full-screen window covers this screen (Bar.qml
+  // injects underFullscreen into a widget that opts in). A pinned Peek's card
+  // is an Overlay surface, so it would float over that window: the Mac's forced
+  // hide on full screen is this one.
+  readonly property bool acceptsUnderFullscreen: true
+  // The window arriving closes any card on this screen. A pinned card that is
+  // yielding is the one left standing over it, so it also closes when it
+  // steps onto this screen or yields here; a card you open yourself (the IPC,
+  // a notification's Answer) while the window is up is shown, as it always was.
+  function dropUnderFullScreen(yieldingOnly) {
+    if (!underFullscreen || !rail || rail.peekPhase === "") return
+    if (yieldingOnly && !rail.peekYielding) return
+    if (rail.peekScreen === screenName) rail.closePeek()
+  }
+  onUnderFullscreenChanged: root.dropUnderFullScreen(false)
+  Connections {
+    target: root.rail
+    function onPeekPhaseChanged() { root.dropUnderFullScreen(true) }
+    function onPeekScreenChanged() { root.dropUnderFullScreen(true) }
+    function onPeekYieldingChanged() { root.dropUnderFullScreen(true) }
+  }
+
   // The folded ring and how many agents hc lost (board 7): the ring is the
   // last bead, its count sits just after it.
   readonly property var stoppedBead: {
@@ -379,7 +401,9 @@ BarWidget {
     if (rail && rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     if (!rail) return
     if (rail.stoppedOpen && rail.stoppedScreen === screenName) rail.closeStopped()
-    else if (rail.peekScreen === screenName) rail.closePeek()
+    // A click away from Peek: pinned, the card gives the keys back and stays;
+    // another bar popout takes the screen, so that one closes it.
+    else if (rail.peekScreen === screenName) rail.awayPeek(root.popoutSwitchClosing)
     if (rail.inboxScreen === screenName) rail.closeInbox()
   }
   function closeForPopoutSwitch() {

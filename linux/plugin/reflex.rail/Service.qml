@@ -197,7 +197,7 @@ Item {
   property var pointerScreens: ({})
   readonly property bool railPointerOn: Object.keys(pointerScreens).length > 0
   property bool beadMenuOpen: false
-  readonly property bool freezeActive: railPointerOn || peekPhase !== "" || stoppedOpen || inboxScreen !== "" || beadKeysHeld || beadMenuOpen
+  readonly property bool freezeActive: railPointerOn || (peekPhase !== "" && !peekYielding) || stoppedOpen || inboxScreen !== "" || beadKeysHeld || beadMenuOpen
   property var frozenKeys: null
 
   onFreezeActiveChanged: {
@@ -692,6 +692,20 @@ Item {
     watchChanges: true
     onLoaded: root.memory = Memory.parse(text())
     onLoadFailed: root.memory = Memory.empty()
+    onFileChanged: reload()
+  }
+
+  // Peek's pin, the rail's own small file: the Mac keeps railAlways in
+  // UserDefaults, not in reflexd's settings.json, and a new allowlisted key
+  // there would need a daemon edit (ADR 0004) for a pure UI preference.
+  FileView {
+    id: peekFile
+    path: root.dataDir + "/peek.json"
+    atomicWrites: true
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.applyPeekPinned(Rail.peekPrefs(text()).pinned)
+    onLoadFailed: root.applyPeekPinned(false)
     onFileChanged: reload()
   }
 
@@ -2417,7 +2431,8 @@ Item {
   }
 
   // Peek: one card at a time, drawn by the bar copy on
-  // peekScreen. peekPhase: "" closed, "ask", "sending", "sent", "failed";
+  // peekScreen. peekPhase: "" closed, "ask", "sending", "sent", "failed",
+  // "move", or "empty" (the pinned card with nothing left to answer);
   // peekFailure: "moved" (the question went before the answer did) or
   // "send" (the answer did not go; peekDetail says why). peekShown is the
   // PeekView on the card: live while asking, frozen once a key is pressed.
@@ -2434,6 +2449,20 @@ Item {
   property var peekSent: null
   property var peekShown: null
   property bool peekFocused: false
+  // The pin in the card's header (board 17.6), a lasting choice kept in
+  // $REFLEX_DATA/peek.json by the plugin itself. While it is on a click away
+  // no longer closes the card: it yields the keys and stays, the way the Mac's
+  // railAlways keeps its side card up.
+  property bool peekPinned: false
+  property bool peekYielding: false
+  // The items this card has answered or dismissed. reflexd drops each on its
+  // next poll, so until then the same question is still in the inbox and the
+  // card would step back onto it. A set (Rail.doneAdd), not one id: each step
+  // would otherwise forget the one before while reflexd still lists it. A var,
+  // not an int: a request from another machine is keyed by its bus id, which
+  // is text ("1712345678-4242"), and Rail.doneAdd ignores an id that is not a
+  // number.
+  property var peekDone: []
   property int peekDispatch: -1
   property int answered: 0
   // Peeks opened, by what opened them: a bead click, a notification's
@@ -2556,6 +2585,11 @@ Item {
   onPeekLiveChanged: {
     if (peekPhase !== "ask") return
     if (peekLive) peekShown = peekLive
+    // Pinned and connected, a question that has left the inbox (answered in
+    // its terminal, or dropped by reflexd) is one the card follows past. A
+    // lost link is a failed send, and so is a pane that still asks: its item
+    // was replaced, so the answer this card held never landed.
+    else if (peekPinned && connected && Rail.questionIndex(agentState ? agentState.inbox : null, peekPane) < 0) settlePeek(peekPane)
     else failPeek(connected ? "moved" : "send", connected ? "" : "down")
   }
 
@@ -2574,6 +2608,9 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
+    // A card opened by a click, a notice, a key or the IPC takes the keys;
+    // the pin's own steps pass "" and keep the card yielding.
+    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = pane
     peekRouteItem = -1
     peekScreen = String(screen || "")
@@ -2617,6 +2654,7 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
+    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = ""
     peekRouteItem = id
     peekScreen = String(screen || "")
@@ -2645,6 +2683,7 @@ Item {
   function closePeek() {
     afterSent.stop()
     receiptWait.stop()
+    peekYielding = false
     peekPhase = ""
     peekPane = ""
     peekRouteItem = -1
@@ -2654,8 +2693,86 @@ Item {
     busShown = ""
   }
 
+  // The pin's own switch, from the card's header or the IPC. It is a lasting
+  // choice, so it is written at once; turning it off while the card is
+  // yielding or empty closes it, as the Mac lets the rail hide on its next
+  // tick. Pinning never opens a card (D15).
+  function setPeekPinned(on) {
+    applyPeekPinned(on === true)
+    peekFile.setText(Rail.peekPrefsText(peekPinned))
+    return peekPinned ? "pinned" : "unpinned"
+  }
+
+  // The pin as it now is, from the switch or from peek.json changing under the
+  // plugin: off with the card yielding or empty closes it either way, so a
+  // hand edit never leaves an unpinned card that only a click away would close.
+  function applyPeekPinned(on) {
+    peekPinned = on
+    if (!peekPinned && (peekYielding || peekPhase === "empty")) closePeek()
+  }
+
+  // A click away from the card. Pinned, it gives the keys back and stays
+  // (Omarchy's own KeyboardPanel.yielding); a stopping list or another bar
+  // popout takes the screen, so those still close it, as the Mac's forced
+  // hides do.
+  function awayPeek(switching) {
+    var s = Rail.peekAway({ pinned: peekPinned, phase: peekPhase, stopping: stoppedOpen, switching: switching === true })
+    if (s !== "yield") {
+      closePeek()
+      return "closed"
+    }
+    peekYielding = true
+    return "yielded"
+  }
+
+  // A click on the yielding card takes the keys back; the click still reaches
+  // the row or key under it (Peek's own MouseArea).
+  function takePeekKeys() {
+    if (peekPhase === "") return "closed"
+    peekYielding = false
+    return "ok"
+  }
+
+  // The pinned card with nothing left to answer (board 17.6, state 5): it
+  // holds the screen the last question was on, and the next question fills it.
+  // The phase goes first, so clearing the pane is not read as "moved on".
+  function emptyPeek() {
+    afterSent.stop()
+    receiptWait.stop()
+    peekPhase = "empty"
+    peekPane = ""
+    peekRouteItem = -1
+    peekShown = null
+    peekSent = null
+    peekDispatch = -1
+    busShown = ""
+  }
+
+  // Once the question leaves the card (answered, dismissed, or answered in
+  // its terminal): pinned, the card steps to the next question or stops empty;
+  // unpinned, it closes as it always did.
+  function settlePeek(pane) {
+    if (!peekPinned) {
+      closePeek()
+      return
+    }
+    // The inbox without the item just answered: reflexd may still list it
+    // until its next poll, and stepping back onto it would show the answered
+    // question again.
+    var inbox = Rail.withoutItem(agentState ? agentState.inbox : null, peekDone)
+    var s = Rail.pinStep(true, inbox, pane)
+    if (s.act === "open" && openPeek(s.pane, peekScreen, "")) return
+    // The same agent asking again is not "nothing waits": pinStep skips the
+    // pane it stepped from, so the card takes its next question too.
+    if (pane !== "" && Rail.questionIndex(inbox, pane) >= 0 && openPeek(pane, peekScreen, "")) return
+    emptyPeek()
+  }
+
   function failPeek(failure, detail) {
     receiptWait.stop()
+    // Not answered after all: its question still waits, so it is not hidden
+    // from the pin's next step.
+    if (peekShown) peekDone = Rail.doneDrop(peekDone, peekShown.itemId)
     peekFailure = failure
     peekDetail = Rail.clip(Rail.redact(detail, token), 160)
     peekPhase = "failed"
@@ -2702,6 +2819,7 @@ Item {
     // agent (approve), or says you didn't (decline).
     if (peekShown.via === "bus") {
       peekSent = { key: o.key, label: o.label }
+      peekDone = Rail.doneAdd(peekDone, peekShown.itemId)
       peekPhase = "sending"
       busAnswer.command = [busBin, o.key === "1" ? "approve" : "decline", peekShown.itemId]
       busAnswer.running = true
@@ -2711,6 +2829,7 @@ Item {
     // machine) would be taken for this one's, and this one never sent.
     if (peekShown.via === "keys" && press.running) return "busy"
     peekSent = { key: o.key, label: o.label }
+    peekDone = Rail.doneAdd(peekDone, peekShown.itemId)
     peekPhase = "sending"
     if (peekShown.via === "keys") {
       if (!pressKeys(peekShown.pane, o.keys, null)) {
@@ -2749,11 +2868,19 @@ Item {
     // A dismissal reflexd took is gone from its inbox; one a failed call left
     // is forgotten, so the next look posts it again.
     if (agentState) dismissing = Rail.pendingOf(agentState.inbox, dismissing || {})
+    // An answered item reflexd has dropped is forgotten.
+    if (agentState && peekDone.length > 0) peekDone = Rail.doneKeep(peekDone, agentState.inbox)
     checkReceipt()
     checkStarts()
     moveFile.reload()
     checkMoves()
     syncMovePeek()
+    // The pinned card with nothing waiting fills from the first question that
+    // arrives, without taking your keys back by itself (D15: it is already up).
+    if (peekPhase === "empty") {
+      var fillPane = Rail.pinFill(peekPhase, Rail.withoutItem(agentState ? agentState.inbox : null, peekDone))
+      if (fillPane !== "") openPeek(fillPane, peekScreen, "")
+    }
     // Whatever arrives for the session whose terminal has the keys, you have
     // seen (Client.swift:511): a reply, a note or a new ask that lands while
     // you sit there is dismissed on this refresh, not when you look away.
@@ -2890,11 +3017,12 @@ Item {
     onTriggered: if (root.peekPhase === "sending") root.sentPeek()
   }
 
-  // "Sent" shows briefly, then the card closes and the bead turns blue.
+  // "Sent" shows briefly, then the card closes and the bead turns blue. Pinned,
+  // it stays: it steps to whatever still waits, or stops on the empty card.
   Timer {
     id: afterSent
     interval: 900
-    onTriggered: root.closePeek()
+    onTriggered: root.settlePeek(root.peekPane)
   }
 
   // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
@@ -2918,6 +3046,9 @@ Item {
       closePeek()
       return open(pane) ? "ok" : "refused"
     }
+    // Yielding (pinned, a click away): your window has the keys, so an answer
+    // key cannot reach the card until a click on it takes them back.
+    if (peekYielding) return "no keys"
     if (key === "tab") {
       // reflexd's ⇥ ("Next", after a checkbox list's choices) is the agent's
       // own answer, so it keeps the key while the card offers one; a card
@@ -2961,12 +3092,13 @@ Item {
     if (peekShown.via === "bus") return "refused"
     var id = peekShown.itemId
     if (typeof id !== "number" || !(id > 0)) return "refused"
+    peekDone = Rail.doneAdd(peekDone, id)
     peekPhase = "sending"
     post("/api/dismiss", { item: id }, function (status, v) {
       if (peekPhase !== "sending") return
       // Cleared once reflexd took it (an item already gone is cleared too), so
       // the card has nothing left to show; anything else keeps it, saying why.
-      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) closePeek()
+      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) settlePeek(peekPane)
       else failPeek("dismiss", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))
     })
     return "ok"
@@ -3449,6 +3581,9 @@ Item {
       if (root.askOpen) {
         if (root.beadKeysHeld) root.closeBeadKeys()
         memoryFile.reload()
+        // An open Ask bar closes the card, pinned or not: it takes the
+        // screen, and a card under it would sit there with no keys.
+        if (root.peekPhase !== "") root.closePeek()
       }
     }
   }
@@ -3818,6 +3953,9 @@ Item {
       afterSent.stop()
       receiptWait.stop()
       peekPhase = ""
+      // A machine request's card is opened by its mark or its notification: it
+      // takes the keys, pinned or not.
+      peekYielding = false
       peekPane = v.pane
       peekRouteItem = -1
       peekScreen = String(screen || "")
@@ -4341,6 +4479,7 @@ Item {
       answered: answered,
       updates: { behind: behindTools, target: updateTarget, runs: updateRuns },
       peeked: peeked,
+      peekPinned: peekPinned,
       waits: Object.keys(waits),
       settled: settled,
       arrivals: arrivals,
@@ -4360,6 +4499,7 @@ Item {
         failure: peekFailure,
         detail: peekDetail,
         focused: peekFocused,
+        yielding: peekYielding,
         count: peekCount,
         index: peekIndex,
         sent: peekSent,
@@ -4617,6 +4757,18 @@ Item {
     // Tab and shift+tab on the card: the next or previous waiting question,
     // the way the card's own ⇥ steps through them.
     function nextPeek(dir: int): string { return root.nextPeek(dir) }
+    // The pin (board 17.6): the lasting "keep Peek open" switch, which the
+    // card's header presses too. peekAway and peekTakeKeys stand in for the
+    // clicks the e2e has no pointer for. omarchy-shell passes the word as a
+    // string and Qt reads any non-empty string as true for a typed bool, so
+    // this takes a string and Rail.pinWord reads it: "true" pins, "false"
+    // unpins, any other word is refused and leaves the pin as it was.
+    function peekPin(on: string): string {
+      var w = Rail.pinWord(on)
+      return w === null ? "refused" : root.setPeekPinned(w)
+    }
+    function peekAway(): string { return root.awayPeek(false) }
+    function peekTakeKeys(): string { return root.takePeekKeys() }
     // A route item (reflexd asking where a request should go): Peek on it by
     // item id, and the Answer of its notice. No pane, so no terminal behind it.
     function peekRoute(item: string): string {

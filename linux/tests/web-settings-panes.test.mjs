@@ -1,6 +1,7 @@
 // The Settings pane registry and its pure helpers (web/settings-panes.js).
 // Registered in linux/check.sh --linux-only beside the rail's bun tests.
 import {expect, test} from 'bun:test'
+import fs from 'node:fs'
 
 await import('../../web/settings-panes.js')
 const S = globalThis.ReflexSettingsPanes
@@ -73,6 +74,22 @@ test('setup rows are read from the doctor and ok is never trusted', () => {
   expect(S.setupMissing(rows)).toBe(3)
   expect(S.setupMissing([])).toBe(0)
   expect(S.setupMissing(null)).toBe(0)
+})
+
+test('the rail keeps Peek open: its words, and the commands the row hands over', () => {
+  // The Mac's "Keep the rail open" setting (Settings.swift:50): its own words
+  // reach the Edge & Rail pane, and no other pane claims them.
+  expect(S.filterPanes('keep the rail open').map((p) => p.id)).toEqual(['rail'])
+  expect(S.filterPanes('pinned').map((p) => p.id)).toEqual(['rail'])
+  expect(S.filterPanes('pin').map((p) => p.id)).toContain('rail')
+  // The Linux row is a pair of copy buttons, inside the pane's Linux block.
+  const app = fs.readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8')
+  const rail = app.slice(app.indexOf('function renderRailSection'))
+  const linuxBlock = rail.slice(rail.indexOf('if (linux) {'))
+  expect(linuxBlock).toContain('omarchy-shell reflex.rail peekPin true')
+  expect(linuxBlock).toContain('omarchy-shell reflex.rail peekPin false')
+  expect(linuxBlock).toContain('Keep Peek open')
+  expect(linuxBlock).toContain('esc still closes it')
 })
 
 test('a pane id is never guessed', () => {
