@@ -250,7 +250,7 @@ validate_action() {
         error("Change this on the desktop itself.")
       elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
-                      "profilesRefresh", "profileUsage", "memoryList", "memoryForget", "openInList", "fontsList",
+                      "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
                       "openData", "themesList", "themesFolder")) then
         ($a | length == 0)
       elif $act == "update" then
@@ -705,16 +705,6 @@ dispatch_action() {
         fi
       else
         write_done "$id" false "$out"
-      fi
-      ;;
-    profileUsage)
-      # reflex-profiles writes this 0600, so the page reads it here, behind its
-      # token, and never from web/, which reflexd serves to anyone.
-      usage_file="$REFLEX_DATA/profile-usage.json"
-      if [ -s "$usage_file" ] && jq -e 'type == "array"' "$usage_file" >/dev/null 2>&1; then
-        write_done_text "$id" true "Read plan usage." "$usage_file"
-      else
-        write_done_text "$id" true "No plan usage saved yet."
       fi
       ;;
     memoryList)

@@ -79,6 +79,15 @@
     return r.json()
   }
 
+  // One of the files reflexd lists in GET /api/data/<name> (ADR 0004), with the
+  // token like the other /api calls. Resolves the Response, so a caller keeps its
+  // own say on 401, 404 and a failed read; a network failure throws.
+  function dataFile(name) {
+    const headers = {}
+    if (token) headers.authorization = 'Bearer ' + token
+    return fetch('/api/data/' + name, {headers, credentials: 'same-origin', cache: 'no-store'})
+  }
+
   // The page's one way to run a queued action (ADR 0004): queue it, wait for
   // its done receipt, resolve the job's result. The loop is queueAction in
   // settings-panes.js, where its tests are; options are {timeoutMs = 15000,
@@ -518,9 +527,9 @@
 
   // The Machines card's rows: machines.json, which linux/bin/reflex-machines-ui
   // writes (herdr's saved machines, reflex-machines-tunnel's link words, hc's
-  // state/why/version) and install.sh links beside the page like awake.json.
-  // reflexd serves the web folder and nothing else (ADR 0002), so the file is
-  // the one way the page hears a tunnel's reason. Nothing from it reaches a
+  // state/why/version) into the data folder. reflexd hands it over at
+  // GET /api/data/machines.json behind the token (ADR 0004); web/ is public, so
+  // it is never linked there. Nothing from it reaches a
   // screen unchecked; a link word this list does not name reads as off.
   let machinesState = null
 
@@ -3483,19 +3492,23 @@
 
   // Each profile's plan, as reflex-keys reports it: `reflex profiles usage`
   // saves that answer to profile-usage.json every 3 min (its timer), mode 0600.
-  // reflexd serves web/ to anyone, so the page reads the file through the
-  // `profileUsage` action, behind its token. Like Memory, it runs when the pane
-  // opens and when the page comes back, never on a timer: each call is a
-  // systemd path activation of reflex-actions. A Mac has no runner and no file,
-  // so the cards stay as they are there. A call that failed keeps the last bars.
+  // reflexd serves web/ to anyone, so the page reads the file at
+  // GET /api/data/profile-usage.json, behind its token. It runs when the pane
+  // opens and when the page comes back, not on a timer. No file saved yet (404)
+  // draws the cards without bars. A Mac hub never asks, and a call that failed
+  // (401, offline) keeps the last bars.
   async function refreshPlanUsage() {
     if (!linuxHubHere() || !profilesPaneVisible()) return
     let next = null
     try {
-      const res = await runAction('profileUsage')
+      const r = await dataFile('profile-usage.json')
       const plan = globalThis.ReflexPlanUsage
-      if (!res || !res.ok) return
-      if (plan && Array.isArray(res.data)) next = plan.parse(res.data)
+      if (r.ok) {
+        const rows = await r.json()
+        if (plan && Array.isArray(rows)) next = plan.parse(rows)
+      } else if (r.status !== 404) {
+        return
+      }
     } catch {
       return
     }
@@ -4535,7 +4548,7 @@
   async function refreshMachines() {
     let next = null
     try {
-      const r = await fetch('machines.json', {cache: 'no-store'})
+      const r = await dataFile('machines.json')
       if (r.ok) next = parseMachines(await r.json())
     } catch {}
     const before = machinesSignature(machinesState)
@@ -4626,7 +4639,8 @@
     document.documentElement.dataset.reflexBuild = build
   }
 
-  // Linux setup snapshot (linux/bin/reflex-roots -> setup.json): account name,
+  // Linux setup snapshot (linux/bin/reflex-roots -> setup.json, read at
+  // /api/data/setup.json behind the token): account name,
   // roots, installed harnesses on PATH, default harness, and decision provider.
   // Gated strictly on linuxHubHere(), never browser UA.
   const SETUP_BIN = 'reflex-roots'
@@ -4703,7 +4717,7 @@
     await refreshNewKeyword()
     let next = null
     try {
-      const r = await fetch('setup.json', {cache: 'no-store'})
+      const r = await dataFile('setup.json')
       if (r.ok) next = parseSetup(await r.json())
     } catch {
       return

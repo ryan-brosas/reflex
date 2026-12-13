@@ -5,10 +5,9 @@
 #
 # The Linux side of app/Sources/Reflex/Machines.swift — publish(), reconnect()
 # and remove() — and of the machine rows in SettingsView's Machines pane.
-# web/app.js draws the card; reflexd serves the web folder and nothing else
-# (ADR 0002, no daemon change), so this writes $REFLEX_DATA/machines.json and
-# install.sh links it into the web folder as machines.json, the way awake.json,
-# remote.json and tailscale.json are served. A web page cannot run a program
+# web/app.js draws the card; this writes $REFLEX_DATA/machines.json, mode 0600,
+# which the page reads through reflexd's token-authenticated
+# GET /api/data/machines.json (ADR 0004), never from web/. A web page cannot run a program
 # on this machine, so a row's buttons carry the command this helper runs and
 # say so; nothing here pretends the page ran it.
 #
