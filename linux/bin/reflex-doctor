@@ -63,27 +63,46 @@ jsonout() {
   if [ "$json" = 1 ]; then printf '[%s]\n' "$jsonrows"; fi
 }
 
+have_jq=0
+command -v jq > /dev/null 2>&1 && have_jq=1
+
+doc_hotkey_bound=false
+doc_hotkey_chord=
+doc_hotkey_live=null
+doc_skill_ok=false
+doc_skill_path=
+doc_pi_applicable=false
+doc_pi_ok=false
+doc_jev_inst=false
+doc_jev_ver=
+doc_jev_min=
+doc_jev_ok=false
+
 row() {
   if [ "$quiet" = 1 ]; then return 0; fi
   printf '%-20s %s\n' "$1" "$2"
 }
 ok() {
-  if [ "$json" = 1 ]; then jsonrow "$1" ok "$2"; return 0; fi
+  [ "$have_jq" = 1 ] && jsonrow "$1" ok "$2"
+  if [ "$json" = 1 ]; then return 0; fi
   row "ok: $1" "$2"
 }
 info() {
-  if [ "$json" = 1 ]; then jsonrow "$1" info "$2"; return 0; fi
+  [ "$have_jq" = 1 ] && jsonrow "$1" info "$2"
+  if [ "$json" = 1 ]; then return 0; fi
   row "$1" "$2"
 }
 warn() {
   warns=$((warns + 1))
-  if [ "$json" = 1 ]; then jsonrow "$1" warn "$2" "${3:-}"; return 0; fi
+  [ "$have_jq" = 1 ] && jsonrow "$1" warn "$2" "${3:-}"
+  if [ "$json" = 1 ]; then return 0; fi
   printf '%-20s %s\n' "warn: $1" "$2"
   if [ $# -ge 3 ] && [ -n "$3" ]; then printf '%-20s %s\n' "" "fix: $3"; fi
 }
 bad() {
   fails=$((fails + 1))
-  if [ "$json" = 1 ]; then jsonrow "$1" fail "$2" "$3"; return 0; fi
+  [ "$have_jq" = 1 ] && jsonrow "$1" fail "$2" "$3"
+  if [ "$json" = 1 ]; then return 0; fi
   printf '%-20s %s\n' "FAIL: $1" "$2"
   printf '%-20s %s\n' "" "fix: $3"
 }
@@ -162,22 +181,33 @@ jevreport() {
   jevok=1
   jev_floor
   jev_read
+  doc_jev_min=$jevmin
+  doc_jev_ver=$jevinst
   if [ -z "$jev" ]; then
     jevok=0
+    doc_jev_inst=false
+    doc_jev_ok=false
     bad jev-fabric "not installed, so nothing can route a task" "$jevupdate"
   elif [ -z "$jevinst" ]; then
+    doc_jev_inst=true
     # Said out loud when a floor applies: an unread version must not read as
     # a pass (Onboarding-2.3).
     if [ -n "$jevmin" ]; then
+      doc_jev_ok=false
       warn jev-fabric "installed at $jev, but its version could not be read, so $pname's floor ($jevmin or later) is unchecked" \
         "$jevupdate"
     else
+      doc_jev_ok=true
       info jev-fabric "installed at $jev, version not read"
     fi
   elif [ -n "$jevmin" ] && older "$jevinst" "$jevmin"; then
     jevok=0
+    doc_jev_inst=true
+    doc_jev_ok=false
     bad jev-fabric "This is $jevinst. $pname needs $jevmin or later." "$jevupdate"
   else
+    doc_jev_inst=true
+    doc_jev_ok=true
     ok jev-fabric "$jevinst at $jev"
   fi
 }
@@ -370,6 +400,8 @@ for h in .claude .codex .pi/agent .gemini/config; do
   fi
 done
 if [ -n "$skill" ]; then
+  doc_skill_ok=true
+  doc_skill_path="$HOME/$skill/skills/reflex/SKILL.md"
   info skill "in ~/$skill/skills/reflex"
 else
   warn skill "not installed, so agents do not learn to ask home or move themselves" \
@@ -380,7 +412,9 @@ fi
 # background shell keeps its session working instead of done
 # (SettingsView-4.2). Optional, and only where pi has a folder.
 if [ -d "$HOME/.pi" ]; then
+  doc_pi_applicable=true
   if [ -f "$HOME/.pi/agent/extensions/reflex-shells.ts" ]; then
+    doc_pi_ok=true
     info "pi extension" "background shells keep their session working"
   else
     warn "pi extension" "not installed, so a pi background shell reads as done while it works" \
@@ -416,13 +450,24 @@ fi
 
 # The Ask bar is a line in your Hyprland bindings file, so ask the file again
 # every run instead of trusting the marker install.sh left the first time
-# (AccessGuide-1.0). The marker is a note, never the answer. Reading the file
-# needs no omarchy CLI, and a bind you deleted is a warning, so --quiet and
-# the count see it.
+# (AccessGuide-1.0). When HYPRLAND_INSTANCE_SIGNATURE is set, also inspect
+# live `hyprctl binds -j` so a stale/unloaded bind is surfaced.
+live_ask_check() {
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || return 2
+  command -v hyprctl > /dev/null 2>&1 || return 2
+  _hb=$(hyprctl binds -j 2> /dev/null) || return 2
+  [ -n "$_hb" ] || return 2
+  printf '%s' "$_hb" | jq -e 'type == "array"' > /dev/null 2>&1 || return 2
+  if printf '%s' "$_hb" | jq -e 'any(.[]; ((.arg // "" | tostring) | test("reflex\\.rail(.| )ask")) or (.description // "" == "Reflex Ask"))' > /dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+live_ask_state=2
+live_ask_check && live_ask_state=0 || live_ask_state=$?
+
 if grep -q 'reflex\.rail\.ask' "$binds" 2> /dev/null; then
-  # The chord that line binds, as install.sh writes it, so a machine on the
-  # SUPER+ALT+R fallback is not told SUPER+R works. SUPER+R when the line is
-  # written another way: the bind exists either way.
   askChord=$(grep 'reflex\.rail\.ask' "$binds" |
     sed -n 's/.*o\.rebind("\([^"]*\)".*/\1/p; t; s/.*o\.bind("\([^"]*\)".*/\1/p' |
     head -n 1 | tr -d ' ')
@@ -430,10 +475,78 @@ if grep -q 'reflex\.rail\.ask' "$binds" 2> /dev/null; then
     SUPER+*|ALT+*|CTRL+*|SHIFT+*) ;;
     *) askChord=SUPER+R ;;
   esac
-  info "Ask bar" "$askChord opens it"
+  doc_hotkey_bound=true
+  doc_hotkey_chord=$askChord
+  if [ "$live_ask_state" = 0 ]; then
+    doc_hotkey_live=true
+    info "Ask bar" "$askChord opens it"
+  elif [ "$live_ask_state" = 1 ]; then
+    doc_hotkey_live=false
+    warn "Ask bar" "$askChord is in bindings.lua but not loaded in live Hyprland binds" "hyprctl reload"
+  else
+    doc_hotkey_live=null
+    info "Ask bar" "$askChord opens it"
+  fi
+elif [ "$live_ask_state" = 0 ]; then
+  doc_hotkey_bound=true
+  doc_hotkey_chord=SUPER+R
+  doc_hotkey_live=true
+  info "Ask bar" "SUPER+R opens it (live Hyprland bind)"
 else
+  doc_hotkey_bound=false
+  if [ "$live_ask_state" = 1 ]; then doc_hotkey_live=false; fi
   warn "Ask bar" "not bound; run linux/install.sh inside Hyprland, or: omarchy-shell reflex.rail ask"
 fi
+
+# Persist structured readiness into $REFLEX_DATA/setup.json (mode 0600, no secrets)
+# without clobbering fields written by reflex-roots.
+write_setup_readiness() {
+  setup_file=$data/setup.json
+  mkdir -p "$data" 2> /dev/null || return 0
+  base_json='{}'
+  if [ -f "$setup_file" ] && [ ! -L "$setup_file" ] && jq -e 'type == "object"' "$setup_file" > /dev/null 2>&1; then
+    base_json=$(cat "$setup_file" 2> /dev/null || printf '{}')
+  fi
+  now_ts=$(date +%s 2> /dev/null || printf '0')
+  ready_bool=false
+  [ "$fails" = 0 ] && ready_bool=true
+  tmp_setup=$data/.setup.json.doctor.$$
+  if printf '%s' "$base_json" | jq -c \
+    --argjson doctorAt "$now_ts" \
+    --argjson ready "$ready_bool" \
+    --argjson fails "$fails" \
+    --argjson warns "$warns" \
+    --argjson checks "[$jsonrows]" \
+    --argjson hbound "$doc_hotkey_bound" \
+    --arg hchord "$doc_hotkey_chord" \
+    --argjson hlive "$doc_hotkey_live" \
+    --argjson skillok "$doc_skill_ok" \
+    --arg skillpath "$doc_skill_path" \
+    --argjson piapp "$doc_pi_applicable" \
+    --argjson piok "$doc_pi_ok" \
+    --argjson jevinst "$doc_jev_inst" \
+    --arg jevver "$doc_jev_ver" \
+    --arg jevmin "$doc_jev_min" \
+    --argjson jevok "$doc_jev_ok" \
+    '. + {
+      doctorAt: $doctorAt,
+      ready: $ready,
+      fails: $fails,
+      warns: $warns,
+      checks: $checks,
+      hotkey: {bound: $hbound, chord: $hchord, live: $hlive},
+      skill: {installed: $skillok, path: $skillpath},
+      piExtension: {applicable: $piapp, installed: $piok},
+      jevFabric: {installed: $jevinst, version: $jevver, minVersion: $jevmin, ok: $jevok}
+    }' > "$tmp_setup" 2> /dev/null; then
+    chmod 600 "$tmp_setup" 2> /dev/null || true
+    mv -f "$tmp_setup" "$setup_file" 2> /dev/null || rm -f "$tmp_setup"
+  else
+    rm -f "$tmp_setup"
+  fi
+}
+
+write_setup_readiness
 
 jsonout
 if [ "$fails" = 0 ]; then

@@ -27,6 +27,11 @@
 # field. hc's state/why/version come from `hc machine ls --json`, the same core
 # the bar and reflexd watch.
 set -u
+self=$0
+case $self in
+  */*) here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd) ;;
+  *) here=$(pwd) ;;
+esac
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 machines=$data/machines
 state=$machines/.tunnels
@@ -389,6 +394,51 @@ reindex_machines() {
   return 0
 }
 
+# Trigger remote index & session sync in the background when a machine
+# connects or --retry succeeds.
+refresh_machines() {
+  msh=${REFLEX_MACHINES_BIN:-}
+  if [ -z "$msh" ]; then
+    if command -v reflex-machines.sh > /dev/null 2>&1; then
+      msh=$(command -v reflex-machines.sh)
+    elif [ -x "$data/bin/reflex-machines.sh" ]; then
+      msh=$data/bin/reflex-machines.sh
+    elif [ -x "$here/reflex-machines.sh" ]; then
+      msh=$here/reflex-machines.sh
+    fi
+  fi
+  [ -n "$msh" ] && [ -x "$msh" ] || return 0
+  REFLEX_DATA=$data "$msh" < /dev/null > /dev/null 2>&1 &
+  return 0
+}
+
+# Track connected machines and fire refresh_machines once per transition to
+# connected (from disconnected, connecting, needs_login, or first appearance).
+check_connected_transitions() {
+  [ -f "$tmp/hc_ok" ] || return 0
+  mkdir -p "$machines" 2> /dev/null || return 0
+  conn_file=$machines/.connected
+  cur=$tmp/connected.cur
+  awk -F "$tab" '$9 == "connected" { print $1 }' "$tmp/tsv" | sort -u > "$cur" 2> /dev/null || : > "$cur"
+  transitioned=0
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    if [ ! -f "$conn_file" ] || ! grep -qxF -- "$m" "$conn_file" 2> /dev/null; then
+      transitioned=1
+      break
+    fi
+  done < "$cur"
+  tmpconn=$machines/.connected.tmp.$$
+  if cp "$cur" "$tmpconn" 2> /dev/null; then
+    chmod 600 "$tmpconn" 2> /dev/null
+    mv "$tmpconn" "$conn_file" 2> /dev/null || rm -f "$tmpconn"
+  else
+    rm -f "$tmpconn"
+  fi
+  [ "$transitioned" = 1 ] && refresh_machines
+  return 0
+}
+
 # reflexd's HTTP bits, the way reindex_machines reaches them: the token is a
 # header on curl's stdin, never an argv or a URL, and a missing reflexd is just
 # "no" so the next tick tries again.
@@ -674,14 +724,16 @@ retry() { # retry NAME
       rm -f "$tmplink"
     fi
     wake_tunnel
+    hc_ok=1
     if hcline=$(hc_row_of "$label" "$id" "$target"); then
       hcname=$(printf '%s' "$hcline" | cut -f1)
       hcstate=$(printf '%s' "$hcline" | cut -f3)
       if [ -n "$hcname" ] && [ "$hcstate" != connected ]; then
-        hc_connect_machine "$hcname" || :
+        hc_connect_machine "$hcname" || hc_ok=0
       fi
     fi
     publish || :
+    if [ "$hc_ok" = 1 ]; then refresh_machines; fi
     say "trying $shown again"
     return 0
   fi
@@ -689,6 +741,7 @@ retry() { # retry NAME
     hcname=$(printf '%s' "$hcline" | cut -f1)
     hc_connect_machine "$hcname" || return 1
     publish || :
+    refresh_machines
     say "trying $hcname again"
     return 0
   fi
@@ -811,7 +864,7 @@ case ${1:-} in
 esac
 case $mode in
   json) assemble > "$tmp/tsv" && to_json "$tmp/tsv" ;;
-  publish) publish || :; notice_down || : ;;
+  publish) publish || :; check_connected_transitions || :; notice_down || : ;;
   retry) retry "$name" ;;
   remove) remove "$name" ;;
 esac

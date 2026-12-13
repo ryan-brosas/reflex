@@ -316,4 +316,21 @@ reset
 "$subject" --help > /dev/null 2>&1 || true
 if seen 'hc [' || seen 'xdg-open'; then fail "--help ran something"; fi
 
+# --list includes installed Linux terminals under .terminals, and --target
+# launches an installed Linux terminal in cwd.
+for t in foot alacritty kitty ghostty wezterm; do
+  # shellcheck disable=SC2016 # $@ expands in the fake, not here
+  printf '#!/bin/sh\nexec %s/log-argv %s "$@"\n' "$d/bin" "$t" > "$d/bin/$t"
+  chmod +x "$d/bin/$t"
+done
+reset
+list_terms=$("$subject" --list) || fail "--list with terminals exited $?"
+for t in foot alacritty kitty ghostty wezterm xdg-terminal-exec; do
+  printf '%s' "$list_terms" | jq -e --arg t "$t" 'any(.terminals[]; .id == $t and .kind == "terminal")' >/dev/null ||
+    fail "--list missing terminal $t: $list_terms"
+done
+reset
+"$subject" --target foot t7 || fail "--target foot exited $?"
+waitfor 'foot [--working-directory=/home/me/My Projects]' || fail "foot argv: $(cat "$LOG")"
+
 echo "ok: open in"

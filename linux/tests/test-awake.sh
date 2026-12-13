@@ -34,7 +34,35 @@ printf 'start %s\n' "\$*" >> "$d/inhibit.log"
 trap 'printf "gone\n" >> "$d/inhibit.log"; exit 0' TERM
 while :; do sleep 1; done
 EOF
-chmod +x "$d/bin/systemd-inhibit"
+cat > "$d/bin/gdbus" << EOF
+#!/bin/sh
+printf 'gdbus %s\n' "\$*" >> "$d/display.log"
+case "\$*" in
+  *ScreenSaver.Inhibit*) printf '(uint32 42,)\n' ;;
+  *ScreenSaver.UnInhibit*) printf '()\n' ;;
+esac
+EOF
+cat > "$d/bin/busctl" << EOF
+#!/bin/sh
+printf 'busctl %s\n' "\$*" >> "$d/display.log"
+case "\$*" in
+  *Inhibit*) printf 'u 77\n' ;;
+esac
+EOF
+cat > "$d/bin/omarchy-toggle-idle" << EOF
+#!/bin/sh
+printf 'omarchy-toggle-idle %s\n' "\$*" >> "$d/display.log"
+case "\${1:-}" in
+  status)
+    if [ -n "\${STUB_OMARCHY_AWAKE:-}" ]; then
+      printf '{"enabled":true}\n'
+    else
+      printf '{"enabled":false}\n'
+    fi
+    ;;
+esac
+EOF
+chmod +x "$d/bin/systemd-inhibit" "$d/bin/gdbus" "$d/bin/busctl" "$d/bin/omarchy-toggle-idle"
 export PATH="$d/bin:$PATH"
 
 fail() {
@@ -196,5 +224,56 @@ while [ "$i" -lt 20 ] && [ "$(grep -c '^gone$' "$d/inhibit.log" || true)" -lt "$
 done
 gone=$(grep -c '^gone$' "$d/inhibit.log" || true)
 [ "$gone" -ge "$starts" ] || fail "the helper exited with its inhibitor still running ($starts asked for, $gone released)"
+
+# --- display=1 pairs systemd-inhibit with D-Bus ScreenSaver + omarchy-toggle-idle
+# and releases both cleanly on display=0 and on EXIT trap ---
+: > "$d/display.log"
+: > "$d/inhibit.log"
+battery Charging 80
+settings REFLEX_AWAKE_MODE=always REFLEX_AWAKE_DISPLAY=1
+sh "$subject" > "$d/loop2.out" 2>&1 &
+pid=$!
+wait_for 'ScreenSaver.Inhibit' 40 "$d/display.log" || fail "display=1 did not inhibit ScreenSaver via gdbus"
+grep -q '^omarchy-toggle-idle stay-awake$' "$d/display.log" || fail "display=1 did not invoke omarchy-toggle-idle stay-awake"
+
+# Toggling display off while running releases ScreenSaver + omarchy-toggle-idle
+settings REFLEX_AWAKE_MODE=always REFLEX_AWAKE_DISPLAY=0
+wait_for 'ScreenSaver.UnInhibit 42' 40 "$d/display.log" || fail "display=0 did not uninhibit ScreenSaver"
+grep -q '^omarchy-toggle-idle allow-idle$' "$d/display.log" || fail "display=0 did not release omarchy-toggle-idle"
+
+# Toggling back on then killing reflex-awake releases cleanly on EXIT trap
+settings REFLEX_AWAKE_MODE=always REFLEX_AWAKE_DISPLAY=1
+wait_for 'omarchy-toggle-idle stay-awake' 40 "$d/display.log"
+# Wait for second Inhibit
+i=0
+while [ "$i" -lt 40 ] && [ "$(grep -c 'ScreenSaver.Inhibit' "$d/display.log" || true)" -lt 2 ]; do
+  i=$((i + 1)); sleep 0.25
+done
+[ "$(grep -c 'ScreenSaver.Inhibit' "$d/display.log" || true)" -ge 2 ] || fail "second display=1 did not re-inhibit"
+kill "$pid" 2> /dev/null || true
+wait "$pid" 2> /dev/null || true
+pid=
+[ "$(grep -c 'ScreenSaver.UnInhibit 42' "$d/display.log" || true)" -ge 2 ] || fail "EXIT trap did not release ScreenSaver inhibit"
+[ "$(grep -c '^omarchy-toggle-idle allow-idle$' "$d/display.log" || true)" -ge 2 ] || fail "EXIT trap did not release omarchy-toggle-idle"
+
+# busctl fallback when gdbus is missing, and respect existing omarchy stay-awake
+: > "$d/display.log"
+mkdir -p "$d/nobus"
+for c in sh sleep date tr sed cat mv mkdir rm kill grep cut wc head tail; do
+  p=$(command -v "$c") && ln -sf "$p" "$d/nobus/$c"
+done
+for c in systemd-inhibit busctl omarchy-toggle-idle; do
+  ln -sf "$d/bin/$c" "$d/nobus/$c"
+done
+STUB_OMARCHY_AWAKE=1 PATH="$d/nobus" sh "$subject" > "$d/loop3.out" 2>&1 &
+pid=$!
+wait_for 'busctl --user call org.freedesktop.ScreenSaver' 40 "$d/display.log" || fail "busctl fallback did not inhibit ScreenSaver"
+kill "$pid" 2> /dev/null || true
+wait "$pid" 2> /dev/null || true
+pid=
+grep -q 'UnInhibit u 77' "$d/display.log" || fail "busctl fallback did not release cookie 77"
+if grep -q 'allow-idle' "$d/display.log"; then
+  fail "released omarchy stay-awake when user already had it enabled"
+fi
 
 echo "ok: reflex-awake"

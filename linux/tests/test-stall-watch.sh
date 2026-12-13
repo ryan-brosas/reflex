@@ -195,4 +195,22 @@ if command -v systemd-analyze > /dev/null 2>&1; then
     fail "systemd-analyze rejects the stall units"
 fi
 
+# Bounded log rotation (reflex.log -> reflex.1.log past REFLEX_LOG_MAX_BYTES)
+# and bounded stall sample capture size (REFLEX_STALL_SAMPLE_MAX_BYTES) with
+# no idle polling loop in reflex-stall.
+! grep -q 'while true\|sleep [0-9]' "$subject" || fail "reflex-stall contains an idle polling loop"
+mkdir -p "$state"
+printf '12345678901234567890\n' > "$state/reflex.log"
+REFLEX_LOG_MAX_BYTES=10 STUB_NS_END=1050000000 run
+[ -f "$state/reflex.1.log" ] || fail "reflex.log was not rotated to reflex.1.log"
+[ ! -e "$state/reflex.log" ] || fail "reflex.log remained after rotation"
+
+rm -rf "$state"
+export STUB_EPOCH=1700000300 REFLEX_STALL_SAMPLE_MAX_BYTES=120 STUB_NS_END=1400000000 STUB_STAMP=20251211T000500Z
+run
+unset REFLEX_STALL_SAMPLE_MAX_BYTES STUB_EPOCH STUB_NS_END STUB_STAMP
+file=$(find "$state" -maxdepth 1 -name 'stall-*.txt' | head -n 1)
+[ -n "$file" ] || fail "bounded stall sample not written"
+[ "$(wc -c < "$file" | tr -d '[:space:]')" -le 120 ] || fail "stall sample exceeded bound: $(wc -c < "$file")"
+
 echo "ok: stall watch"

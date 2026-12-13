@@ -285,7 +285,8 @@ install -m 755 "$repo/linux/bin/reflex-machines.sh" "$repo/linux/bin/reflex-mach
   "$repo/linux/bin/reflex-remote" \
   "$repo/linux/bin/reflex-tailscale" \
   "$repo/linux/bin/reflex-bus" "$repo/linux/bin/reflex-tools" "$repo/linux/bin/reflex-move" "$repo/linux/bin/reflex-actions" "$repo/linux/bin/reflex-rail-sync" "$repo/linux/bin/reflex-themes" \
-  "$repo/linux/bin/reflex-daemon" "$share/bin.new/"
+  "$repo/linux/bin/reflex-daemon" "$repo/linux/bin/reflex-cam" "$share/bin.new/"
+printf '%s\n' "$repo" > "$share/repo-path"
 # The skill a moved session follows (`reflex skill install` looks for it next
 # to scripts/reflex.sh): without it a session Reflex moves here arrives with no
 # `reflex home`, and the install only fails in a line nobody sees.
@@ -526,7 +527,8 @@ for u in reflexd.service reflex-machines.service reflex-machines.timer \
   reflex-bg-watch.service reflex-bg-watch.timer \
   reflex-actions.path reflex-actions.service \
   reflex-settings-apply.path reflex-settings-apply.service \
-  reflex-bus.service reflex-link.service reflex-keys.service reflex-mesh.service reflex-mesh.timer; do
+  reflex-bus.service reflex-link.service reflex-keys.service reflex-mesh.service reflex-mesh.timer \
+  reflex-cam.service; do
   install -m 644 "$repo/linux/systemd/$u" "$units/$u"
 done
 systemctl --user daemon-reload

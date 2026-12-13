@@ -531,4 +531,34 @@ fi
 # shellcheck disable=SC2016
 grep -qF "grep -q 'reflex\.rail\.ask' \"\$binds\"" linux/install.sh || fail "install.sh does not read the bind line"
 
+# Live hyprctl binds -j check (when HYPRLAND_INSTANCE_SIGNATURE is set) and
+# structured readiness persisted in setup.json (0600, preserving reflex-roots).
+cat > "$d/bin/hyprctl" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = binds ] && [ "${2:-}" = -j ]; then
+  if [ -f "$STUB_ANSWERS/hyprbinds" ]; then cat "$STUB_ANSWERS/hyprbinds"
+  else printf '[{"modmask":64,"key":"R","description":"Reflex Ask","arg":"reflex.rail ask"}]\n'
+  fi
+fi
+EOF
+chmod +x "$d/bin/hyprctl"
+
+printf '{"rootsMode":"auto","harness":"pi","customKeep":1}\n' > "$d/data/setup.json"
+chmod 600 "$d/data/setup.json"
+HYPRLAND_INSTANCE_SIGNATURE=sig1 run
+[ "$code" = 0 ] || fail "live hyprctl binds check failed: $code"
+[ "$(stat -c %a "$d/data/setup.json")" = 600 ] || fail "setup.json mode should stay 600"
+jq -e '.rootsMode == "auto" and .customKeep == 1 and .ready == true and .hotkey.bound == true and .hotkey.live == true and .skill.installed == true and .piExtension.installed == true and .jevFabric.ok == true' "$d/data/setup.json" >/dev/null ||
+  fail "setup.json missing structured readiness: $(cat "$d/data/setup.json")"
+! grep -q tok123 "$d/data/setup.json" || fail "token leaked into setup.json"
+! grep -q "$key" "$d/data/setup.json" || fail "key leaked into setup.json"
+
+# Stale bindings.lua not yet reloaded in Hyprland triggers a warn + hyprctl reload fix.
+printf '[]\n' > "$STUB_ANSWERS/hyprbinds"
+HYPRLAND_INSTANCE_SIGNATURE=sig1 run
+grep -q 'warn: Ask bar .*not loaded in live Hyprland binds' "$d/out" || fail "missing live Hyprland mismatch warn"
+grep -q 'fix: hyprctl reload' "$d/out" || fail "missing hyprctl reload fix"
+jq -e '.hotkey.bound == true and .hotkey.live == false' "$d/data/setup.json" >/dev/null ||
+  fail "setup.json hotkey.live should be false: $(cat "$d/data/setup.json")"
+
 echo "ok: reflex-doctor"

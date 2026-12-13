@@ -54,6 +54,7 @@ if [ "${TEST_KILL_PPID:-0}" = "1" ]; then
 fi
 case "$*" in
   "--user restart reflexd") echo "restarted reflexd" ;;
+  "--user is-active --quiet reflexd") exit 0 ;;
   "--user is-active --quiet omarchy-shell") exit 4 ;;
   *) echo "unexpected systemctl: $*" >&2; exit 2 ;;
 esac
@@ -100,7 +101,7 @@ case "${1:-}" in
   "") printf 'herdr\t1.0\t1.1\tbehind\n' > "$REFLEX_DATA/updates.tsv"; echo "checked" ;;
   "--update")
     case "${2:-}" in
-      herdr-core|herdr|jev-fabric|jev|all) echo "updated ${2}" ;;
+      herdr-core|herdr|jev-fabric|jev|reflex|all) echo "updated ${2}" ;;
       *) echo "bad update tool: ${2:-}" >&2; exit 2 ;;
     esac
     ;;
@@ -203,11 +204,40 @@ esac
 STUB
 
 make_stub xdg-terminal-exec <<'STUB'
-[ "${1:-}" = "--app-id=reflex.profile.login" ] || exit 2
-[ "${2:-}" = "--title=Reflex Login" ] || exit 2
-[ "${3:-}" = "--" ] || exit 2
-shift 3
-printf '%s\n' "$@" > "$TEST_DETACHED"
+if [ "${1:-}" = "--app-id=reflex.profile.login" ] && [ "${2:-}" = "--title=Reflex Login" ] && [ "${3:-}" = "--" ]; then
+  shift 3
+  printf '%s\n' "$@" > "$TEST_DETACHED"
+elif [ "${1:-}" = "--app-id=reflex.route.key" ] && [ "${2:-}" = "--title=Reflex Routing Key" ] && [ "${3:-}" = "--" ]; then
+  shift 3
+  printf '%s\n' "$@" > "$TEST_DETACHED"
+else
+  exit 2
+fi
+STUB
+
+make_stub reflex-route <<'STUB'
+case "${1:-}:${2:-}" in
+  key:--remove)
+    [ $# -eq 3 ] || exit 2
+    echo "removed key $3"
+    ;;
+  *) echo "bad reflex-route: $*" >&2; exit 2 ;;
+esac
+STUB
+
+make_stub reflex-pick-folder <<'STUB'
+[ $# -ge 2 ] || exit 2
+if [ "${PICK_CANCEL:-0}" = "1" ]; then
+  exit 1
+fi
+printf '/tmp/chosen-folder\n'
+STUB
+
+make_stub hyprctl <<'STUB'
+case "$*" in
+  reload) echo "reloaded hyprland" ;;
+  *) exit 2 ;;
+esac
 STUB
 
 make_stub reflex-open-in <<'STUB'
@@ -510,7 +540,14 @@ enqueue bad0000000000010 '{"id":"bad0000000000010","action":"hooksInstall","args
 enqueue bad0000000000011 '{"id":"bad0000000000011","action":"hooksInstall","args":["bogus"],"at":1,"local":true}'
 enqueue bad0000000000012 '{"id":"bad0000000000012","action":"profileDefault","args":["claude[work]","-bad"],"at":1,"local":true}'
 enqueue bad0000000000013 '{"id":"bad0000000000013","action":"update","args":["--help"],"at":1,"local":true}'
-enqueue bad0000000000014 '{"id":"bad0000000000014","action":"update","args":["reflex"],"at":1,"local":true}'
+enqueue bad0000000000014 '{"id":"bad0000000000014","action":"routeKeyRemove","args":["anthropic"],"at":1,"local":true}'
+enqueue bad000000000001e '{"id":"bad000000000001e","action":"routeKeyRemove","args":["typesafe"],"at":1,"local":false}'
+enqueue bad000000000001f '{"id":"bad000000000001f","action":"routeKeyOpen","args":["grok"],"at":1,"local":true}'
+enqueue bad0000000000020 '{"id":"bad0000000000020","action":"routeKeyOpen","args":["gemini"],"at":1,"local":false}'
+enqueue bad0000000000021 '{"id":"bad0000000000021","action":"pickFolder","args":["/tmp"],"at":1,"local":true}'
+enqueue bad0000000000022 '{"id":"bad0000000000022","action":"pickFolder","args":[],"at":1,"local":false}'
+enqueue bad0000000000023 '{"id":"bad0000000000023","action":"hotkeyInstall","args":["SUPER+R"],"at":1,"local":true}'
+enqueue bad0000000000024 '{"id":"bad0000000000024","action":"hotkeyInstall","args":[],"at":1,"local":false}'
 enqueue bad0000000000015 '{"id":"bad0000000000015","action":"pair","args":[],"at":1,"local":false}'
 enqueue bad0000000000016 '{"id":"bad0000000000016","action":"memoryRemove","args":["send:0:abc"],"at":1,"local":true}'
 enqueue bad0000000000017 '{"id":"bad0000000000017","action":"memoryRemove","args":["send:0:"],"at":1,"local":true}'
@@ -528,7 +565,15 @@ for bid in 1 2 3 4 5 6 7 8 9 a b c d e f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 
     ??) assert_fail "bad00000000000$bid" ;;
   esac
 done
-for bid in 16 17 18; do assert_fail "bad00000000000$bid"; done
+for bid in 16 17 18 1e 1f 20 21 22 23 24; do assert_fail "bad00000000000$bid"; done
+jq -e '.text == "Change this on the desktop itself."' \
+  "$REFLEX_DATA/actions/done/bad000000000001e.json" >/dev/null || fail "non-local routeKeyRemove was not refused"
+jq -e '.text == "Change this on the desktop itself."' \
+  "$REFLEX_DATA/actions/done/bad0000000000020.json" >/dev/null || fail "non-local routeKeyOpen was not refused"
+jq -e '.text == "Change this on the desktop itself."' \
+  "$REFLEX_DATA/actions/done/bad0000000000022.json" >/dev/null || fail "non-local pickFolder was not refused"
+jq -e '.text == "Change this on the desktop itself."' \
+  "$REFLEX_DATA/actions/done/bad0000000000024.json" >/dev/null || fail "non-local hotkeyInstall was not refused"
 jq -e '.text == "Change this on the desktop itself." and ((.text | contains("running/")) | not)' \
   "$REFLEX_DATA/actions/done/bad0000000000004.json" >/dev/null || fail "bad error message on rotateToken refusal: $(cat "$REFLEX_DATA/actions/done/bad0000000000004.json")"
 jq -e '.text == "Change this on the desktop itself."' \
@@ -658,4 +703,31 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 33 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 37 actions, refusals, pruning, and unit wiring verified."
+
+# 6. New desktop-only actions & reflex update
+: > "$TEST_CALLS"
+rm -f "$TEST_DETACHED"
+printf 'DECISION_PROVIDER=typesafe\n' >> "$REFLEX_DATA/reflexd.env"
+enqueue 0000000000000030 '{"id":"0000000000000030","action":"update","args":["reflex"],"at":30,"local":true}'
+enqueue 0000000000000031 '{"id":"0000000000000031","action":"routeKeyRemove","args":["typesafe"],"at":31,"local":true}'
+enqueue 0000000000000032 '{"id":"0000000000000032","action":"routeKeyOpen","args":["gemini"],"at":32,"local":true}'
+enqueue 0000000000000033 '{"id":"0000000000000033","action":"pickFolder","args":[],"at":33,"local":true}'
+enqueue 0000000000000034 '{"id":"0000000000000034","action":"hotkeyInstall","args":[],"at":34,"local":true}'
+run_runner
+assert_ok 0000000000000030 '.text | contains("updated reflex")'
+assert_ok 0000000000000031 '.data.provider == "typesafe" and .data.removed == true and .data.restarted == true'
+assert_ok 0000000000000032 '.data.provider == "gemini" and .data.opened == true'
+sleep 0.2
+[ -f "$TEST_DETACHED" ] || fail "routeKeyOpen did not launch terminal"
+if ! grep -qx 'key' "$TEST_DETACHED" || ! grep -qx 'gemini' "$TEST_DETACHED"; then
+  fail "routeKeyOpen wrong args: $(cat "$TEST_DETACHED")"
+fi
+assert_ok 0000000000000033 '.text == "/tmp/chosen-folder" and .data.path == "/tmp/chosen-folder" and .data.cancelled == false'
+assert_ok 0000000000000034 '.data.installed == true and .data.chord == "SUPER+R" and .data.reloaded == true'
+grep -q 'reflex\.rail\.ask' "$HOME/.config/hypr/bindings.lua" || fail "hotkeyInstall did not write bindings.lua"
+
+# Cancelled pickFolder returns empty path cleanly with ok=true
+PICK_CANCEL=1 enqueue 0000000000000035 '{"id":"0000000000000035","action":"pickFolder","args":[],"at":35,"local":true}'
+PICK_CANCEL=1 run_runner
+assert_ok 0000000000000035 '.text == "" and .data.path == "" and .data.cancelled == true'

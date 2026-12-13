@@ -155,10 +155,19 @@ if [ "$1" = read ]; then
 fi
 case $2 in
   tt1) printf '{"address":"tt1","state":"live","labels":{"reflex.kind":"pi"},"cwd":"/home/me/w/reflex"}\n' ;;
+  rem1) printf '{"address":"rem1","state":"live","machine":"vps","labels":{"reflex.kind":"pi"},"cwd":"/srv/app"}\n' ;;
   dead1 | back2) printf '{"address":"%s","state":"live"}\n' "$2" ;;
   fin1) printf '{"address":"fin1","state":"finished","reason":"exited"}\n' ;;
   slow1) sleep "${SLOW_SLEEP:-5}"; printf '{"state":"live"}\n' ;;
   vps/r7) printf '{"address":"r7","state":"live","labels":{"reflex.kind":"pi"}}\n' ;;
+  down1)
+    if [ -f "$COUNTS/core-recovered" ]; then
+      printf '{"address":"down1","state":"live","labels":{"reflex.kind":"pi"},"cwd":"/home/me/w/reflex"}\n'
+    else
+      printf 'hc: server_not_running: connect: no such file or directory\n' >&2
+      exit 1
+    fi
+    ;;
   *) printf '{"error":{"kind":"not_found","message":"no terminal"}}\n'; exit 3 ;;
 esac
 EOF
@@ -318,5 +327,39 @@ $(cat "$LOG")"
 [ "$(count '^hc')" = 0 ] || fail "asked hc about a pane a window already shows"
 [ "$(count '^term ')" = 0 ] || fail "opened a second window for a pane one already shows"
 kill "$client" 2> /dev/null || true
+
+# Remote pane (.machine != "") defaults REFLEX_ATTACH_REMOTE=1 (tries=230),
+# while local panes default to 30, and env override REFLEX_ATTACH_TRIES wins.
+cat > "$d/bin/xdg-terminal-exec" <<'EOF'
+#!/bin/sh
+echo "term $*" >> "$LOG"
+printf 'REMOTE=%s TRIES=%s\n' "${REFLEX_ATTACH_REMOTE:-}" "${REFLEX_ATTACH_TRIES:-}" >> "$RUNLOG"
+id=$(printf '%s' "$1" | sed 's/^--app-id=//')
+jq -c --arg c "$id" '. + [{class: $c, title: "x", address: "0xbeef"}]' "$CLIENTS" > "$CLIENTS.new"
+mv "$CLIENTS.new" "$CLIENTS"
+exit 0
+EOF
+chmod +x "$d/bin/xdg-terminal-exec"
+reset
+"$attach" rem1 || fail "rem1 exited $?"
+grep -qx 'REMOTE=1 TRIES=' "$RUNLOG" || fail "rem1 did not set REFLEX_ATTACH_REMOTE=1: $(cat "$RUNLOG")"
+reset
+"$attach" tt1 || fail "tt1 local exited $?"
+grep -qx 'REMOTE=0 TRIES=' "$RUNLOG" || fail "tt1 did not set REFLEX_ATTACH_REMOTE=0: $(cat "$RUNLOG")"
+
+# If hc socket is down on attach, invoke reflex-core-up before failing; if
+# reflex-core-up recovers the socket, attach proceeds.
+cat > "$d/bin/reflex-core-up" <<EOF
+#!/bin/sh
+echo "reflex-core-up \$*" >> "\$LOG"
+: > "$COUNTS/core-recovered"
+exit 0
+EOF
+chmod +x "$d/bin/reflex-core-up"
+reset
+rm -f "$COUNTS/core-recovered"
+"$attach" down1 || fail "down1 recovery exited $?"
+grep -q '^reflex-core-up --force$' "$LOG" || fail "did not invoke reflex-core-up on socket down: $(cat "$LOG")"
+[ "$(count '^term ')" = 1 ] || fail "did not open terminal after core recovery"
 
 echo "ok: reflex-attach"
