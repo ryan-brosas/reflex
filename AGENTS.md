@@ -33,7 +33,7 @@ Before changing architecture or terminology, read:
   - `reflex-rail-sync` — installs `linux/plugin/reflex.rail` into Omarchy shell and waits for the running build to match; a build that fails to load is replaced by the previous one, so the rail stays on the bar.
 - `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`, `reflex-machines-tunnel.service`, `reflex-machines-ui.service`, `reflex-machines-ui.timer`, `reflex-profile-usage.service` (manual oneshot; `reflex-actions` `profilesRefresh` runs `reflex-profiles usage` directly), `reflex-sessions.service`, `reflex-sessions.timer`, `reflex-bus.service`, `reflex-mesh.service`, `reflex-mesh.timer` (`reflex mesh sync` every 60 s), `reflex-cam.service` (opt-in virtual camera).
 - `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
-- `linux/tests/` — hermetic shell tests (`test-*.sh`, including `test-bus.sh`), static QML lint (`qml-lint.sh`), disposable & live web E2E (`e2e/web.sh --disposable` / `--live`), and live rail E2E (`e2e/rail.sh`).
+- `linux/tests/` — hermetic shell tests (`test-*.sh`, including `test-bus.sh` for the responder), static QML lint (`qml-lint.sh`), disposable & live web E2E (`e2e/web.sh --disposable` / `--live`), and live stack E2E (`e2e/rail.sh`, `e2e/ask.sh`). The rail and ask E2E act only on agents they started: `e2e/guard.sh` holds every call of `omarchy-shell`, `hc`, `curl`, `hyprctl`, `systemctl`, the pointer tools and `kill`, and `test-e2e-guard.sh` fails the scripts if they name those binaries or press a positional key.
 - `.agents/skills/verify-reflex*` — project verification skill (`verify-reflex` + `scripts/doctor.sh` + feature maps) and ADR 0004 formal law guide (`verify-reflex-formal`).
 - `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal: an upstream bug fix, or an allowlisted endpoint under ADR 0004.
 - `web/` — shared browser UI served by `reflexd` (inbox, feed, settings, New Session folder picker).
@@ -72,6 +72,8 @@ Live Omarchy stack E2E (requires running `reflexd`, `hc`, and Omarchy shell):
 ```sh
 ./linux/tests/e2e/rail.sh
 ```
+
+It runs on monitor 1 (Hyprland id 0; `E2E_MONITOR` picks another) and never moves your pointer. Keys that act on a row go through the plugin's `peekKeyOn`, `stoppedKeyOn`, `inboxKeyOn` and `askKeyOn`, which refuse in the same call when the row is not the pane or id named; the run names only panes it created.
 
 CI runs `.github/workflows/ci.yml` on every PR and on pushes to `main`: `linux` (`check.sh --linux-only` with a pinned `omarchy-plugin-validate`), `qml` (rail QML parse in an `archlinux` container, the Qt Omarchy runs), and `daemon`.
 

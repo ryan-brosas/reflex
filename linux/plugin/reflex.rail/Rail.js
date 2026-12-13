@@ -2957,6 +2957,87 @@ function bgSession(pane) {
   return BG_ID.test(id) ? id : ""
 }
 
+// What a key acts on (one function for all four lists)
+// ------------------------------------------------------
+// keyTarget(list, key, s) is the row a key would act on, worked out from the
+// list's own state s and in the words a caller compares: a pane (Peek, the
+// stopped list, the inbox), a row id (the Ask bar), "" when the key's row is
+// not there, or null when the key acts on no agent (arrows, tab, esc,
+// typing). What is not a pane or a row comes back as "bus:7", "route:7",
+// "item:7", "!daemon" or "!wait" (the Ask bar's pick is not made yet, so Enter
+// would go where TypeSafe says), which no caller names, so the *KeyOn verbs in
+// Service.qml refuse them. The key handlers take their row from here too, and
+// tests/rail.test.mjs runs them side by side, so this cannot drift from what
+// a key does.
+//   peek:    { phase, pane, shown: { via, pane, itemId, options }, yielding }
+//   stopped: { open, sel, rows: [pane, ...] }
+//   inbox:   { open, menu, connected, tab, cursor, rows: [{ type, pane, itemId }], question: { pane } | null }
+//   ask:     { opened, ids: [id, ...], selected: id, plan: Ask.enterPlan's act }
+var DIGIT = /^[1-9]$/
+
+function keyTarget(list, key, s) {
+  var k = String(key === undefined || key === null ? "" : key)
+  if (!s) return null
+  if (list === "peek") return peekTarget(k, s)
+  if (list === "stopped") return stoppedTarget(k, s)
+  if (list === "inbox") return inboxTarget(k, s)
+  if (list === "ask") return askTarget(k, s)
+  return null
+}
+
+function peekTarget(k, s) {
+  var shown = s.shown || null
+  if (s.phase === "" || k === "esc") return null
+  var answers = shown && shown.via === "bus" ? "bus:" + shown.itemId : shown && shown.pane ? shown.pane : shown ? "route:" + shown.itemId : ""
+  if (k === "del") {
+    if (s.phase === "move" && shown && shown.pane) return shown.pane
+    return s.phase === "ask" && shown && shown.via !== "bus" ? answers : null
+  }
+  if (k === "enter") return !s.pane || (shown && shown.via === "bus") ? null : s.pane
+  if (s.yielding) return null
+  if (k === "tab") return choice(shown, "\u21e5") ? answers : null
+  if (k === "r") return isQueuedCodexQuestion(shown) ? answers : null
+  return DIGIT.test(k) && s.phase === "ask" && shown ? answers : null
+}
+
+function stoppedTarget(k, s) {
+  if (!s.open) return null
+  var rows = Array.isArray(s.rows) ? s.rows : []
+  if (k === "del" || k === "x" || k === "enter") return rows[s.sel] !== undefined ? rows[s.sel] : ""
+  if (DIGIT.test(k)) return rows[Number(k) - 1] !== undefined ? rows[Number(k) - 1] : ""
+  return null
+}
+
+function inboxTarget(k, s) {
+  if (!s.open) return null
+  var rows = Array.isArray(s.rows) ? s.rows : []
+  var row = s.cursor >= 0 && s.cursor < rows.length ? rows[s.cursor] : null
+  if (s.menu) return k === "enter" ? "!daemon" : null
+  if (!s.connected && k === "enter") return "!daemon"
+  if (k === "enter") return row && row.type !== "post" && bgSession(row.pane) === "" && validPane(row.pane) ? row.pane : null
+  var first = row || (rows.length ? rows[0] : null)
+  if (k === "delete") {
+    if (s.tab !== "notes" || !first || typeof first.itemId !== "number") return null
+    return validPane(first.pane) ? first.pane : "item:" + first.itemId
+  }
+  if (k === "remove") return first && bgSession(first.pane) !== "" ? first.pane : null
+  if (DIGIT.test(k) && s.tab === "forYou") return s.question && validPane(s.question.pane) ? s.question.pane : null
+  return null
+}
+
+function askTarget(k, s) {
+  if (!s.opened) return null
+  var ids = Array.isArray(s.ids) ? s.ids : []
+  if (k === "enter" || k === "ctrl+enter") {
+    if (s.plan === "wait") return "!wait"
+    return s.plan === "none" ? null : s.selected
+  }
+  if (k === "ctrl+shift+backspace") return s.selected
+  var m = /^ctrl\+([1-9])$/.exec(k)
+  if (m) return ids[Number(m[1]) - 1] !== undefined ? ids[Number(m[1]) - 1] : ""
+  return null
+}
+
 // Remove's two steps, as the Mac's are (Sessions.removeBackground): the first
 // ask arms that session, and the same id again while it is armed removes it.
 // A pane that is not a background session is refused, and an expired or
@@ -3756,6 +3837,7 @@ if (typeof module !== "undefined") {
     moveStateEnqueue: moveStateEnqueue, moveStateDropPane: moveStateDropPane, moveStatePending: moveStatePending,
     moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove,
     slowLine: slowLine, SLOW_MS: SLOW_MS, CALL_MS: CALL_MS,
-    notifyPrefsOf: notifyPrefsOf
+    notifyPrefsOf: notifyPrefsOf,
+    keyTarget: keyTarget
   }
 }

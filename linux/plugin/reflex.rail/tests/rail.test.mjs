@@ -3008,4 +3008,301 @@ test("notifyPrefsOf parses settings.json notification booleans safely", () => {
   expect(svcQml).toContain("root.notifyWaiting")
   expect(svcQml).toContain("root.notifyDone")
   expect(svcQml).toContain("root.notifyPosts")
+
+// keyTarget: the row a key acts on, one function for all four lists
+// ----------------------------------------------------------------
+// The *KeyOn verbs refuse a key whose row is not the one named; the key
+// handlers are run below, side by side, so the two cannot drift.
+const askSource = fs.readFileSync(new URL("../Ask.js", import.meta.url), "utf8").replace(/^\.pragma library\s*/, "").replace(/^\.import "Rail\.js" as Rail\s*$/m, "")
+const askSandbox = { module: { exports: {} }, Rail }
+vm.runInNewContext(askSource, askSandbox, { filename: "Ask.js" })
+const AskJs = askSandbox.module.exports
+
+// A function's source from a QML file, by name, comments and strings kept.
+function rawFn(src, name) {
+  const at = src.indexOf("  function " + name + "(")
+  expect(at).toBeGreaterThan(-1)
+  let i = src.indexOf("{", src.indexOf(")", at))
+  let depth = 0
+  for (let j = i; j < src.length; j++) {
+    const c = src[j]
+    if (c === '"') { j++; while (src[j] !== '"') j += src[j] === "\\" ? 2 : 1 } else if (c === "/" && src[j + 1] === "/") { while (src[j] !== "\n") j++ } else if (c === "{") depth++
+    else if (c === "}" && --depth === 0) return src.slice(at, j + 1)
+  }
+  throw new Error("no end for " + name)
+}
+const serviceSrc = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+const askBarSrc = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
+// Runs real handler functions from a QML file in a context of stubs, and says
+// which pane or row each effect (a post, an hc key press, an open, a close, an
+// arm) landed on.
+function handlers(src, names, ctx) {
+  const c = vm.createContext({ Rail, Ask: AskJs, acted: [], ...ctx })
+  for (const n of names) vm.runInContext(rawFn(src, n), c)
+  return c
+}
+const KEYS = ["1", "2", "3", "4", "9", "0", "a", "tab", "backtab", "r", "enter", "del", "x", "delete", "remove", "esc", "up", "down", "left", "right", "ctrl+1", "ctrl+2", "ctrl+9", "ctrl+enter", "ctrl+shift+backspace", "backspace", "ctrl+z", "ctrl+shift+enter"]
+const question = (pane, itemId, extra = {}) => ({ pane, itemId, kind: "ask", via: "reflexd", options: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], ...extra })
+
+test("keyTarget: Peek's keys act on the card's pane; esc, tab, arrows and typing act on none", () => {
+  const card = (over = {}) => ({ phase: "ask", pane: "t2", shown: question("t2", 41), yielding: false, ...over })
+  for (const k of ["1", "2", "9", "0", "a"]) expect(Rail.keyTarget("peek", k, card())).toBe(["1", "2", "9"].includes(k) ? "t2" : null)
+  expect(Rail.keyTarget("peek", "enter", card())).toBe("t2")
+  expect(Rail.keyTarget("peek", "del", card())).toBe("t2")
+  for (const k of ["esc", "up", "down", "backtab", "tab", "r", "x", "left"]) expect(Rail.keyTarget("peek", k, card())).toBeNull()
+  // ⇥ is the agent's own answer while the card offers one, and a step otherwise.
+  const withTab = card({ shown: question("t2", 41, { options: [{ key: "1", label: "Yes" }, { key: "\u21e5", label: "Next" }] }) })
+  expect(Rail.keyTarget("peek", "tab", withTab)).toBe("t2")
+  // r presses a queued Codex question's Review.
+  const queued = card({ shown: question("t2", 41, { options: [{ key: "r", label: "Review", action: { key: "shift-left" } }] }) })
+  expect(Rail.keyTarget("peek", "r", queued)).toBe("t2")
+  // A yielding card takes no answer key; enter and del are still its own.
+  expect(Rail.keyTarget("peek", "1", card({ yielding: true }))).toBeNull()
+  expect(Rail.keyTarget("peek", "enter", card({ yielding: true }))).toBe("t2")
+  // A closed card, a card moving an agent, a machine's request, a route pick.
+  expect(Rail.keyTarget("peek", "1", card({ phase: "" }))).toBeNull()
+  expect(Rail.keyTarget("peek", "1", card({ phase: "sending" }))).toBeNull()
+  expect(Rail.keyTarget("peek", "del", card({ phase: "move", shown: { pane: "t4" }, pane: "t4" }))).toBe("t4")
+  expect(Rail.keyTarget("peek", "enter", card({ shown: question("", 43, { via: "bus" }), pane: "" }))).toBeNull()
+  expect(Rail.keyTarget("peek", "1", card({ shown: question("", 43, { via: "bus" }), pane: "" }))).toBe("bus:43")
+  expect(Rail.keyTarget("peek", "1", card({ shown: question("", 44), pane: "" }))).toBe("route:44")
+  expect(Rail.keyTarget("peek", "del", card({ shown: question("", 43, { via: "bus" }) }))).toBeNull()
+  expect(Rail.keyTarget("nonsense", "1", card())).toBeNull()
+  expect(Rail.keyTarget("peek", "1", null)).toBeNull()
+})
+
+test("keyTarget: the stopped list's digits are rows by position, del and enter the selected row", () => {
+  const list = (over = {}) => ({ open: true, sel: 1, rows: ["t1", "t2", "t3"], ...over })
+  for (const [k, want] of [["1", "t1"], ["2", "t2"], ["3", "t3"], ["4", ""], ["9", ""], ["del", "t2"], ["x", "t2"], ["enter", "t2"]]) expect(Rail.keyTarget("stopped", k, list())).toBe(want)
+  for (const k of ["0", "a", "esc", "up", "down", "left", "right", "tab", "h", "ctrl+1"]) expect(Rail.keyTarget("stopped", k, list())).toBeNull()
+  // Reordered between a read and the key: the same digit is another row.
+  expect(Rail.keyTarget("stopped", "1", list({ rows: ["t9", "t1", "t2", "t3"] }))).toBe("t9")
+  expect(Rail.keyTarget("stopped", "enter", list({ sel: 5 }))).toBe("")
+  expect(Rail.keyTarget("stopped", "1", list({ open: false }))).toBeNull()
+})
+
+test("keyTarget: the inbox's keys act on the row or question they answer, remove or open", () => {
+  const rows = [{ type: "agent", pane: "t1" }, { type: "note", pane: "t2", itemId: 7 }, { type: "post", pane: "" }, { type: "note", pane: "bg:abc", itemId: 8 }, { type: "note", pane: "", itemId: 9 }]
+  const box = (over = {}) => ({ open: true, menu: false, connected: true, tab: "forYou", cursor: 0, rows, question: { pane: "t5" }, ...over })
+  expect(Rail.keyTarget("inbox", "1", box())).toBe("t5")
+  expect(Rail.keyTarget("inbox", "1", box({ question: null }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "1", box({ tab: "notes" }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "enter", box())).toBe("t1")
+  expect(Rail.keyTarget("inbox", "enter", box({ cursor: 1 }))).toBe("t2")
+  for (const c of [2, 3, 4, -1]) expect(Rail.keyTarget("inbox", "enter", box({ cursor: c }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "delete", box({ tab: "notes", cursor: 1 }))).toBe("t2")
+  expect(Rail.keyTarget("inbox", "delete", box({ tab: "notes", cursor: 4 }))).toBe("item:9")
+  expect(Rail.keyTarget("inbox", "delete", box({ tab: "notes", cursor: -1 }))).toBe("t1" === rows[0].pane && rows[0].itemId === undefined ? null : "t1")
+  expect(Rail.keyTarget("inbox", "delete", box({ tab: "forYou" }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "remove", box({ cursor: 3 }))).toBe("bg:abc")
+  expect(Rail.keyTarget("inbox", "remove", box({ cursor: 1 }))).toBeNull()
+  for (const k of ["esc", "tab", "backtab", "up", "down", "a", "x"]) expect(Rail.keyTarget("inbox", k, box())).toBeNull()
+  // The ⋯ menu, and reflexd down: enter starts, restarts or quits something that is no agent's pane.
+  expect(Rail.keyTarget("inbox", "enter", box({ menu: true }))).toBe("!daemon")
+  expect(Rail.keyTarget("inbox", "enter", box({ connected: false }))).toBe("!daemon")
+  expect(Rail.keyTarget("inbox", "down", box({ menu: true }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "1", box({ open: false }))).toBeNull()
+})
+
+test("keyTarget: the Ask bar's enter and ctrl+N act on a row id, and enter before TypeSafe's pick never matches one", () => {
+  const bar = (over = {}) => ({ opened: true, ids: ["s:t1", "s:t2", "f:/a", "choose"], selected: "s:t2", plan: "send", ...over })
+  for (const k of ["enter", "ctrl+enter", "ctrl+shift+backspace"]) expect(Rail.keyTarget("ask", k, bar())).toBe("s:t2")
+  for (const [k, want] of [["ctrl+1", "s:t1"], ["ctrl+2", "s:t2"], ["ctrl+3", "f:/a"], ["ctrl+4", "choose"], ["ctrl+5", ""], ["ctrl+9", ""]]) expect(Rail.keyTarget("ask", k, bar())).toBe(want)
+  expect(Rail.keyTarget("ask", "ctrl+0", bar())).toBeNull()
+  for (const k of ["esc", "up", "down", "tab", "backtab", "ctrl+n", "ctrl+p", "backspace", "ctrl+z", "ctrl+v", "ctrl+shift+enter", "a", "1"]) expect(Rail.keyTarget("ask", k, bar())).toBeNull()
+  expect(Rail.keyTarget("ask", "enter", bar({ plan: "wait" }))).toBe("!wait")
+  expect(Rail.keyTarget("ask", "ctrl+enter", bar({ plan: "wait" }))).toBe("!wait")
+  expect(Rail.keyTarget("ask", "enter", bar({ plan: "none" }))).toBeNull()
+  expect(Rail.keyTarget("ask", "enter", bar({ opened: false }))).toBeNull()
+  // The plan is the real one: a request typed, no row chosen, TypeSafe not asked yet.
+  const rowsNow = [{ id: "s:t1", kind: "session", pane: "t1" }]
+  const plan = (over) => AskJs.enterPlan({ phase: "typing", mode: "ask", request: "tell it to stop", selected: rowsNow[0], userPicked: false, thinking: false, wants: true, answerText: "", ...over }).act
+  expect(plan()).toBe("wait")
+  expect(plan({ userPicked: true })).toBe("send")
+  expect(plan({ mode: "search", request: "" })).toBe("open")
+})
+
+// The handlers, run for real with their transport stubbed, against keyTarget:
+// whatever a key acts on is the row keyTarget names, and a key keyTarget calls
+// non-acting acts on nothing.
+function agree(list, snapOf, run, states) {
+  let checked = 0
+  for (const st of states) {
+    for (const k of KEYS) {
+      const want = Rail.keyTarget(list, k, snapOf(st))
+      const got = run(st, k)
+      if (want === null) expect([list, k, JSON.stringify(st), got]).toEqual([list, k, JSON.stringify(st), []])
+      else if (want === "" || want[0] === "!") expect([list, k, JSON.stringify(st), got]).toEqual([list, k, JSON.stringify(st), []])
+      else expect(got.length === 0 || (got.length === 1 && got[0] === want)).toBe(true)
+      checked++
+    }
+  }
+  return checked
+}
+
+test("the Stopped key handler acts on the row keyTarget names", () => {
+  const states = [
+    { sel: 0, rows: ["t1", "t2", "t3"] }, { sel: 2, rows: ["t1", "t2", "t3"] }, { sel: 1, rows: ["t1"] },
+    { sel: 6, rows: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] }, { sel: 0, rows: [] },
+  ]
+  let acts = 0
+  const n = agree("stopped", (s) => ({ open: true, sel: s.sel, rows: s.rows }), (s, k) => {
+    const c = handlers(serviceSrc, ["stoppedKey", "armDismiss"], {
+      stoppedOpen: true, stoppedSel: s.sel, stopped: s.rows.map((pane) => ({ pane })), stoppedArm: "", stoppedError: "",
+      disarmStopped: { restart() {}, stop() {} }, closeStopped() {},
+      resumeStopped(pane) { c.acted.push(pane); return true },
+      dismissStopped(pane) { c.acted.push(pane); return true },
+    })
+    vm.runInContext(`stoppedKey(${JSON.stringify(k)})`, c)
+    if (c.stoppedArm) c.acted.push(c.stoppedArm)
+    acts += c.acted.length
+    return c.acted
+  }, states)
+  expect(n).toBe(states.length * KEYS.length)
+  expect(acts).toBeGreaterThan(15)
+})
+
+test("Peek's key handler acts on the pane keyTarget names", () => {
+  const items = { 41: "t2", 42: "t3" }
+  const keysView = question("t3", 42, { via: "keys", options: [{ key: "1", keys: ["enter"] }, { key: "3", keys: ["down", "down", "enter"] }] })
+  const tabView = question("t2", 41, { options: [{ key: "1" }, { key: "\u21e5", label: "Next" }] })
+  const queuedView = question("t2", 41, { options: [{ key: "r", label: "Review", action: { key: "shift-left" } }] })
+  const states = [
+    { phase: "ask", pane: "t2", shown: question("t2", 41) }, { phase: "ask", pane: "t3", shown: keysView },
+    { phase: "ask", pane: "t2", shown: tabView }, { phase: "ask", pane: "t2", shown: tabView, yielding: true },
+    { phase: "ask", pane: "t2", shown: queuedView },
+    { phase: "ask", pane: "", shown: question("", 43, { via: "bus" }) }, { phase: "ask", pane: "", shown: question("", 44) },
+    { phase: "move", pane: "t4", shown: { pane: "t4", via: "move" } }, { phase: "sending", pane: "t2", shown: question("t2", 41) },
+    { phase: "", pane: "", shown: null },
+  ]
+  let acts = 0
+  agree("peek", (s) => ({ phase: s.phase, pane: s.pane, shown: s.shown, yielding: !!s.yielding }), (s, k) => {
+    const c = handlers(serviceSrc, ["peekKey", "dismissPeek", "answer"], {
+      peekPhase: s.phase, peekPane: s.pane, peekShown: s.shown, peekYielding: !!s.yielding, peekDone: [], peekSent: null, peekDispatch: -1,
+      busBin: "bus", busAnswer: { command: null, set running(v) { if (v) c.acted.push("bus:" + this.command[2]) } },
+      press: { running: false }, receiptWait: { restart() {}, stop() {} },
+      closePeek() {}, nextPeek() { return "stepped" }, checkReceipt() {}, failPeek() {}, settlePeek() {},
+      dismissMove(pane) { c.acted.push(pane) },
+      open(pane) { c.acted.push(pane); return true },
+      pressKeys(pane) { c.acted.push(pane); return true },
+      post(path, body) { c.acted.push(body.pane ? body.pane : items[body.item] || "route:" + body.item) },
+    })
+    vm.runInContext(`peekKey(${JSON.stringify(k)})`, c)
+    acts += c.acted.length
+    return c.acted
+  }, states)
+  expect(acts).toBeGreaterThan(20)
+})
+
+test("the inbox key handler acts on the row keyTarget names", () => {
+  const rows = [{ type: "agent", pane: "t1" }, { type: "note", pane: "t2", itemId: 7 }, { type: "post", pane: "" }, { type: "note", pane: "bg:abc", itemId: 8 }, { type: "note", pane: "", itemId: 9 }]
+  const byItem = { 7: "t2", 9: "item:9", 8: "bg:abc" }
+  const states = []
+  for (const tab of ["forYou", "notes", "agents"]) for (const cursor of [-1, 0, 1, 2, 3, 4]) for (const menu of [false, true]) for (const connected of [true, false])
+    states.push({ tab, cursor, menu, connected, rows, question: { pane: "t5", itemId: 50, via: "reflexd", options: [{ key: "1" }] } })
+  states.push({ tab: "forYou", cursor: 0, menu: false, connected: true, rows, question: { pane: "t6", itemId: 51, via: "keys", options: [{ key: "1", keys: ["enter"] }] } })
+  states.push({ tab: "forYou", cursor: 0, menu: false, connected: true, rows: [], question: null })
+  let acts = 0
+  agree("inbox", (s) => ({ open: true, menu: s.menu, connected: s.connected, tab: s.tab, cursor: s.cursor, rows: s.rows, question: s.question }), (s, k) => {
+    const c = handlers(serviceSrc, ["inboxKey", "inboxAnswer", "inboxOpenRow", "inboxRemoveRow", "clearItem"], {
+      inboxScreen: "main", daemonMenuOpen: s.menu, connected: s.connected, inboxTab: s.tab, inboxCursor: s.cursor, inboxRows: s.rows, inboxQuestionShown: s.question,
+      inboxFailure: "", inboxCleared: 0, inboxAnswered: 0, answered: 0, token: "", press: { running: false },
+      daemonMenuKey(key) { if (key === "enter") c.acted.push("!daemon"); return "menu" },
+      closeInbox() {}, inboxWeb() { return "web" }, inboxForward() { return "ok" }, inboxBack() { return "ok" }, inboxMove() { return "ok" },
+      open(pane) { c.acted.push(pane); return true },
+      removeBackground(pane) { c.acted.push(pane); return "confirm" },
+      pressKeys(pane) { c.acted.push(pane); return true },
+      post(path, body) { c.acted.push(body.pane ? body.pane : byItem[body.item] || "item:" + body.item) },
+    })
+    vm.runInContext(`inboxKey(${JSON.stringify(k)})`, c)
+    acts += c.acted.length
+    return c.acted.filter((a) => a !== "!daemon")
+  }, states)
+  expect(acts).toBeGreaterThan(40)
+})
+
+test("the Ask bar's act acts on the row keyTarget names", () => {
+  const rowList = [{ id: "s:t1", kind: "session", pane: "t1" }, { id: "s:t2", kind: "session", pane: "t2" }, { id: "f:/a", kind: "folder" }, { id: "choose", kind: "chooseFolder" }]
+  const states = []
+  for (const selected of rowList) for (const plan of ["send", "wait", "none", "open", "start"]) states.push({ rows: rowList, selected, plan })
+  states.push({ rows: [], selected: null, plan: "none" })
+  let acts = 0
+  agree("ask", (s) => ({ opened: true, ids: s.rows.map((r) => r.id), selected: s.selected ? s.selected.id : "", plan: s.plan }), (s, k) => {
+    // submit stands for Enter: it acts on the selected row (planNow hands
+    // Ask.enterPlan `selected`, which the next test pins), unless the plan is to wait.
+    const c = handlers(askBarSrc, ["act", "pickRow", "closeSelected", "key"], {
+      opened: true, rows: s.rows, selected: s.selected, mode: "search", naming: false, armed: "", closing: 0, field: { length: 0 },
+      service: {}, dropped: [], disarming: { restart() {} }, Ask: { CLOSE_KEY: "ctrl+shift+backspace", DRY_KEY: "ctrl+shift+enter" },
+      choose(id) { c.chosen = id }, disarm() {}, move() {}, clearOrClose() {}, dryRoute() { return "dry" }, restore() { return false }, paste() { return false }, dropToken() { return false }, dropImage() { return false },
+      submit() { if (s.plan !== "wait" && s.plan !== "none" && c.chosen === undefined && s.selected) c.acted.push(s.selected.id); else if (c.chosen !== undefined && s.plan !== "none") c.acted.push(c.chosen); return "x" },
+    })
+    // closeSelected's arm (the first press) is acting too: it names the pane it armed.
+    vm.runInContext(`act(${JSON.stringify(k)})`, c)
+    if (c.armed) c.acted.push("s:" + c.armed)
+    acts += c.acted.length
+    return c.acted
+  }, states)
+  expect(acts).toBeGreaterThan(30)
+})
+
+test("the *KeyOn verbs and the handlers share one mapping", () => {
+  const svc = codeOf(serviceSrc)
+  for (const [verb, list, handler] of [["peekKeyOn", "peek", "peekKey"], ["stoppedKeyOn", "stopped", "stoppedKey"], ["inboxKeyOn", "inbox", "inboxKey"]]) {
+    const body = fnBodyOf(svc, verb)
+    expect(serviceSrc).toContain(`keyRefused("${list}", pane, key, `)
+    // The check and the key are one call: nothing waits between them.
+    expect(body).toContain(`return no !== "" ? no : ${handler}(String(key))`)
+    expect(body).not.toMatch(/Timer|callLater|setTimeout|Qt\.|post\(|\.start\(|\.restart\(|await/)
+  }
+  expect(fnBodyOf(svc, "keyRefused")).toContain("Rail.keyTarget(list, String(key), snap)")
+  const bar = codeOf(askBarSrc)
+  const keyOn = rawFn(askBarSrc, "keyOn")
+  expect(keyOn).toContain('Rail.keyTarget("ask"')
+  expect(keyOn).toContain("return act(k)")
+  expect(keyOn).not.toMatch(/Timer|callLater|setTimeout|await/)
+  // Enter's plan is the one submit carries out, on the same selected row.
+  expect(fnBodyOf(bar, "planNow")).toContain("selected: selected")
+  expect(fnBodyOf(bar, "submit")).toContain("var plan = planNow(fork)")
+  // The IPC verbs go to those functions, by pane or id and then key.
+  expect(serviceSrc).toContain("function peekKeyOn(pane: string, key: string): string { return root.peekKeyOn(pane, key) }")
+  expect(serviceSrc).toContain("function stoppedKeyOn(pane: string, key: string): string { return root.stoppedKeyOn(pane, key) }")
+  expect(serviceSrc).toContain("function inboxKeyOn(pane: string, key: string): string { return root.inboxKeyOn(pane, key) }")
+  expect(serviceSrc).toContain("function askKeyOn(id: string, key: string): string { return askBar.keyOn(id, key) }")
+})
+
+test("a *KeyOn whose row moved is refused in the same call, and nothing is pressed", () => {
+  const pressed = []
+  const svc = (state) => handlers(serviceSrc, ["keyRefused", "stoppedKeyOn", "peekKeyOn", "inboxKeyOn"], {
+    stoppedOpen: true, stoppedSel: 0, stopped: [], peekPhase: "ask", peekPane: "t2", peekShown: question("t2", 41), peekYielding: false,
+    inboxScreen: "main", daemonMenuOpen: false, connected: true, inboxTab: "forYou", inboxCursor: 0, inboxRows: [], inboxQuestionShown: { pane: "t5" },
+    stoppedKey(k) { pressed.push("stopped " + k); return "ok" }, peekKey(k) { pressed.push("peek " + k); return "ok" }, inboxKey(k) { pressed.push("inbox " + k); return "ok" },
+    ...state,
+  })
+  const call = (c, js) => vm.runInContext(js, c)
+  // The row the run read as its own, then a reorder put another agent's first.
+  const moved = svc({ stopped: [{ pane: "mine0" }, { pane: "theirs" }, { pane: "mine1" }] })
+  expect(call(moved, 'stoppedKeyOn("theirs", "2")')).toBe("ok")
+  expect(call(moved, 'stoppedKeyOn("mine1", "2")')).toBe("refused: theirs")
+  expect(call(moved, 'stoppedKeyOn("mine1", "1")')).toBe("refused: mine0")
+  expect(call(moved, 'stoppedKeyOn("mine1", "del")')).toBe("refused: mine0")
+  expect(call(moved, 'stoppedKeyOn("mine1", "3")')).toBe("ok")
+  // A key that acts on no agent goes whatever pane is named.
+  expect(call(moved, 'stoppedKeyOn("nobody", "down")')).toBe("ok")
+  expect(pressed).toEqual(["stopped 2", "stopped 3", "stopped down"])
+  pressed.length = 0
+  expect(call(svc({}), 'peekKeyOn("t9", "2")')).toBe("refused: t2")
+  expect(call(svc({}), 'peekKeyOn("t2", "2")')).toBe("ok")
+  expect(call(svc({}), 'inboxKeyOn("t9", "1")')).toBe("refused: t5")
+  expect(call(svc({}), 'inboxKeyOn("t5", "1")')).toBe("ok")
+  expect(pressed).toEqual(["peek 2", "inbox 1"])
+  // The Ask bar: the id is a row, ctrl+N is by position, and a pick still to come is refused.
+  const ask = (over) => handlers(askBarSrc, ["keyOn"], { opened: true, ids: ["s:t1", "s:t2"], selected: { id: "s:t1" }, mode: "ask", catchUp() {}, planNow: () => ({ act: "send" }), act(k) { pressed.push("ask " + k); return "ok" }, ...over })
+  pressed.length = 0
+  expect(call(ask({}), 'keyOn("s:t2", "enter")')).toBe("refused: s:t1")
+  expect(call(ask({}), 'keyOn("s:t2", "ctrl+2")')).toBe("ok")
+  expect(call(ask({}), 'keyOn("s:t1", "ctrl+2")')).toBe("refused: s:t2")
+  expect(call(ask({ planNow: () => ({ act: "wait" }) }), 'keyOn("s:t1", "enter")')).toBe("refused: !wait")
+  expect(call(ask({}), 'keyOn("", "ctrl+3")')).toBe("ok")
+  expect(call(ask({}), 'keyOn("s:t9", "esc")')).toBe("ok")
+  expect(pressed).toEqual(["ask ctrl+2", "ask ctrl+3", "ask esc"])
 })

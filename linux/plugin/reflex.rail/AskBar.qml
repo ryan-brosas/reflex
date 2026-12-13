@@ -793,13 +793,17 @@ Item {
 
   // Enter (or ctrl+enter, open: send, then show its terminal; on an earlier
   // session in a lookup, ctrl+enter forks it instead).
-  function submit(openAfter, fork) {
-    catchUp()
-    var plan = Ask.enterPlan({
+  function planNow(fork) {
+    return Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
       parent: newParent, offline: offline, away: machineAway, images: images.length, fork: !!fork
     })
+  }
+
+  function submit(openAfter, fork) {
+    catchUp()
+    var plan = planNow(fork)
     // A new try at it: the last image trouble is over.
     imageProblem = ""
     // reflexd down: nothing goes; your words stay for when it is back.
@@ -1527,6 +1531,19 @@ Item {
 
   function key(name) {
     return act(String(name))
+  }
+
+  // A key on one row by id (the e2e's askKeyOn): the row it would act on is
+  // worked out here, in the same call, by Rail.keyTarget from the rows as they
+  // are, and the key goes (through act, the path a press takes) only when that
+  // is `id`. Enter with TypeSafe's pick still to come would go to a row not
+  // chosen yet, so it is refused. Keys that act on no row are not held back.
+  function keyOn(id, name) {
+    var k = String(name)
+    if (k === "enter" || k === "ctrl+enter") catchUp()
+    var t = Rail.keyTarget("ask", k, { opened: opened, ids: ids, selected: selected ? selected.id : "", plan: planNow(k === "ctrl+enter" && mode === "search").act })
+    if (t !== null && t !== String(id)) return "refused: " + t
+    return act(k)
   }
 
   // Up and down walk the lines of a request of several lines until the
