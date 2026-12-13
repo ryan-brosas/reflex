@@ -13,7 +13,7 @@ This skill verifies the security and state-machine invariants of `reflexd` using
 
 ## Covered files and functions
 
-Sync commit: `91c5a22c923f6feb9584e44ccaade6a25c0be69c` (plus the 4 `desktopOnly` action additions `routeKeyRemove`, `routeKeyOpen`, `pickFolder`, `hotkeyInstall` in `daemon/src/action-queue.ts` verified alongside `daemon/laws/adr0004.ts`).
+Sync commit: `42576031a57566828ed6a1bcc481194631d55b71`
 
 Check `git diff --stat <sync-commit> -- daemon/src/ daemon/laws/` before trusting a green run; update the sync commit only after confirming the laws and `held` harnesses accurately describe the changed code.
 
