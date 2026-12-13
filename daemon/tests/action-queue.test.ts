@@ -43,7 +43,7 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 33 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 37 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
@@ -79,6 +79,10 @@ test('all 33 actions accept valid args and write mode 0600 JSON with exact schem
       ['themesList', []],
       ['themeImport', ['Rose Pine', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']],
       ['themesFolder', []],
+      ['routeKeyRemove', ['openai']],
+      ['routeKeyOpen', ['vercel']],
+      ['pickFolder', []],
+      ['hotkeyInstall', []],
     ]
     expect(validCases.map(([a]): string => a).sort()).toEqual(Object.keys(ACTIONS).sort())
 
@@ -106,6 +110,11 @@ test('all 33 actions accept valid args and write mode 0600 JSON with exact schem
     // The `:<at>` form a Memory row sends: reflex-actions checks the timestamp,
     // so a row that moved under the page cannot remove a different entry.
     expect(enqueueAction(dir, {action: 'memoryRemove', args: ['corr:3:1734000000000']}, true, 4).ok).toBe(true)
+    expect(enqueueAction(dir, {action: 'update', args: ['reflex']}, true, 5).ok).toBe(true)
+    for (const provider of ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel']) {
+      expect(enqueueAction(dir, {action: 'routeKeyRemove', args: [provider]}, true, 6).ok).toBe(true)
+      expect(enqueueAction(dir, {action: 'routeKeyOpen', args: [provider]}, true, 7).ok).toBe(true)
+    }
 
     const files = readdirSync(queueDir)
     expect(files.every((f) => /^[0-9a-f]{16}\.json$/.test(f))).toBe(true)
@@ -170,6 +179,23 @@ test('unknown actions and bad args are refused without writing any queue files',
       {action: 'themeImport', args: ['Rose Pine', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff']},
       {action: 'themeImport', args: ['Rose Pine\u0000x', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']},
       {action: 'themeImport', args: ['Rose Pine']},
+      {action: 'routeKeyRemove'},
+      {action: 'routeKeyRemove', args: []},
+      {action: 'routeKeyRemove', args: ['']},
+      {action: 'routeKeyRemove', args: ['anthropic']},
+      {action: 'routeKeyRemove', args: ['grok']},
+      {action: 'routeKeyRemove', args: ['OPENAI']},
+      {action: 'routeKeyRemove', args: ['openai\n']},
+      {action: 'routeKeyRemove', args: ['sk-secret']},
+      {action: 'routeKeyRemove', args: ['openai', 'extra']},
+      {action: 'routeKeyOpen'},
+      {action: 'routeKeyOpen', args: []},
+      {action: 'routeKeyOpen', args: ['anthropic']},
+      {action: 'routeKeyOpen', args: ['vercel', 'extra']},
+      {action: 'pickFolder', args: ['/tmp']},
+      {action: 'pickFolder', args: ['x']},
+      {action: 'hotkeyInstall', args: ['super+r']},
+      {action: 'hotkeyInstall', args: ['x']},
     ]
     for (const p of badArgPayloads) {
       const r = enqueueAction(dir, p, true)
@@ -181,13 +207,25 @@ test('unknown actions and bad args are refused without writing any queue files',
 
 test('desktopOnly actions are refused when !local and allowed when local', () =>
   withTempDir((dir) => {
-    for (const action of ['rotateToken', 'tailscaleOn', 'tailscaleOff', 'openData', 'themesFolder'] as const) {
-      expect(enqueueAction(dir, {action}, false)).toEqual({
+    const desktopCases: [ActionName, string[] | undefined][] = [
+      ['rotateToken', undefined],
+      ['tailscaleOn', undefined],
+      ['tailscaleOff', undefined],
+      ['openData', undefined],
+      ['themesFolder', undefined],
+      ['routeKeyRemove', ['openai']],
+      ['routeKeyOpen', ['gemini']],
+      ['pickFolder', []],
+      ['hotkeyInstall', []],
+    ]
+    for (const [action, args] of desktopCases) {
+      const payload = args === undefined ? {action} : {action, args}
+      expect(enqueueAction(dir, payload, false)).toEqual({
         ok: false,
         error: DESKTOP_ONLY_ERROR,
         forbidden: true,
       })
-      expect(enqueueAction(dir, {action}, true).ok).toBe(true)
+      expect(enqueueAction(dir, payload, true).ok).toBe(true)
     }
     const nonDesktop = enqueueAction(dir, {action: 'restart'}, false, 99)
     expect(nonDesktop.ok).toBe(true)
@@ -405,6 +443,40 @@ test('HTTP /api/action enforces auth, local guard, validation, lifecycle, and ke
       })
       expect(tailscaleProxyRes.status).toBe(403)
       expect(await tailscaleProxyRes.json()).toEqual({ok: false, error: DESKTOP_ONLY_ERROR})
+
+      for (const payload of [
+        {action: 'routeKeyRemove', args: ['openai']},
+        {action: 'routeKeyOpen', args: ['vercel']},
+        {action: 'pickFolder'},
+        {action: 'hotkeyInstall'},
+      ]) {
+        const remoteDenied = await fetch(`${base}/api/action`, {
+          method: 'POST',
+          headers: {...auth, 'x-forwarded-for': '100.64.0.2'},
+          body: JSON.stringify(payload),
+        })
+        expect(remoteDenied.status).toBe(403)
+        expect(await remoteDenied.json()).toEqual({ok: false, error: DESKTOP_ONLY_ERROR})
+      }
+
+      expect(
+        (
+          await fetch(`${base}/api/action`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({action: 'routeKeyRemove', args: ['unknown']}),
+          })
+        ).status,
+      ).toBe(400)
+      expect(
+        (
+          await fetch(`${base}/api/action`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({action: 'pickFolder', args: ['/tmp']}),
+          })
+        ).status,
+      ).toBe(400)
     } finally {
       srv.stop(true)
       d.close()
