@@ -337,12 +337,11 @@ t "ctrl+9 past the last row does nothing, and is not refused" g_ask_key ctrl+9
 t "Enter on the run's t3h3" g_ask_enter s:t3h3
 t "Enter+open on the run's t3h3" g_ask_enter s:t3h3 open
 t "Enter on the new-folder row" g_ask_enter new
-# Deliberate expected-value change: ctrl+N now goes as Enter on that row's id
-# (AskBar.pickRow is choose + submit, the same as askEnterOn), so it cannot land
-# on a row that moved into its place; it was the bare key askKey ctrl+3.
-never "ctrl+3 went as a bare key a moved row could take" "askKey ctrl+3"
-saw "ctrl+3 reached the bar as Enter on its row's id (and the Enter below)" "askEnterOn s:t3h3" 2
-saw "ctrl+4 reached the bar as Enter on the new-folder row's id (and the Enter below)" "askEnterOn new" 2
+saw "ctrl+3 reached the bar as askKey ctrl+3" "askKey ctrl+3"
+saw "ctrl+4 reached the bar as askKey ctrl+4" "askKey ctrl+4"
+saw "ctrl+9 reached the bar as askKey ctrl+9" "askKey ctrl+9"
+saw "Enter on t3h3 reached the bar" "askEnterOn s:t3h3"
+saw "Enter on new-folder reached the bar" "askEnterOn new"
 saw "Enter+open reached the bar" "askEnterOpenOn s:t3h3"
 mkdump "$nopeek" '{"selected":"s:t3h3","rows":[{"id":"s:t3h3"}]}'
 t "ctrl+shift+backspace on the run's t3h3" g_ask_key ctrl+shift+backspace
@@ -414,33 +413,40 @@ is "no monitor named: nothing to hold" "" "$(pointer_holds "")"
 is "all: nothing to hold" "" "$(pointer_holds all)"
 set_mons DP-3
 is "focus on the run's monitor: nothing to name" "" "$(pointer_holds DP-3)"
-# What ok and bad of each script do for a step that reports now: they are the
-# scripts' own, cut out of them.
+# What ok/bad and ok_focus/bad_focus of each script do for a step that reports now:
+# cut straight out of the scripts.
 verdict() {
-  sed -n '/^ok() {/,/^}/p;/^bad() {/,/^}/p' "linux/tests/e2e/$1.sh" > "$d/okbad-$1.sh"
+  sed -n '/^ok() {/,/^}/p;/^bad() {/,/^}/p;/^ok_focus() {/,/^}/p;/^bad_focus() {/,/^}/p' "linux/tests/e2e/$1.sh" > "$d/okbad-$1.sh"
   (
     # shellcheck source=/dev/null
     . "$d/okbad-$1.sh"
     passed=0
     failed=0
+    focus_unverified=0
     focus_want=$2
     w=$d
     guard_init "$d/own-$1"
-    ok "step one"
-    bad "step two"
-    echo "passed=$passed failed=$failed skipped=$(tally skipped)"
+    if [ "$3" = focus ]; then
+      ok_focus "step one"
+      bad_focus "step two"
+    else
+      ok "step one"
+      bad "step two"
+    fi
+    echo "passed=$passed failed=$failed skipped=$(tally skipped) unverified=$focus_unverified"
   )
 }
 for f in rail ask; do
   set_mons DP-1
   echo '{"x": 100, "y": 40}' > "$CURSOR"
-  v=$(verdict "$f" DP-3)
-  is "$f.sh: a pass and a failure while your pointer holds focus on DP-1 are both skips" "passed=0 failed=0 skipped=2" "$(printf '%s\n' "$v" | tail -n 1)"
+  v=$(verdict "$f" DP-3 focus)
+  is "$f.sh: a focus pass and failure while your pointer holds focus on DP-1 are both skips" "passed=0 failed=0 skipped=2 unverified=1" "$(printf '%s\n' "$v" | tail -n 1)"
   is "$f.sh: the skip lines name DP-1 and the pointer" 2 "$(printf '%s\n' "$v" | grep -c 'skip: step .* focus is on DP-1, where your pointer is, not on DP-3')"
+  is "$f.sh: non-focus pass and failure are NEVER skipped even while pointer holds DP-1" "passed=1 failed=1 skipped=0 unverified=0" "$(verdict "$f" DP-3 nonfocus | tail -n 1)"
   echo '{"x": 3000, "y": 40}' > "$CURSOR"
-  is "$f.sh: focus off the run's monitor with the pointer elsewhere is judged as found" "passed=1 failed=1 skipped=0" "$(verdict "$f" DP-3 | tail -n 1)"
+  is "$f.sh: focus off the run's monitor with the pointer elsewhere is judged as found" "passed=1 failed=1 skipped=0 unverified=0" "$(verdict "$f" DP-3 focus | tail -n 1)"
   set_mons DP-3
-  is "$f.sh: focus on the run's monitor is judged as found" "passed=1 failed=1 skipped=0" "$(verdict "$f" DP-3 | tail -n 1)"
+  is "$f.sh: focus on the run's monitor is judged as found" "passed=1 failed=1 skipped=0 unverified=0" "$(verdict "$f" DP-3 focus | tail -n 1)"
 done
 set_mons DP-3
 printf '{"monitor": 1}\n' > "$ACTIVE"
@@ -629,6 +635,26 @@ ask_scene
 echo opened > "$SAY"
 refuses "enter said opened and no terminal did" g_ask_key enter
 is "the refusal says none opened" "refused: ask key enter: no terminal opened for t3h3" "$(last_refusal)"
+ask_scene
+echo opened > "$SAY"
+printf '[{"class":"reflex.t3h3"}]\n' > "$CLIENTS_AFTER"
+t "ctrl+1 presses real askKey ctrl+1 and opens t3h3" g_ask_key ctrl+1
+saw "ctrl+1 reached askKey" "askKey ctrl+1"
+ask_scene
+reset
+mkask s:t3h3 '' '[]' > "$QUEUE/1"
+mkask s:t33k '' '[]' > "$QUEUE/2"
+refuses "ctrl+1 refuses when the row shifts from t3h3 to t33k before the key" g_ask_key ctrl+1
+never "ctrl+1 sent after row shift" "askKey ctrl+1"
+ask_scene
+echo waiting > "$SAY"
+refuses "enter returning waiting is refused" g_ask_key enter
+mkask s:t3h3 '' '[]' | jq '.ask.mode = "ask" | .ask.userPicked = false' > "$DUMP"
+refuses "enter in ask mode without userPicked is refused" g_ask_key enter
+ask_scene
+mkask s:t3h3 '' '[]' > "$QUEUE/1"
+mkask s:t3h3 '' '[]' | jq '.ask.rows += [{"id":"s:t33k"}]' > "$QUEUE/2"
+refuses "ctrl+2 past-the-end refuses when a row arrives before key" g_ask_key ctrl+2
 ask_scene
 t "ctrl+9 past the last row: nothing" g_ask_key ctrl+9
 echo ok > "$SAY"

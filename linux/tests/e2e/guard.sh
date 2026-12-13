@@ -361,23 +361,40 @@ guard_row() {
 # g_ask_key KEY: enter, ctrl+enter, ctrl+shift+backspace and ctrl+N act on a
 # row of the bar; the row's pane has to be this run's.
 g_ask_key() {
-  gq_id=$(rail_dump | ask_target "$1")
+  gq_dump0=$(rail_dump)
+  gq_id=$(printf '%s' "$gq_dump0" | ask_target "$1")
   guard_row "ask key $1" "$gq_id" || return 1
   case $1 in
     ctrl+[1-9])
-      # ctrl+N is Enter on row N by id (AskBar.pickRow): the id-addressed IPC
-      # does the same and cannot land on a row that moved into its place.
-      if [ -n "$gq_id" ]; then
-        g_ask_enter "$gq_id"
+      gq_dump=$(rail_dump)
+      gq_again=$(printf '%s' "$gq_dump" | ask_target "$1")
+      if [ -z "$gq_id" ]; then
+        if [ -n "$gq_again" ]; then
+          g_refuse "ask key $1" "a row '$gq_again' arrived after read"
+          return 1
+        fi
+        gq_said=$(omarchy-shell reflex.rail askKey "$1")
+        printf '%s\n' "$gq_said"
+        [ "$gq_said" = "no such row" ] || g_refuse "ask key $1" "there was no such row when read, yet the bar said '$gq_said'"
         return
       fi
-      # No row N when read. One that came in since is a row nobody checked.
+      if [ "$gq_again" != "$gq_id" ]; then
+        g_refuse "ask key $1" "the row moved from '$gq_id' to '$gq_again' before the key"
+        return 1
+      fi
+      gq_wins=$(reflex_windows)
       gq_said=$(omarchy-shell reflex.rail askKey "$1")
       printf '%s\n' "$gq_said"
-      [ "$gq_said" = "no such row" ] || g_refuse "ask key $1" "there was no such row when read, yet the bar said '$gq_said'"
+      case $gq_id in s:*) ask_landed "$1" "${gq_id#s:}" "$gq_said" ;; esac
       return
       ;;
-    enter | ctrl+enter | ctrl+shift+backspace) ;;
+    enter | ctrl+enter)
+      if printf '%s' "$gq_dump0" | jq -e '.ask.mode == "ask" and (.ask.userPicked | not)' > /dev/null 2>&1; then
+        g_refuse "ask key $1" "ask mode without userPicked could send to another agent after TypeSafe"
+        return 1
+      fi
+      ;;
+    ctrl+shift+backspace) ;;
     *)
       omarchy-shell reflex.rail askKey "$1"
       return
@@ -417,7 +434,11 @@ ask_landed() {
           else "" end' 2> /dev/null) || al_held="the bar could not be read"
       [ -z "$al_held" ] || g_refuse "ask key $1" "the close landed wrong, $al_held (meant for $2)"
       ;;
-    enter:opened | ctrl+enter:opened)
+    enter:waiting | ctrl+enter:waiting | ctrl+[1-9]:waiting)
+      g_refuse "ask key $1" "the bar waited on TypeSafe instead of opening $2"
+      return 1
+      ;;
+    enter:opened | ctrl+enter:opened | ctrl+[1-9]:opened)
       gp_pane=$2
       if ! settle peek_window; then
         g_refuse "ask key $1" "no terminal opened for $2"

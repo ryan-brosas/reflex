@@ -6759,7 +6759,10 @@
     // what the agent said sits above a hair line before the question and command,
     // and the command clamps to 8 lines with "Show all N lines".
     const badge = (ask && ask.header) || 'Waiting'
-    const reply = feedLiveReplies.get(item.id) || ''
+    const isQueuedCodex =
+      options.length === 1 && options[0]?.action?.key === 'shift-left'
+    const reply =
+      feedLiveReplies.get(item.id) || (isQueuedCodex && typeof item.body === 'string' ? item.body : '')
     const ag = s.agents.find((a) => a.pane === item.pane)
     const harness = baseHarness(ag?.kind || (item.agent || '').split(' · ')[0]) || 'Agent'
     const title = String(item.title || '').trim() || `${harness} is waiting`

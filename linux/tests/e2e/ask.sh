@@ -61,30 +61,37 @@ fi
 
 passed=0
 failed=0
-# A step that reports while focus is off the run's monitor and your pointer is
-# on the monitor that has it was moved by you (focus follows the pointer): it is
-# a skip line that names the monitor, whatever it found, never a pass and never
-# a failure. Focus off the run's monitor for any other reason is judged as the
-# step found it.
+focus_unverified=0
+# Non-focus checks are always judged as found; only focus/placement checks
+# (ok_focus / bad_focus) skip when your pointer holds focus on another monitor
+# (focus follows the pointer). A failed focus check turned into a skip marks
+# the run NOT VERIFIED.
 focus_want=""
 ok() {
-  if ph=$(pointer_holds "$focus_want"); then
-    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
-    return 0
-  fi
   passed=$((passed + 1))
   echo "ok   $1"
 }
 bad() {
-  if ph=$(pointer_holds "$focus_want"); then
-    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
-    return 0
-  fi
   failed=$((failed + 1))
   echo "FAIL $1"
   [ -s "$w/dump" ] && echo "     ask: $(jq -c .ask "$w/dump" 2> /dev/null)"
   # A window on another monitor here is most likely someone using it.
   echo "     keyboard: $(hyprctl activewindow -j 2> /dev/null | jq -r '"\(.class // "nothing") on workspace \(.workspace.name // "-")"')"
+}
+ok_focus() {
+  if ph=$(pointer_holds "$focus_want"); then
+    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  ok "$1"
+}
+bad_focus() {
+  if ph=$(pointer_holds "$focus_want"); then
+    focus_unverified=$((focus_unverified + 1))
+    skip "$1 [NOT VERIFIED: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  bad "$1"
 }
 
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
@@ -104,8 +111,8 @@ focus_window() {
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$1\" })" > /dev/null 2>&1 ||
     hyprctl dispatch focuswindow "address:$1" > /dev/null 2>&1
 }
-# The run keeps to one monitor (E2E_MONITOR; unset, monitor 1, Hyprland's id 0,
-# whatever monitor your pointer is on): the bar opens there and nowhere else.
+# The run keeps to one monitor (E2E_MONITOR; unset: monitor 1 (Hyprland id 0),
+# wherever your pointer is): the bar opens there and nowhere else.
 # all: each monitor in turn. Focus is put there by dispatch; your pointer is
 # read to name where it is when focus is not there, never moved.
 e2e_mon=$(run_monitor)
@@ -255,10 +262,10 @@ while read -r m; do
   focus_want=$name
   focus_monitor "$name"
   sleep 0.2
-  if [ "$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')" != "$name" ]; then bad "$name: could not focus it"; continue; fi
+  if [ "$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')" != "$name" ]; then bad_focus "$name: could not focus it"; continue; fi
   before=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
   r=$(omarchy-shell reflex.rail ask 2> /dev/null)
-  if [ "$r" = open ] && until_ask 3 '.ask.revealed'; then ok "$name: SUPER+R's call opens it"; else bad "$name: ask said '$r', not revealed"; fi
+  if [ "$r" = open ] && until_ask 3 '.ask.revealed'; then ok_focus "$name: SUPER+R's call opens it"; else bad_focus "$name: ask said '$r', not revealed"; fi
   layers=$(ask_layers | tr '\n' ' ')
   # Focus follows the pointer, and Omarchy's OverlayWindow maps the bar on the
   # output the compositor has focused, which the pointer's monitor takes back
@@ -272,22 +279,22 @@ while read -r m; do
     until_ask 2 '.ask.open == false' > /dev/null
     continue
   fi
-  [ "$layers" = "$name " ] && ok "$name: on this monitor only" || bad "$name: layer on '$layers'"
+  [ "$layers" = "$name " ] && ok_focus "$name: on this monitor only" || bad_focus "$name: layer on '$layers'"
   if jq -e --argjson m "$m" '.ask as $a
       | ($m.w - 680) / 2 | round as $x
       | ($m.r + 0.22 * ($m.h - $m.r) + 20) | round as $y
       | $a.screen == $m.name and $a.width == 680 and $a.x == $x and $a.y == $y and $a.reserved == $m.r' "$w/dump" > /dev/null; then
-    ok "$name: centred, 680 wide, at y $(jq .ask.y "$w/dump") under a $(printf '%s' "$m" | jq .r) px bar"
-  else bad "$name: placed wrong (monitor $m)"; fi
-  jq -e '.ask.focused' "$w/dump" > /dev/null && ok "$name: the field has the keyboard" || bad "$name: field not focused"
+    ok_focus "$name: centred, 680 wide, at y $(jq .ask.y "$w/dump") under a $(printf '%s' "$m" | jq .r) px bar"
+  else bad_focus "$name: placed wrong (monitor $m)"; fi
+  jq -e '.ask.focused' "$w/dump" > /dev/null && ok_focus "$name: the field has the keyboard" || bad_focus "$name: field not focused"
   # Panels-1.2: the surface is keyboard-exclusive only while it maps; once it
   # is up it is on-demand, which is what lets the click that closes it reach
   # the window beneath. 2 is ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND.
   ki=$(hyprctl layers -j 2> /dev/null | jq -r --arg n "$name" '[to_entries[] | select(.key == $n) | .value.levels[][] | select(.namespace == "reflex-ask") | .keyboardInteractivity] | .[0] // empty' 2> /dev/null)
   case $ki in
     "") echo "     note: hyprctl layers says nothing about keyboard interactivity here; the on-demand switch is not checked" ;;
-    2 | ON_DEMAND | on_demand | on-demand | onDemand) ok "$name: the layer is on-demand, not keyboard-exclusive" ;;
-    1 | EXCLUSIVE | exclusive) bad "$name: the layer is still keyboard-exclusive; the click cannot reach the window beneath" ;;
+    2 | ON_DEMAND | on_demand | on-demand | onDemand) ok_focus "$name: the layer is on-demand, not keyboard-exclusive" ;;
+    1 | EXCLUSIVE | exclusive) bad_focus "$name: the layer is still keyboard-exclusive; the click cannot reach the window beneath" ;;
     *) echo "     note: hyprctl layers reports keyboard interactivity '$ki'; expected 2 (on-demand)" ;;
   esac
   printf '%s' "$m" | jq -r --slurpfile d "$w/dump" '"\((.x + $d[0].ask.x - 20) | floor),\((.y + $d[0].ask.y - 20) | floor) 720x\($d[0].ask.height + 40)"' > "$w/geo"
@@ -295,15 +302,15 @@ while read -r m; do
   sleep 0.3
   grim -g "$(cat "$w/geo")" "$out/ask-$name.png" 2> /dev/null && echo "     shot $out/ask-$name.png"
   r=$(omarchy-shell reflex.rail ask 2> /dev/null)
-  if [ "$r" = closed ] && until_ask 2 '.ask.visible == false' && [ -z "$(ask_layers)" ]; then ok "$name: pressed again, it closes"; else bad "$name: toggle said '$r'"; fi
+  if [ "$r" = closed ] && until_ask 2 '.ask.visible == false' && [ -z "$(ask_layers)" ]; then ok_focus "$name: pressed again, it closes"; else bad_focus "$name: toggle said '$r'"; fi
   sleep 0.2
   after=$(hyprctl activewindow -j 2> /dev/null | jq -r '.address // empty')
   if [ "$after" = "$before" ]; then
-    ok "$name: focus back on the window you were in"
+    ok_focus "$name: focus back on the window you were in"
   elif [ -n "$pmon" ] && [ "$pmon" != "$name" ] && [ "$(active_window_monitor)" = "$pmon" ]; then
     skip "$name: focus went from '$before' to '$after', a window on $pmon: your pointer is on $pmon and focus follows it, so closing the bar hands focus to the window under it"
   else
-    bad "$name: focus went from '$before' to '$after'"
+    bad_focus "$name: focus went from '$before' to '$after'"
   fi
 done < "$w/monitors"
 focus_want=$home_mon
@@ -518,16 +525,16 @@ opened=$(wins_of "$agent" | head -n 1)
 i=0
 until [ "$(active)" = "$opened" ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
 if [ "$r" = opened ] && [ -n "$opened" ] && [ "$(wins_of "$agent" | wc -l)" = 1 ] && [ "$(active)" = "$opened" ]; then
-  ok "Enter opened $agent's terminal (one window, in front)"
-else bad "Enter said '$r', windows '$(wins_of "$agent" | tr '\n' ' ')', active $(active)"; fi
+  ok_focus "Enter opened $agent's terminal (one window, in front)"
+else bad_focus "Enter said '$r', windows '$(wins_of "$agent" | tr '\n' ' ')', active $(active)"; fi
 until_ask 2 --arg p "$agent" '.ask.open == false and .recents[0] == $p and .frontPane == $p' &&
-  ok "bar closed; $agent is most recent and in front" || bad "after Enter: open, recents or frontPane wrong"
+  ok_focus "bar closed; $agent is most recent and in front" || bad_focus "after Enter: open, recents or frontPane wrong"
 
 # Opened again with its terminal in front: it comes first, and the
 # selection is the session before it, as with alt+tab.
 omarchy-shell reflex.rail ask > /dev/null 2>&1
 until_ask 3 --arg id "s:$agent" '.ask.revealed and .ask.rows[0].id == $id and .ask.selected == .ask.rows[1].id and .ask.front == ($id | ltrimstr("s:"))' &&
-  ok "reopened: $agent first, the one before it selected" || bad "alt+tab order wrong"
+  ok_focus "reopened: $agent first, the one before it selected" || bad_focus "alt+tab order wrong"
 
 # Arrows move the selection; a new list keeps a row you chose until it goes.
 two=$(jq -r '.ask.rows[2].id' "$w/dump")
@@ -1154,5 +1161,5 @@ loops=$(journalctl --user --since "$since" --no-pager -o cat 2> /dev/null | grep
 # A refusal means a step reached for a pane the run did not create: the run
 # is wrong, not your agent, and the line says which.
 [ "$(tally refused)" != 0 ] && sed 's/^/     /' "$w/own.refused"
-echo "e2e ask: $passed passed, $failed failed$(summary)"
+echo "e2e ask: $passed passed, $failed failed$(summary)$([ "$focus_unverified" -gt 0 ] && echo ", NOT VERIFIED ($focus_unverified focus check(s) skipped)")"
 [ "$failed" = 0 ] && [ "$(tally refused)" = 0 ]

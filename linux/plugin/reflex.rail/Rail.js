@@ -1818,10 +1818,10 @@ function arrivals(state, known, quiet, asked, now) {
     var id = asks[a.pane] ? asks[a.pane].id : 0
     var before = has(was, a.pane) ? was[a.pane] : null
     next[a.pane] = id || before || 0
-    var queued = isQueuedCodexQuestion(q)
-    if (quiet && !queued) continue
+    var immediate = isQueuedCodexQuestion(q) || isCodexFolderAccess(q)
+    if (quiet && !immediate) continue
     if (!(before === null || (id && before && id !== before))) continue
-    if (!queued && has(last, a.pane) && t - last[a.pane] <= 10000) continue
+    if (!immediate && has(last, a.pane) && t - last[a.pane] <= 10000) continue
     fresh.push(a.pane)
   }
   return { known: next, fresh: fresh }
@@ -1884,6 +1884,16 @@ function isQueuedCodexQuestion(item) {
   if (!isActionableAsk(item) || item.options.length !== 1) return false
   var o = item.options[0]
   return !!o && !!o.action && o.action.key === "shift-left"
+}
+
+// Codex's folder trust prompt painted before the first status report (core.ts
+// codexFolderAccess, Asks.swift isCodexFolderAccess).
+function isCodexFolderAccess(item) {
+  if (!isActionableAsk(item) || typeof item.body !== "string") return false
+  if (item.body.indexOf("Trust this folder?\n/") !== 0) return false
+  if (item.options.length !== 2) return false
+  return item.options[0] && item.options[0].label === "Trust and continue" &&
+    item.options[1] && item.options[1].label === "Back to Agent Command Center"
 }
 
 // An item opening this pane reads: that pane's own passive notices, never a
@@ -3672,7 +3682,8 @@ if (typeof module !== "undefined") {
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     askBound: askBound, askChordOf: askChordOf, askTip: askTip,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf,
-    isActionableAsk: isActionableAsk, isQueuedCodexQuestion: isQueuedCodexQuestion, askedAfter: askedAfter,
+    isActionableAsk: isActionableAsk, isQueuedCodexQuestion: isQueuedCodexQuestion,
+    isCodexFolderAccess: isCodexFolderAccess, askedAfter: askedAfter,
     updates: updates, behind: behind, updateTarget: updateTarget, updateTip: updateTip,
     gateVerdict: gateVerdict, gateBadge: gateBadge, gateColour: gateColour, gateLine: gateLine,
     gateModeName: gateModeName, parseGateStatus: parseGateStatus, gateHarness: gateHarness,

@@ -298,3 +298,27 @@ test("view: a long command is cut at MAX_CODE", () => {
   expect(out.code.length).toBe(Q.MAX_CODE)
   expect(out.code.endsWith("\u2026")).toBe(true)
 })
+
+test("detail/view: Codex folder access prompt parses header, question, folder code, and note", () => {
+  const opts = [
+    { key: "1", label: "Trust and continue", keys: null },
+    { key: "2", label: "Back to Agent Command Center", keys: null }
+  ]
+  const body = "Trust this folder?\n/mnt/hdd2/projects/reflex\nOnly trust folders you know."
+  const d = Q.detail(body, opts)
+  expect(plain(d)).toEqual({
+    header: "Folder access",
+    question: "Trust this folder?",
+    code: "/mnt/hdd2/projects/reflex",
+    note: "Only trust folders you know.",
+    choices: {
+      1: { label: "Trust and continue", detail: "" },
+      2: { label: "Back to Agent Command Center", detail: "" }
+    }
+  })
+  const v = Q.view(peekView(opts), body)
+  expect(v.header).toBe("Folder access")
+  expect(v.question).toBe("Trust this folder?")
+  expect(v.code).toBe("/mnt/hdd2/projects/reflex")
+  expect(v.note).toBe("Only trust folders you know.")
+})

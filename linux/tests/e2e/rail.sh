@@ -53,8 +53,8 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 fi
 # The run keeps to one monitor: its terminals, Peek, Find, the drawing check
 # and the screenshots are there, and the other monitors are left alone.
-# E2E_MONITOR names it; unset, monitor 1 (Hyprland's id 0), whatever monitor
-# your pointer is on; all, every one.
+# E2E_MONITOR names it; unset: monitor 1 (Hyprland id 0), wherever your
+# pointer is; all: every one.
 start_monitor=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 e2e_mon=$(run_monitor)
 if [ "$e2e_mon" != all ] && ! hyprctl monitors -j | jq -e --arg m "$e2e_mon" 'any(.[]; .name == $m)' > /dev/null; then
@@ -90,27 +90,34 @@ port=${port:-47823}
 
 passed=0
 failed=0
-# A step that reports while focus is off the run's monitor and your pointer is
-# on the monitor that has it was moved by you (focus follows the pointer): it is
-# a skip line that names the monitor, whatever it found, never a pass and never
-# a failure. Focus off the run's monitor for any other reason is judged as the
-# step found it.
+focus_unverified=0
+# Non-focus checks are always judged as found; only focus/placement checks
+# (ok_focus / bad_focus) skip when your pointer holds focus on another monitor
+# (focus follows the pointer). A failed focus check turned into a skip marks
+# the run NOT VERIFIED.
 ok() {
-  if ph=$(pointer_holds "$focus_want"); then
-    skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
-    return 0
-  fi
   passed=$((passed + 1))
   echo "ok   $1"
 }
 bad() {
+  failed=$((failed + 1))
+  echo "FAIL $1"
+  [ -s "$w/dump" ] && echo "     rail: $(jq -c '{connected, down, stale, retrying, holding, more, beads: [.beads[] | .pane + ":" + .mark], screens, peek}' "$w/dump" 2>/dev/null)"
+}
+ok_focus() {
   if ph=$(pointer_holds "$focus_want"); then
     skip "$1 [not counted: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
     return 0
   fi
-  failed=$((failed + 1))
-  echo "FAIL $1"
-  [ -s "$w/dump" ] && echo "     rail: $(jq -c '{connected, down, stale, retrying, holding, more, beads: [.beads[] | .pane + ":" + .mark], screens, peek}' "$w/dump" 2>/dev/null)"
+  ok "$1"
+}
+bad_focus() {
+  if ph=$(pointer_holds "$focus_want"); then
+    focus_unverified=$((focus_unverified + 1))
+    skip "$1 [NOT VERIFIED: focus is on $ph, where your pointer is, not on $focus_want; focus follows the pointer]"
+    return 0
+  fi
+  bad "$1"
 }
 
 agent=""
@@ -365,11 +372,11 @@ if [ -n "$opened" ]; then
   # Focus goes elsewhere first, or the focus check proves nothing.
   [ -n "$was" ] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$was\" })" > /dev/null 2>&1
   sleep 0.3
-  [ -n "$was" ] && [ "$(active)" = "$was" ] || bad "could not move focus off $agent's window first"
+  [ -n "$was" ] && [ "$(active)" = "$was" ] || bad_focus "could not move focus off $agent's window first"
   g_rail open "$agent" > /dev/null 2>&1
   i=0
   until [ "$(active)" = "$opened" ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
-  if [ "$(active)" = "$opened" ] && [ "$(wins)" = 1 ]; then ok "second click focused that window, no second one"; else bad "second click: active $(active), $(holder), $(wins) windows"; fi
+  if [ "$(active)" = "$opened" ] && [ "$(wins)" = 1 ]; then ok_focus "second click focused that window, no second one"; else bad_focus "second click: active $(active), $(holder), $(wins) windows"; fi
 
   # 3b2. Opening it is reading it, and staying in it keeps reading: the
   #      ready item it reported as done went on the open, and a note that
@@ -377,12 +384,12 @@ if [ -n "$opened" ]; then
   #      state, as the Mac's `if let pane = watching() { seen(pane) }` has
   #      it (Client.swift:511). reflexd's inbox then lists none for it, so
   #      the rail stops counting them.
-  if until_rail 10 '.frontPane == $pane'; then ok "the rail sees $agent's terminal as the focused pane"; else bad "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"); keyboard: $(holder))"; fi
+  if until_rail 10 '.frontPane == $pane'; then ok_focus "the rail sees $agent's terminal as the focused pane"; else bad_focus "the rail does not see $agent's terminal as the focused pane ($(dump && jq -r .frontPane "$w/dump"); keyboard: $(holder))"; fi
   if until_rail 10 '.dismissed > 0' &&
     until_state 10 '(.inbox // []) | map(select(.pane == $pane and .kind != "route" and ((.kind == "ask" and ((.options // []) | length) > 0) | not))) | length == 0'; then
-    ok "opening $agent's terminal dismissed its inbox items ($(jq .dismissed "$w/dump") out, none left in reflexd's)"
+    ok_focus "opening $agent's terminal dismissed its inbox items ($(jq .dismissed "$w/dump") out, none left in reflexd's)"
   else
-    bad "opening $agent's terminal left inbox items for it"
+    bad_focus "opening $agent's terminal left inbox items for it"
   fi
   before=$(jq '.dismissed' "$w/dump")
   printf 'X-Reflex-Token: %s\n' "$(setting REFLEX_TOKEN)" |
@@ -391,9 +398,9 @@ if [ -n "$opened" ]; then
       "http://127.0.0.1:$port/api/note" > /dev/null
   if until_rail 10 --argjson n "$before" '.dismissed > $n' &&
     until_state 10 '(.inbox // []) | map(select(.pane == $pane)) | length == 0'; then
-    ok "a note that landed while its terminal had the keys was read at once (dismissed $before -> $(jq .dismissed "$w/dump"))"
+    ok_focus "a note that landed while its terminal had the keys was read at once (dismissed $before -> $(jq .dismissed "$w/dump"))"
   else
-    bad "a note for the pane whose terminal has the keys stayed in the inbox"
+    bad_focus "a note for the pane whose terminal has the keys stayed in the inbox"
   fi
 
   g_close_windows "$agent"
@@ -746,9 +753,9 @@ focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
 said=""
 if [ "$argv" = "$expect" ] && said=$(g_rail peekHere "$agent" 2> /dev/null) && [ "$said" = ok ] &&
   until_rail 5 --arg s "$focused" '.peek.phase == "ask" and .peek.pane == $pane and .peek.screen == $s'; then
-  ok "Answer (omarchy-shell reflex.rail peekHere $agent) opened Peek for $agent on the focused monitor, $focused"
+  ok_focus "Answer (omarchy-shell reflex.rail peekHere $agent) opened Peek for $agent on the focused monitor, $focused"
 else
-  bad "Answer: argv $argv, peekHere said \"$said\", peek $(jq -c .peek "$w/dump" 2> /dev/null)"
+  bad_focus "Answer: argv $argv, peekHere said \"$said\", peek $(jq -c .peek "$w/dump" 2> /dev/null)"
 fi
 g_answer 1 > /dev/null 2>&1
 until_rail 10 '.peek == null and any(.beads[]; .pane == $pane and .mark == "working")' || bad "answer from the notification's Peek did not land"
@@ -850,9 +857,9 @@ if [ -n "$lost" ] && [ -n "$lost2" ]; then
   count=$(dump && jq '.stopped | length' "$w/dump")
   said=$(omarchy-shell reflex.rail stoppedHere "$here" 2> /dev/null)
   if [ "$said" = ok ] && until_rail 5 --argjson n "${count:-0}" '.stoppedOpen and .stoppedCard.count == $n and (.stoppedCard.rows | length) == $n'; then
-    ok "the ring opened the stopped card on $(jq -r .stoppedScreen "$w/dump"): $count rows, Resume and ×"
+    ok_focus "the ring opened the stopped card on $(jq -r .stoppedScreen "$w/dump"): $count rows, Resume and ×"
   else
-    bad "stoppedHere said \"$said\": $(dump && jq -c '{stoppedOpen, stoppedCard}' "$w/dump" 2> /dev/null)"
+    bad_focus "stoppedHere said \"$said\": $(dump && jq -c '{stoppedOpen, stoppedCard}' "$w/dump" 2> /dev/null)"
   fi
   # What /api/stopped lists now. Lost agents of yours (a reboot, a hc restart:
   # a dozen is usual) are listed too, in hc's order, so the two this run made
@@ -969,9 +976,9 @@ if dump; then
   stay
   if [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
     until_rail 5 --argjson n "${total_before:-0}" '.railKeys.held and .railKeys.shown and .railKeys.query == "" and .railKeys.found.of == $n and .railKeys.found.n == $n'; then
-    ok "find holds rail keys ($total_before agents)"
+    ok_focus "find holds rail keys ($total_before agents)"
   else
-    bad "find did not hold rail keys"
+    bad_focus "find did not hold rail keys"
   fi
   omarchy-shell reflex.rail beadsType re > /dev/null 2>&1
   if until_rail 5 --argjson d "${drawn_before:-0}" --argjson of "${total_before:-0}" '.railKeys.query == "re" and .railKeys.drawn == $d and .railKeys.found.of == $of and (.railKeys.found.n >= 0) and (.railKeys.found.n <= $of) and (([.beads[] | if (.state == true or .stopped == true) then (.matches // 0) else (if .dim == true then 0 else 1 end) end] | add // 0) == .railKeys.found.n) and all(.beads[] | select(.state == true or .stopped == true); (.dim == true) == ((.matches // 0) == 0)) and (if .railKeys.found.n > 0 then (.railKeys.sel >= 0 and .beads[.railKeys.sel].dim != true) else (.railKeys.sel == -1) end)'; then
@@ -996,9 +1003,9 @@ if dump; then
     if until_rail 5 '.railKeys.query == "re"' &&
       [ "$(omarchy-shell reflex.rail find 2> /dev/null)" = ok ] &&
       until_rail 5 '.railKeys.held and .railKeys.query == "re"'; then
-      ok "re-invoking find on the same screen preserves the query"
+      ok_focus "re-invoking find on the same screen preserves the query"
     else
-      bad "re-invoking find on the same screen dropped the query"
+      bad_focus "re-invoking find on the same screen dropped the query"
     fi
     omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
     omarchy-shell reflex.rail beadsKey esc > /dev/null 2>&1
@@ -1059,9 +1066,9 @@ if dump; then
       fi
     fi
     if [ "$released" = 1 ] && until_rail 5 '(.railKeys.held | not) and (.railKeys.shown | not) and .railKeys.query == ""'; then
-      ok "click-away / focus loss releases Find"
+      ok_focus "click-away / focus loss releases Find"
     else
-      bad "click-away / focus loss left Find open: $(dump && jq -c .railKeys "$w/dump" 2> /dev/null)"
+      bad_focus "click-away / focus loss left Find open: $(dump && jq -c .railKeys "$w/dump" 2> /dev/null)"
       omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
     fi
     if [ -n "$tmp_win" ]; then
@@ -1071,7 +1078,7 @@ if dump; then
       hyprctl dispatch "hl.dsp.focus({ window = \"address:$prev_win\" })" > /dev/null 2>&1
     fi
   else
-    bad "find did not take keyboard focus before click-away check"
+    bad_focus "find did not take keyboard focus before click-away check"
     omarchy-shell reflex.rail beadsRelease > /dev/null 2>&1
   fi
 else
@@ -1275,5 +1282,5 @@ n=$(journalctl --user -u reflexd --since "$began" --no-pager 2> /dev/null | grep
 # A refusal means a step reached for a pane the run did not create: the run
 # is wrong, not your agent, and the line says which.
 [ "$(tally refused)" != 0 ] && sed 's/^/     /' "$w/own.refused"
-echo "e2e rail: $passed passed, $failed failed$(summary)"
+echo "e2e rail: $passed passed, $failed failed$(summary)$([ "$focus_unverified" -gt 0 ] && echo ", NOT VERIFIED ($focus_unverified focus check(s) skipped)")"
 [ "$failed" = 0 ] && [ "$(tally refused)" = 0 ]

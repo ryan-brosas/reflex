@@ -634,11 +634,6 @@ function questionParagraph(lines) {
 // where choices maps an option key to { label, detail } when the card words
 // it differently. options: reflexd's [{ key, label }].
 function detail(screen, options) {
-  var lines = String(screen || "").split("\n")
-  var anchor = optionsAnchor(lines, options)
-  if (!anchor) return null
-  var sec = extractSection(lines, anchor.start)
-  var isPerm = prompting(sec.lines.join("\n")) || sec.ruleHeader !== null
   var opts = Array.isArray(options) ? options : []
   function formatted(force) {
     var out = {}
@@ -652,6 +647,23 @@ function detail(screen, options) {
   function full(p) {
     return { header: p.header || "", question: p.question, code: p.code || "", note: p.note || "", choices: formatted(true) }
   }
+  if (String(screen || "").indexOf("Trust this folder?\n/") === 0 &&
+    opts.length === 2 &&
+    ws(bare(opts[0] && opts[0].label)) === "Trust and continue" &&
+    ws(bare(opts[1] && opts[1].label)) === "Back to Agent Command Center") {
+    var parts = String(screen).split("\n")
+    return full({
+      header: "Folder access",
+      question: parts[0] || "Trust this folder?",
+      code: parts[1] || "",
+      note: parts.slice(2).join(" ").trim()
+    })
+  }
+  var lines = String(screen || "").split("\n")
+  var anchor = optionsAnchor(lines, options)
+  if (!anchor) return null
+  var sec = extractSection(lines, anchor.start)
+  var isPerm = prompting(sec.lines.join("\n")) || sec.ruleHeader !== null
   var alert = parseSubagentAlert(lines, anchor.start, opts)
   if (alert) return alert
   var p = parsePermissionBlock(sec.lines, sec.ruleHeader)

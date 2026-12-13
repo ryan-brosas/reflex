@@ -2568,6 +2568,19 @@ Item {
     if (!v || v.pane === "" || (peekText.pane === v.pane && peekText.item === v.itemId)) return
     var pane = v.pane
     var item = v.itemId
+    var inboxList = agentState ? agentState.inbox : null
+    if (Array.isArray(inboxList)) {
+      for (var i = 0; i < inboxList.length; i++) {
+        var it = inboxList[i]
+        if (it && it.id === item && (Rail.isQueuedCodexQuestion(it) || Rail.isCodexFolderAccess(it))) {
+          var body = Question.bodyOf(inboxList, item)
+          if (body !== "") {
+            peekText = { pane: pane, item: item, text: body.slice(-20000) }
+            return
+          }
+        }
+      }
+    }
     if (peekReading === pane + "#" + item) return
     peekReading = pane + "#" + item
     peekReads++

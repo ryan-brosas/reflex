@@ -1297,6 +1297,24 @@ test("arrivals: a queued Codex question is news at once, even on the first listi
   const menu = { agents: [codex], inbox: [ask({ id: 12, pane: "t3" })] }
   expect(plain(Rail.arrivals(menu, { t3: 11 }, false, {}, 50500).fresh)).toEqual(["t3"])
 })
+
+test("arrivals: Codex folder trust prompt surfaces immediately even on unknown status or quiet listing", () => {
+  const folderAsk = (over = {}) => ({
+    id: 21,
+    kind: "ask",
+    pane: "t3",
+    body: "Trust this folder?\n/mnt/hdd2/projects/reflex\nOnly trust folders you own.",
+    options: [opt("1", "Trust and continue"), opt("2", "Back to Agent Command Center")],
+    ...over
+  })
+  expect(Rail.isCodexFolderAccess(folderAsk())).toBe(true)
+  expect(Rail.isCodexFolderAccess(ask())).toBe(false)
+  expect(Rail.isCodexFolderAccess(folderAsk({ body: "Trust this folder?\nrelative" }))).toBe(false)
+  const codex = agent("t3", "unknown", { kind: "codex" })
+  const s = { agents: [codex], inbox: [folderAsk()] }
+  expect(plain(Rail.arrivals(s, {}, true, {}, 50000))).toEqual({ known: { t3: 21 }, fresh: ["t3"] })
+  expect(plain(Rail.arrivals(s, {}, false, { t3: 49000 }, 50000).fresh)).toEqual(["t3"])
+})
 // Route items are announced like a wait, one per item id (Rail.notice), since
 // they have no pane for Rail.arrivals to find.
 test("routeArrivals: one notice per route item, quiet on the first listing", () => {
