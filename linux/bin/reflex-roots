@@ -323,7 +323,7 @@ write_setup() {
     rm -f "$_tmp"
     die "could not write $setupfile"
   }
-  chmod 644 "$_tmp" || {
+  chmod 600 "$_tmp" || {
     rm -f "$_tmp"
     die "could not set mode on $setupfile"
   }
