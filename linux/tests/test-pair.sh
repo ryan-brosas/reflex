@@ -446,7 +446,7 @@ grep -Fq 'ln -sfn "$share/bin/reflex-pair" "$bin/reflex-pair"' linux/install.sh 
 grep -Fq '"$share/web.new/linux-hub.json"' linux/install.sh ||
   fail "install.sh writes no linux-hub.json beside the web UI"
 grep -Fq "fetch('/linux-hub.json'" web/app.js || fail "the web UI never reads linux-hub.json"
-grep -Fq 'if (linuxHub)' web/app.js || fail "no web Settings section is gated on Linux"
+grep -Fq 'if (linuxHubHere()' web/app.js || fail "no web Settings section is gated on Linux"
 
 # 17b. --no-wait returns immediately, preserves pair.txt, updates remote.json
 # to open -> paired when traded, and open -> expired on TTL.

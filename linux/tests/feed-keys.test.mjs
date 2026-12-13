@@ -433,7 +433,7 @@ async function bootApp({inbox = [], forYou = [], all = null, resolved = [], agen
     el.id = m[1]
     els.set(m[1], el)
   }
-  for (const id of ['mediaLightbox', 'kbdSheet', 'sMenu', 'sSwitcher', 'jumpBottom']) {
+  for (const id of ['mediaLightbox', 'docReader', 'kbdSheet', 'sMenu', 'sSwitcher', 'jumpBottom']) {
     if (els.has(id)) els.get(id).hidden = true
   }
 
@@ -953,10 +953,24 @@ async function runTests() {
     assert.deepEqual(app.openedPanes, [])
   }
 
-  // 6. Open mediaLightbox overlay blocks feed shortcuts; Escape closes overlay only
+  // 6. Open docReader and mediaLightbox overlays block feed shortcuts; Escape closes overlay only
   {
     const app = await bootApp({forYou: [samplePost()]})
-    assert.equal(app.els.has('docReader'), false, 'docReader modal removed')
+    const docBtn = app.shell.querySelector('[data-read-doc]')
+    assert.ok(docBtn, 'readable doc chip rendered')
+    docBtn.click()
+    await app.flush()
+    assert.equal(app.els.get('docReader').hidden, false, 'docReader opened')
+
+    for (const k of ['1', 'e', 'Enter']) {
+      assert.equal(app.press(k).defaultPrevented, false, `${k} blocked while docReader open`)
+    }
+    assert.equal(app.apiPosts.length, 0)
+    assert.deepEqual(app.openedPanes, [])
+
+    // Escape closes docReader without leaving feed
+    app.press('Escape')
+    assert.equal(app.doc.documentElement.classList.contains('feed-mode'), true)
 
     // Open mediaLightbox via f on the image slide
     assert.equal(app.press('f').defaultPrevented, true)
@@ -1778,11 +1792,11 @@ async function runTests() {
     )
   }
 
-  // 9. #feedKeys side key-legend column and reel back button are removed.
+  // 9. #feedKeys side key-legend column is removed while upstream [data-feed-back] stays.
   {
     const liveApp = await bootApp({inbox: [sampleLive()]})
     assert.equal(liveApp.shell.querySelector('#feedKeys'), null, '#feedKeys side legend removed')
-    assert.equal(liveApp.shell.querySelector('[data-feed-back]'), null, 'Feed header back button removed')
+    assert.ok(liveApp.shell.querySelector('[data-feed-back]'), 'upstream [data-feed-back] back button present')
   }
 }
 

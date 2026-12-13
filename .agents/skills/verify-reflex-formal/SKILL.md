@@ -13,7 +13,7 @@ This skill verifies the security and state-machine invariants of `reflexd` using
 
 ## Covered files and functions
 
-Sync commit: `42576031a57566828ed6a1bcc481194631d55b71`
+Sync commit: `b2ceb6efdc9641cd481dec9cd530de85ebd3b726`
 
 Check `git diff --stat <sync-commit> -- daemon/src/ daemon/laws/` before trusting a green run; update the sync commit only after confirming the laws and `held` harnesses accurately describe the changed code.
 

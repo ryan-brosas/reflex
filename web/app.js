@@ -329,8 +329,11 @@
   let navBackInFlight = false
   let navBackResetTimer = null
 
+  let docReaderOpen = false
+
   function hasFeedOverlay() {
     if (feedRepliesOpen.size > 0) return true
+    if (docReaderOpen) return true
     if ($('mediaLightbox') && !$('mediaLightbox').hidden) return true
     return false
   }
@@ -2067,6 +2070,10 @@
     }
   }
 
+  let docReaderSeq = 0
+  let docReaderRawText = ''
+  let docReaderCloseTimer = null
+
   function isReadableDocPath(rawPath) {
     const clean = String(rawPath || '').split('?')[0].split('#')[0]
     return /\.(?:md|markdown|mdx|txt|tsv|csv|json|yaml|yml|log)$/i.test(clean)
@@ -2085,6 +2092,105 @@
   function isMarkdownDocPath(rawPath) {
     const clean = String(rawPath || '').split('?')[0].split('#')[0]
     return /\.(?:md|markdown|mdx)$/i.test(clean)
+  }
+
+  function renderTsvTableHtml(raw) {
+    const lines = String(raw || '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .filter((l) => l.trim().length > 0)
+    if (lines.length < 2 || lines.length > 300) return `<pre class="doc-reader-raw">${esc(raw)}</pre>`
+    const rows = lines.map((l) => l.split('\t'))
+    const cols = rows[0].length
+    if (cols < 2) return `<pre class="doc-reader-raw">${esc(raw)}</pre>`
+    const head = `<thead><tr>${rows[0].map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>`
+    const body = `<tbody>${rows
+      .slice(1)
+      .map((r) => `<tr>${Array.from({length: cols}, (_, i) => `<td>${esc(r[i] ?? '')}</td>`).join('')}</tr>`)
+      .join('')}</tbody>`
+    return `<div class="md-table-wrap"><table class="md-table">${head}${body}</table></div>`
+  }
+
+  async function openDocReader(path, machine = '', label = '') {
+    const modal = $('docReader')
+    const titleEl = $('docReaderTitle')
+    const pathEl = $('docReaderPath')
+    const bodyEl = $('docReaderBody')
+    const copyBtn = $('docReaderCopy')
+    if (!modal || !bodyEl) return
+    if (docReaderCloseTimer) {
+      clearTimeout(docReaderCloseTimer)
+      docReaderCloseTimer = null
+    }
+    const seq = ++docReaderSeq
+    docReaderRawText = ''
+    const cleanPath = String(path || '').trim()
+    const display = label || cleanPath
+    if (titleEl) titleEl.textContent = leaf(display || cleanPath) || 'Document'
+    if (pathEl) pathEl.textContent = machine ? `${machine} · ${display}` : display
+    if (copyBtn) {
+      copyBtn.disabled = true
+      copyBtn.textContent = 'Copy'
+    }
+    bodyEl.innerHTML = `<div class="doc-reader-state">Loading ${esc(leaf(display || cleanPath) || 'document')}…</div>`
+    docReaderOpen = true
+    modal.hidden = false
+    modal.dataset.docMachine = machine || ''
+    if (activeTab === 'feed') {
+      syncNavHistory()
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => modal.classList?.add('open'))
+    } else {
+      modal.classList?.add('open')
+    }
+    try {
+      const url = feedMediaUrl({path: cleanPath, machine}, machine)
+      const res = await fetch(url, {credentials: 'same-origin'})
+      if (seq !== docReaderSeq) return
+      if (!res.ok) {
+        let errText = `Could not open file (${res.status})`
+        try {
+          const j = await res.json()
+          if (j?.error) errText = j.error
+        } catch {}
+        bodyEl.innerHTML = `<div class="doc-reader-state err">${esc(errText)}</div>`
+        return
+      }
+      const text = await res.text()
+      if (seq !== docReaderSeq) return
+      docReaderRawText = text
+      if (copyBtn) copyBtn.disabled = !text
+      if (!text.trim()) {
+        bodyEl.innerHTML = `<div class="doc-reader-state">File is empty.</div>`
+      } else if (isMarkdownDocPath(cleanPath)) {
+        bodyEl.innerHTML = `<div class="doc-reader-md">${renderFeedMd(text)}</div>`
+      } else if (/\.tsv$/i.test(cleanPath)) {
+        bodyEl.innerHTML = `<div class="doc-reader-md">${renderTsvTableHtml(text)}</div>`
+      } else {
+        bodyEl.innerHTML = `<pre class="doc-reader-raw">${esc(text)}</pre>`
+      }
+      bodyEl.scrollTop = 0
+    } catch {
+      if (seq !== docReaderSeq) return
+      bodyEl.innerHTML = `<div class="doc-reader-state err">Network error loading file.</div>`
+    }
+  }
+
+  function closeDocReader(opts = {}) {
+    const modal = $('docReader')
+    if (!modal || (!docReaderOpen && modal.hidden)) return
+    docReaderOpen = false
+    docReaderSeq++
+    modal.classList?.remove('open')
+    if (docReaderCloseTimer) clearTimeout(docReaderCloseTimer)
+    docReaderCloseTimer = setTimeout(() => {
+      modal.hidden = true
+      docReaderCloseTimer = null
+    }, 280)
+    if (activeTab === 'feed') {
+      if (!opts.fromPop) syncNavHistory()
+    }
   }
 
   // ---------- Desktops (Voxl) API ----------
@@ -6417,9 +6523,6 @@
     chevR: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
     chevUp: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
     chevDown: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
-    keyReturn: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5V6.5a1 1 0 0 1-1 1H2.5"/><path d="M5 5 2.5 7.5 5 10"/></svg>`,
-    keyUp: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5v-7"/><path d="M3 5.5 6 2.5l3 3"/></svg>`,
-    keyDown: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5v7"/><path d="M3 6.5 6 9.5l3-3"/></svg>`,
   }
 
   const isRichMedia = (m) => m && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio')
@@ -7063,6 +7166,7 @@
 
   function renderFeedHeaderHtml(counts, totalReels) {
     return `<div class="reel-top-left">
+      <button type="button" class="reel-top-btn reel-back-btn" data-feed-back aria-label="Back" title="Back">${REEL_ICONS.chevL}</button>
       <div class="reel-tabs" role="tablist">
         <button type="button" data-feed-subtab="forYou" aria-pressed="${feedSubTab === 'forYou'}">For You${counts.forYou ? ` <span class="cnt">${counts.forYou}</span>` : ''}</button>
         <button type="button" data-feed-subtab="all" aria-pressed="${feedSubTab === 'all'}">All${counts.all ? ` <span class="cnt">${counts.all}</span>` : ''}</button>
@@ -7644,6 +7748,7 @@
     if (document.hidden || !authed || activeTab !== 'feed' || openPane) return true
     if (isFeedVideoFullscreen()) return true
     if ($('mediaLightbox') && !$('mediaLightbox').hidden) return true
+    if (docReaderOpen || ($('docReader') && !$('docReader').hidden)) return true
     const postId = reel?.dataset?.postId || ''
     if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId) || feedOpening.has(postId) || feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId))) return true
     if (document.activeElement?.closest?.('[data-feed-reply-form]')) return true
@@ -8961,6 +9066,7 @@
     } else if (activeTab === 'feed') {
       if (actualDepth < 2 && hasFeedOverlay()) {
         if ($('mediaLightbox') && !$('mediaLightbox').hidden) closeMediaLightbox({fromPop: true})
+        else if (docReaderOpen) closeDocReader({fromPop: true})
         else if (feedRepliesOpen.size > 0) {
           feedRepliesOpen.clear()
           syncFeedCommentsUi({fromPop: true})
@@ -10143,6 +10249,23 @@
     if (e.target === $('newSheet')) $('newSheet').hidden = true
   })
   $('mediaLightboxClose').onclick = () => closeMediaLightbox()
+  if ($('docReaderClose')) $('docReaderClose').onclick = () => closeDocReader()
+  if ($('docReaderBackdrop')) $('docReaderBackdrop').onclick = () => closeDocReader()
+  if ($('docReaderHandle')) $('docReaderHandle').onclick = () => closeDocReader()
+  if ($('docReaderCopy')) $('docReaderCopy').onclick = () => {
+    if (!docReaderRawText) return
+    const btn = $('docReaderCopy')
+    const done = () => {
+      if (!btn) return
+      btn.textContent = 'Copied'
+      setTimeout(() => {
+        if (btn.textContent === 'Copied') btn.textContent = 'Copy'
+      }, 1500)
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(docReaderRawText).then(done).catch(() => {})
+    }
+  }
   window.addEventListener(
     'resize',
     () => {
@@ -10353,13 +10476,17 @@
       return
     }
     const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
+    if (e.key === 'Escape' && docReaderOpen) {
+      closeDocReader()
+      return
+    }
     if (e.key === 'Escape' && lightboxOpen) {
       closeMediaLightbox()
       return
     }
-    // While the media lightbox is open, the obscured feed behind it does not
-    // steal keyboard shortcuts.
-    if (lightboxOpen) return
+    // While the document reader or media lightbox is open, the obscured feed
+    // behind it does not steal keyboard shortcuts.
+    if (docReaderOpen || lightboxOpen) return
     const target = e.target
     const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
     const modified = Boolean(e.metaKey || e.ctrlKey || e.altKey)
@@ -10768,6 +10895,11 @@
       }
       return
     }
+    const fBack = target.closest('[data-feed-back]')
+    if (fBack) {
+      exitFeedToLastTab()
+      return
+    }
     const fCloseComments = target.closest('[data-close-comments]')
     if (fCloseComments) {
       feedRepliesOpen.clear()
@@ -10807,9 +10939,10 @@
       const docMach =
         docBtn.dataset.docMachine ??
         docBtn.closest?.('.reel')?.dataset?.postMachine ??
+        $('docReader')?.dataset?.docMachine ??
         ''
       const docLabel = docBtn.dataset.docLabel || docPath
-      if (docPath) void openFeedFile(docPath, docMach, docLabel)
+      if (docPath) void openDocReader(docPath, docMach, docLabel)
       return
     }
     const fExp = target.closest('[data-feed-expand]')
