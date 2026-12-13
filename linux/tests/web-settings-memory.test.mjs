@@ -396,7 +396,7 @@ test('× forgets the correction it listed, and re-renders the returned list', as
   expect(shell.innerHTML).toContain('Learned corrections (1)')
 })
 
-test('Forget All counts what it clears, and Cancel posts nothing', async () => {
+test('Forget All counts what it clears, arms for 3s without posting, and fires on second click', async () => {
   const queue = queueStub(listResult(CORRECTIONS, SENDS))
   const {shell, posts, openPane, clickOn} = await bootWebApp({
     hubOs: 'linux',
@@ -408,16 +408,12 @@ test('Forget All counts what it clears, and Cancel posts nothing', async () => {
   const before = posts.length
   await clickOn('data-memory-forget')
   expect(posts.length).toBe(before)
-  expect(shell.innerHTML).toContain('Forget all routing memory?')
-  expect(shell.innerHTML).toContain('Clears 2 learned corrections and 3 recent sends.')
-  expect(shell.innerHTML).toContain('Gemini Decision will start fresh on the hub.')
-  await clickOn('data-memory-forget-no')
-  expect(posts.length).toBe(before)
-  expect(shell.innerHTML).not.toContain('Forget all routing memory?')
+  expect(shell.innerHTML).toContain('data-memory-forget')
+  expect(shell.innerHTML).toContain('btn sm danger armed')
+  expect(shell.innerHTML).toContain('Confirm Forget all')
 
   queue.answer = {ok: true, text: 'Cleared Ask bar memory.', data: {sends: [], corrections: []}}
   await clickOn('data-memory-forget')
-  await clickOn('data-memory-forget-yes')
   const forget = posts.filter((p) => p.body.action === 'memoryForget')
   expect(forget.length).toBe(1)
   expect(forget[0].body.args).toEqual([])
