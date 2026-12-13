@@ -186,7 +186,39 @@
       : {text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.', warn: false}
   }
 
-  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter}
+
+  // Setup's live checks (SettingsView.swift:2446 CheckRow), as
+  // reflex-doctor --json prints them through the allowlisted `doctor` action.
+  // ok is recomputed from state, so a hand-written row cannot claim a pass,
+  // and an unknown state counts as a failure rather than a quiet pass.
+  const CHECK_STATES = ['ok', 'info', 'warn', 'fail']
+
+  function parseSetupChecks(data) {
+    if (!Array.isArray(data)) return null
+    const rows = []
+    for (const raw of data) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+      const title = typeof raw.title === 'string' ? raw.title.trim() : ''
+      if (!id || !title) continue
+      const state = CHECK_STATES.includes(raw.state) ? raw.state : 'fail'
+      rows.push({
+        id,
+        title,
+        state,
+        ok: state === 'ok' || state === 'info',
+        detail: typeof raw.detail === 'string' ? raw.detail : '',
+        fix: typeof raw.fix === 'string' ? raw.fix : '',
+      })
+    }
+    return rows
+  }
+
+  function setupMissing(rows) {
+    return Array.isArray(rows) ? rows.filter((r) => r && r.ok === false).length : 0
+  }
+
+  const api = {PANES, matches, filterPanes, paneById, openPane, travel, APPROVALS, approvalValue, approvalFooter, parseSetupChecks, setupMissing}
   globalThis.ReflexSettingsPanes = api
   if (typeof window !== 'undefined' && window !== globalThis) window.ReflexSettingsPanes = api
 })()

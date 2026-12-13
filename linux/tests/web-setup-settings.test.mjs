@@ -75,6 +75,7 @@ async function bootWebApp(opts = {}) {
   // What each request was: url, method and the JSON body a POST carried.
   const calls = []
   const clipboard = []
+  const actionPosts = []
   const docEl = makeEl('html')
   const body = makeEl('body')
   const storeData = new Map()
@@ -86,6 +87,7 @@ async function bootWebApp(opts = {}) {
   let currentSettings = opts.settings === undefined ? {fileApproval: 'made', runApproval: 'ask'} : opts.settings
   const settingsLocal = opts.settingsLocal !== false
   const settingsPostError = opts.settingsPostError || ''
+  let currentDoctor = opts.doctor
   let focused = true
   const intervals = new Map()
   let nextIntervalId = 1
@@ -154,6 +156,19 @@ async function bootWebApp(opts = {}) {
     const u = String(url)
     fetches.push(u)
     calls.push({url: u, method: (init && init.method) || 'GET', body: (init && init.body) || ''})
+    if (u === '/api/action') {
+      actionPosts.push(init && init.body ? JSON.parse(init.body) : null)
+      return jsonRes({ok: true, id: '00000000000000d1'})
+    }
+    if (u.startsWith('/api/action?')) {
+      // 'fail' is reflex-actions saying the doctor could not run.
+      if (currentDoctor === 'fail') return jsonRes({ok: true, state: 'done', result: {ok: false, text: 'reflex-doctor failed (exit 1).'}})
+      return jsonRes({
+        ok: true,
+        state: 'done',
+        result: {ok: true, text: 'Checked this desktop.', data: currentDoctor ?? {exitCode: 1}},
+      })
+    }
     if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
     if (u.endsWith('setup.json')) return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
     if (u.includes('/api/session')) return jsonRes({ok: true})
@@ -253,11 +268,18 @@ async function bootWebApp(opts = {}) {
     }
     await new Promise((r) => setTimeout(r, 30))
   }
+  const fireInterval = async (ms) => {
+    for (const {fn, ms: own} of [...intervals.values()]) {
+      if (own === ms) await fn()
+    }
+    await new Promise((r) => setTimeout(r, 30))
+  }
   return {
     shell,
     fetches,
     calls,
     clipboard,
+    actionPosts,
     docEl,
     document,
     getEl,
@@ -272,6 +294,11 @@ async function bootWebApp(opts = {}) {
     setConfig: (next) => {
       currentConfig = next
     },
+    setDoctor: (next) => {
+      currentDoctor = next
+    },
+    intervalMs: () => [...intervals.values()].map((i) => i.ms),
+    fireInterval,
     tickAwake,
   }
 }
@@ -452,6 +479,125 @@ test('Updating setup.json + /api/config refreshes the active Projects harness ti
   setConfig({harness: 'codex'})
   await tickAwake()
   expect(shell.innerHTML).toContain('<b>codex</b><span>starts new</span>')
+})
+
+const DOCTOR_TWO_MISSING = [
+  {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH: /usr/bin/hc', fix: ''},
+  {
+    id: 'reflexd',
+    title: 'reflexd',
+    state: 'fail',
+    ok: false,
+    detail: 'not answering on http://127.0.0.1:47823',
+    fix: 'systemctl --user start reflexd',
+  },
+  {id: 'your-token', title: 'your token', state: 'ok', ok: true, detail: 'reflexd accepts it', fix: ''},
+  {
+    id: 'rail',
+    title: 'rail',
+    state: 'warn',
+    ok: false,
+    detail: 'off, so your agents are not in the bar',
+    fix: 'omarchy plugin enable reflex.rail --section right --index 0',
+  },
+]
+
+test('Linux Settings shows a missing badge and every doctor row with its fix', async () => {
+  const {shell, fetches, actionPosts, openPane} = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    doctor: DOCTOR_TWO_MISSING,
+  })
+
+  await openPane('setup')
+  expect(actionPosts.find((p) => p && p.action === 'doctor')).toEqual({action: 'doctor', args: []})
+  expect(fetches.some((u) => u.startsWith('/api/action?'))).toBe(true)
+
+  const sidebar = shell.innerHTML.slice(shell.innerHTML.indexOf('data-set-pane="setup"'))
+  expect(sidebar.slice(0, sidebar.indexOf('</button>'))).toContain('class="set-badge" aria-label="2 missing">2</span>')
+
+  const html = shell.innerHTML
+  expect(html).toContain('<span class="n">2</span>')
+  for (const title of ['hc', 'reflexd', 'your token', 'rail']) expect(html).toContain(`<b>${title}</b>`)
+  // A passing row is a tick, with no fix and no Copy beside it.
+  expect(html).toContain('<span class="g done"><i></i></span><div><b>hc</b><span>on PATH: /usr/bin/hc</span></div></div>')
+  expect(html).toContain('<span class="g blocked"><i></i></span><div><b>reflexd</b>')
+  expect(html).toContain('<code class="route-cmd">systemctl --user start reflexd</code>')
+  expect(html).toContain('data-copy-cmd="systemctl --user start reflexd"')
+  expect(html).toContain('data-copy-cmd="omarchy plugin enable reflex.rail --section right --index 0"')
+  expect(html).toContain('Same checks in a terminal')
+})
+
+test('A Mac hub never runs the doctor, and a failed or non-list answer leaves the copy row', async () => {
+  const mac = await bootWebApp({
+    hubOs: '',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    doctor: DOCTOR_TWO_MISSING,
+  })
+  await mac.openPane('setup')
+  expect(mac.fetches.some((u) => u.includes('/api/action'))).toBe(false)
+  expect(mac.shell.innerHTML).not.toContain('class="set-badge"')
+  expect(mac.shell.innerHTML).toContain('Where the checks are')
+
+  const failed = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    doctor: 'fail',
+  })
+  await failed.openPane('setup')
+  expect(failed.shell.innerHTML).not.toContain('class="set-badge"')
+  expect(failed.shell.innerHTML).toContain('Check this machine')
+  expect(failed.shell.innerHTML).toContain('data-copy-cmd="~/.local/share/reflex/bin/reflex-doctor"')
+
+  const plain = await bootWebApp({hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, config: {harness: 'pi'}})
+  await plain.openPane('setup')
+  expect(plain.shell.innerHTML).not.toContain('class="set-badge"')
+  expect(plain.shell.innerHTML).toContain('Check this machine')
+
+  const escaped = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    doctor: [{id: 'hc', title: 'hc', state: 'warn', ok: false, detail: '<img src=x>', fix: ''}],
+  })
+  await escaped.openPane('setup')
+  expect(escaped.shell.innerHTML).toContain('&lt;img src=x&gt;')
+  expect(escaped.shell.innerHTML).not.toContain('<img src=x>')
+})
+
+test('the checks refresh on the 10 s timer while Settings is open and stop when it closes', async () => {
+  const {shell, openPane, setDoctor, fireInterval, intervalMs, dispatchDoc} = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    doctor: DOCTOR_TWO_MISSING,
+  })
+  await openPane('setup')
+  expect(intervalMs()).toContain(10000)
+  expect(shell.innerHTML).toContain('class="set-badge"')
+
+  setDoctor([
+    {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH', fix: ''},
+    {id: 'reflexd', title: 'reflexd', state: 'ok', ok: true, detail: 'answering', fix: ''},
+  ])
+  await fireInterval(10000)
+  expect(shell.innerHTML).not.toContain('class="set-badge"')
+  expect(shell.innerHTML).toContain('<span class="g done"><i></i></span><div><b>reflexd</b>')
+  expect(shell.innerHTML).not.toContain('<span class="g blocked"><i></i></span>')
+
+  await dispatchDoc('click', {
+    target: {closest: (s) => (s === '[data-tab]' ? {dataset: {tab: 'agents'}} : null)},
+  })
+  await new Promise((r) => setTimeout(r, 20))
+  expect(intervalMs()).not.toContain(10000)
 })
 
 test('Profile choices from /api/config drive New sessions start with tiles and skip unreachable setup.json polling', async () => {

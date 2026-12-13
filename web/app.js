@@ -4441,6 +4441,13 @@
     vercel: 'Vercel',
   }
   let setupState = null
+  // Setup's live checks (SettingsView-1.1, SetupState.update): the doctor's
+  // rows through the allowlisted `doctor` action, re-run while Settings is
+  // open so the sidebar badge and the list stay live.
+  let setupChecks = null
+  let setupChecksBusy = false
+  let setupChecksTimer = null
+  let setupChecksSig = ''
   let rootsAddPath = ''
   let renderedSetupKey = ''
 
@@ -4522,6 +4529,38 @@
     return typeof state?.folders === 'number' && Number.isFinite(state.folders)
       ? Math.max(0, Math.floor(state.folders))
       : null
+  }
+
+  // SettingsView's SetupState.update, as far as this page can run it: one
+  // doctor run, queued behind your own actions. Skipped when the page is in
+  // the background and never twice at once, so the oneshot runner is not
+  // asked for a run it cannot start.
+  async function refreshSetupChecks() {
+    if (!linuxHubHere() || setupChecksBusy || document.hidden) return
+    const rx = settingsRegistry()
+    if (!rx || typeof rx.parseSetupChecks !== 'function') return
+    setupChecksBusy = true
+    let changed = false
+    try {
+      const result = await runAction('doctor', [], {timeoutMs: 30000})
+      if (result && result.ok) {
+        const rows = rx.parseSetupChecks(result.data)
+        if (rows) {
+          const sig = JSON.stringify(rows.map((r) => [r.id, r.state, r.detail, r.fix]))
+          changed = sig !== setupChecksSig
+          setupChecks = rows
+          setupChecksSig = sig
+        }
+      }
+    } catch {}
+    setupChecksBusy = false
+    if (changed && activeTab === 'settings') render()
+  }
+
+  function setupMissingCount() {
+    const rx = settingsRegistry()
+    if (!rx || !linuxHubHere() || !setupChecks) return 0
+    return rx.setupMissing(setupChecks)
   }
 
   function repoCountText(n) {
@@ -4647,10 +4686,15 @@
 
   function renderSettingsSidebar(rx) {
     const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
+    // The Mac's `.badge(p == .setup ? SetupState.shared.missing : 0)`: how many
+    // checks are missing, once a run has said.
+    const missing = setupMissingCount()
     const row = (p) =>
       `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === settingsNav.pane}"${ids.has(p.id) ? '' : ' hidden'}>
         <span class="set-ico" style="background:${esc(p.tint)}" aria-hidden="true">${esc(p.glyph)}</span>
-        <span class="set-row-title">${esc(p.title)}</span>
+        <span class="set-row-title">${esc(p.title)}</span>${
+          p.id === 'setup' && missing > 0 ? `<span class="set-badge" aria-label="${missing} missing">${missing}</span>` : ''
+        }
       </button>`
     return `<aside class="set-side" aria-label="Settings">
       <label class="set-search">
@@ -5365,8 +5409,35 @@
       linux && !hasToolUpdates
         ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
         : ''
-    return `${h}<div class="section"><div class="label">Checks</div><div class="group">
-      <div class="pref-row"><div><b>${esc(title)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
+    // The list the doctor's --json mode prints, in its own order, one row per
+    // check (the Mac's CheckRow): a pass is a tick, a miss is a dashed circle
+    // beside the command that fixes it.
+    const missing = setupMissingCount()
+    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}`
+    const checks = linux && setupChecks
+      ? setupChecks
+          .map((r) => {
+            const fix = !r.ok && r.fix ? r.fix : ''
+            return `<div class="pref-row">${glyph(r.ok ? 'done' : 'blocked')}<div><b>${esc(r.title)}</b><span>${esc(r.detail)}</span>${
+              fix ? `<code class="route-cmd">${esc(fix)}</code>` : ''
+            }</div>${
+              fix ? `<button type="button" class="btn sm" data-copy-cmd="${esc(fix)}">Copy</button>` : ''
+            }</div>`
+          })
+          .join('')
+      : ''
+    if (checks) {
+      return `${h}<div class="section"><div class="label">${label}</div><div class="group">
+        ${checks}
+        <div class="pref-row"><div><b>Same checks in a terminal</b><span>Prints these one line each, in this order, with the fix under each problem.</span>${cmd}</div>${copy}</div>
+        ${versions}
+      </div></div>`
+    }
+    // Before the first answer, or when the action could not run: the command
+    // to copy, as before (the Mac shows its rows only once a check has run).
+    const shown = linux && setupChecksBusy ? 'Checking…' : title
+    return `${h}<div class="section"><div class="label">${label}</div><div class="group">
+      <div class="pref-row"><div><b>${esc(shown)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
       ${versions}
     </div></div>`
   }
@@ -8108,6 +8179,8 @@
     remoteTimer = null
     clearInterval(gateTimer)
     gateTimer = null
+    clearInterval(setupChecksTimer)
+    setupChecksTimer = null
     if (next === 'feed') {
       feedActiveReelId = feedActiveReelByTab[feedSubTab] || feedActiveReelId || ''
       feedNeedsScrollRestore = Boolean(feedActiveReelId)
@@ -8122,6 +8195,12 @@
       void refreshMachines()
       if (linuxHubHere()) void refreshSetup()
       if (isLinuxHost || linuxHubHere()) void refreshPlanUsage()
+      // The checks re-run while Settings is open (SettingsView-1.1), so the
+      // badge and the list follow the machine instead of a stale copy.
+      if (linuxHubHere()) {
+        void refreshSetupChecks()
+        setupChecksTimer = setInterval(() => void refreshSetupChecks(), 10000)
+      }
       awakeTimer = setInterval(() => {
         void refreshAwake()
         void refreshTailscale()
@@ -10777,6 +10856,7 @@
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
       }
       window.scrollTo?.(0, 0)
       return
@@ -10794,6 +10874,7 @@
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
         window.scrollTo?.(0, 0)
       }
       return
@@ -10808,6 +10889,7 @@
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
         window.scrollTo?.(0, 0)
       }
       return
@@ -10822,6 +10904,7 @@
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
         if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
+        if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
         window.scrollTo?.(0, 0)
       }
       return

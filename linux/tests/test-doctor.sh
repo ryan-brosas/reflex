@@ -468,6 +468,49 @@ run
 grep -qx "hc server status \[mine\]" "$LOG" || fail "did not ask hc for reflexd's session"
 printf 'REFLEX_TOKEN=tok123\nREFLEX_PORT=47999\n' > "$d/data/reflexd.env"
 
+# --json: the same rows as one JSON array, for web Settings (SettingsView-1.1),
+# which redraws the badge and the list from them. No model call: Settings asks
+# again every 10 s and each ping would queue behind your own actions.
+run --json
+[ "$code" = 0 ] || fail "--json on a ready machine should exit 0"
+jq -e 'type == "array"' "$d/out" > /dev/null || fail "--json printed no array"
+jq -e 'all(.[]; (.id|type) == "string" and (.title|type) == "string" and (.state|type) == "string" and (.detail|type) == "string" and (.fix|type) == "string" and (.ok|type) == "boolean")' "$d/out" > /dev/null ||
+  fail "--json rows are not {id, title, state, ok, detail, fix}"
+jq -r '.[].id' "$d/out" > "$d/ids"
+for id in hc herdr-core machines reflexd your-token agents folders jev-fabric decision-key guard-hooks skill pi-extension sandboxes rail ask-bar; do
+  grep -qx "$id" "$d/ids" || fail "--json has no $id row"
+done
+! grep -q 'api/decision/ping' "$LOG" || fail "--json pinged the decision model"
+! grep -q tok123 "$d/out" || fail "--json printed the token"
+! grep -q "$key" "$d/out" || fail "--json printed the stored key"
+! grep -Eq '^(ok|warn|FAIL):' "$d/out" || fail "--json printed text rows"
+
+# Two missing, the core down and the rail off, and each carries its fix.
+printf '%s' '[{"id":"reflex.rail","enabled":false}]' > "$STUB_ANSWERS/rail"
+STUB_CORE_DOWN=1 run --json
+[ "$code" = 1 ] || fail "--json with herdr-core down should exit 1"
+jq -e 'any(.[]; .id == "herdr-core" and .state == "fail" and .fix == "hc server start")' "$d/out" > /dev/null ||
+  fail "--json did not carry the herdr-core fix"
+jq -e 'any(.[]; .id == "rail" and .state == "warn" and (.fix | contains("omarchy plugin enable reflex.rail")))' "$d/out" > /dev/null ||
+  fail "--json did not carry the rail fix"
+[ "$(jq -r 'map(select(.ok|not))|length' "$d/out")" = 2 ] || fail "--json counted the wrong missing rows"
+
+# An Ask bar bind you deleted is the warn row web Settings lists.
+grep -v 'reflex.rail.ask' "$binds" > "$d/binds.tmp" && mv "$d/binds.tmp" "$binds"
+run --json
+[ "$code" = 0 ] || fail "a missing Ask bar bind is a warning in --json too"
+jq -e 'any(.[]; .id == "ask-bar" and .state == "warn" and (.detail | contains("not bound")))' "$d/out" > /dev/null ||
+  fail "--json did not mark the Ask bar missing"
+printf 'o.bind("SUPER + R", "Reflex Ask", { ipc = "reflex.rail.ask" })\n' >> "$binds"
+
+# Without jq no row can be built, so the one row that can still be said is
+# printed and the exit code still says something needs doing.
+realjq=$(command -v jq)
+PATH="$d/nojq" sh "$subject" --json > "$d/out" 2>&1 && code=0 || code=$?
+[ "$code" = 1 ] || fail "--json without jq should exit 1"
+"$realjq" -e 'length == 1 and .[0].id == "jq" and .[0].state == "fail" and (.[0].ok|not)' "$d/out" > /dev/null ||
+  fail "--json without jq did not print the one jq row"
+
 # install.sh ships the doctor, runs it at the end, requires jev-fabric,
 # installs the pi extension and gives the reflex skill a place
 # `reflex skill install` looks in. The $repo and $share below are install.sh's

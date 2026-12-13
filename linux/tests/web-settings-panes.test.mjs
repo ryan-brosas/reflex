@@ -49,6 +49,32 @@ test('search reads the whole trimmed query, lowercased, in title or keywords or 
   expect(ids('no such setting')).toEqual([])
 })
 
+test('setup rows are read from the doctor and ok is never trusted', () => {
+  expect(S.parseSetupChecks(null)).toBe(null)
+  expect(S.parseSetupChecks(undefined)).toBe(null)
+  expect(S.parseSetupChecks({exitCode: 1})).toBe(null)
+  expect(S.parseSetupChecks('[]')).toBe(null)
+  expect(S.parseSetupChecks([])).toEqual([])
+  const rows = S.parseSetupChecks([
+    {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH: /usr/bin/hc', fix: ''},
+    {id: 'rail', title: 'rail', state: 'warn', ok: true, detail: 'off', fix: 'omarchy plugin enable reflex.rail'},
+    {id: '', title: 'no id', state: 'ok', ok: true},
+    {id: 'no-title', title: '  ', state: 'ok', ok: true},
+    {id: 'agents', title: 'agents', state: 'sideways', ok: true, detail: 'x'},
+    {id: 'reflexd', title: 'reflexd', state: 'fail', ok: false, detail: 'down', fix: 'systemctl --user start reflexd'},
+    {id: 'machines', title: 'machines', state: 'info', ok: false},
+  ])
+  expect(rows.map((r) => r.id)).toEqual(['hc', 'rail', 'agents', 'reflexd', 'machines'])
+  // A row that claims ok with a failing state still counts as missing.
+  expect(rows.map((r) => r.ok)).toEqual([true, false, false, false, true])
+  expect(rows[2].state).toBe('fail')
+  expect(rows[0].fix).toBe('')
+  expect(rows[3].detail).toBe('down')
+  expect(S.setupMissing(rows)).toBe(3)
+  expect(S.setupMissing([])).toBe(0)
+  expect(S.setupMissing(null)).toBe(0)
+})
+
 test('a pane id is never guessed', () => {
   expect(S.paneById('phone').title).toBe('Phone')
   expect(S.paneById('Phone')).toBe(null)
