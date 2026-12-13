@@ -73,19 +73,13 @@ Item {
       "ask.chooseFolder", "ask.chooseFolderDetail", "ask.chooseFolderAction", "ask.folderAccept", "ask.folderTitleWords", "ask.folderTitleNew", "ask.added", "ask.started",
       "ask.noPicker", "ask.noFolderHelper", "ask.badFolder", "ask.addFailed",
       "ask.commandsHint", "ask.machinesHint", "ask.newFolderShort", "ask.namingDetail", "ask.offline", "ask.offlineFix",
-      "ask.machineTest", "ask.machineAdd", "ask.machineTesting", "ask.machineAdding", "ask.machineTestHint",
-      "ask.machineAddHint", "ask.machineAddFirst", "ask.machineReady", "ask.machineStep1", "ask.machineStep2",
-      "ask.machineStep3", "ask.copy", "ask.copied",
       "ask.bringBack", "ask.placeholderImage", "ask.placeholderImages", "ask.imageHint", "ask.removeImage",
       "ask.textPastes", "ask.copyingImage", "ask.copyingImages", "ask.imageNotConnected", "ask.imageNotCopied",
       "ask.couldNotRead", "ask.tryAgain", "ask.imageTip", "ask.imageTipRemove", "ask.requestBack",
-      "ask.move", "ask.moveRow", "ask.moveRowDetail", "ask.moveSelf", "ask.moveHereWhat", "ask.moveMachineWhat",
-      "move.here",
       "ask.placeholderResume", "ask.cmdResume", "ask.resumeGroup", "ask.resume", "ask.fork", "ask.forkInstead", "ask.attach",
       "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
       "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel",
-      "ask.tryRouting", "ask.dryRoute", "ask.dryAsk", "ask.dryNew", "ask.dryNone", "ask.dryNoMs",
-      "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest", "ask.setupRouting"]
+      "ask.setupRouting"]
     var out = {}
     for (var i = 0; i < keys.length; i++) out[keys[i]] = t(keys[i])
     return out
@@ -138,8 +132,6 @@ Item {
   readonly property var agentsNow: service ? (service.connected ? service.agentState : service.knownState) : null
   readonly property var allSessions: opened && service ? Ask.without(Ask.sessions(agentsNow, service.order, service.recents, home), dropped) : []
   readonly property var listed: Ask.scoped(allSessions, tokens)
-  readonly property var moveListed: Ask.moveCandidates(allSessions, tokens)
-  readonly property bool hasRemoteMove: Ask.moveCandidates(allSessions, { machine: "." }).length > 0
   // The index's folders for these words (this machine's for a request,
   // every machine's for a lookup), and TypeSafe's answer for answerText.
   property var localFolders: []
@@ -152,13 +144,12 @@ Item {
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
-    mode: mode, request: request, sessions: listed, moveSessions: moveListed, pasts: service ? service.pasts : [],
+    mode: mode, request: request, sessions: listed, pasts: service ? service.pasts : [],
     resumeOnly: tokResume, folders: localFolders, answer: answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
-    machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
-    keyword: service ? service.newKeyword : "",
-    verdict: service ? service.machineVerdict : null, busy: service ? service.machineBusy : ""
+    machines: service ? service.machineList : [], machine: tokMachine, newFolder: tokNew, parent: newParent,
+    keyword: service ? service.newKeyword : ""
   }, words) : []
   readonly property var ids: rows.map(function (r) { return r.id })
   readonly property string pick: {
@@ -187,16 +178,6 @@ Item {
   property string armed: ""
   property string armedLabel: ""
   property string problem: ""
-  // A dry run's line (RoutingPane's Try routing, on DRY_KEY): where Enter
-  // would send the words, how long TypeSafe took, and why.
-  // Cleared when you type again.
-  property var dryData: null
-  readonly property string dry: dryData ? dryData.line : ""
-  readonly property string dryReason: dryData ? Ask.dryReason({
-    mode: mode, request: request, answer: answer, answerText: answerText
-  }) : ""
-  property int dryRetries: 0
-  readonly property int dryMaxRetries: 3
   readonly property bool showSetupRouting: Ask.needsRoutingSetup({
     phase: phase, failure: failure, answer: answer, text: request,
     problem: problem, imagesBlocked: imageProblem, armed: armedLabel, offline: offline
@@ -252,8 +233,6 @@ Item {
   // Enter before TypeSafe read these words: send when it has, if it is sure.
   property bool sendWhenReady: false
   property bool waitOpen: false
-  // The same for a dry run: rank the words once TypeSafe has read them.
-  property bool dryWhenReady: false
   property int nudges: 0
 
   // Sending: typing, sending, sent (closes 0.7 s later), failed. A send that
@@ -277,7 +256,7 @@ Item {
     lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
     machinesReading: !!(service && service.machinesReading),
     offline: offline, images: images.length, imagesBlocked: imageProblem,
-    dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
+    restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
   }, words)
 
   // The list scrolled past TypeSafe's pick: a button at its top says so.
@@ -351,10 +330,6 @@ Item {
     field.text = rest
     field.cursorPosition = field.length
     userPicked = false
-    dryData = null
-    dryWhenReady = false
-    dryRetries = 0
-    dryRetryTimer.stop()
     schedule()
     settle()
     field.forceActiveFocus()
@@ -421,7 +396,6 @@ Item {
   function stopAll() {
     listPause.stop()
     askPause.stop()
-    dryRetryTimer.stop()
     receiptWait.stop()
     sentClose.stop()
     generation++
@@ -429,8 +403,6 @@ Item {
     queued = false
     thinking = false
     sendWhenReady = false
-    dryWhenReady = false
-    dryRetries = 0
     pendingId = -1
     copyPlan = null
     copyLine = ""
@@ -489,8 +461,6 @@ Item {
     userPicked = false
     held = null
     problem = ""
-    dryData = null
-    dryWhenReady = false
     imageProblem = ""
     restoredNow = false
     hoverImage = -1
@@ -617,18 +587,14 @@ Item {
     return opened ? "open" : "closed"
   }
 
-  // Esc leaves naming, turns a failed send back into typing, then clears what
-  // you typed, then closes.
+  // Esc leaves naming, turns a failed send back into typing, or closes
+  // directly (keeping the draft for ctrl+z, CommandBar.swift:1229-1233).
   function clearOrClose() {
     if (naming) stopNaming()
     else if (phase === "failed") {
       phase = "typing"
       failure = ""
       ticket++
-    } else if (field.text !== "") {
-      keepDraft()
-      ticket++
-      field.text = ""
     } else close()
   }
 
@@ -649,10 +615,6 @@ Item {
     held = null
     answer = null
     answerText = ""
-    dryData = null
-    dryWhenReady = false
-    dryRetries = 0
-    dryRetryTimer.stop()
     if (!opened || !service) return
     var gen = generation
     var words = request
@@ -715,94 +677,15 @@ Item {
     })
   }
 
-  // The dry run's result, for the words as they are and the answer they have.
-  function dryResult() {
-    return Ask.dryOf({
-      mode: mode, request: request, pick: rawPick, rows: rows,
-      answer: answer, answerText: answerText, newFolder: tokNew, machine: tokMachine
-    }, words)
-  }
-
-  // ctrl+shift+enter: rank the words and say where Enter would send them,
-  // with nothing sent (RoutingPane's Try routing). It never calls submit, so
-  // this cannot send; Enter still does.
-  function dryRoute() {
-    if (!opened) return "closed"
-    if (busy) return "busy"
-    // Naming a folder: the words are not going anywhere yet.
-    if (naming) return "naming"
-    sendWhenReady = false
-    problem = ""
-    disarm()
-    imageProblem = ""
-    restoredNow = false
-    dryRetries = 0
-    dryRetryTimer.stop()
-    if (phase === "failed") {
-      phase = "typing"
-      failure = ""
-    }
-    // reflexd runs the ranking: with it down there is nothing to ask.
-    if (!service || offline) {
-      dryWhenReady = false
-      problem = t("ask.offline")
-      nudge()
-      return "offline"
-    }
-    if (mode !== "ask" || request === "") {
-      // A lookup only ever opens a session: there is nothing to rank.
-      dryWhenReady = false
-      problem = t("ask.dryRequest")
-      nudge()
-      return "nothing"
-    }
-    catchUp()
-    if (tokNew && !tokMachine) {
-      dryWhenReady = false
-      askPause.stop()
-      dryData = dryResult()
-      return dry !== "" ? "dry" : "nothing"
-    }
-    if (!fresh) {
-      dryData = null
-      dryWhenReady = true
-      askPause.stop()
-      askNow()
-      return dryWhenReady ? "asking" : (dry !== "" ? "dry" : "nothing")
-    }
-    dryWhenReady = false
-    dryData = dryResult()
-    return dry !== "" ? "dry" : "nothing"
-  }
-
-  Timer {
-    id: dryRetryTimer
-    interval: 350
-    repeat: false
-    onTriggered: {
-      if (root.opened && root.dryWhenReady && !root.busy) root.askNow()
-    }
-  }
-
   function land(r, words) {
-    if (dryWhenReady && dryRetries < dryMaxRetries && Ask.isWarmingError(r)) {
-      dryRetries++
-      thinking = true
-      dryRetryTimer.restart()
-      return
-    }
     thinking = false
     answer = r
     answerText = words
     settle()
     if (sendWhenReady) {
       sendWhenReady = false
-      dryWhenReady = false
       if (sure) submit(waitOpen)
       else nudge()
-    } else if (dryWhenReady) {
-      dryWhenReady = false
-      dryData = dryResult()
     }
   }
 
@@ -848,11 +731,6 @@ Item {
       chooseFolder()
       return "choosing"
     }
-    if (plan.act === "machine") {
-      // Test, then Add once it is ready: the helper says what it found.
-      if (!service || !service.machineRun(plan.action, plan.host)) return "busy"
-      return plan.action === "test" ? "testing" : "adding"
-    }
     if (plan.act === "name") {
       startNaming(plan.name)
       return "naming"
@@ -867,15 +745,7 @@ Item {
       close()
       return "opened"
     }
-    if (plan.act === "move") {
-      // The agent moves itself, in the Mac's words (Boat-1.1): it works out
-      // what its work needs and asks Reflex to move it.
-      if (!service || !service.moveTell(plan.pane, plan.machine, plan.prompt)) return "refused"
-      close()
-      return "moving"
-    }
     if (plan.act === "wait") {
-      dryWhenReady = false
       sendWhenReady = true
       waitOpen = !!openAfter
       if (askPause.running) {
@@ -904,7 +774,6 @@ Item {
   // Attachments.copy). A machine that isn't connected stops the send: a path
   // it can't read is worse than nothing.
   function withImages(plan, openAfter) {
-    dryWhenReady = false
     var paths = Ask.imagePaths(images)
     var machine = plan.act === "send" ? Rail.machineOf(plan.pane) : plan.act === "resume" ? Ask.machineOfPath(plan.cwd) : Ask.machineOfPath(plan.path)
     var going = plan.act === "send" ? "sending" : "starting"
@@ -953,8 +822,6 @@ Item {
     imageProblem = ""
     askPause.stop()
     sendWhenReady = false
-    dryWhenReady = false
-    dryData = null
     nextCopy()
   }
 
@@ -1083,8 +950,6 @@ Item {
   function sendTo(pane, text, words, label, openAfter) {
     askPause.stop()
     sendWhenReady = false
-    dryWhenReady = false
-    dryData = null
     forgetDraft()
     remember("s:" + pane, words)
     var tk = ++ticket
@@ -1111,8 +976,6 @@ Item {
     var reopenPlan = o.plan || null
     askPause.stop()
     sendWhenReady = false
-    dryWhenReady = false
-    dryData = null
     listPause.stop()
     var addedNew = !!o.addedNew
     forgetDraft()
@@ -1146,8 +1009,6 @@ Item {
   function resumeTo(plan, openAfter, text) {
     askPause.stop()
     sendWhenReady = false
-    dryWhenReady = false
-    dryData = null
     forgetDraft()
     remember("r:" + plan.session, plan.text)
     var tk = ++ticket
@@ -1268,8 +1129,6 @@ Item {
       nameInput = null
       pinTo = ""
       problem = ""
-      dryData = null
-      dryWhenReady = false
       imageProblem = ""
       restoredNow = false
       hoverImage = -1
@@ -1521,9 +1380,6 @@ Item {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
     if (name === "enter") return submit(false)
-    // A dry run: no send is armed, and nothing goes (RoutingPane's Try
-    // routing, reachable from the bar).
-    if (name === Ask.DRY_KEY) return dryRoute()
     // Send, then open the terminal (in a lookup Enter already opens it); on
     // an earlier session in a lookup, a fork instead (CommandBar.forkSelected).
     if (name === "ctrl+enter") return mode === "search" ? submit(true, true) : submit(true)
@@ -1595,7 +1451,6 @@ Item {
       nameFocused: !!(nameInput && nameInput.activeFocus),
       parent: newParent,
       problem: problem,
-      dry: dry,
       imageProblem: imageProblem,
       images: Ask.imagePaths(images),
       hoverImage: hoverImage,
@@ -1604,7 +1459,7 @@ Item {
       folderAdds: service ? service.folderAdds : 0,
       copying: phase === "copying" ? copyLine : "",
       front: front,
-      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, dim: !!r.dim, path: r.path || "", fix: r.fix || "", action: r.action || "", off: !!r.off } }),
+      rows: rows.map(function (r) { return { id: r.id, kind: r.kind, header: r.header, title: r.title, detail: r.detail, chip: r.chip, mark: r.mark, bp: r.bp, pick: r.pick, dim: !!r.dim, path: r.path || "" } }),
       selected: selected ? selected.id : "",
       userPicked: userPicked,
       held: held !== null,
@@ -1933,7 +1788,7 @@ Item {
                 model: {
                   var out = []
                   if (root.tokMachine !== "") {
-                    var mText = root.tokMachine === "." ? "@here" : "@" + root.tokMachine
+                    var mText = "@" + root.tokMachine
                     if (root.machineAway) mText += " \u00b7 " + root.t("ask.away")
                     out.push({ text: mText, tone: Rail.colour("machine"), which: "machine", dim: root.machineAway })
                   }
@@ -1943,16 +1798,14 @@ Item {
                   return out
                 }
 
-                // A token and its x, which takes it off (backspace on an
-                // empty field takes the last one). Always shown, not on hover
-                // as on the Mac: one look says how to take it off.
+                // A token and its x (hover-only, matching CommandBar.swift:1840-1867).
                 Rectangle {
                   id: pill
                   required property var modelData
                   width: tokenText.implicitWidth + removeText.implicitWidth + 20
                   height: 20
                   opacity: modelData.dim ? 0.5 : 1
-                  color: root.fade(modelData.tone, removeHit.containsMouse ? 0.34 : 0.24)
+                  color: root.fade(modelData.tone, pillHover.containsMouse ? 0.34 : 0.24)
 
                   Text {
                     id: tokenText
@@ -1974,14 +1827,15 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: "\u00d7"
-                    color: root.fade(pill.modelData.tone, removeHit.containsMouse ? 1 : 0.6)
+                    opacity: pillHover.containsMouse ? 1 : 0
+                    color: pill.modelData.tone
                     font.family: root.fontFamily
                     font.pixelSize: 12
                     font.bold: true
                   }
 
                   MouseArea {
-                    id: removeHit
+                    id: pillHover
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
@@ -2018,7 +1872,7 @@ Item {
               // "/claude ", "/new ", or a leading "@vps ": a token.
               var tk = root.service ? Ask.tokenOf(text, {
                 tokens: root.tokens, harnesses: root.service.harnesses, harness: root.service.harness,
-                machines: root.service.machineList, hasHere: root.hasRemoteMove
+                machines: root.service.machineList
               }) : null
               if (tk) {
                 if (tk.choose) {
@@ -2036,9 +1890,6 @@ Item {
               root.arrowAt = ""
               root.disarm()
               root.problem = ""
-              // A dry run is about the words that were there.
-              root.dryData = null
-              root.dryWhenReady = false
               root.imageProblem = ""
               root.restoredNow = false
               if (root.phase === "failed") root.phase = "typing"
@@ -2069,11 +1920,6 @@ Item {
               }
               // Alt and Super chords are shortcuts, never text.
               if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
-                event.accepted = true
-              } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
-                // A dry run: the words are ranked and the bar says where they
-                // would go; nothing is sent, so Enter still sends.
-                root.act(Ask.DRY_KEY)
                 event.accepted = true
               } else if (k === Qt.Key_Escape) {
                 root.act("esc")
@@ -2273,7 +2119,7 @@ Item {
             }
 
             Component.onCompleted: {
-              if (root.mode === "machines" && modelData.kind === "command" && modelData.icon === "machine" && !modelData.action && modelData.id !== "c:@here" && !root.seenMachines[modelData.id]) {
+              if (root.mode === "machines" && modelData.kind === "command" && modelData.icon === "machine" && !root.seenMachines[modelData.id]) {
                 root.seenMachines[modelData.id] = true
                 opacity = 0
                 rowFade.start()
@@ -2450,17 +2296,6 @@ Item {
                   font.family: root.fontFamily
                   font.pixelSize: 14
                 }
-
-                // A move row (D7-move, Boat-1.1): teal, matching the machine accent.
-                Text {
-                  anchors.centerIn: parent
-                  visible: entry.modelData.kind === "move"
-                  textFormat: Text.PlainText
-                  text: "\uf187"
-                  color: Rail.colour("machine")
-                  font.family: root.fontFamily
-                  font.pixelSize: 14
-                }
               }
 
               Column {
@@ -2481,7 +2316,7 @@ Item {
                     elide: Text.ElideRight
                     text: entry.isNaming ? root.t("ask.newFolderShort") : entry.modelData.title
                     opacity: entry.modelData.dim ? 0.5 : 1
-                    color: entry.modelData.off ? root.muted : root.foreground
+                    color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: 13
                     font.bold: true
@@ -2534,11 +2369,6 @@ Item {
                         var shift = (event.modifiers & Qt.ShiftModifier) !== 0
                         var k = event.key
                         if (event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) {
-                          event.accepted = true
-                        } else if (ctrl && shift && (k === Qt.Key_Return || k === Qt.Key_Enter)) {
-                          // Never a send from here: a dry run only says where the
-                          // words would go, and naming has nothing to say yet.
-                          root.act(Ask.DRY_KEY)
                           event.accepted = true
                         } else if (k === Qt.Key_Escape) {
                           root.act("esc")
@@ -2656,44 +2486,6 @@ Item {
                   color: root.muted
                   font.family: root.fontFamily
                   font.pixelSize: 11
-                }
-
-                // A machine's fix: the one command, monospace, and a click
-                // puts it on the clipboard (MachineSetup-1.2's Copy).
-                Row {
-                  id: fixLine
-                  visible: !!entry.modelData.fix
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: 6
-
-                  Text {
-                    width: Math.min(implicitWidth, 220)
-                    textFormat: Text.PlainText
-                    elide: Text.ElideMiddle
-                    text: entry.modelData.fix || ""
-                    color: root.secondary
-                    font.family: "monospace"
-                    font.pixelSize: 11
-                  }
-
-                  Text {
-                    textFormat: Text.PlainText
-                    text: root.service && root.service.copied === entry.modelData.fix ? root.t("ask.copied") : root.t("ask.copy")
-                    color: fixHit.containsMouse ? root.foreground : root.muted
-                    font.family: root.fontFamily
-                    font.pointSize: 10.5 * 0.75
-
-                    MouseArea {
-                      id: fixHit
-                      anchors.fill: parent
-                      anchors.margins: -4
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: {
-                        if (root.service) root.service.copy(entry.modelData.fix)
-                      }
-                    }
-                  }
                 }
 
                 Text {
@@ -2998,7 +2790,7 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                text: root.dry !== "" && root.dryReason !== "" ? root.foot.status + " \u00b7 " + root.dryReason : root.foot.status
+                text: root.foot.status
                 color: root.foot.tone === "urgent" ? root.amber : root.secondary
                 font.family: root.fontFamily
                 font.pixelSize: 12

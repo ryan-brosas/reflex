@@ -30,12 +30,6 @@ BarWidget {
   readonly property int inboxCount: railView && typeof railView.inboxCount === "number" ? railView.inboxCount : 0
   readonly property int askCount: railView && typeof railView.asks === "number" ? railView.asks : 0
   readonly property int postCount: railView && typeof railView.posts === "number" ? railView.posts : 0
-  readonly property int urgentPostCount: railView && typeof railView.urgent === "number" ? railView.urgent : 0
-  readonly property var badgeSplit: Rail.badgeSplit(askCount, postCount, urgentPostCount)
-  readonly property int urgentCount: down ? 0 : badgeSplit.urgentCount
-  readonly property int unreadCount: down ? 0 : badgeSplit.unreadCount
-  readonly property string urgentLabel: Rail.badgeLabel(urgentCount)
-  readonly property string unreadLabel: Rail.badgeLabel(unreadCount)
   readonly property string countLabel: down ? "" : Rail.badgeLabel(inboxCount)
   // hc (herdr-core) not answering while reflexd is up (Mac Models.swift,
   // the web UI's "Core offline"): the beads still draw, but new sessions and
@@ -52,25 +46,17 @@ BarWidget {
   readonly property bool updateShown: !!rail && !preview && rail.behindTools.length > 0
 
   // The bar says whether a full-screen window covers this screen (Bar.qml
-  // injects underFullscreen into a widget that opts in). A pinned Peek's card
-  // is an Overlay surface, so it would float over that window: the Mac's forced
-  // hide on full screen is this one.
+  // injects underFullscreen into a widget that opts in).
   readonly property bool acceptsUnderFullscreen: true
-  // The window arriving closes any card on this screen. A pinned card that is
-  // yielding is the one left standing over it, so it also closes when it
-  // steps onto this screen or yields here; a card you open yourself (the IPC,
-  // a notification's Answer) while the window is up is shown, as it always was.
-  function dropUnderFullScreen(yieldingOnly) {
+  function dropUnderFullScreen() {
     if (!underFullscreen || !rail || rail.peekPhase === "") return
-    if (yieldingOnly && !rail.peekYielding) return
     if (rail.peekScreen === screenName) rail.closePeek()
   }
-  onUnderFullscreenChanged: root.dropUnderFullScreen(false)
+  onUnderFullscreenChanged: root.dropUnderFullScreen()
   Connections {
     target: root.rail
-    function onPeekPhaseChanged() { root.dropUnderFullScreen(true) }
-    function onPeekScreenChanged() { root.dropUnderFullScreen(true) }
-    function onPeekYieldingChanged() { root.dropUnderFullScreen(true) }
+    function onPeekPhaseChanged() { root.dropUnderFullScreen() }
+    function onPeekScreenChanged() { root.dropUnderFullScreen() }
   }
 
   // The folded ring and how many agents hc lost (board 7): the ring is the
@@ -81,12 +67,10 @@ BarWidget {
   }
   readonly property int stoppedCount: stoppedBead ? stoppedBead.count : 0
 
-  implicitWidth: Math.max(row.implicitWidth, keysMinWidth)
+  implicitWidth: row.implicitWidth
   implicitHeight: barSize
 
-  // Hovering freezes rail order without taking the keyboard. Attached to root
-  // (whose width stays at least keysMinWidth while Find is open), so nothing
-  // pulls the hover area out from under a stationary pointer.
+  // Hovering freezes rail order without taking the keyboard.
   HoverHandler {
     id: railHover
     onHoveredChanged: root.railHovered(hovered)
@@ -193,10 +177,6 @@ BarWidget {
   // place picked last — its terminal until you pick another in its menu.
   function clicked(bead) {
     if (!rail || preview || !bead || bead.starting) return
-    // A click is an action: the rail lets go of the keys and of the filter, so
-    // a window or a card it opens takes the typing that comes next.
-    keysLeaveTimer.stop()
-    if (rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     if (bead.state) {
       if (bead.mark === "waiting") {
         if (!stale) openWait()
@@ -206,7 +186,7 @@ BarWidget {
       return
     }
     if (bead.stopped) {
-      rail.openStopped(screenName)
+      openAgents("stopped")
       return
     }
     if (bead.bg) {
@@ -260,8 +240,6 @@ BarWidget {
       closeMenu()
       return
     }
-    keysLeaveTimer.stop()
-    if (rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     menuPane = bead.pane
     menuOpen = true
     // Asked again on every open, so an editor installed since shows up.
@@ -358,7 +336,7 @@ BarWidget {
 
   function glyphFor(kind) {
     if (kind === "files") return "\uf07c"
-    if (kind === "shell") return "\uf120"
+    if (kind === "terminal") return "\uf120"
     if (kind === "editor") return "\uf121"
     return "\uf08e"
   }
@@ -394,72 +372,30 @@ BarWidget {
   // its own count from the question/post singular/plural pairs, so one open
   // post reads "1 post". A binding, not a function, so a language switch
   // re-renders it.
-  readonly property string countTip: countLabel !== "" ? Rail.badgeSplitTip(badgeSplit, {
+  readonly property string countTip: countLabel !== "" ? Rail.badgeTip(inboxCount, askCount, postCount, {
     both: strings.t("count.both"),
     questions: strings.t("count.questions"),
     posts: strings.t("count.posts"),
-    urgentUnread: strings.t("count.urgentUnread"),
-    urgentOnly: strings.t("count.urgentOnly"),
-    unreadOnly: strings.t("count.unreadOnly"),
     questionOne: strings.t("question.one"),
     questionMany: strings.t("question.many"),
     postOne: strings.t("post.one"),
-    postMany: strings.t("post.many"),
-    urgentOne: strings.t("urgent.one"),
-    urgentMany: strings.t("urgent.many"),
-    unreadOne: strings.t("unread.one"),
-    unreadMany: strings.t("unread.many")
+    postMany: strings.t("post.many")
   }) : ""
 
   // KeyboardPanel's owner: the bar closes it this way when another panel
   // opens, and so does a click outside the card.
-  property bool popoutSwitchClosing: false
   function close() {
     closeMenu()
-    keysLeaveTimer.stop()
-    if (rail && rail.beadKeysScreen === screenName) rail.closeBeadKeys()
     if (!rail) return
-    if (rail.stoppedOpen && rail.stoppedScreen === screenName) rail.closeStopped()
-    // A click away from Peek: pinned, the card gives the keys back and stays;
-    // another bar popout takes the screen, so that one closes it.
-    else if (rail.peekScreen === screenName) rail.awayPeek(root.popoutSwitchClosing)
+    if (rail.peekScreen === screenName) rail.closePeek()
     if (rail.inboxScreen === screenName) rail.closeInbox()
   }
-  function closeForPopoutSwitch() {
-    popoutSwitchClosing = true
-    close()
-    Qt.callLater(function () { root.popoutSwitchClosing = false })
-  }
-
-  // A request from another machine waiting for you (run / ls / fetch / move):
-  // one mark beside Ask, so it is still visible after its notification has
-  // gone (a Mac shows it in its rail too, Boat-1.0). A click opens Peek on the
-  // oldest one.
-  readonly property var busWaiting: !preview && rail && rail.busPending ? rail.busPending : []
-
-  function busTip() {
-    if (busWaiting.length === 0) return ""
-    var words = rail && typeof rail.busWords === "function" ? rail.busWords() : {}
-    var v = Rail.busView(busWaiting[0], words)
-    var text = v ? v.head : ""
-    return busWaiting.length > 1 ? text + " \u00b7 +" + (busWaiting.length - 1) : text
-  }
-
-  function openBus() {
-    if (!rail || preview || busWaiting.length === 0 || typeof rail.openBus !== "function") return
-    rail.openBus(busWaiting[0].id, screenName)
-  }
+  function closeForPopoutSwitch() { close() }
 
   // Where Peek hangs: over its bead, found by pane, so it stays put while
-  // the beads are rebuilt on every state change. The stopped list hangs over
-  // the ring instead.
+  // the beads are rebuilt on every state change.
   readonly property int peekIndex: {
-    if (!rail) return -1
-    if (rail.stoppedOpen) {
-      for (var j = 0; j < beads.length; j++) if (beads[j].stopped) return j
-      return -1
-    }
-    if (rail.peekPane === "") return -1
+    if (!rail || rail.peekPane === "") return -1
     for (var i = 0; i < beads.length; i++) if (beads[i].pane === rail.peekPane) return i
     if (rail.peekPhase === "ask" || rail.liveMark(rail.peekPane) === "waiting") {
       for (var k = 0; k < beads.length; k++) if (beads[k].state === true && beads[k].mark === "waiting") return k
@@ -471,18 +407,9 @@ BarWidget {
     if (rail && screenName !== "") rail.report(screenName, beads.length)
   }
 
-  // Find on the rail (EdgeStrip-2.0/1.8, Panels-1.6, ReflexApp-2.5): clicking
-  // the rail strip or pressing SUPER+SHIFT+R takes the keyboard; typing narrows
-  // the beads (dimming non-matches) and arrows move the plate. The shell's
-  // KeyboardPanel holds focus and hands it back when Find closes; Service holds
-  // the query and the selection, so every bar copy draws the same filter.
-  readonly property bool keysOpen: !!rail && !preview && !menuOpen && rail.beadKeysHeld
-    && rail.beadKeysScreen === screenName && rail.beadKeysFree
-  // Keep the card collapsed until a query character or plate selection is active.
-  readonly property bool keysCardShown: keysOpen && !!rail && (rail.agentQuery !== "" || rail.beadSelShown)
   property var activeTipTarget: null
   function showBarTip(target, text) {
-    if (!root.bar || root.keysCardShown) return
+    if (!root.bar) return
     root.activeTipTarget = target
     root.bar.showTooltip(target, text)
   }
@@ -490,43 +417,8 @@ BarWidget {
     if (root.activeTipTarget === target) root.activeTipTarget = null
     if (root.bar) root.bar.hideTooltip(target)
   }
-  onKeysCardShownChanged: {
-    if (!keysCardShown || !bar) return
-    if (activeTipTarget) {
-      bar.hideTooltip(activeTipTarget)
-      activeTipTarget = null
-    }
-    bar.hideTooltip(ask)
-    bar.hideTooltip(updateBadge)
-  }
-  // Hold the rail's width while Find is open so the strip stays steady.
-  property real keysMinWidth: 0
-  property bool keysHadFocus: false
-  function checkKeysFocusLoss() {
-    if (root.keysOpen && keysPanel.focusPrimed && root.keysHadFocus && !keysCard.activeFocus) root.releaseKeys()
-  }
-  onKeysOpenChanged: {
-    keysMinWidth = keysOpen ? Math.max(keysMinWidth, row.implicitWidth) : 0
-    if (!keysOpen) {
-      keysLeaveTimer.stop()
-      keysHadFocus = false
-      if (rail && rail.beadKeysScreen === screenName) rail.beadKeysFocused = false
-    }
-  }
-  // With an empty query, keys return 400 ms after the pointer leaves the rail.
-  property int keysLeave: 400
-  Timer {
-    id: keysLeaveTimer
-    interval: root.keysLeave
-    onTriggered: if (root.rail && root.rail.agentQuery === "") root.releaseKeys()
-  }
 
-  function releaseKeys() {
-    if (rail && rail.beadKeysScreen === screenName) rail.holdBeadKeys(screenName, false)
-  }
-
-  // Hovering freezes rail order without taking the keyboard; leaving with an
-  // empty query returns keys after 400 ms.
+  // Hovering freezes rail order without taking the keyboard.
   property string hoveredScreen: ""
   function railHovered(on) {
     if (rail && !preview) {
@@ -539,114 +431,9 @@ BarWidget {
         hoveredScreen = ""
       }
     }
-    if (on) {
-      keysLeaveTimer.stop()
-      return
-    }
-    if (keysOpen && rail && rail.agentQuery === "") keysLeaveTimer.restart()
   }
 
   readonly property color popupMuted: Qt.rgba(popupText.r, popupText.g, popupText.b, 0.45)
-
-  function preferredPlaceNameFor(bead) {
-    if (!rail || !bead) return ""
-    var list = rail.openLists ? rail.openLists[bead.machine || ""] : null
-    var id = list && list.preferred ? list.preferred : rail.openInPreferred
-    var places = list && list.targets ? list.targets : []
-    for (var i = 0; i < places.length; i++) {
-      if (places[i].id !== id) continue
-      return places[i].kind === "herdr" ? "" : placeLabel(places[i])
-    }
-    return id && id !== "attach" ? id : ""
-  }
-
-  function nearestBeadIndex(boxX) {
-    var count = beadRepeater.count
-    if (count <= 0) return 0
-    var skipDim = keysOpen && !!rail && rail.agentQuery.trim() !== ""
-    var bestIdx = 0
-    var bestDist = Infinity
-    for (var i = 0; i < count; i++) {
-      var item = beadRepeater.itemAt(i)
-      if (!item) continue
-      if (skipDim && item.bead && item.bead.dim === true) continue
-      var cx = beadRow.x + item.x + item.beadOffsetX + item.beadWidth / 2
-      var d = Math.abs(boxX - cx)
-      if (d < bestDist) {
-        bestDist = d
-        bestIdx = i
-      }
-    }
-    return bestIdx
-  }
-
-  readonly property var findData: {
-    if (!keysCardShown || !rail) return null
-    var sel = rail.beadSelAt
-    var b = sel >= 0 && sel < beads.length ? beads[sel] : null
-    var qText = ""
-    if (b && b.mark === "waiting" && b.pane) {
-      var pk = Rail.peek(rail.agentState, b.pane)
-      if (pk && pk.question) qText = pk.question
-    }
-    var since = rail.receivedAt > 0 ? Date.now() - rail.receivedAt : 0
-    var hasMove = !stale && !!b && !!b.pane && Rail.hasMoveStatus(rail.moveNotes, rail.moveQueue, b.pane)
-    return Rail.findCard(beads, sel, rail.agentQuery, {
-      of: strings.t("find.of"),
-      agentOne: strings.t("find.agentOne"),
-      agents: strings.t("find.agents"),
-      noMatch: strings.t("find.noMatch"),
-      noMatchHint: strings.t("find.noMatchHint"),
-      noAgents: strings.t("find.noAgents"),
-      chipHint: strings.t("find.chipHint"),
-      chipWaitingHint: strings.t("find.chipWaitingHint"),
-      ringRestart: strings.t("find.ringHint"),
-      crashed: strings.t("stopped.crashed"),
-      holderLost: strings.t("stopped.lostHolder"),
-      shutdown: strings.t("stopped.lostShutdown"),
-      stoppedCount: strings.t("stopped.count"),
-      away: strings.t("find.away"),
-      startedBy: strings.t("startedBy"),
-      starting: strings.t("starting"),
-      working: strings.t("working"),
-      waiting: strings.t("waiting"),
-      done: strings.t("done"),
-      idle: strings.t("idle"),
-      clear: strings.t("find.clear"),
-      close: strings.t("find.close"),
-      answer: strings.t("find.verb.answer"),
-      moveStatus: strings.t("find.verb.moveStatus"),
-      openTerminal: strings.t("find.verb.openTerminal"),
-      openIn: strings.t("find.verb.openIn"),
-      openInBare: strings.t("find.verb.openInBare"),
-      resumeOrDismiss: strings.t("find.verb.resumeOrDismiss"),
-      showAll: strings.t("find.verb.showAll")
-    }, {
-      placeName: preferredPlaceNameFor(b),
-      sinceMs: since,
-      question: qText,
-      hasMoveNote: hasMove,
-      stale: stale
-    })
-  }
-
-  function keysPressed(event) {
-    if (!rail) return
-    var k = ""
-    if (event.key === Qt.Key_Escape) k = "esc"
-    else if (event.key === Qt.Key_Backspace) k = "back"
-    else if (event.key === Qt.Key_Up) k = "up"
-    else if (event.key === Qt.Key_Down) k = "down"
-    else if (event.key === Qt.Key_Left) k = "left"
-    else if (event.key === Qt.Key_Right) k = "right"
-    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) k = "enter"
-    else if (event.text && event.text.length === 1 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) k = event.text
-    else return
-    event.accepted = true
-    rail.beadKey(k)
-    if (rail.agentQuery !== "") keysLeaveTimer.stop()
-    else if (rail.beadKeysHeld && keysLeaveTimer.running) keysLeaveTimer.restart()
-  }
 
   // The service may register after the bar builds this copy; look again
   // until it's there, then stop.
@@ -796,383 +583,6 @@ BarWidget {
     height: 12
   }
 
-  readonly property int keysIndex: root.keysOpen && root.rail ? root.rail.beadSelAt : -1
-  readonly property real keysBeadX: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
-    return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
-  }
-  readonly property real keysBeadWidth: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
-    return item ? item.beadWidth : -1
-  }
-  property real keysX: 0
-  property real keysW: 12
-  onKeysBeadXChanged: if (keysBeadX >= 0) keysX = keysBeadX
-  onKeysBeadWidthChanged: if (keysBeadWidth > 0) keysW = keysBeadWidth
-
-  // Anchored on the plated bead (holding its last position when nothing matches).
-  Item {
-    id: keysAnchor
-    x: root.keysBeadX >= 0 ? root.keysBeadX : (root.keysX > 0 ? root.keysX : row.x + beadBox.x + beadRow.x)
-    y: (root.height - height) / 2
-    width: root.keysBeadWidth > 0 ? root.keysBeadWidth : root.keysW
-    height: 12
-  }
-
-  // Board 17.4 Find card: 340 wide, 14 px padding, 6 px under the bar,
-  // centred on the plated bead.
-  KeyboardPanel {
-    id: keysPanel
-    anchorItem: keysAnchor
-    bar: root.bar
-    owner: root
-    open: root.keysOpen
-    padding: 14
-    gap: 6
-    // Cover the screen except the bar strip while Find is open so clicking
-    // outside the card dismisses Find through KeyboardPanel's dismissArea,
-    // while clicks and hover on the bar still reach the rail's beads directly.
-    mask: Region {
-      x: root.keysOpen && keysPanel.barPos === "left" ? Math.ceil(keysPanel.barThickness) : 0
-      y: root.keysOpen && keysPanel.barPos === "top" ? Math.ceil(keysPanel.barThickness) : 0
-      width: !root.keysOpen ? 0
-        : (keysPanel.barPos === "left" || keysPanel.barPos === "right"
-          ? Math.max(0, keysPanel.screenW - Math.ceil(keysPanel.barThickness))
-          : keysPanel.screenW)
-      height: !root.keysOpen ? 0
-        : (keysPanel.barPos === "top" || keysPanel.barPos === "bottom"
-          ? Math.max(0, keysPanel.screenH - Math.ceil(keysPanel.barThickness))
-          : keysPanel.screenH)
-    }
-    onFocusPrimedChanged: {
-      if (focusPrimed && root.keysOpen && root.keysHadFocus && !keysCard.activeFocus) Qt.callLater(root.checkKeysFocusLoss)
-    }
-    borderSpec: root.keysCardShown
-      ? Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
-      : Border.none()
-    contentWidth: root.keysCardShown ? keysPanel.fittedContentWidth(340) : 0
-    contentHeight: root.keysCardShown ? keysPanel.fittedContentHeight(findColumn.implicitHeight) : 0
-    focusTarget: keysCard
-
-    Item {
-      id: keysCard
-      anchors.fill: parent
-      implicitHeight: findColumn.implicitHeight
-      focus: true
-      Keys.priority: Keys.BeforeItem
-      Keys.onPressed: function (event) { root.keysPressed(event) }
-      onActiveFocusChanged: {
-        if (root.rail && root.rail.beadKeysScreen === root.screenName) root.rail.beadKeysFocused = activeFocus
-        if (activeFocus) {
-          if (root.keysOpen) root.keysHadFocus = true
-        } else if (root.keysOpen && keysPanel.focusPrimed && root.keysHadFocus) {
-          Qt.callLater(root.checkKeysFocusLoss)
-        }
-      }
-
-      Column {
-        id: findColumn
-        visible: root.keysCardShown && !!root.findData
-        width: parent.width
-        spacing: 12
-
-        // Query line: magnifier, query + caret (or caret + placeholder), count.
-        Item {
-          width: parent.width
-          height: 20
-
-          Text {
-            id: findSearchIcon
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: "\uf002"
-            color: root.popupSecondary
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: 11
-          }
-
-          Text {
-            id: findCountText
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.findData ? root.findData.countLabel : ""
-            color: root.popupSecondary
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: 11
-          }
-
-          Item {
-            anchors.left: findSearchIcon.right
-            anchors.leftMargin: 6
-            anchors.right: findCountText.left
-            anchors.rightMargin: 8
-            height: parent.height
-            clip: true
-
-            Row {
-              visible: !!root.rail && root.rail.agentQuery !== ""
-              anchors.verticalCenter: parent.verticalCenter
-              spacing: 0
-
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: root.rail ? root.rail.agentQuery : ""
-                color: root.popupText
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: 13
-                font.bold: true
-              }
-
-              Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                width: 1
-                height: 14
-                color: root.popupText
-              }
-            }
-
-            Row {
-              visible: !root.rail || root.rail.agentQuery === ""
-              anchors.verticalCenter: parent.verticalCenter
-              spacing: 0
-
-              Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                width: 1
-                height: 14
-                color: root.popupText
-              }
-
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                text: strings.t("find.placeholder")
-                color: root.popupMuted
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: 13
-              }
-            }
-          }
-        }
-
-        // No match body.
-        Column {
-          visible: !!root.findData && root.findData.noMatch
-          width: parent.width
-          spacing: 4
-
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            text: root.findData ? root.findData.title : ""
-            color: root.popupText
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: 13
-          }
-
-          Text {
-            visible: text !== ""
-            width: parent.width
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            text: root.findData ? root.findData.line2 : ""
-            color: root.popupSecondary
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: 11
-          }
-        }
-
-        // Selected agent, chip, or stopped ring body.
-        Column {
-          visible: !!root.findData && !root.findData.noMatch
-          width: parent.width
-          spacing: 3
-
-          Item {
-            width: parent.width
-            height: 18
-
-            Bead {
-              id: findBeadMark
-              anchors.left: parent.left
-              anchors.verticalCenter: parent.verticalCenter
-              width: 12
-              height: 12
-              mark: root.findData ? root.findData.mark : "idle"
-              remote: !!root.findData && root.findData.remote
-              foreground: root.popupText
-              ground: Commons.Color.popups.background
-            }
-
-            Text {
-              id: findMetaText
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: root.findData ? root.findData.meta : ""
-              color: root.popupSecondary
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
-              font.pixelSize: 11
-            }
-
-            Item {
-              id: findHeadArea
-              anchors.left: findBeadMark.right
-              anchors.leftMargin: 8
-              anchors.right: findMetaText.left
-              anchors.rightMargin: findMetaText.text !== "" ? 8 : 0
-              height: parent.height
-              clip: true
-
-              Row {
-                visible: !!root.findData && root.findData.isAgent
-                anchors.fill: parent
-                spacing: 0
-
-                Text {
-                  id: findKindText
-                  height: parent.height
-                  verticalAlignment: Text.AlignVCenter
-                  textFormat: Text.PlainText
-                  elide: Text.ElideRight
-                  width: Math.min(implicitWidth, findHeadArea.width)
-                  text: root.findData ? root.findData.kind : ""
-                  color: root.popupText
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: 13
-                  font.bold: true
-                }
-
-                Text {
-                  id: findProfileText
-                  visible: !!root.findData && root.findData.profile !== ""
-                  height: parent.height
-                  verticalAlignment: Text.AlignVCenter
-                  textFormat: Text.PlainText
-                  elide: Text.ElideRight
-                  width: visible ? Math.min(implicitWidth, Math.max(0, findHeadArea.width - findKindText.width)) : 0
-                  text: root.findData && root.findData.profile !== "" ? "[" + root.findData.profile + "]" : ""
-                  color: root.popupSecondary
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: 13
-                  font.bold: true
-                }
-
-                Text {
-                  visible: !!root.findData && root.findData.folder !== ""
-                  height: parent.height
-                  verticalAlignment: Text.AlignVCenter
-                  textFormat: Text.PlainText
-                  elide: Text.ElideRight
-                  width: visible ? Math.min(implicitWidth, Math.max(0, findHeadArea.width - findKindText.width - findProfileText.width)) : 0
-                  text: root.findData && root.findData.folder !== "" ? " \u00b7 " + root.findData.folder : ""
-                  color: root.popupText
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: 13
-                  font.bold: true
-                }
-              }
-
-              Text {
-                visible: !!root.findData && !root.findData.isAgent
-                anchors.fill: parent
-                verticalAlignment: Text.AlignVCenter
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                text: root.findData ? root.findData.title : ""
-                color: root.popupText
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: 13
-                font.bold: true
-              }
-            }
-          }
-
-          Text {
-            visible: text !== ""
-            x: 20
-            width: parent.width - 20
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            maximumLineCount: 1
-            text: root.findData ? root.findData.line2 : ""
-            color: root.findData && root.findData.line2Accent ? root.popupText : root.popupSecondary
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: 12
-          }
-
-          Text {
-            visible: text !== ""
-            x: 20
-            width: parent.width - 20
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            maximumLineCount: 1
-            text: root.findData ? root.findData.line3 : ""
-            color: root.popupSecondary
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: 11
-          }
-        }
-
-        // Footer (when a match is selected): move · enter <verb> ... esc clear|close.
-        Item {
-          visible: !!root.findData && !root.findData.noMatch
-          width: parent.width
-          height: 24
-
-          Rectangle {
-            width: parent.width
-            height: 1
-            color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.12)
-          }
-
-          Row {
-            id: findEscRow
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            spacing: 4
-            Text { textFormat: Text.PlainText; text: "esc"; color: root.popupText; font.family: root.bar ? root.bar.fontFamily : Style.font.family; font.pixelSize: 11; font.bold: true }
-            Text { textFormat: Text.PlainText; text: root.findData ? root.findData.escAction : ""; color: root.popupSecondary; font.family: root.bar ? root.bar.fontFamily : Style.font.family; font.pixelSize: 11 }
-          }
-
-          Row {
-            id: findMoveLeft
-            anchors.left: parent.left
-            anchors.bottom: parent.bottom
-            spacing: 4
-            Text { textFormat: Text.PlainText; text: "\u2190\u2192"; color: root.popupText; font.family: root.bar ? root.bar.fontFamily : Style.font.family; font.pixelSize: 11; font.bold: true }
-            Text { textFormat: Text.PlainText; text: strings.t("find.move"); color: root.popupSecondary; font.family: root.bar ? root.bar.fontFamily : Style.font.family; font.pixelSize: 11 }
-            Text { visible: !!root.findData && root.findData.verb !== ""; textFormat: Text.PlainText; text: "\u00b7"; color: root.popupSecondary; font.family: root.bar ? root.bar.fontFamily : Style.font.family; font.pixelSize: 11 }
-            Text { visible: !!root.findData && root.findData.verb !== ""; textFormat: Text.PlainText; text: strings.t("find.enter"); color: root.popupText; font.family: root.bar ? root.bar.fontFamily : Style.font.family; font.pixelSize: 11; font.bold: true }
-          }
-
-          Text {
-            visible: !!root.findData && root.findData.verb !== ""
-            anchors.left: findMoveLeft.right
-            anchors.leftMargin: 4
-            anchors.right: findEscRow.left
-            anchors.rightMargin: 8
-            anchors.bottom: parent.bottom
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            text: root.findData ? root.findData.verb : ""
-            color: root.popupSecondary
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: 11
-          }
-        }
-      }
-    }
-  }
-
   Peek {
     anchorItem: peekAnchor
     bar: root.bar
@@ -1180,9 +590,7 @@ BarWidget {
     rail: root.rail
     strings: strings
     fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-    open: !!root.rail && root.screenName !== "" && (
-      (root.rail.peekPhase !== "" && root.rail.peekScreen === root.screenName) ||
-      (root.rail.stoppedOpen && root.rail.stoppedScreen === root.screenName))
+    open: !!root.rail && root.screenName !== "" && root.rail.peekPhase !== "" && root.rail.peekScreen === root.screenName
   }
 
   // The Inbox card hangs centered under the Ask glyph and its count (board
@@ -1692,33 +1100,19 @@ BarWidget {
       ? root.width - width
       : root.fixedEdge === "start" ? 0 : Math.round((root.width - width) / 2)
     anchors.verticalCenter: parent.verticalCenter
-    onImplicitWidthChanged: if (root.keysOpen && implicitWidth > root.keysMinWidth) root.keysMinWidth = implicitWidth
 
     // Sizes as approved on Paper against this bar (boards 1, 2 and 17.2): a
     // 12 px bead, 3 px apart inside a started-by group (15 px pitch) with a
     // 1 px link line under it, 6 px apart otherwise, 12 px clear of Ask.
+    // Omitted cleanly when no beads exist (EdgeStrip.swift:706-755).
     Item {
       id: beadBox
+      visible: root.beads.length > 0
       anchors.verticalCenter: parent.verticalCenter
-      implicitWidth: beadRow.implicitWidth
+      implicitWidth: visible ? beadRow.implicitWidth : 0
       implicitHeight: root.height
       width: implicitWidth
       height: implicitHeight
-
-      // Click anywhere on the strip outside bead hit areas opens Find on
-      // the nearest bead (ReflexApp-2.5); hover never takes keys.
-      MouseArea {
-        id: railFindArea
-        anchors.fill: parent
-        acceptedButtons: Qt.LeftButton
-        cursorShape: Qt.PointingHandCursor
-        onClicked: function (mouse) {
-          if (root.rail && !root.preview) {
-            root.closeMenu()
-            root.rail.startFind(root.screenName, root.nearestBeadIndex(mouse.x))
-          }
-        }
-      }
 
       Repeater {
         id: linkRepeater
@@ -1737,9 +1131,7 @@ BarWidget {
           width: Math.max(0, Math.round(x2) - Math.round(x1))
           height: 1
           color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.28)
-          opacity: (!!firstCell && !!firstCell.bead && firstCell.bead.dim === true
-            && !!lastCell && !!lastCell.bead && lastCell.bead.dim === true) ? 0.2
-            : (root.stale || (!!firstCell && !!firstCell.bead && firstCell.bead.away === true
+          opacity: (root.stale || (!!firstCell && !!firstCell.bead && firstCell.bead.away === true
               && !!lastCell && !!lastCell.bead && lastCell.bead.away === true) ? 0.4 : 1)
         }
       }
@@ -1783,12 +1175,6 @@ BarWidget {
             readonly property bool rightTight: root.beadLayout.rightTight[beadKey] === true
             readonly property real beadOffsetX: leftGap
             readonly property real beadWidth: cell.isState ? stateRow.implicitWidth : 12
-            // The bead the arrows are on: a ring once an arrow has moved the
-            // selection, so a fresh hover leaves the row calm.
-            readonly property bool selected: root.keysOpen && !!root.rail && root.rail.beadSelShown
-              && root.rail.beadSelAt >= 0 && cell.index === root.rail.beadSelAt
-              && !!cell.bead && cell.bead.dim !== true
-            readonly property bool queryActive: !!root.rail && root.rail.agentQuery.trim() !== ""
             anchors.verticalCenter: parent.verticalCenter
             width: leftGap + beadWidth
             height: cell.isState ? Math.max(12, stateRow.implicitHeight) : 12
@@ -1796,25 +1182,12 @@ BarWidget {
             Item {
               id: slot
               // The bar asks its target this before it shows a tooltip.
-              readonly property bool tooltipHovered: hover.containsMouse && !root.keysCardShown
+              readonly property bool tooltipHovered: hover.containsMouse
               x: cell.leftGap
               width: cell.beadWidth
               height: cell.height
-              // Non-matches during Find drop to 20% opacity (matching away beads
-              // stay 40%); stale daemon or away remote beads sit at 40%.
-              opacity: !!cell.bead && cell.bead.dim === true ? 0.2
-                : (root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1)
-
-              // Board 8 plate behind a selected folded state chip (regular beads
-              // use Bead.plated instead).
-              Rectangle {
-                anchors.centerIn: parent
-                visible: cell.isState && cell.selected
-                width: slot.width + 6
-                height: 18
-                radius: Style.cornerRadius > 0 ? 4 : 0
-                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
-              }
+              // Stale daemon or away remote beads sit at 40%.
+              opacity: root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1
 
               Bead {
                 id: bead
@@ -1824,7 +1197,7 @@ BarWidget {
                 height: width
                 mark: cell.bead ? (cell.bead.mark || "idle") : "idle"
                 remote: !!cell.bead && cell.bead.machine !== ""
-                plated: cell.selected || (root.menuOpen && !!cell.bead && root.menuPane === cell.bead.pane)
+                plated: root.menuOpen && !!cell.bead && root.menuPane === cell.bead.pane
                 bumpedAt: root.rail && !root.preview && cell.bead && cell.bead.pane ? (root.rail.bumps[cell.bead.pane] || 0) : 0
                 foreground: root.foreground
                 ground: root.ground
@@ -1849,12 +1222,10 @@ BarWidget {
                 }
 
                 Text {
-                  readonly property int matchCount: cell.bead && typeof cell.bead.matches === "number" ? cell.bead.matches : 0
-                  readonly property bool showMatches: cell.queryActive && matchCount > 0
                   anchors.verticalCenter: parent.verticalCenter
                   textFormat: Text.PlainText
-                  text: String(showMatches ? matchCount : (cell.bead && cell.bead.count ? cell.bead.count : 0))
-                  color: showMatches ? root.foreground : root.secondary
+                  text: String(cell.bead && cell.bead.count ? cell.bead.count : 0)
+                  color: root.secondary
                   font.family: root.bar ? root.bar.fontFamily : Style.font.family
                   font.pixelSize: 11
                   font.bold: true
@@ -1895,7 +1266,7 @@ BarWidget {
         // tooltip is the ring's, and a click opens the list as the ring does.
         Item {
           id: stoppedCountBox
-          readonly property bool tooltipHovered: stoppedCountHover.containsMouse && !root.keysCardShown
+          readonly property bool tooltipHovered: stoppedCountHover.containsMouse
           anchors.verticalCenter: parent.verticalCenter
           visible: root.stoppedCount > 1
           width: visible ? stoppedCountText.implicitWidth + 3 : 0
@@ -1903,14 +1274,11 @@ BarWidget {
 
           Text {
             id: stoppedCountText
-            readonly property bool queryActive: !!root.rail && root.rail.agentQuery.trim() !== ""
-            readonly property int matchCount: root.stoppedBead && typeof root.stoppedBead.matches === "number" ? root.stoppedBead.matches : 0
-            readonly property bool showMatches: queryActive && matchCount > 0
             x: 3
             textFormat: Text.PlainText
-            text: String(showMatches ? matchCount : root.stoppedCount)
-            color: showMatches ? root.foreground : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.7)
-            opacity: !!root.stoppedBead && root.stoppedBead.dim === true ? 0.2 : (root.stale ? 0.4 : 1)
+            text: String(root.stoppedCount)
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.7)
+            opacity: root.stale ? 0.4 : 1
             font.family: root.bar ? root.bar.fontFamily : Style.font.family
             font.pixelSize: Style.font.bodySmall
             font.bold: true
@@ -1933,7 +1301,7 @@ BarWidget {
     // and resume will fail before you try. Hidden, so it takes no room.
     Item {
       id: coreMark
-      readonly property bool tooltipHovered: coreHover.containsMouse && !root.keysCardShown
+      readonly property bool tooltipHovered: coreHover.containsMouse
       anchors.verticalCenter: parent.verticalCenter
       visible: root.coreDown
       implicitWidth: coreText.implicitWidth + 8
@@ -1971,81 +1339,6 @@ BarWidget {
       text: "\u2193"
       tooltipText: root.updateTip()
       onPressed: function () { if (root.rail && !root.preview) root.rail.updateTools() }
-    }
-
-    // A request from another machine waits for you: its own mark, 6 px clear
-    // of Ask (the toast it came with is transient, this is not). A click
-    // opens Peek on the oldest one.
-    Item {
-      id: waitSlot
-      readonly property bool shown: root.busWaiting.length > 0
-      anchors.verticalCenter: parent.verticalCenter
-      width: shown ? 18 : 0
-      height: 12
-      visible: shown
-
-      Bead {
-        id: waitBead
-        // The bar asks its target this before it shows a tooltip.
-        readonly property bool tooltipHovered: waitHover.containsMouse && !root.keysCardShown
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        width: 12
-        height: width
-        mark: "waiting"
-        remote: true
-        foreground: root.foreground
-        ground: root.ground
-        opacity: root.stale ? 0.4 : 1
-      }
-
-      MouseArea {
-        id: waitHover
-        anchors.fill: parent
-        hoverEnabled: true
-        acceptedButtons: Qt.LeftButton
-        cursorShape: Qt.PointingHandCursor
-        onClicked: root.openBus()
-        onEntered: root.showBarTip(waitBead, root.busTip())
-        onExited: root.hideBarTip(waitBead)
-      }
-    }
-
-    // Concise empty-state label when no agents are live (MenuBar-1.8).
-    Item {
-      id: emptyRailBox
-      readonly property bool tooltipHovered: emptyRailHover.containsMouse && !root.keysCardShown
-      anchors.verticalCenter: parent.verticalCenter
-      visible: root.beads.length === 0 && !root.down && !root.keysOpen
-      implicitWidth: visible ? emptyRailText.implicitWidth + 6 : 0
-      implicitHeight: emptyRailText.implicitHeight
-      width: implicitWidth
-      height: implicitHeight
-
-      Text {
-        id: emptyRailText
-        anchors.left: parent.left
-        textFormat: Text.PlainText
-        text: strings.t("rail.empty")
-        color: root.secondary
-        font.family: root.bar ? root.bar.fontFamily : Style.font.family
-        font.pixelSize: 11
-      }
-
-      MouseArea {
-        id: emptyRailHover
-        anchors.fill: parent
-        hoverEnabled: true
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        cursorShape: Qt.PointingHandCursor
-        onClicked: function (mouse) {
-          if (!root.rail || root.preview) return
-          if (mouse.button === Qt.RightButton) root.rail.openInbox(root.screenName)
-          else root.rail.toggleAsk()
-        }
-        onEntered: root.showBarTip(emptyRailBox, strings.t("rail.emptyTip"))
-        onExited: root.hideBarTip(emptyRailBox)
-      }
     }
 
     WidgetButton {
@@ -2086,55 +1379,28 @@ BarWidget {
       }
     }
 
-    // Urgent question count (amber) separated from passive feed unread count
-    // (muted secondary), 3 px after the glyph on the bead line (board 10).
+    // Unread count beside the Ask glyph (board 10): amber when questions wait,
+    // secondary otherwise.
     Item {
       id: countBadge
-      readonly property bool tooltipHovered: countHover.containsMouse && !root.keysCardShown
+      readonly property bool tooltipHovered: countHover.containsMouse
       anchors.verticalCenter: parent.verticalCenter
-      visible: root.urgentLabel !== "" || root.unreadLabel !== ""
-      implicitWidth: visible ? countRow.implicitWidth + 3 : 0
-      implicitHeight: countRow.implicitHeight
+      visible: root.countLabel !== ""
+      implicitWidth: visible ? countText.implicitWidth + 3 : 0
+      implicitHeight: countText.implicitHeight
       width: implicitWidth
       height: implicitHeight
       opacity: root.stale ? 0.4 : 1
 
-      Row {
-        id: countRow
+      Text {
+        id: countText
         x: 3
-        spacing: 2
-
-        Text {
-          id: urgentBadgeText
-          visible: root.urgentLabel !== ""
-          textFormat: Text.PlainText
-          text: root.urgentLabel
-          color: Rail.colour("waiting")
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
-          font.pixelSize: 11
-          font.bold: true
-        }
-
-        Text {
-          id: unreadBadgeSep
-          visible: root.urgentLabel !== "" && root.unreadLabel !== ""
-          textFormat: Text.PlainText
-          text: "\u00b7"
-          color: root.secondary
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
-          font.pixelSize: 11
-        }
-
-        Text {
-          id: unreadBadgeText
-          visible: root.unreadLabel !== ""
-          textFormat: Text.PlainText
-          text: root.unreadLabel
-          color: root.secondary
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
-          font.pixelSize: 11
-          font.bold: root.urgentLabel === ""
-        }
+        textFormat: Text.PlainText
+        text: root.countLabel
+        color: root.askCount > 0 ? Rail.colour("waiting") : root.secondary
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: 11
+        font.bold: true
       }
 
       MouseArea {

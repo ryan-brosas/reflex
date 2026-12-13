@@ -213,7 +213,7 @@ test("view: a permission read from its file, screen keys kept", () => {
   expect([out.header, out.question]).toEqual(["Command", "Deploy the staging build"])
   expect(out.code).toBe("npm run deploy -- --env staging")
   expect(out.step).toBe(null)
-  expect(plain(out.options[1])).toEqual({ key: "2", label: "Yes, don't ask again", detail: "for npm run deploy commands in /home/u/app", keys: null })
+  expect(plain(out.options[1])).toEqual({ key: "2", label: "Yes, don't ask again", detail: "for npm run deploy commands in /home/u/app" })
 })
 
 test("view: a file that says nothing leaves the screen doing the reading", () => {
@@ -234,5 +234,5 @@ test("view: a file that says nothing leaves the screen doing the reading", () =>
   expect([out.header, out.question]).toEqual(["Command", "Do you want to proceed?"])
   expect(out.options[1].detail).toBe("for npm run deploy commands in /home/u/app")
   // Neither a screen nor a file: the card Rail.peek made stays as it was.
-  expect(plain(Q.view(v, "", []).options[0])).toEqual({ key: "1", label: "Yes", detail: "", keys: null })
+  expect(plain(Q.view(v, "", []).options[0])).toEqual({ key: "1", label: "Yes", detail: "" })
 })

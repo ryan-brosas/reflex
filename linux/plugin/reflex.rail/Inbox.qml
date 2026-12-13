@@ -52,6 +52,11 @@ KeyboardPanel {
     if (rail.bgArmed === id) return t("inbox.removeConfirm")
     return t("inbox.remove")
   }
+  function dismissLabel(pane) {
+    if (!rail || !pane) return ""
+    return rail.stoppedArm === pane ? t("inbox.dismissConfirm") : t("inbox.dismiss")
+  }
+  readonly property var agentChips: rail ? rail.inboxAgentChips : []
   function tint(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
   function tabLabel(id) {
     if (id === "replies") return t("inbox.tab.replies")
@@ -85,7 +90,8 @@ KeyboardPanel {
       if (panel.daemonRows[i].id === id) row = panel.daemonRows[i]
     }
     if (!Rail.daemonRowRuns(row, rail.daemonPhase)) return
-    if (id === "restart") rail.restartReflexd()
+    if (id === "overnight") rail.toggleOvernight()
+    else if (id === "restart") rail.restartReflexd()
     else if (id === "log") rail.openReflexdLog()
     else if (id === "quit") rail.quitReflex()
   }
@@ -377,7 +383,7 @@ KeyboardPanel {
           spacing: 2
 
           Repeater {
-            model: panel.daemonRows.slice(0, 2)
+            model: panel.daemonRows.filter(function (r) { return r.id === "restart" || r.id === "log" })
 
             delegate: DaemonRow {
               required property var modelData
@@ -460,6 +466,58 @@ KeyboardPanel {
           color: panel.muted
           font.family: panel.fontFamily
           font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      Flow {
+        visible: panel.filtering && panel.agentChips.length > 0
+        width: parent.width
+        spacing: 6
+
+        Repeater {
+          model: panel.agentChips
+
+          delegate: Rectangle {
+            id: chipBtn
+            required property var modelData
+            width: chipRow.implicitWidth + 14
+            height: 22
+            radius: 11
+            color: panel.tint(panel.foreground, modelData.active ? 0.14 : (chipHit.containsMouse ? 0.1 : 0.05))
+
+            Row {
+              id: chipRow
+              anchors.centerIn: parent
+              spacing: 4
+
+              Rectangle {
+                visible: chipBtn.modelData.tone !== ""
+                width: 6
+                height: 6
+                radius: 3
+                anchors.verticalCenter: parent.verticalCenter
+                color: chipBtn.modelData.tone !== "" ? Rail.colour(chipBtn.modelData.tone) : "transparent"
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: chipBtn.modelData.label
+                color: chipBtn.modelData.active ? panel.foreground : panel.secondary
+                font.family: panel.fontFamily
+                font.pixelSize: 11
+                font.bold: chipBtn.modelData.active
+              }
+            }
+
+            MouseArea {
+              id: chipHit
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: if (panel.rail) panel.rail.inboxSetStateFilter(chipBtn.modelData.id)
+            }
+          }
         }
       }
 
@@ -648,204 +706,252 @@ KeyboardPanel {
           Repeater {
             model: panel.rows
 
-            delegate: Item {
-              id: rowItem
+            delegate: Column {
+              id: rowWrap
               required property var modelData
               required property int index
-              readonly property bool selected: index === panel.cursor
-              // A background session's note carries the session it is about:
-              // it gets its Remove, and its text leaves that word room.
-              readonly property string bgId: Rail.bgSession(modelData.pane)
-              readonly property real removeSpace: bgId !== "" ? 78 : 0
-              readonly property int indent: modelData.type === "agent" && typeof modelData.depth === "number" && modelData.depth > 0
-                ? Math.min(Rail.MAX_DEPTH, modelData.depth) * 16 : 0
               width: parent.width
-              height: Math.max(24, rowTexts.implicitHeight + 10)
-              // The replies older than the newest are the ones you have read.
-              opacity: modelData.type === "reply" && index > 0 ? 0.6 : 1
-
-              Rectangle {
-                anchors.fill: parent
-                radius: Style.cornerRadius > 0 ? 6 : 0
-                color: rowItem.selected ? panel.tint(panel.foreground, 0.08) : "transparent"
-              }
+              spacing: 2
 
               Text {
-                visible: rowItem.indent > 0
-                x: rowItem.indent - 10
-                y: 5
+                visible: !!rowWrap.modelData.sectionHeader
+                width: parent.width
+                leftPadding: 4
+                topPadding: rowWrap.index > 0 ? 4 : 0
                 textFormat: Text.PlainText
-                text: "\u21b3"
-                color: panel.secondary
+                elide: Text.ElideRight
+                text: rowWrap.modelData.sectionHeader ? String(rowWrap.modelData.sectionHeader).toUpperCase() : ""
+                color: panel.muted
                 font.family: panel.fontFamily
                 font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.7
               }
 
-              Bead {
-                id: rowMark
-                x: 4 + rowItem.indent
-                y: 6
-                width: 12
-                height: 12
-                mark: rowItem.modelData.mark
-                remote: rowItem.modelData.machine !== ""
-                foreground: panel.foreground
-                ground: panel.ground
-              }
+              Item {
+                id: rowItem
+                readonly property var data: rowWrap.modelData
+                readonly property int rowIndex: rowWrap.index
+                readonly property bool selected: rowIndex === panel.cursor
+                // A background session's note carries the session it is about:
+                // it gets its Remove, and its text leaves that word room.
+                readonly property string bgId: Rail.bgSession(data.pane)
+                readonly property bool hasActions: bgId !== "" || data.type === "stopped"
+                readonly property real removeSpace: hasActions ? 132 : 0
+                readonly property int indent: data.type === "agent" && typeof data.depth === "number" && data.depth > 0
+                  ? Math.min(Rail.MAX_DEPTH, data.depth) * 16 : 0
+                width: parent.width
+                height: Math.max(24, rowTexts.implicitHeight + 10)
+                // Gone rows dim during the 6 s SteadyRows grace; old replies fade.
+                opacity: data.gone ? 0.4 : (data.type === "reply" && rowIndex > 0 ? 0.6 : 1)
 
-              Column {
-                id: rowTexts
-                x: 24 + rowItem.indent
-                y: 5
-                width: Math.max(0, parent.width - 24 - rowItem.indent - 2 - rowItem.removeSpace)
-                spacing: 2
-
-                // An agent's own title comes first, its state under it.
-                Text {
-                  visible: (rowItem.modelData.type === "agent" || rowItem.modelData.type === "bg") && rowItem.modelData.title !== ""
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  wrapMode: Text.Wrap
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                  text: rowItem.modelData.title
-                  color: panel.foreground
-                  font.family: panel.fontFamily
-                  font.pixelSize: Style.font.body
-                  font.bold: true
+                Rectangle {
+                  anchors.fill: parent
+                  radius: Style.cornerRadius > 0 ? 6 : 0
+                  color: rowItem.selected ? panel.tint(panel.foreground, 0.08) : "transparent"
                 }
 
-                // "agent · what · folder", the machine chip and the age. A note's
-                // own line is its title, so it is drawn as one (board 11).
-                Item {
-                  width: parent.width
-                  height: rowItem.modelData.type === "note" ? 17 : 15
-                  visible: rowItem.modelData.head !== ""
+                Text {
+                  visible: rowItem.indent > 0
+                  x: rowItem.indent - 10
+                  y: 5
+                  textFormat: Text.PlainText
+                  text: "\u21b3"
+                  color: panel.secondary
+                  font.family: panel.fontFamily
+                  font.pixelSize: 10
+                }
 
+                Bead {
+                  id: rowMark
+                  x: 4 + rowItem.indent
+                  y: 6
+                  width: 12
+                  height: 12
+                  mark: rowItem.data.mark
+                  remote: rowItem.data.machine !== ""
+                  foreground: panel.foreground
+                  ground: panel.ground
+                }
+
+                Column {
+                  id: rowTexts
+                  x: 24 + rowItem.indent
+                  y: 5
+                  width: Math.max(0, parent.width - 24 - rowItem.indent - 2 - rowItem.removeSpace)
+                  spacing: 2
+
+                  // An agent's own title comes first, its state under it.
                   Text {
-                    id: rowAge
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: typeof rowItem.modelData.ageMs === "number"
+                    visible: (rowItem.data.type === "agent" || rowItem.data.type === "bg" || rowItem.data.type === "stopped") && rowItem.data.title !== ""
+                    width: parent.width
                     textFormat: Text.PlainText
-                    text: typeof rowItem.modelData.ageMs === "number" ? Rail.age(rowItem.modelData.ageMs) : ""
-                    color: panel.muted
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    text: rowItem.data.title
+                    color: rowItem.data.type === "stopped" ? panel.muted : panel.foreground
                     font.family: panel.fontFamily
-                    font.pixelSize: 11
+                    font.pixelSize: Style.font.body
+                    font.bold: true
                   }
 
-                  Rectangle {
-                    id: rowChip
-                    visible: rowItem.modelData.machine !== ""
-                    anchors.right: rowAge.visible ? rowAge.left : parent.right
-                    anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: rowChipText.implicitWidth + 8
-                    height: 14
-                    radius: Style.cornerRadius > 0 ? 3 : 0
-                    color: "transparent"
-                    border.width: 1
-                    border.color: panel.tint(panel.teal, 0.5)
+                  // "agent · what · folder", the machine chip and the age. A note's
+                  // own line is its title, so it is drawn as one (board 11).
+                  Item {
+                    width: parent.width
+                    height: rowItem.data.type === "note" ? 17 : 15
+                    visible: rowItem.data.head !== ""
 
                     Text {
-                      id: rowChipText
-                      anchors.centerIn: parent
+                      id: rowAge
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      visible: typeof rowItem.data.ageMs === "number"
                       textFormat: Text.PlainText
-                      text: rowItem.modelData.machine
-                      color: panel.teal
+                      text: typeof rowItem.data.ageMs === "number" ? Rail.age(rowItem.data.ageMs) : ""
+                      color: panel.muted
                       font.family: panel.fontFamily
-                      font.pixelSize: 10
+                      font.pixelSize: 11
+                    }
+
+                    Rectangle {
+                      id: rowChip
+                      visible: rowItem.data.machine !== ""
+                      anchors.right: rowAge.visible ? rowAge.left : parent.right
+                      anchors.rightMargin: 6
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: rowChipText.implicitWidth + 8
+                      height: 14
+                      radius: Style.cornerRadius > 0 ? 3 : 0
+                      color: "transparent"
+                      border.width: 1
+                      border.color: panel.tint(panel.teal, 0.5)
+
+                      Text {
+                        id: rowChipText
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: rowItem.data.machine
+                        color: panel.teal
+                        font.family: panel.fontFamily
+                        font.pixelSize: 10
+                      }
+                    }
+
+                    Text {
+                      anchors.left: parent.left
+                      anchors.right: rowChip.visible ? rowChip.left : rowAge.visible ? rowAge.left : parent.right
+                      anchors.rightMargin: 6
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      elide: Text.ElideRight
+                      text: rowItem.data.head
+                      color: rowItem.data.type === "note" ? panel.foreground : panel.secondary
+                      font.family: panel.fontFamily
+                      font.pixelSize: rowItem.data.type === "note" ? Style.font.body : 11
+                      font.bold: rowItem.data.type === "note"
                     }
                   }
 
+                  // A post's or note's title, under its head.
                   Text {
-                    anchors.left: parent.left
-                    anchors.right: rowChip.visible ? rowChip.left : rowAge.visible ? rowAge.left : parent.right
-                    anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
+                    visible: rowItem.data.type !== "agent" && rowItem.data.type !== "bg" && rowItem.data.type !== "stopped" && rowItem.data.title !== ""
+                    width: parent.width
                     textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
-                    text: rowItem.modelData.head
-                    color: rowItem.modelData.type === "note" ? panel.foreground : panel.secondary
+                    text: rowItem.data.title
+                    color: panel.foreground
                     font.family: panel.fontFamily
-                    font.pixelSize: rowItem.modelData.type === "note" ? Style.font.body : 11
-                    font.bold: rowItem.modelData.type === "note"
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+
+                  Text {
+                    visible: rowItem.data.body !== ""
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    text: rowItem.data.body
+                    color: rowItem.selected || (rowItem.data.type === "reply" && rowItem.rowIndex === 0) ? panel.foreground : panel.secondary
+                    font.family: panel.fontFamily
+                    font.pixelSize: Style.font.body
                   }
                 }
 
-                // A post's or note's title, under its head.
-                Text {
-                  visible: rowItem.modelData.type !== "agent" && rowItem.modelData.type !== "bg" && rowItem.modelData.title !== ""
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  wrapMode: Text.Wrap
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                  text: rowItem.modelData.title
-                  color: panel.foreground
-                  font.family: panel.fontFamily
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-
-                Text {
-                  visible: rowItem.modelData.body !== ""
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                  text: rowItem.modelData.body
-                  color: rowItem.selected || (rowItem.modelData.type === "reply" && index === 0) ? panel.foreground : panel.secondary
-                  font.family: panel.fontFamily
-                  font.pixelSize: Style.font.body
-                }
-              }
-
-              MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                  if (!panel.rail) return
-                  panel.rail.inboxSelect(rowItem.index)
-                  panel.rail.inboxKey("enter")
-                }
-              }
-
-              // Remove, drawn after the row's own hit so its click lands here
-              // and not on the row behind it. A running session is stopped
-              // first, and its worktree goes with it when that is safe
-              // (linux/bin/reflex-claude-bg).
-              Item {
-                id: rowRemove
-                visible: rowItem.bgId !== ""
-                anchors.right: parent.right
-                anchors.rightMargin: 4
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 4
-                width: rowRemoveText.implicitWidth
-                height: rowRemoveText.implicitHeight
-
-                Text {
-                  id: rowRemoveText
-                  textFormat: Text.PlainText
-                  text: panel.removeLabel(rowItem.bgId)
-                  color: panel.amber
-                  font.family: panel.fontFamily
-                  font.pixelSize: 11
-                  font.bold: true
-                }
-
                 MouseArea {
+                  id: rowHit
                   anchors.fill: parent
-                  anchors.margins: -5
+                  enabled: !rowItem.data.gone
                   hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
+                  cursorShape: rowItem.data.gone ? Qt.ArrowCursor : Qt.PointingHandCursor
                   onClicked: {
-                    if (!panel.rail) return
-                    panel.rail.inboxSelect(rowItem.index)
-                    panel.rail.inboxKey("remove")
+                    if (!panel.rail || rowItem.data.gone) return
+                    panel.rail.inboxSelect(rowItem.rowIndex)
+                    panel.rail.inboxKey("enter")
+                  }
+                }
+
+                Row {
+                  id: rowActions
+                  visible: rowItem.hasActions
+                  anchors.right: parent.right
+                  anchors.rightMargin: 4
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: 6
+
+                  Item {
+                    visible: rowItem.bgId !== "" || (rowItem.data.type === "stopped" && !rowItem.data.busy)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: rowSecondaryText.implicitWidth
+                    height: rowSecondaryText.implicitHeight
+
+                    Text {
+                      id: rowSecondaryText
+                      textFormat: Text.PlainText
+                      text: rowItem.bgId !== "" ? panel.removeLabel(rowItem.bgId) : panel.dismissLabel(rowItem.data.pane)
+                      color: panel.amber
+                      font.family: panel.fontFamily
+                      font.pixelSize: 11
+                      font.bold: true
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      anchors.margins: -5
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                        if (!panel.rail) return
+                        panel.rail.inboxSelect(rowItem.rowIndex)
+                        if (rowItem.bgId !== "") panel.rail.inboxKey("remove")
+                        else panel.rail.armStoppedDismiss(rowItem.data.pane)
+                      }
+                    }
+                  }
+
+                  Rectangle {
+                    visible: rowItem.data.actionLabel !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: actionCapsuleText.implicitWidth + 12
+                    height: 18
+                    radius: 9
+                    color: panel.tint(panel.foreground, rowHit.containsMouse ? 0.14 : 0.08)
+
+                    Text {
+                      id: actionCapsuleText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: rowItem.data.actionLabel
+                      color: panel.foreground
+                      font.family: panel.fontFamily
+                      font.pixelSize: 10
+                      font.bold: true
+                    }
                   }
                 }
               }
@@ -1174,35 +1280,31 @@ KeyboardPanel {
           }
         }
 
-        DaemonRow {
-          glyph: panel.daemonRows.length > 0 ? panel.daemonRows[0].glyph : ""
-          label: panel.daemonRows.length > 0 ? panel.daemonRows[0].label : ""
-          tint: panel.toneColor(panel.daemonRows.length > 0 ? panel.daemonRows[0].tone : "")
-          dim: panel.daemonRows.length > 0 ? panel.daemonRows[0].dim : false
-          picked: panel.daemonSel === 0
-          onActivated: panel.runDaemonRow("restart")
-        }
+        Repeater {
+          model: panel.daemonRows
 
-        DaemonRow {
-          glyph: panel.daemonRows.length > 1 ? panel.daemonRows[1].glyph : ""
-          label: panel.daemonRows.length > 1 ? panel.daemonRows[1].label : ""
-          dim: panel.daemonRows.length > 1 ? panel.daemonRows[1].dim : false
-          picked: panel.daemonSel === 1
-          onActivated: panel.runDaemonRow("log")
-        }
+          delegate: Column {
+            required property var modelData
+            required property int index
+            width: parent.width
+            spacing: 0
 
-        Rectangle {
-          width: parent.width
-          height: 1
-          color: panel.tint(panel.foreground, 0.12)
-        }
+            DaemonRow {
+              glyph: modelData.glyph
+              label: modelData.label
+              tint: panel.toneColor(modelData.tone)
+              dim: modelData.dim
+              picked: panel.daemonSel === index
+              onActivated: panel.runDaemonRow(modelData.id)
+            }
 
-        DaemonRow {
-          glyph: panel.daemonRows.length > 2 ? panel.daemonRows[2].glyph : ""
-          label: panel.daemonRows.length > 2 ? panel.daemonRows[2].label : ""
-          dim: panel.daemonRows.length > 2 ? panel.daemonRows[2].dim : false
-          picked: panel.daemonSel === 2
-          onActivated: panel.runDaemonRow("quit")
+            Rectangle {
+              visible: modelData.id === "overnight" || modelData.id === "log"
+              width: parent.width
+              height: 1
+              color: panel.tint(panel.foreground, 0.12)
+            }
+          }
         }
       }
     }

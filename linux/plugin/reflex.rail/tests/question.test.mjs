@@ -253,7 +253,7 @@ test("view: no screen yet, or one with no choices, keeps the card as it was", ()
   for (const s of ["", "no prompt here"]) {
     const out = Q.view(v, s)
     expect([out.header, out.code, out.note, out.question]).toEqual(["", "", "", "Do you want to proceed?"])
-    expect(plain(out.options)).toEqual([{ key: "1", label: "Yes", detail: "", keys: null }, { key: "\u21e5", label: "Next", detail: "", keys: null }])
+    expect(plain(out.options)).toEqual([{ key: "1", label: "Yes", detail: "" }, { key: "\u21e5", label: "Next", detail: "" }])
   }
   expect(Q.view(null, claudeBash)).toBe(null)
 })
@@ -347,4 +347,36 @@ test("Write questions check file existence from reflex-question (#exists vs #mis
   const v2 = Q.view({ pane: "t1", itemId: 2, question: "Do you want to proceed?", via: "reflexd", options: opts("Yes", "No") }, screen2, text2)
   expect([v1.header, v1.question, v1.note]).toEqual(["Write", "Overwrite existing.txt?", "2 lines"])
   expect([v2.header, v2.question, v2.note]).toEqual(["Write", "Create new.txt?", "1 line"])
+})
+
+test("abbreviatingHome shortens $HOME paths and Peek QML wires choice preview, close footer, and selectable codeBox", () => {
+  expect(Q.abbreviatingHome("/home/alice/repo/x.ts", "/home/alice")).toBe("~/repo/x.ts")
+  expect(Q.abbreviatingHome("/home/alice", "/home/alice")).toBe("~")
+  expect(Q.abbreviatingHome("/home/alice2/repo/x.ts", "/home/alice")).toBe("/home/alice2/repo/x.ts")
+  expect(Q.abbreviatingHome("/tmp/other.ts", "/home/alice")).toBe("/tmp/other.ts")
+
+  const call = [{ name: "Edit", input: { file_path: "/home/alice/app/src/main.ts", old_string: "a", new_string: "b" } }]
+  const screen = "Edit file\nDo you want to proceed?\n1. Yes\n2. No"
+  const out = Q.view({ pane: "t1", itemId: 1, question: "Do you want to proceed?", via: "reflexd", options: opts("Yes", "No") }, screen, call, "/home/alice")
+  expect(out.code).toBe("~/app/src/main.ts")
+
+  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
+  // Bug 1: "Preview in terminal" lives inside the choice delegate words Column, not codeBox.
+  const choiceStart = peekQml.indexOf("id: choiceRow")
+  const askFooterStart = peekQml.indexOf("id: closeKeys")
+  const previewAt = peekQml.indexOf('panel.t("peek.preview")')
+  expect(previewAt).toBeGreaterThan(choiceStart)
+  expect(previewAt).toBeLessThan(askFooterStart)
+  // Bug 2: closeLabel/closeHit live inside askColumn footer right after closeKeys.
+  expect(peekQml.indexOf("id: closeLabel")).toBeGreaterThan(askFooterStart)
+  expect(peekQml.indexOf("id: closeHit")).toBeGreaterThan(askFooterStart)
+  // Scrollable & selectable codeBox when expanded.
+  expect(peekQml).toContain("Flickable {")
+  expect(peekQml).toContain("TextEdit {")
+  expect(peekQml).toContain("selectByMouse: true")
+  expect(peekQml).toContain("textFormat: TextEdit.PlainText")
+  // Cuts verified: no Permission Guard dashboard, Pinned Peek, or Stopped card.
+  expect(peekQml).not.toContain("stoppedColumn")
+  expect(peekQml).not.toContain("emptyBox")
+  expect(peekQml).not.toContain("veto")
 })
