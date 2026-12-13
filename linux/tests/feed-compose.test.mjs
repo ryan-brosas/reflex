@@ -443,7 +443,7 @@ async function bootApp({
     el.id = m[1]
     els.set(m[1], el)
   }
-  for (const id of ['mediaLightbox', 'docReader', 'kbdSheet', 'sMenu', 'sSwitcher', 'jumpBottom']) {
+  for (const id of ['mediaLightbox', 'kbdSheet', 'sMenu', 'sSwitcher', 'jumpBottom']) {
     if (els.has(id)) els.get(id).hidden = true
   }
   const toastEl = els.get('toast')

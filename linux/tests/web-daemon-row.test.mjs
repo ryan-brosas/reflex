@@ -254,14 +254,18 @@ async function bootWebApp(opts = {}) {
 const STATE = {agents: [{id: 'a1'}, {id: 'a2'}], pending: [], inbox: [], folders: 0}
 const DONE = (ok, text) => ({ok: true, state: 'done', result: {ok, text}})
 
-test('a Linux hub gets Restart and Open log in the identity row, and a Mac does not', async () => {
+test('a Linux hub gets Restart and Open log in General › reflexd, and a Mac or other pane does not', async () => {
   const hub = await bootWebApp({hubOs: 'linux', state: STATE})
   await hub.openGeneral()
   const html = hub.shell.innerHTML
   expect(html).toContain('class="set-ident"')
+  expect(html).not.toContain('set-ident-btns')
+  expect(html).toContain('data-general-daemon')
   expect(html).toContain('data-daemon="restart"')
   expect(html).toContain('data-daemon="log"')
   expect(html).toContain('2 agents')
+  await hub.openGeneral('phone')
+  expect(hub.shell.innerHTML).not.toContain('data-daemon="restart"')
 
   const mac = await bootWebApp({state: STATE})
   await mac.openGeneral()
@@ -369,7 +373,7 @@ test('while the page is still connecting the row says so, and reflexd stopped on
 
 test('Restart with reflexd down copies the command instead of calling anything', async () => {
   const w = await bootWebApp({hubOs: 'linux', stateDown: true})
-  await w.openGeneral('phone')
+  await w.openGeneral('general')
   expect(w.shell.innerHTML).toContain('data-daemon="restart"')
   expect(w.shell.innerHTML).toContain('reflexd stopped')
   await w.clickDaemon('restart')
@@ -379,19 +383,19 @@ test('Restart with reflexd down copies the command instead of calling anything',
   expect(w.getEl('toast').innerHTML).toContain('Copied the command')
 })
 
-test('Open log online reads the action\u2019s text in the sheet, escaped', async () => {
+test('Open log online shows the action’s text in the inline panel, escaped', async () => {
   const w = await bootWebApp({hubOs: 'linux', state: STATE})
   await w.openGeneral()
   w.setActionAnswers([DONE(true, '-- Logs begin at Mon\n<script>alert(1)</script>\n')])
   await w.clickDaemon('log')
   expect(w.posts.filter((p) => p.url.includes('/api/action')).map((p) => p.body)).toEqual([{action: 'log', args: []}])
   expect(w.fetches).toContain('/api/action?id=0123456789abcdef')
-  expect(w.getEl('docReaderTitle').textContent).toBe('reflexd log')
-  expect(w.getEl('docReaderPath').textContent).toBe('last 200 lines')
-  const body = w.getEl('docReaderBody').innerHTML
-  expect(body).toContain('class="doc-reader-raw"')
-  expect(body).toContain('&lt;script')
-  expect(body).not.toContain('<script>')
-  expect(w.getEl('docReader').hidden).toBe(false)
-  expect(w.getEl('docReaderCopy').disabled).toBe(false)
+  const html = w.shell.innerHTML
+  expect(html).toContain('data-daemon-log')
+  expect(html).toContain('class="daemon-log-pre"')
+  expect(html).toContain('last 200 lines')
+  expect(html).toContain('&lt;script')
+  expect(html).not.toContain('<script>')
+  expect(html).toContain('data-daemon-log-copy')
+  expect(html).toContain('data-daemon-log-close')
 })

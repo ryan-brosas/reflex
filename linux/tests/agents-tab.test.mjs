@@ -187,7 +187,7 @@ async function bootApp({agents = [], inbox = [], receipts = [], stopped = [], st
     e.id = m[1]
     els.set(m[1], e)
   }
-  for (const id of ['newSheet', 'mediaLightbox', 'docReader', 'kbdSheet', 'sMenu', 'sSwitcher', 'jumpBottom']) {
+  for (const id of ['newSheet', 'mediaLightbox', 'kbdSheet', 'sMenu', 'sSwitcher', 'jumpBottom']) {
     if (els.has(id)) els.get(id).hidden = true
   }
 

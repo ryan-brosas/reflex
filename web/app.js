@@ -212,16 +212,23 @@
   let termDark = initialSlots.dark
   let termLight = initialSlots.light
   let termLinked = store.get('reflex.termLinked', '1') !== '0'
-  let termEditSlot = isDark() ? 'dark' : 'light'
+  let termMode = store.get('reflex.termMode', 'follow')
+  if (termMode !== 'dark' && termMode !== 'light') termMode = 'follow'
+  let termFont = store.get('reflex.termFont', '')
+  let fontChoices = []
+  let fontsLoaded = false
+  let termThemeQuery = ''
+  let termEditSlot = termMode === 'dark' ? 'dark' : termMode === 'light' ? 'light' : isDark() ? 'dark' : 'light'
   // Themes in $REFLEX_DATA/themes, listed in /themes.json by reflex-themes: an
   // imported file wins over a built-in of the same name (Themes.swift:260-289).
   let importedThemes = {}
   const allThemes = () => ({...THEMES, ...importedThemes})
-  const activeSlot = () => (isDark() ? 'dark' : 'light')
+  const activeSlot = () => (termMode === 'dark' ? 'dark' : termMode === 'light' ? 'light' : isDark() ? 'dark' : 'light')
   const editingSlot = () => (termEditSlot === 'light' ? 'light' : 'dark')
   const termTheme = () => {
-    const name = activeSlot() === 'dark' ? termDark : termLight
-    return allThemes()[name] || THEMES[isDark() ? 'Tokyo Night' : 'Tokyo Night Day']
+    const slot = activeSlot()
+    const name = slot === 'dark' ? termDark : termLight
+    return allThemes()[name] || THEMES[slot === 'dark' ? 'Tokyo Night' : 'Tokyo Night Day']
   }
 
   function applyTermSlot(name, slot) {
@@ -302,6 +309,9 @@
     return `<img class="plogo${mono}" src="/logos/${file}.png" alt="">`
   }
   function macHardwareSvg(d) {
+    if (d?.os === 'linux') {
+      return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="11" rx="2"/><path d="M8 14v3"/><path d="M16 14v3"/><path d="M6 17h12a1 1 0 0 1 1 1v2H5v-2a1 1 0 0 1 1-1Z"/><circle cx="15.5" cy="18.5" r="0.7" fill="currentColor"/></svg>`
+    }
     const hay = `${d.name || ''} ${d.host || ''} ${d.model || ''}`.toLowerCase()
     if (hay.includes('mini')) {
       return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="2.5"/><circle cx="17.5" cy="12" r="0.8" fill="currentColor"/><path d="M6 12h4"/></svg>`
@@ -319,11 +329,8 @@
   let navBackInFlight = false
   let navBackResetTimer = null
 
-  let docReaderOpen = false
-
   function hasFeedOverlay() {
     if (feedRepliesOpen.size > 0) return true
-    if (docReaderOpen) return true
     if ($('mediaLightbox') && !$('mediaLightbox').hidden) return true
     return false
   }
@@ -563,6 +570,8 @@
   // again, and never believed for longer than APPROVALS_FRESH_MS.
   let approvals = null
   let daemonSettings = null
+  let deferredSettingsRender = false
+  let planUsageInFlight = null
   // Whether reflexd saw this page as the desktop itself (GET /api/settings says
   // `local`), null until it has said. Desktop-only actions (Show in Files, Show
   // themes folder) are drawn only for true: a phone gets a 403 from them.
@@ -571,8 +580,11 @@
   let approvalsBusy = false
   let daemonSettingsError = ''
   let daemonSettingsBusy = false
-  let openInTargets = null
-  let openInBusy = false
+  let extraFolders = []
+  let extraFoldersLoaded = false
+  let daemonLogText = ''
+  let daemonLogOpen = false
+  let daemonLogBusy = false
   let hotkeyBusy = false
   let routeKeyBusy = ''
   let routeKeyNote = ''
@@ -584,17 +596,17 @@
   let machineBusy = ''
   let confirmMachineRemove = ''
   let moveBusy = false
-  let confirmProfileRemove = ''
-  let profileBusy = ''
+  let profilesPollTimer = null
+  let profilesRefreshing = false
   let pairResult = null
   let pairBusy = false
   let pairActionError = ''
+  let pairStartedAt = 0
+  let pairExpiresAt = 0
+  let pairPollTimer = null
   let confirmRotateToken = false
   let rotateBusy = false
   let tailscaleBusy = false
-  let railStatusData = null
-  let railBusy = false
-  let peekPinnedLocal = null
   let updatesBusy = false
   let updateToolBusy = ''
   let hooksStatusData = null
@@ -939,6 +951,14 @@
     }
   }
 
+  function applyTermMode(nextMode) {
+    termMode = nextMode === 'dark' || nextMode === 'light' ? nextMode : 'follow'
+    store.set('reflex.termMode', termMode)
+    termEditSlot = termMode === 'dark' ? 'dark' : termMode === 'light' ? 'light' : isDark() ? 'dark' : 'light'
+    applyTheme()
+    if (activeTab === 'settings') render(true)
+  }
+
   function applyAppearance() {
     if (appearance === 'system') delete document.documentElement.dataset.theme
     else document.documentElement.dataset.theme = appearance
@@ -1178,7 +1198,7 @@
     ws.addEventListener('open', () => {
       offline = false
       void refreshConfig()
-      if (activeTab === 'settings' && linuxHubHere()) void refreshSetup()
+      if (activeTab === 'settings' && linuxHubHere()) void refreshNewKeyword()
     })
     ws.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string') return
@@ -2032,7 +2052,6 @@
     lb.hidden = false
     if (activeTab === 'feed') {
       syncNavHistory()
-      syncFeedKeys()
     }
   }
 
@@ -2045,13 +2064,8 @@
     if (img) img.src = ''
     if (activeTab === 'feed') {
       if (!opts.fromPop) syncNavHistory()
-      syncFeedKeys()
     }
   }
-
-  let docReaderSeq = 0
-  let docReaderRawText = ''
-  let docReaderCloseTimer = null
 
   function isReadableDocPath(rawPath) {
     const clean = String(rawPath || '').split('?')[0].split('#')[0]
@@ -2071,138 +2085,6 @@
   function isMarkdownDocPath(rawPath) {
     const clean = String(rawPath || '').split('?')[0].split('#')[0]
     return /\.(?:md|markdown|mdx)$/i.test(clean)
-  }
-
-  function renderTsvTableHtml(raw) {
-    const lines = String(raw || '')
-      .replace(/\r\n?/g, '\n')
-      .split('\n')
-      .filter((l) => l.trim().length > 0)
-    if (lines.length < 2 || lines.length > 300) return `<pre class="doc-reader-raw">${esc(raw)}</pre>`
-    const rows = lines.map((l) => l.split('\t'))
-    const cols = rows[0].length
-    if (cols < 2) return `<pre class="doc-reader-raw">${esc(raw)}</pre>`
-    const head = `<thead><tr>${rows[0].map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>`
-    const body = `<tbody>${rows
-      .slice(1)
-      .map((r) => `<tr>${Array.from({length: cols}, (_, i) => `<td>${esc(r[i] ?? '')}</td>`).join('')}</tr>`)
-      .join('')}</tbody>`
-    return `<div class="md-table-wrap"><table class="md-table">${head}${body}</table></div>`
-  }
-
-  async function openDocReader(path, machine = '', label = '') {
-    const modal = $('docReader')
-    const titleEl = $('docReaderTitle')
-    const pathEl = $('docReaderPath')
-    const bodyEl = $('docReaderBody')
-    const copyBtn = $('docReaderCopy')
-    if (!modal || !bodyEl) return
-    if (docReaderCloseTimer) {
-      clearTimeout(docReaderCloseTimer)
-      docReaderCloseTimer = null
-    }
-    const seq = ++docReaderSeq
-    docReaderRawText = ''
-    const cleanPath = String(path || '').trim()
-    const display = label || cleanPath
-    if (titleEl) titleEl.textContent = leaf(display || cleanPath) || 'Document'
-    if (pathEl) pathEl.textContent = machine ? `${machine} · ${display}` : display
-    if (copyBtn) {
-      copyBtn.disabled = true
-      copyBtn.textContent = 'Copy'
-    }
-    bodyEl.innerHTML = `<div class="doc-reader-state">Loading ${esc(leaf(display || cleanPath) || 'document')}…</div>`
-    docReaderOpen = true
-    modal.hidden = false
-    modal.dataset.docMachine = machine || ''
-    if (activeTab === 'feed') {
-      syncNavHistory()
-      syncFeedKeys()
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => modal.classList?.add('open'))
-    } else {
-      modal.classList?.add('open')
-    }
-    try {
-      const url = feedMediaUrl({path: cleanPath, machine}, machine)
-      const res = await fetch(url, {credentials: 'same-origin'})
-      if (seq !== docReaderSeq) return
-      if (!res.ok) {
-        let errText = `Could not open file (${res.status})`
-        try {
-          const j = await res.json()
-          if (j?.error) errText = j.error
-        } catch {}
-        bodyEl.innerHTML = `<div class="doc-reader-state err">${esc(errText)}</div>`
-        return
-      }
-      const text = await res.text()
-      if (seq !== docReaderSeq) return
-      docReaderRawText = text
-      if (copyBtn) copyBtn.disabled = !text
-      if (!text.trim()) {
-        bodyEl.innerHTML = `<div class="doc-reader-state">File is empty.</div>`
-      } else if (isMarkdownDocPath(cleanPath)) {
-        bodyEl.innerHTML = `<div class="doc-reader-md">${renderFeedMd(text)}</div>`
-      } else if (/\.tsv$/i.test(cleanPath)) {
-        bodyEl.innerHTML = `<div class="doc-reader-md">${renderTsvTableHtml(text)}</div>`
-      } else {
-        bodyEl.innerHTML = `<pre class="doc-reader-raw">${esc(text)}</pre>`
-      }
-      bodyEl.scrollTop = 0
-    } catch {
-      if (seq !== docReaderSeq) return
-      bodyEl.innerHTML = `<div class="doc-reader-state err">Network error loading file.</div>`
-    }
-  }
-
-  function closeDocReader(opts = {}) {
-    const modal = $('docReader')
-    if (!modal || (!docReaderOpen && modal.hidden)) return
-    docReaderOpen = false
-    docReaderSeq++
-    modal.classList?.remove('open')
-    if (docReaderCloseTimer) clearTimeout(docReaderCloseTimer)
-    docReaderCloseTimer = setTimeout(() => {
-      modal.hidden = true
-      docReaderCloseTimer = null
-    }, 280)
-    if (activeTab === 'feed') {
-      if (!opts.fromPop) syncNavHistory()
-      syncFeedKeys()
-    }
-  }
-
-  // A text the page already holds, in the same sheet a file is read in: the
-  // daemon log comes back as text from GET /api/action, and nothing of it is
-  // written under web/, which is served without the token (ADR 0004).
-  function openTextReader(title, sub, text) {
-    const modal = $('docReader')
-    const titleEl = $('docReaderTitle')
-    const pathEl = $('docReaderPath')
-    const bodyEl = $('docReaderBody')
-    const copyBtn = $('docReaderCopy')
-    if (!modal || !bodyEl) return
-    if (docReaderCloseTimer) {
-      clearTimeout(docReaderCloseTimer)
-      docReaderCloseTimer = null
-    }
-    docReaderSeq++
-    docReaderRawText = String(text == null ? '' : text)
-    if (titleEl) titleEl.textContent = String(title || 'Document')
-    if (pathEl) pathEl.textContent = String(sub || '')
-    if (copyBtn) {
-      copyBtn.disabled = docReaderRawText === ''
-      copyBtn.textContent = 'Copy'
-    }
-    bodyEl.innerHTML = docReaderRawText.trim()
-      ? `<pre class="doc-reader-raw">${esc(docReaderRawText)}</pre>`
-      : `<div class="doc-reader-state">Nothing in it.</div>`
-    docReaderOpen = true
-    modal.hidden = false
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => modal.classList?.add('open'))
-    else modal.classList?.add('open')
   }
 
   // ---------- Desktops (Voxl) API ----------
@@ -2343,6 +2225,11 @@
   }
 
   async function openMacPermissions(machine, pane) {
+    const dev = (desktops || []).find((x) => x && x.id === machine)
+    if (dev?.os === 'linux' || (!dev && linuxHubHere())) {
+      toast('Permissions are managed by your desktop environment.')
+      return
+    }
     try {
       const res = await api('/api/desktops/permissions', {machine, pane})
       toast(res.message || (res.ok ? 'Opened System Settings' : 'Failed'), {bad: !res.ok})
@@ -2727,8 +2614,8 @@
         }
       }
       if (machines.length > 0) {
-        filtersHtml += `<button type="button" class="pill" data-fmachine="all" aria-pressed="${filterMachine === 'all'}">All Macs</button>`
-        filtersHtml += `<button type="button" class="pill" data-fmachine="local" aria-pressed="${filterMachine === 'local'}">This Mac</button>`
+        filtersHtml += `<button type="button" class="pill" data-fmachine="all" aria-pressed="${filterMachine === 'all'}">${linuxHubHere() ? 'All machines' : 'All Macs'}</button>`
+        filtersHtml += `<button type="button" class="pill" data-fmachine="local" aria-pressed="${filterMachine === 'local'}">${linuxHubHere() ? 'This desktop' : 'This Mac'}</button>`
         for (const m of machines) {
           filtersHtml += `<button type="button" class="pill" data-fmachine="${esc(m)}" aria-pressed="${filterMachine === m}">${esc(m)}</button>`
         }
@@ -2927,7 +2814,7 @@
   function renderAgentsInto(shell) {
     if (!state) {
       agentsMounted = false
-      shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? 'Cannot reach your Mac' : 'Connecting to reflexd…'}</b>${offline ? 'Check Tailscale or Wi-Fi and pull to refresh.' : 'Loading live agents and inbox.'}</div></div></div>`
+      shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? (linuxHubHere() ? 'Cannot reach your desktop' : 'Cannot reach your Mac') : 'Connecting to reflexd…'}</b>${offline ? 'Check Tailscale or Wi-Fi and pull to refresh.' : 'Loading live agents and inbox.'}</div></div></div>`
       return
     }
     syncFeedLiveReplyTick()
@@ -2941,7 +2828,7 @@
         <div class="search-panel" id="agentsSearchPanel"${parts.showSearch ? '' : ' hidden'}>
           <div class="search-row">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" opacity="0.5"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input type="search" id="agentSearch" placeholder="Search agents, harnesses, folders, or Macs…" value="${esc(searchQuery)}" autocomplete="off" spellcheck="false">
+            <input type="search" id="agentSearch" placeholder="${linuxHubHere() ? 'Search agents, harnesses, folders, or machines…' : 'Search agents, harnesses, folders, or Macs…'}" value="${esc(searchQuery)}" autocomplete="off" spellcheck="false">
             <span class="search-count" id="agentSearchCount"${parts.countText ? '' : ' hidden'}>${esc(parts.countText)}</span>
             <button type="button" class="search-clear" id="agentSearchClear" data-clear-search aria-label="Clear search"${searchQuery ? '' : ' hidden'}>×</button>
           </div>
@@ -3021,43 +2908,6 @@
     setHtmlIfChanged(q('#agentsBody'), parts.bodyHtml)
   }
 
-  function renderDesktopSetupCard() {
-    const localDesk = (desktops || []).find((d) => d && d.local) || null
-    if (!linuxHubHere() && localDesk?.os !== 'linux') return ''
-    const checkBy = (re) => (setupChecks || []).find((r) => r && re.test(`${r.id} ${r.title}`))
-    const voxlOk = localDesk ? localDesk.voxlInstalled !== false && localDesk.errorCode !== 'not_installed' : null
-    const portalChk = checkBy(/portal|wayland|screen|desktop-portal/i)
-    const portalOk = localDesk?.errorCode === 'screen_recording_denied' ? false : portalChk ? portalChk.ok : null
-    const tsOn = tailscaleState?.state === 'on'
-    const tsDetail = tsOn
-      ? `HTTPS on${tailscaleState.port ? ` · port ${tailscaleState.port}` : ''}`
-      : tailscaleState
-        ? tailscaleValue(tailscaleState)
-        : 'Not checked'
-    const camChk = checkBy(/cam|v4l2/i)
-    const camOk = camChk ? camChk.ok : null
-    const row = (label, ok, detail, extra = '') => {
-      const cls = ok === true ? 'ok' : ok === false ? 'bad' : ''
-      return `<div class="desk-setup-row"><span class="desk-setup-state"><i class="desk-setup-dot ${cls}"></i><b>${esc(label)}</b></span><span>${esc(detail)}${extra}</span></div>`
-    }
-    const tsBtn =
-      desktopHere() && !tsOn
-        ? ` <button type="button" class="btn sm" data-tailscale-action="on"${tailscaleBusy ? ' disabled' : ''}>${tailscaleBusy ? 'Enabling…' : 'Enable HTTPS'}</button>`
-        : ''
-    return `<div class="section" data-desktops-setup><div class="desk-setup-card">
-      <div class="desk-setup-head">
-        <b>This Linux - Setup &amp; Permissions</b>
-        <a href="#settings" class="btn sm" data-open-settings-pane="setup">All Settings…</a>
-      </div>
-      <div class="desk-setup-rows">
-        ${row('voxl', voxlOk, localDesk?.voxlInstalled === false ? 'Not installed' : localDesk?.voxlVersion ? `Ready · v${localDesk.voxlVersion}` : localDesk ? 'Ready' : 'Checking…')}
-        ${row('Wayland portal', portalOk, localDesk?.errorCode === 'screen_recording_denied' ? 'Permission denied' : portalChk ? portalChk.detail || (portalChk.ok ? 'Ready' : 'Missing') : 'Checked in Setup')}
-        ${row('Tailscale HTTPS', tsOn, tsDetail, tsBtn)}
-        ${row('Camera', camOk, camChk ? camChk.detail || (camChk.ok ? 'Ready' : 'Not ready') : 'Optional (v4l2loopback)')}
-      </div>
-    </div></div>`
-  }
-
   function renderDesktopsTab() {
     const isSecure = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]'
     let h = renderTopBar()
@@ -3078,8 +2928,6 @@
         </div>
       </div>`
     }
-
-    h += renderDesktopSetupCard()
 
     if (desktopsError && desktops.length === 0) {
       h += `<div class="section" data-desktops-error><div class="group"><div class="desk-err-card">
@@ -3136,10 +2984,11 @@
                     : 'Ready'
 
         let errBlock = ''
+        const isMacDesk = d.os !== 'linux'
         if (d.error && !live) {
           const showInstall = d.errorCode === 'not_installed'
-          const showScreenPerm = d.errorCode === 'screen_recording_denied'
-          const showAccPerm = d.errorCode === 'accessibility_denied' || d.accessibilityWarning
+          const showScreenPerm = isMacDesk && d.errorCode === 'screen_recording_denied'
+          const showAccPerm = isMacDesk && (d.errorCode === 'accessibility_denied' || d.accessibilityWarning)
           const installCmd =
             d.os === 'linux'
               ? 'sudo apt-get install -y libx264-dev libopus-dev libyuv-dev libx11-dev libxfixes-dev libxdamage-dev libxrandr-dev libxtst-dev libxi-dev libxext-dev libpulse-dev libclang-dev clang esbuild pkg-config && cargo install --locked voxl-server'
@@ -3158,7 +3007,7 @@
                 : ''
             }
           </div>`
-        } else if (d.accessibilityWarning && live) {
+        } else if (isMacDesk && d.accessibilityWarning && live) {
           errBlock = `<div class="dcard-err">
             Accessibility permission is missing on ${esc(d.name || d.id)} — video works, input is blocked.
             <div style="margin-top:8px"><button type="button" class="btn sm" data-perm-machine="${esc(d.id)}" data-perm-pane="accessibility">Open Accessibility Settings</button></div>
@@ -3173,7 +3022,9 @@
         const micTag = d.micDevice
           ? `<span class="dcard-tag ok">Mic · ${esc(d.micDevice)}</span>`
           : d.micMissingLoopback
-            ? `<span class="dcard-tag" title="Install BlackHole 2ch on this Mac for phone microphone passthrough">No mic loopback (brew install blackhole-2ch)</span>`
+            ? d.os === 'linux'
+              ? `<span class="dcard-tag" title="Configure a PipeWire or PulseAudio virtual loopback sink for phone microphone passthrough">No mic loopback (PipeWire/PulseAudio loopback)</span>`
+              : `<span class="dcard-tag" title="Install BlackHole 2ch on this Mac for phone microphone passthrough">No mic loopback (brew install blackhole-2ch)</span>`
             : ''
 
         const localSub = d.os === 'linux' ? 'This desktop' : 'This Mac'
@@ -3461,18 +3312,9 @@
     return 'reflexd is not answering yet.'
   }
 
-  function setupLatencyLabel() {
-    if (!routePing) return 'untested'
-    if (routePing.state === 'testing') return 'asking…'
-    if (routePing.state === 'ok') return `${routePing.ms} ms`
-    return 'not answering'
-  }
-
   function paintRouteTest() {
     const el = $('routeTest')
     if (el) el.textContent = routeTestLine()
-    const lat = $('setupLatency')
-    if (lat) lat.textContent = setupLatencyLabel()
   }
 
   // One tiny typed call through reflexd, to prove the credentials and read
@@ -3627,12 +3469,70 @@
   // (readData).
   async function refreshPlanUsage() {
     if (!linuxHubHere() || !profilesPaneVisible()) return
+    if (planUsageInFlight) return planUsageInFlight
     const plan = globalThis.ReflexPlanUsage
-    const next = await readData(() => dataFile('profile-usage.json'), (rows) => (plan && Array.isArray(rows) ? plan.parse(rows) : null))
-    if (next === undefined) return
-    const before = planUsageSignature(planUsage)
-    planUsage = next
-    if (activeTab === 'settings' && planUsageSignature(planUsage) !== before) render()
+    planUsageInFlight = (async () => {
+      const next = await readData(() => dataFile('profile-usage.json'), (rows) => (plan && Array.isArray(rows) ? plan.parse(rows) : null))
+      if (next === undefined) return
+      const before = planUsageSignature(planUsage)
+      planUsage = next
+      if (activeTab === 'settings' && planUsageSignature(planUsage) !== before) render()
+    })().finally(() => {
+      planUsageInFlight = null
+    })
+    return planUsageInFlight
+  }
+
+  async function triggerProfilesRefresh(quiet = false) {
+    if (profilesRefreshing) return
+    profilesRefreshing = true
+    if (!quiet && activeTab === 'settings') render(true)
+    try {
+      const res = await runAction('profilesRefresh')
+      if (res && res.ok) {
+        if (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) profilesSnap = res.data
+        await refreshProfiles(true)
+        await refreshPlanUsage()
+        if (!quiet) toast('Refreshed profiles')
+      } else if (!quiet) {
+        toast((res && res.text) || 'Could not refresh profiles', {bad: true})
+      }
+    } catch (err) {
+      if (!quiet) toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not refresh profiles.', {bad: true})
+    } finally {
+      profilesRefreshing = false
+      if (activeTab === 'settings') render(true)
+    }
+  }
+
+  function syncProfilesLoop() {
+    const want = authed && profilesPaneVisible() && !document.hidden
+    if (want && !profilesPollTimer) {
+      profilesPollTimer = setInterval(() => {
+        if (!document.hidden && profilesPaneVisible()) {
+          void refreshProfiles(true)
+          void refreshPlanUsage()
+        }
+      }, 15_000)
+    } else if (!want && profilesPollTimer) {
+      clearInterval(profilesPollTimer)
+      profilesPollTimer = null
+    }
+  }
+
+  async function maybeRefreshProfilesOnOpen() {
+    void refreshProfiles(true)
+    await refreshPlanUsage()
+    if (!linuxHubHere() || !profilesPaneVisible() || profilesRefreshing) return
+    const stale =
+      !planUsage ||
+      planUsage.size === 0 ||
+      [...planUsage.values()].some((u) => {
+        if (!u || !u.at) return true
+        const ms = u.at < 1e12 ? u.at * 1000 : u.at
+        return Date.now() - ms > 180_000
+      })
+    if (stale) void triggerProfilesRefresh(true)
   }
 
   // What reflex-keys says about one profile's login: true, false, or null
@@ -3786,41 +3686,28 @@
       line = says.join(' · ')
     }
     const warnings = login && Array.isArray(login.warnings) ? login.warnings : []
+    const currentMachines = login && Array.isArray(login.current) ? login.current : []
     const behind = login && Array.isArray(login.behind) ? login.behind : []
-    const acts = []
-    if (missing) {
-      acts.push(
-        `<button type="button" class="btn sm" data-prof-login="${esc(spec)}"${profileBusy === `login:${spec}` ? ' disabled' : ''}>${profileBusy === `login:${spec}` ? 'Opening…' : 'Sign in'}</button>`,
-      )
-    } else if (!isDefault) {
-      acts.push(
-        `<button type="button" class="btn sm" data-prof-default="${esc(spec)}"${profileBusy === `default:${spec}` ? ' disabled' : ''}>${profileBusy === `default:${spec}` ? 'Saving…' : 'Make default'}</button>`,
-      )
-    }
-    if (confirmProfileRemove === spec) {
-      acts.push(
-        `<button type="button" class="btn sm danger" data-prof-remove-yes="${esc(spec)}"${profileBusy === `remove:${spec}` ? ' disabled' : ''}>${profileBusy === `remove:${spec}` ? 'Removing…' : 'Confirm remove'}</button>` +
-          `<button type="button" class="btn sm" data-prof-remove-no>Cancel</button>`,
-      )
-    } else {
-      acts.push(
-        `<button type="button" class="btn sm" data-prof-remove="${esc(spec)}" title="Remove ${esc(spec)} (its login and sessions here are deleted)">Remove…</button>`,
-      )
-    }
+    const syncChips =
+      currentMachines.length || behind.length
+        ? `<div class="prof-sync-chips">${currentMachines
+            .map((m) => `<span class="prof-chip current" data-prof-chip="current" title="Current on ${esc(m)}">${esc(m)}</span>`)
+            .join('')}${behind
+            .map((m) => `<span class="prof-chip behind" data-prof-chip="behind" title="Behind on ${esc(m)}">${esc(m)} · behind</span>`)
+            .join('')}</div>`
+        : ''
     return (
       '<div class="prof-card"><div class="prof-top"><span class="prof-spec">' +
       specHtml(spec) +
       '</span>' +
       (isDefault ? '<span class="prof-chip">default here</span>' : '') +
-      '<span class="prof-acts">' +
-      acts.join('') +
-      '</span></div><div class="prof-line"><i class="prof-dot ' +
+      '</div><div class="prof-line"><i class="prof-dot ' +
       tone +
       '"></i><span>' +
       esc(line) +
       '</span></div>' +
+      syncChips +
       warnings.map((w) => `<div class="prof-warn">${esc(String(w))}</div>`).join('') +
-      (behind.length ? `<div class="prof-warn">Behind on ${esc(behind.join(', '))}</div>` : '') +
       (usage && globalThis.ReflexPlanUsage
         ? globalThis.ReflexPlanUsage.barsHtml(usage, kind, HARNESS_TINT[kind] || '', Date.now(), esc)
         : '') +
@@ -3914,7 +3801,7 @@
     }
     h += '<div class="section"><div class="label">Accounts'
     h +=
-      `<button type="button" class="prof-refresh" data-prof-refresh${profileBusy === 'refresh' ? ' disabled' : ''}>${profileBusy === 'refresh' ? 'Refreshing…' : 'Refresh'}</button>`
+      `<button type="button" class="prof-refresh" data-prof-refresh${profilesRefreshing ? ' disabled' : ''}>${profilesRefreshing ? 'Refreshing…' : 'Refresh'}</button>`
     h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div>'
     h +=
       '<div class="prof-detail">Usage is each plan\'s, as Claude, ChatGPT and Antigravity report it, ' +
@@ -3934,23 +3821,6 @@
       ? '<div class="prof-detail">Sign in to a profile in a terminal, then hand it to this desktop to keep fresh and share.</div>'
       : '<div class="prof-detail">Sign in to a profile in a terminal. It is kept under ~/.reflex/profiles on this desktop; a Mac that keeps logins fresh hands it out (there: reflex keys seed).</div>'
     h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
-    h += '</div></div>'
-
-    const current = effectiveDefaultMachineScope()
-    const spots = [{name: '', label: 'This desktop'}]
-    for (const m of knownMachines()) spots.push({name: m, label: machineOnlineState(m) === 'offline' ? `${m} (away)` : m})
-    h += '<div class="section"><div class="label">Start new sessions on</div><div class="group" style="padding:14px">'
-    h +=
-      '<div class="seg">' +
-      spots
-        .map((p) => {
-          const on = p.name === current
-          return `<button type="button" data-default-machine="${esc(p.name)}" aria-pressed="${on}">${esc(p.label)}</button>`
-        })
-        .join('') +
-      '</div>'
-    h +=
-      '<div class="prof-detail" style="padding:10px 0 0">Applies when routing or the Ask bar starts a session and you named no machine; @vps in the Ask bar picks another for one session.</div>'
     h += '</div></div>'
     return h
   }
@@ -4125,25 +3995,6 @@
     void loadGate()
   }
 
-  // "Veto: never run it": reflexd stops the deferred command from running when
-  // the turn settles (POST /api/gate/veto {pane}).
-  async function vetoGateDecision(pane) {
-    const p = String(pane || '')
-    if (gateBusy || !GATE_PANE.test(p) || p.includes('..')) return
-    gateBusy = true
-    gateNote = ''
-    gateNoteIsReadErr = false
-    try {
-      await api('/api/gate/veto', {pane: p})
-      gateNote = 'Vetoed: that command will not run when the turn settles.'
-    } catch {
-      gateNote = 'Could not veto that command.'
-    }
-    gateBusy = false
-    if (gatePaneVisible()) render()
-    void loadGate()
-  }
-
   // The Mac's Permission Guard section (RoutingPane.swift:558-800): three mode
   // cards each with its own words, the When away picker with the presence it
   // decided on, every TUI undo step, the shadow switch, and the decisions list
@@ -4216,20 +4067,13 @@
         const command = String((e && e.command) || '')
         const reason = String((e && e.reason) || '')
         const detail = command || reason
-        const canVeto = (raw === 'defer' || raw === 'reject_hard') && GATE_PANE.test(pane) && !pane.includes('..')
-        const tail = canVeto
-          ? `<button type="button" class="btn sm danger" data-gate-veto="${esc(pane)}"${off}>Veto</button>`
-          : ''
-        const meta = [String((e && e.source) || ''), Number(e && e.jevMs) ? `${Number(e.jevMs)}ms` : '', gateAgo(e && e.at)]
-          .filter(Boolean)
-          .join(' \u00b7 ')
         return `<div class="pref-row gate-decision"><button type="button" class="gate-open" data-gate-expand="${esc(
           key,
         )}" aria-expanded="${open}"${off}><b>${esc(badge)}</b>${where ? `<span>${esc(where)}</span>` : ''}${
           detail && !open ? `<span class="gate-cmd">${esc(detail)}</span>` : ''
         }${meta ? `<span class="gate-when">${esc(meta)}</span>` : ''}</button>${
           open && detail ? `<div class="gate-detail">${command ? `<code>${esc(command)}</code>` : ''}${reason ? `<span>${esc(reason)}</span>` : ''}</div>` : ''
-        }${tail}</div>`
+        }</div>`
       })
       .join('')
 
@@ -4268,9 +4112,29 @@
         <div><b>Shadow mode</b><span>Log the verdict and answer nothing.</span></div>
         <button type="button" class="btn sm" data-gate-shadow="${k.shadow ? 'off' : 'on'}"${off}>${k.shadow ? 'On' : 'Off'}</button>
       </div>
-      <div class="pref-row">
-        <div><b>Harness hooks</b><span>Installed per harness from the bar: Peek's chips, or <code class="md-code">reflex gate install</code>. reflexd does not report which hooks exist, so this page does not guess.</span></div>
-      </div>
+      ${(() => {
+        const hookNames = settingsRegistry()?.HOOK_HARNESS_LIST || ['claude', 'codex', 'pi', 'opencode', 'agy']
+        const hMap = hooksStatusData && typeof hooksStatusData === 'object' ? hooksStatusData : null
+        const hooksRowsHtml = hMap
+          ? hookNames
+              .filter((name) => Object.prototype.hasOwnProperty.call(hMap, name))
+              .map((name) => {
+                const val = hMap[name]
+                const installed = name === 'codex' ? val === 'hook' : val === true
+                const label = name === 'codex' ? (val === 'hook' ? 'Native Hook' : 'TUI Watcher') : installed ? 'Installed' : 'Not installed'
+                return `<div class="pref-row"><div><b>${esc(name)}</b><span>${esc(label)}</span></div>${
+                  installed
+                    ? `<button type="button" class="btn sm" data-hooks-remove="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Remove</button>`
+                    : `<button type="button" class="btn sm primary" data-hooks-install="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Install</button>`
+                }</div>`
+              })
+              .join('')
+          : `<div class="pref-row"><div><b>Permission Guard hooks</b><span>Check or install native PermissionRequest hooks for installed harnesses.</span></div></div>`
+        return `<div class="gate-hooks" data-hooks-section>
+          <div class="pref-row"><div><b>Harness hooks</b><span>Installed per harness from here or <code class="md-code">reflex gate install</code>.</span></div><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-status${hooksBusy ? ' disabled' : ''}>${hooksBusy ? 'Checking…' : 'Check'}</button><button type="button" class="btn sm primary" data-hooks-install="all"${hooksBusy ? ' disabled' : ''}>Install all</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy ? ' disabled' : ''}>Remove all</button></div></div>
+          ${hooksRowsHtml}
+        </div>`
+      })()}
       <div class="pref-row">
         <div><b>Recent decisions</b><span>${countsLine}</span></div>
         <div class="gate-tools">
@@ -4376,7 +4240,8 @@
     const total = l.corrections.length + l.sends.length
     const empty = total === 0
     const off = memoryBusy ? ' disabled' : ''
-    const provider = (setupState && setupState.providerName) || 'The decision model'
+    const provId = currentSettingsObj().jevProvider || 'typesafe'
+    const provider = SETUP_PROVIDERS[provId] || 'The decision model'
 
     const confirmRow = memoryConfirm
       ? `<div class="pref-row mem-confirm"><div><b>Forget all routing memory?</b><span>${esc(memoryClearLine())} ${esc(
@@ -4485,6 +4350,11 @@
     if (typeof v.bind !== 'string' || !/^[0-9a-zA-Z.:]{1,64}$/.test(v.bind)) return null
     const port = typeof v.port === 'number' && v.port > 0 && v.port < 65536 ? Math.floor(v.port) : null
     if (port === null) return null
+    const pairState = ['off', 'open', 'paired', 'expired'].includes(v.pairState)
+      ? v.pairState
+      : v.pairing === true
+        ? 'open'
+        : 'off'
     return {
       on: v.on === true,
       bind: v.bind,
@@ -4492,12 +4362,50 @@
       url: typeof v.url === 'string' && /^http:\/\/[0-9a-zA-Z.:]{1,64}:\d{1,5}$/.test(v.url) ? v.url : '',
       tailnet: v.tailnet === true,
       pairing: v.pairing === true,
+      pairState,
       at: typeof v.at === 'number' && v.at > 0 ? Math.floor(v.at) : null,
     }
   }
 
   function remoteKey(s) {
-    return s ? `${s.on}:${s.bind}:${s.url}:${s.tailnet}:${s.pairing}` : ''
+    return s ? `${s.on}:${s.bind}:${s.url}:${s.tailnet}:${s.pairing}:${s.pairState}` : ''
+  }
+
+  function phonePaneVisible() {
+    if (!authed || activeTab !== 'settings') return false
+    const rx = settingsRegistry()
+    return !rx || settingsNav.pane === 'phone'
+  }
+
+  function stopPairPoll() {
+    if (pairPollTimer) {
+      clearInterval(pairPollTimer)
+      pairPollTimer = null
+    }
+  }
+
+  function pairingStatusKind(r) {
+    if (!pairStartedAt && !pairResult) return 'idle'
+    if (r && (r.pairState === 'paired' || (pairStartedAt > 0 && r.pairing === false))) return 'paired'
+    if ((r && r.pairState === 'expired') || (pairExpiresAt > 0 && Date.now() > pairExpiresAt)) return 'expired'
+    return pairResult ? 'open' : 'idle'
+  }
+
+  function syncPairPoll() {
+    const kind = pairingStatusKind(remoteState)
+    const want = authed && phonePaneVisible() && kind === 'open'
+    if (want && !pairPollTimer) {
+      pairPollTimer = setInterval(() => {
+        if (pairExpiresAt > 0 && Date.now() > pairExpiresAt) {
+          stopPairPoll()
+          if (phonePaneVisible()) render()
+          return
+        }
+        void refreshRemote()
+      }, 1500)
+    } else if (!want) {
+      stopPairPoll()
+    }
   }
 
   async function refreshRemote() {
@@ -4508,6 +4416,7 @@
     } catch {}
     const before = remoteKey(remoteState)
     remoteState = next
+    syncPairPoll()
     if (activeTab === 'settings' && remoteKey(remoteState) !== before) render()
   }
 
@@ -4556,14 +4465,25 @@
         ? pairResult.svg
         : ''
     const pairUrl = pairResult && typeof pairResult.url === 'string' ? pairResult.url : ''
+    const pairStatus = pairingStatusKind(r)
     h += `<div class="pref-row">
-        <div><b>Pair a phone</b><span>Generates a one-time pairing link and QR code, good for ten minutes.${r.pairing ? ' A pairing code is live now.' : ''}</span></div>
+        <div><b>Pair a phone</b><span>Generates a one-time pairing link and QR code, good for ten minutes.${r.pairing && pairStatus !== 'paired' ? ' A pairing code is live now.' : ''}</span></div>
         <button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>${pairBusy ? 'Pairing…' : 'Pair'}</button>
       </div>`
     if (pairActionError) {
       h += `<div class="pref-row"><div><span style="color:var(--red)">${esc(pairActionError)}</span></div></div>`
     }
-    if (pairUrl || safeSvg) {
+    if (pairStatus === 'paired') {
+      h += `<div class="pair-qr-box pair-done" data-pair-result>
+        <b>Your phone is in</b>
+        <span>Add the page to your Home Screen to keep it one tap away.</span>
+      </div>`
+    } else if (pairStatus === 'expired') {
+      h += `<div class="pair-qr-box pair-expired" data-pair-result>
+        <b>This code expired</b>
+        <div><button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>New Code</button></div>
+      </div>`
+    } else if (pairUrl || safeSvg) {
       h += `<div class="pair-qr-box" data-pair-result>`
       if (safeSvg) h += `<div class="pair-qr-svg"><img alt="Pairing QR" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeSvg)}"></div>`
       if (pairUrl) {
@@ -4768,13 +4688,9 @@
     document.documentElement.dataset.reflexBuild = build
   }
 
-  // Linux setup snapshot (linux/bin/reflex-roots -> setup.json, read at
-  // /api/data/setup.json behind the token): account name,
-  // roots, installed harnesses on PATH, default harness, and decision provider.
+  // Linux harness & decision provider constants (sourced from /api/settings and /api/config).
   // Gated strictly on linuxHubHere(), never browser UA.
-  const SETUP_BIN = 'reflex-roots'
   const SETUP_HARNESSES = ['claude', 'codex', 'pi', 'pi-fabric', 'opencode', 'amp', 'grok', 'agy']
-  const REPORTING_HARNESSES = ['claude', 'pi', 'pi-fabric']
   const SETUP_PROVIDERS = {
     typesafe: 'TypeSafe Jev',
     gemini: 'Gemini Decision',
@@ -4783,90 +4699,11 @@
     openrouter: 'OpenRouter',
     vercel: 'Vercel',
   }
-  let setupState = null
-  // Setup's live checks (SettingsView-1.1, SetupState.update): the doctor's
-  // rows through the allowlisted `doctor` action, re-run while Settings is
-  // open so the sidebar badge and the list stay live.
-  let setupChecks = null
-  let setupChecksBusy = false
-  let setupChecksTimer = null
-  let setupChecksSig = ''
   let rootsAddPath = ''
-  let renderedSetupKey = ''
   // Settings › Projects › New projects: the phrase the Ask bar treats as a new
   // folder (Settings.swift:21,108). null until GET /api/settings answers.
   let newKeyword = null
   let newKeywordDraft = ''
-
-  function parseSetup(raw) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-    const harnesses = Array.isArray(raw.harnesses)
-      ? raw.harnesses.filter((x) => typeof x === 'string' && x.trim())
-      : []
-    const installed = Array.isArray(raw.installed)
-      ? raw.installed.filter((x) => typeof x === 'string' && x.trim())
-      : []
-    const roots = Array.isArray(raw.roots)
-      ? raw.roots.filter((x) => typeof x === 'string' && /^(\/|~)/.test(x.trim()))
-      : []
-    const provider = typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : 'typesafe'
-    return {
-      user: typeof raw.user === 'string' ? raw.user.trim() : '',
-      rootsMode: raw.rootsMode === 'explicit' ? 'explicit' : 'auto',
-      rootsRaw: typeof raw.rootsRaw === 'string' ? raw.rootsRaw.trim() : 'auto',
-      roots,
-      harness: typeof raw.harness === 'string' && raw.harness.trim() ? raw.harness.trim() : 'pi',
-      harnesses: harnesses.length ? harnesses : SETUP_HARNESSES,
-      installed,
-      provider,
-      providerName:
-        typeof raw.providerName === 'string' && raw.providerName.trim()
-          ? raw.providerName.trim()
-          : SETUP_PROVIDERS[provider] || provider,
-    }
-  }
-
-  function setupSignature(s) {
-    if (!s) return ''
-    return [
-      s.user,
-      s.rootsMode,
-      s.rootsRaw,
-      s.roots.join(','),
-      s.harness,
-      s.harnesses.join(','),
-      s.installed.join(','),
-      s.provider,
-      s.providerName,
-    ].join('|')
-  }
-
-  async function refreshSetup() {
-    if (!linuxHubHere()) return
-    await refreshNewKeyword()
-    const next = await readData(() => dataFile('setup.json'), parseSetup)
-    if (next === undefined) return
-    const before = setupSignature(setupState)
-    setupState = next
-    const sig = setupSignature(setupState)
-    const changed = sig !== before
-    const renderKey = setupRenderKey()
-    if ((changed || renderKey !== renderedSetupKey) && activeTab === 'settings') render()
-    const setupSpecReachable =
-      !serverConfig.choices.length ||
-      serverConfig.choices.includes(setupState?.harness) ||
-      (!setupState?.harness?.includes('[') &&
-        serverConfig.choices.some((c) => splitHarnessSpec(c).kind === setupState.harness))
-    const setupHarnessMismatch =
-      setupSpecReachable &&
-      Boolean(setupState?.harness && serverConfig.harness) &&
-      (setupState.harness.includes('[')
-        ? setupState.harness !== serverConfig.harness
-        : splitHarnessSpec(setupState.harness).kind !== splitHarnessSpec(serverConfig.harness).kind)
-    if (changed || setupHarnessMismatch) {
-      await refreshConfig()
-    }
-  }
 
   // The New project phrase: the daemon's settings.json is the one copy the rail
   // reads too (Service.qml watches the file), so it is fetched there.
@@ -4874,14 +4711,27 @@
     if (!linuxHubHere()) return
     try {
       const r = await api('/api/settings')
-      if (noteHubLocal(r) && activeTab === 'settings') render()
-      const next = r && r.ok !== false && r.settings ? r.settings.newKeyword : null
-      if (typeof next !== 'string' || next === newKeyword) return
-      newKeyword = next
-      // A live field updates in place; anything else picks it up on its next draw.
-      // Re-rendering here would land mid-render, and would drop the caret.
-      const field = document.getElementById('newKeyword')
-      if (field && field !== document.activeElement) field.value = next
+      const localChanged = noteHubLocal(r)
+      if (r && r.ok !== false && r.settings && typeof r.settings === 'object') {
+        const prev = daemonSettings?.settings
+        const snap = {settings: r.settings, local: r.local !== false, at: Date.now()}
+        approvals = snap
+        daemonSettings = snap
+        const next = r.settings.newKeyword
+        if (typeof next === 'string' && next !== newKeyword) {
+          newKeyword = next
+          const field = document.getElementById('newKeyword')
+          if (field && field !== document.activeElement) field.value = next
+        }
+        if (
+          activeTab === 'settings' &&
+          (deferredSettingsRender || localChanged || JSON.stringify(prev) !== JSON.stringify(r.settings))
+        ) {
+          render()
+        }
+      } else if ((deferredSettingsRender || localChanged) && activeTab === 'settings') {
+        render()
+      }
     } catch {}
   }
 
@@ -4907,54 +4757,56 @@
       : null
   }
 
-  // SettingsView's SetupState.update, as far as this page can run it: one
-  // doctor run, queued behind your own actions. Skipped when the page is in
-  // the background and never twice at once, so the oneshot runner is not
-  // asked for a run it cannot start.
-  async function refreshSetupChecks() {
-    if (!linuxHubHere() || setupChecksBusy || document.hidden) return
-    const rx = settingsRegistry()
-    if (!rx || typeof rx.parseSetupChecks !== 'function') return
-    setupChecksBusy = true
-    let changed = false
-    try {
-      const result = await runAction('doctor', [], {timeoutMs: 30000})
-      if (result && result.ok) {
-        const rows = rx.parseSetupChecks(result.data)
-        if (rows) {
-          const sig = JSON.stringify(rows.map((r) => [r.id, r.state, r.detail, r.fix]))
-          changed = sig !== setupChecksSig
-          setupChecks = rows
-          setupChecksSig = sig
-        }
-      }
-    } catch {}
-    setupChecksBusy = false
-    if (changed && activeTab === 'settings') render()
-  }
-
-  // The Mac re-checks when the Setup pane appears and while the app runs
-  // (SetupState.start, SettingsView.swift:2036). Here every check is a systemd
-  // path activation that runs hc, curl and secret-tool, so the page does it when
-  // Settings opens, when the Setup pane opens or is acted on, and on this timer
-  // only while the Setup pane is the one on screen, as gateLoop does for Routing.
-  const SETUP_CHECKS_MS = 10000
-  function setupChecksLoop() {
-    const rx = settingsRegistry()
-    const want =
-      linuxHubHere() && authed && activeTab === 'settings' && Boolean(rx) && settingsNav.pane === 'setup'
-    if (want && !setupChecksTimer) setupChecksTimer = setInterval(() => void refreshSetupChecks(), SETUP_CHECKS_MS)
-    else if (!want && setupChecksTimer) {
-      clearInterval(setupChecksTimer)
-      setupChecksTimer = null
-    }
-  }
-
   function currentRootsList() {
     const s = currentSettingsObj()
     if (Array.isArray(s.roots) && s.roots.length > 0) return [...s.roots]
-    if (setupState && setupState.rootsMode === 'explicit' && Array.isArray(setupState.roots)) return [...setupState.roots]
     return []
+  }
+
+  async function refreshExtraFolders() {
+    if (!linuxHubHere() || !authed) return
+    try {
+      const res = await runAction('foldersList')
+      if (res && res.ok && Array.isArray(res.data)) {
+        const next = res.data.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+        if (JSON.stringify(next) !== JSON.stringify(extraFolders) || !extraFoldersLoaded) {
+          extraFolders = next
+          extraFoldersLoaded = true
+          if (activeTab === 'settings') render()
+        }
+      }
+    } catch {}
+  }
+
+  async function removeExtraFolder(p) {
+    const target = String(p || '').trim()
+    if (!target) return
+    try {
+      const res = await runAction('folderRemove', [target])
+      if (res && res.ok !== false) {
+        extraFolders = extraFolders.filter((x) => x !== target)
+        toast(`Removed ${target}`)
+        void api('/api/reindex', {}).catch(() => {})
+        await refreshExtraFolders()
+        if (activeTab === 'settings') render(true)
+      } else {
+        toast((res && res.text) || `Could not remove ${target}`, {bad: true})
+      }
+    } catch (err) {
+      toast(err && err.message === 'token' ? 'Sign in again.' : `Could not remove ${target}`, {bad: true})
+    }
+  }
+
+  async function refreshFonts() {
+    if (!authed || fontsLoaded) return
+    try {
+      const res = await runAction('fontsList')
+      if (res && res.ok && Array.isArray(res.data)) {
+        fontChoices = res.data.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+        fontsLoaded = true
+        if (activeTab === 'settings') render()
+      }
+    } catch {}
   }
 
   async function addRootPath(raw) {
@@ -4978,30 +4830,11 @@
   async function removeRootPath(p) {
     const target = String(p || '').trim()
     if (!target) return
-    try {
-      await runAction('folderRemove', [target])
-    } catch {}
     const remaining = currentRootsList().filter((r) => r !== target)
-    await saveSetting({roots: remaining}, {quiet: true})
-    toast(`Removed ${target}`)
-  }
-
-  async function refreshRailStatus(showToast = false) {
-    if (!linuxHubHere() || railBusy) return
-    railBusy = true
-    if (activeTab === 'settings') render(true)
-    try {
-      const res = await runAction('railStatus')
-      if (res && res.ok && res.data && typeof res.data === 'object') {
-        railStatusData = res.data
-        if (showToast && res.text) toast(res.text)
-      } else if (showToast && res && res.text) {
-        toast(res.text, {bad: res.ok === false})
-      }
-    } catch (err) {
-      if (showToast) toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not check rail status.', {bad: true})
-    } finally {
-      railBusy = false
+    const ok = await saveSetting({roots: remaining}, {quiet: true})
+    if (ok) {
+      toast(`Removed ${target}`)
+      void api('/api/reindex', {}).catch(() => {})
       if (activeTab === 'settings') render(true)
     }
   }
@@ -5073,12 +4906,6 @@
     }
   }
 
-  function setupMissingCount() {
-    const rx = settingsRegistry()
-    if (!rx || !linuxHubHere() || !setupChecks) return 0
-    return rx.setupMissing(setupChecks)
-  }
-
   function repoCountText(n) {
     if (n === null) return ''
     if (n === 0) return 'indexing…'
@@ -5086,16 +4913,14 @@
   }
 
   function effectiveSetupHarness() {
-    return String(serverConfig?.harness || setupState?.harness || 'pi')
+    return String(serverConfig?.harness || currentSettingsObj().harness || 'pi')
   }
 
   function setupHarnessChoices() {
     const raw =
       Array.isArray(serverConfig.choices) && serverConfig.choices.length
         ? serverConfig.choices
-        : setupState?.harnesses?.length
-          ? setupState.harnesses
-          : SETUP_HARNESSES
+        : SETUP_HARNESSES
     const rx = settingsRegistry()
     if (rx && typeof rx.sortHarnesses === 'function') {
       const sorted = rx.sortHarnesses(raw)
@@ -5111,28 +4936,6 @@
     }
     out.sort((a, b) => harnessRank(a) - harnessRank(b))
     return out.length ? out : SETUP_HARNESSES
-  }
-
-  function setupRenderKey() {
-    return `${setupSignature(setupState)}|${effectiveSetupHarness()}|${setupHarnessChoices().join(',')}`
-  }
-
-  function setupStatusDetail(installed) {
-    const list = Array.isArray(installed) ? installed : []
-    const seen = new Set()
-    const quiet = []
-    for (const raw of list) {
-      const kind = String(raw || '').split('[')[0].trim()
-      if (!kind || REPORTING_HARNESSES.includes(kind) || seen.has(kind)) continue
-      seen.add(kind)
-      quiet.push(kind)
-    }
-    quiet.sort()
-    if (!quiet.length) return 'Claude Code, pi and pi-fabric report working, done and questions themselves.'
-    const few = quiet.length === 1
-    return `Claude Code, pi and pi-fabric report working, done and questions themselves; ${quiet.join(', ')} ${
-      few ? "doesn't" : "don't"
-    } yet, so ${few ? 'it shows' : 'they show'} without a status.`
   }
 
   function shQuote(s) {
@@ -5215,13 +5018,7 @@
       : null
     const line = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
     const tone = d ? d.tone : state && !offline ? 'done' : 'idle'
-    // A restart in flight kills the reflexd its own poll waits on: a second one
-    // would restart it again, so both buttons wait for the first.
-    const busy = daemonCtl.phase === 'restarting' ? ' disabled' : ''
-    const buttons = linux
-      ? `<span class="set-ident-btns"><button type="button" class="btn sm" data-daemon="restart"${busy}>Restart</button><button type="button" class="btn sm" data-daemon="log"${busy}>Open log</button></span>`
-      : ''
-    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span>${buttons}</div>`
+    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span></div>`
   }
 
   // With reflexd down the page has nothing to call: it is served by the reflexd
@@ -5238,19 +5035,31 @@
   // the reflexd answering the poll, so a failed fetch there is "not yet".
   async function daemonControl(what) {
     if (what !== 'restart' && what !== 'log') return
-    if (daemonCtl.phase === 'restarting') return
+    if (daemonCtl.phase === 'restarting' || (what === 'log' && daemonLogBusy)) return
     if (offline || !state) {
       copyDaemonCommand(what)
       return
     }
-    daemonCtl = {phase: what === 'restart' ? 'restarting' : '', error: ''}
-    render()
-    const out = await runAction(what, [], {timeoutMs: 30000, everyMs: 1000, tolerant: true})
     if (what === 'log') {
-      if (out && out.ok) openTextReader('reflexd log', 'last 200 lines', out.text || '')
-      else toast('Could not read the log yet. Try again in a moment.', {bad: true})
+      daemonLogBusy = true
+      render()
+      try {
+        const out = await runAction('log', [], {timeoutMs: 30000, everyMs: 1000, tolerant: true})
+        if (out && out.ok) {
+          daemonLogText = String(out.text || '')
+          daemonLogOpen = true
+        } else {
+          toast('Could not read the log yet. Try again in a moment.', {bad: true})
+        }
+      } finally {
+        daemonLogBusy = false
+        render()
+      }
       return
     }
+    daemonCtl = {phase: 'restarting', error: ''}
+    render()
+    const out = await runAction('restart', [], {timeoutMs: 30000, everyMs: 1000, tolerant: true})
     if (out && out.ok) {
       daemonCtl = {phase: '', error: ''}
       render()
@@ -5274,15 +5083,10 @@
 
   function renderSettingsSidebar(rx) {
     const ids = new Set(rx.filterPanes(settingsQuery).map((p) => p.id))
-    // The Mac's `.badge(p == .setup ? SetupState.shared.missing : 0)`: how many
-    // checks are missing, once a run has said.
-    const missing = setupMissingCount()
     const row = (p) =>
       `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === settingsNav.pane}"${ids.has(p.id) ? '' : ' hidden'}>
         <span class="set-ico" style="background:${esc(p.tint)}" aria-hidden="true">${esc(p.glyph)}</span>
-        <span class="set-row-title">${esc(p.title)}</span>${
-          p.id === 'setup' && missing > 0 ? `<span class="set-badge" aria-label="${missing} missing">${missing}</span>` : ''
-        }
+        <span class="set-row-title">${esc(p.title)}</span>
       </button>`
     return `<aside class="set-side" aria-label="Settings">
       <label class="set-search">
@@ -5384,6 +5188,31 @@
   // Every section below names the pane it belongs to. With `only` set it draws
   // just that pane (the window's detail); with none it draws the whole page,
   // which is the fallback when a stale index.html has no settings-panes.js.
+  function filteredThemeNames(all, editSlot, query) {
+    const q = String(query || '').trim().toLowerCase()
+    const wantDark = editSlot === 'dark'
+    return Object.keys(all)
+      .filter((name) => {
+        if (q && !name.toLowerCase().includes(q)) return false
+        if (TT && typeof TT.isDarkBg === 'function' && Array.isArray(all[name]) && all[name][0]) {
+          return TT.isDarkBg(all[name][0]) === wantDark
+        }
+        return true
+      })
+      .sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
+  }
+
+  function renderTermThemesGrid(all, editSlot, slotName, query) {
+    const names = filteredThemeNames(all, editSlot, query)
+    if (!names.length) return '<div class="prof-none" style="padding:8px 0">No matching themes.</div>'
+    return names
+      .map(
+        (name) =>
+          `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="swatch" style="background:${esc(all[name][0])};color:${esc(all[name][2].split(' ')[4] || all[name][1])}">Aa</span><span class="tlabel">${esc(name)}</span></button>`,
+      )
+      .join('')
+  }
+
   function renderSettingsSections(only) {
     const wants = (id) => !only || only === id
     const all = allThemes()
@@ -5391,8 +5220,6 @@
     const slotName = editSlot === 'dark' ? termDark : termLight
     const inUseSlot = activeSlot()
     const themeNameList = Object.keys(all).sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
-    const themeTile = (name) =>
-      `<button type="button" class="theme" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="swatch" style="background:${esc(all[name][0])};color:${esc(all[name][2].split(' ')[4] || all[name][1])}">Aa</span><span class="tlabel">${esc(name)}</span></button>`
 
     let h = only ? '' : renderTopBar()
     if (wants('general')) h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
@@ -5423,6 +5250,25 @@
 
     if (wants('terminal')) {
       const pairs = TT ? TT.pairsAvailable(themeNameList) : []
+      const fonts = Array.isArray(fontChoices) ? [...fontChoices] : []
+      if (termFont && !fonts.includes(termFont)) fonts.unshift(termFont)
+      h += `<div class="section"><div class="label">Terminal appearance</div><div class="group">
+        <div class="pref-row"><div><b>Appearance</b><span>Choose whether terminal colors follow Reflex or stay dark or light.</span></div>
+          <div class="seg">${[
+            ['follow', 'Follow Reflex'],
+            ['dark', 'Always dark'],
+            ['light', 'Always light'],
+          ]
+            .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}">${l}</button>`)
+            .join('')}</div>
+        </div>
+        <div class="pref-row"><div><b>Font</b><span>Monospace font family for interactive terminals.</span></div>
+          <select data-term-font>
+            <option value=""${!termFont ? ' selected' : ''}>Default (Reflex Mono)</option>
+            ${fonts.map((f) => `<option value="${esc(f)}"${termFont === f ? ' selected' : ''}>${esc(f)}</option>`).join('')}
+          </select>
+        </div>
+      </div></div>`
       h += `<div class="section"><div class="label">Terminal Theme</div><div class="group" style="padding:14px">
       <div class="seg term-slots">${[
         ['dark', `Dark · ${termDark}`],
@@ -5433,7 +5279,8 @@
             `<button type="button" data-term-slot="${v}" aria-pressed="${editSlot === v}">${esc(l)}${inUseSlot === v ? ' · In use' : ''}</button>`,
         )
         .join('')}</div>
-      <div class="themes">${themeNameList.map(themeTile).join('')}</div>
+      <input type="search" id="termThemeSearch" class="field term-theme-search" placeholder="Search themes…" value="${esc(termThemeQuery)}" autocomplete="off" spellcheck="false">
+      <div class="themes" id="termThemesGrid">${renderTermThemesGrid(all, editSlot, slotName, termThemeQuery)}</div>
       <div class="pref-row" style="padding:0"><div><b>Keep pairs together</b><span>Picking Tokyo Night picks Tokyo Night Day, and back.</span></div>
         <button type="button" class="btn sm" data-toggle-term-link>${termLinked ? 'On' : 'Off'}</button>
       </div>
@@ -5465,7 +5312,7 @@
         </div>
       </div>
       <div class="pref-row">
-        <div><b>Scale Mac-sized terminal</b><span>Fit a wider Mac window cleanly without taking its size.</span></div>
+        <div><b>${linuxHubHere() ? 'Scale remote-sized terminal' : 'Scale Mac-sized terminal'}</b><span>Fit a wider terminal window cleanly without taking its size.</span></div>
         <button type="button" class="btn sm" data-toggle-scale>${scaleObserver ? 'On' : 'Pan 1:1'}</button>
       </div>
       <div class="pref-row">
@@ -5507,36 +5354,22 @@
       const awakeModeVal = s.awakeMode || awakeState?.mode || 'agents'
       const awakeBatteryVal = Number.isFinite(Number(s.awakeBattery)) ? Number(s.awakeBattery) : (awakeState?.floor ?? 20)
       const awakeDisplayOn = typeof s.awakeDisplay === 'boolean' ? s.awakeDisplay : Boolean(awakeState?.display)
-      const notifyWaitingOn = s.notifyWaiting !== false
-      const notifyDoneOn = s.notifyDone !== false
-      const notifyPostsOn = s.notifyPosts !== false
-      const openInVal = typeof s.openIn === 'string' ? s.openIn : ''
       const harnessVal = s.harness || effectiveSetupHarness()
-      const openInChoices = Array.isArray(openInTargets) && openInTargets.length
-        ? openInTargets
-        : [
-            {id: '', name: 'Default (Ask / herdr)'},
-            {id: 'attach', name: 'Terminal (attach)'},
-            {id: 'files', name: 'Files'},
-            {id: 'shell', name: 'Shell'},
-          ]
-      if (openInVal && !openInChoices.some((x) => x.id === openInVal)) {
-        openInChoices.push({id: openInVal, name: openInVal})
-      }
       const harnessList = setupHarnessChoices()
       if (harnessVal && !harnessList.includes(harnessVal)) harnessList.unshift(harnessVal)
+      const rx = settingsRegistry()
+      const nAgents = state && Array.isArray(state.agents) ? state.agents.length : 0
+      const d = rx && typeof rx.daemonLine === 'function'
+        ? rx.daemonLine({hasState: !!state, offline, agents: nAgents, phase: daemonCtl.phase, error: daemonCtl.error})
+        : null
+      const daemonStatus = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : nAgents === 1 ? '1 agent' : `${nAgents} agents`
+      const daemonBusy = daemonCtl.phase === 'restarting'
       h += `<div class="section" data-general-settings><div class="label">Startup &amp; Defaults</div><div class="group">
         <div class="pref-row"><div><b>Start herdr-core automatically</b><span>Start hc when Reflex launches if it is not running yet.</span></div>
           <button type="button" class="btn sm${startCoreOn ? ' primary' : ''}" data-setting-toggle="startCore"${daemonSettingsBusy ? ' disabled' : ''}>${startCoreOn ? 'On' : 'Off'}</button>
         </div>
         <div class="pref-row"><div><b>Default agent</b><span>Harness used when a new session starts without a /harness override.</span></div>
           <select data-setting-select="harness"${daemonSettingsBusy ? ' disabled' : ''}>${harnessList.map((sp) => `<option value="${esc(sp)}"${sp === harnessVal ? ' selected' : ''}>${esc(sp)}</option>`).join('')}</select>
-        </div>
-        <div class="pref-row"><div><b>Open agent folders in</b><span>Where clicking a session folder opens by default.</span></div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <select data-setting-select="openIn"${daemonSettingsBusy ? ' disabled' : ''}>${openInChoices.map((o) => `<option value="${esc(o.id)}"${o.id === openInVal ? ' selected' : ''}>${esc(o.name || o.id)}</option>`).join('')}</select>
-            <button type="button" class="btn sm" data-open-in-refresh${openInBusy ? ' disabled' : ''}>${openInBusy ? '…' : 'Refresh'}</button>
-          </div>
         </div>
       </div></div>`
       h += `<div class="section"><div class="label">Keep awake</div><div class="group">
@@ -5566,32 +5399,31 @@
           <button type="button" class="btn sm${awakeDisplayOn ? ' primary' : ''}" data-setting-toggle="awakeDisplay"${daemonSettingsBusy ? ' disabled' : ''}>${awakeDisplayOn ? 'On' : 'Off'}</button>
         </div>
       </div></div>`
-      h += `<div class="section" data-notify-settings><div class="label">Notifications</div><div class="group">
-        <div class="pref-row"><div><b>Agent needs you</b><span>Notify when an agent asks a question or waits on approval.</span></div>
-          <button type="button" class="btn sm${notifyWaitingOn ? ' primary' : ''}" data-setting-toggle="notifyWaiting"${daemonSettingsBusy ? ' disabled' : ''}>${notifyWaitingOn ? 'On' : 'Off'}</button>
+      h += `<div class="section" data-general-daemon><div class="label">reflexd</div><div class="group">
+        <div class="pref-row">
+          <div><b>Background daemon</b><span>${esc(daemonStatus)}</span></div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn sm" data-daemon="restart"${daemonBusy ? ' disabled' : ''}>${daemonBusy ? 'Restarting…' : 'Restart'}</button>
+            <button type="button" class="btn sm" data-daemon="log"${daemonBusy || daemonLogBusy ? ' disabled' : ''}>${daemonLogBusy ? 'Loading…' : 'Open log'}</button>
+          </div>
         </div>
-        <div class="pref-row"><div><b>Finished turns</b><span>Notify when an agent finishes a turn.</span></div>
-          <button type="button" class="btn sm${notifyDoneOn ? ' primary' : ''}" data-setting-toggle="notifyDone"${daemonSettingsBusy ? ' disabled' : ''}>${notifyDoneOn ? 'On' : 'Off'}</button>
-        </div>
-        <div class="pref-row"><div><b>Feed posts</b><span>Notify when a new post lands in For You.</span></div>
-          <button type="button" class="btn sm${notifyPostsOn ? ' primary' : ''}" data-setting-toggle="notifyPosts"${daemonSettingsBusy ? ' disabled' : ''}>${notifyPostsOn ? 'On' : 'Off'}</button>
-        </div>
+        ${
+          daemonLogOpen
+            ? `<div class="daemon-log-panel" data-daemon-log>
+                <div class="daemon-log-head">
+                  <b>reflexd log (last 200 lines)</b>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="btn sm" data-daemon-log-copy${daemonLogText ? '' : ' disabled'}>Copy</button>
+                    <button type="button" class="btn sm" data-daemon-log-close>Close</button>
+                  </div>
+                </div>
+                <pre class="daemon-log-pre">${esc(daemonLogText || 'No log output.')}</pre>
+              </div>`
+            : ''
+        }
       </div></div>`
     }
 
-    if (wants('phone')) {
-      if (linuxHub)
-        h += `<div class="section"><div class="label">Phone</div><div class="group">
-      <div class="pref-row"><div><b>Pair a phone</b><span>In a terminal on the hub: <code style="font-family:var(--mono)">reflex-pair</code> — a QR and a one-time link, good for ten minutes, over Tailscale HTTPS, or plain http on this Wi-Fi with <code style="font-family:var(--mono)">reflex-pair --lan</code> (unencrypted, so only on networks you trust). It waits for the phone, then says “Your phone is in”. <code style="font-family:var(--mono)">reflex-pair --off</code> takes the link down.</span></div></div>
-    </div></div>`
-    }
-
-    // Settings › Routing: the decision model the Ask bar routes with
-    // (app/Sources/Reflex/RoutingPane.swift). The test and the dry run are
-    // reflexd's endpoints, so they answer on both platforms. The model, the
-    // key and the credential command are reflexd.env lines that reflexd reads
-    // at start, written by the Linux wrapper alone: a web page can reach
-    // neither secret-tool nor systemctl, and the Mac app has the pane itself.
     const routeLocal = (desktops || []).find((d) => d && d.local)
     const routeLinux = Boolean((routeLocal && routeLocal.os === 'linux') || linuxHubHere())
     if (routeLinux) ensureSettings()
@@ -5604,16 +5436,15 @@
       {id: 'vercel', name: 'Vercel', subtitle: 'AI Gateway'},
     ]
     const sRoute = currentSettingsObj()
-    const activeProv = sRoute.jevProvider || setupState?.provider || 'typesafe'
+    const activeProv = sRoute.jevProvider || 'typesafe'
     const longCtxOn = sRoute.jevLongContext === true
-    const keyChk = (setupChecks || []).find((r) => r && /decision-key|jev-key|key/i.test(r.id))
     const provTilesHtml = routeLinux
       ? `<div class="route-providers" data-route-providers>${rxProviders
           .map((p) => {
             const active = p.id === activeProv
             const saved =
               routeSavedKeys.has(p.id) ||
-              (active && ((routePing && routePing.state === 'ok') || (keyChk && keyChk.ok)))
+              (active && routePing && routePing.state === 'ok')
             const removed = routeRemovedKeys.has(p.id) || (active && routePing && routePing.state === 'failed')
             const keyBadge = saved
               ? '<span class="route-provider-key saved">Key saved</span>'
@@ -5754,28 +5585,6 @@
           .join('')
       } else {
         h += `<div class="pref-row"><div><b>Check installed tools</b><span>Check herdr-core, herdr, jev-fabric, and Reflex for newer releases.</span></div></div>`
-      }
-      h += `</div></div>`
-
-      const hookNames = settingsRegistry()?.HOOK_HARNESS_LIST || ['claude', 'codex', 'pi', 'opencode', 'agy']
-      const hMap = hooksStatusData && typeof hooksStatusData === 'object' ? hooksStatusData : null
-      h += `<div class="section" data-hooks-section><div class="label setup-label-row"><span>Harness hooks</span><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-status${hooksBusy ? ' disabled' : ''}>${hooksBusy ? 'Checking…' : 'Check'}</button><button type="button" class="btn sm primary" data-hooks-install="all"${hooksBusy ? ' disabled' : ''}>Install all</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy ? ' disabled' : ''}>Remove all</button></div></div><div class="group">`
-      if (hMap) {
-        h += hookNames
-          .filter((name) => Object.prototype.hasOwnProperty.call(hMap, name))
-          .map((name) => {
-            const val = hMap[name]
-            const installed = name === 'codex' ? val === 'hook' : val === true
-            const label = name === 'codex' ? (val === 'hook' ? 'Native Hook' : 'TUI Watcher') : installed ? 'Installed' : 'Not installed'
-            return `<div class="pref-row"><div><b>${esc(name)}</b><span>${esc(label)}</span></div>${
-              installed
-                ? `<button type="button" class="btn sm" data-hooks-remove="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Remove</button>`
-                : `<button type="button" class="btn sm primary" data-hooks-install="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Install</button>`
-            }</div>`
-          })
-          .join('')
-      } else {
-        h += `<div class="pref-row"><div><b>Permission Guard hooks</b><span>Check or install native PermissionRequest hooks for installed harnesses.</span></div></div>`
       }
       h += `</div></div>`
     }
@@ -5950,6 +5759,11 @@
     const foot = rx.approvalFooter(approvalOf('runApproval'))
     let h = '<div class="section"><div class="label">What agents elsewhere may do</div><div class="group">'
     h += row(
+      'moveApproval',
+      'Move itself',
+      'reflex move self: Peek shows Move, and Not Now. Moves a running session onto this desktop.',
+    )
+    h += row(
       'fileApproval',
       'Take files from this desktop',
       'reflex home fetch and ls: Peek shows Send or Show, and Not Now. Files go to the same ~ path there.',
@@ -6119,16 +5933,6 @@
   // commands.
   function renderRailSection() {
     const linux = linuxHubHere()
-    const st = railStatusData
-    const statusText = !st
-      ? 'Check whether reflex.rail is installed, enabled, and responding.'
-      : st.installed && st.enabled && st.shellActive
-        ? 'Enabled and running in Omarchy shell.'
-        : st.installed && st.enabled
-          ? 'Enabled in Omarchy bar (shell not answering).'
-          : st.installed
-            ? 'Installed (disabled in bar).'
-            : 'Not installed in Omarchy bar.'
     let h = '<div class="section"><div class="label">Rail</div><div class="group">'
     h += `<div class="pref-row"><div><b>Where it lives</b><span>${
       linux
@@ -6140,16 +5944,6 @@
         ? 'SUPER+R opens the Ask bar: a task in a sentence, or a folder to start an agent in.'
         : 'The Ask bar opens from the Reflex menu bar on a Mac.'
     }</span></div></div>`
-    if (linux) {
-      h += `<div class="pref-row"><div><b>Rail status</b><span>${esc(statusText)}</span></div><button type="button" class="btn sm" data-rail-status${railBusy ? ' disabled' : ''}>${railBusy ? 'Checking…' : 'Check status'}</button></div>`
-      h += `<div class="pref-row"><div><b>Enable on the bar</b><span>Turns the rail plugin back on in the Omarchy bar and syncs it.</span></div><button type="button" class="btn sm primary" data-rail-enable${railBusy ? ' disabled' : ''}>${railBusy ? 'Enabling…' : 'Enable on bar'}</button></div>`
-      // Peek's pin (board 17.6): the Mac's "Keep the rail open", a lasting
-      // choice the rail plugin keeps in $REFLEX_DATA/peek.json.
-      const pinOn = 'omarchy-shell reflex.rail peekPin true'
-      const pinOff = 'omarchy-shell reflex.rail peekPin false'
-      const pinned = peekPinnedLocal === true
-      h += `<div class="pref-row"><div><b>Keep Peek open</b><span>The pin in Peek's header keeps the card on screen while you work; esc still closes it.</span><code class="route-cmd">${esc(pinOn)}</code><code class="route-cmd">${esc(pinOff)}</code></div><div class="setup-scan-act"><button type="button" class="btn sm${pinned ? ' primary' : ''}" data-rail-peek-pin aria-pressed="${pinned}">${pinned ? 'Pinned' : 'Pin Peek'}</button></div></div>`
-    }
     return h + '</div></div>'
   }
 
@@ -6174,7 +5968,7 @@
     const s = currentSettingsObj()
     const refreshBtn = `<button type="button" class="prof-refresh" data-roots-refresh>Refresh</button>`
     const storedRoots = Array.isArray(s.roots) ? s.roots : null
-    const roots = storedRoots && storedRoots.length > 0 ? storedRoots : (setupState && setupState.rootsMode === 'explicit' ? setupState.roots : [])
+    const roots = storedRoots && storedRoots.length > 0 ? storedRoots : []
     h += `<div class="section" data-roots><div class="label setup-label-row"><span>Roots</span>${
       countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
     }${refreshBtn}</div><div class="group">`
@@ -6189,6 +5983,14 @@
     h += `<div class="pref-row roots-add"><div><b>Add folder</b><span>Adds a folder to indexed roots and updates reflexd.</span><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" /></div><div style="display:flex;gap:6px">${desktopHere() ? '<button type="button" class="btn sm" data-pick-root-folder>Add folder…</button>' : ''}<button type="button" class="btn sm primary" data-roots-add>Add</button></div></div>`
     h += '</div></div>'
 
+    if (extraFolders.length > 0) {
+      h += `<div class="section" data-extra-folders><div class="label">Added from the Ask bar</div><div class="group">`
+      for (const fp of extraFolders) {
+        h += `<div class="pref-row"><div><b>${esc(leaf(fp) || fp)}</b><span>${esc(fp)}</span></div><button type="button" class="btn sm" data-extra-folder-remove="${esc(fp)}">Remove</button></div>`
+      }
+      h += '</div></div>'
+    }
+
     // New projects (SettingsView.swift:797-805, SettingsView-2.4): the words that
     // ask the Ask bar for a new folder, saved through POST /api/settings. Empty
     // turns it off.
@@ -6197,120 +5999,24 @@
       <div class="pref-row"><div><b>New project keyword</b><span>Say this in a request to start in a new folder. Otherwise Reflex picks an existing one — or suggests a new folder only when nothing fits, and asks you to name it.</span><input id="newKeyword" type="text" maxlength="64" placeholder="new project" autocomplete="off" spellcheck="false" value="${esc(newKeyword === null ? '' : newKeyword)}" /></div></div>
       <div class="pref-row"><div><b>New projects folder</b><span>Parent directory where new projects are created (blank uses your home folder).</span><input id="newRoot" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(newRootDraft || newRootVal)}" /></div></div>
     </div></div>`
-
-    const activeSpec = effectiveSetupHarness()
-    const harnessChoices = setupHarnessChoices()
-    const hasExactActive = harnessChoices.includes(activeSpec)
-    h += `<div class="section" data-setup-harness><div class="label setup-label-row"><span>New sessions start with</span>${refreshBtn}</div><div class="group">`
-    if (setupState) {
-      const inst = new Set(setupState.installed)
-      h +=
-        '<div class="setup-tiles">' +
-        harnessChoices
-          .map((spec) => {
-            const kind = splitHarnessSpec(spec).kind
-            const have = inst.has(kind)
-            const on = hasExactActive
-              ? activeSpec === spec
-              : !spec.includes('[') && splitHarnessSpec(activeSpec).kind === kind
-            if (!have) {
-              return `<button type="button" class="setup-tile off" disabled aria-disabled="true" title="${esc(`${kind} is not installed`)}">${esc(spec)}</button>`
-            }
-            return `<button type="button" class="setup-tile${on ? ' on' : ''}" data-setup-harness-set="${esc(spec)}" aria-pressed="${on}" title="Set default harness to ${esc(spec)}">${esc(spec)}</button>`
-          })
-          .join('') +
-        '</div>'
-      h += `<div class="prof-detail">Pick a default harness for new sessions. Kinds not installed on PATH are greyed out.</div>`
-    } else {
-      h += `<div class="pref-row"><div><b>Default harness: ${esc(activeSpec)}</b><span>Refresh to list installed kinds on PATH.</span></div><button type="button" class="btn sm" data-roots-refresh>Refresh</button></div>`
-    }
-    return h + '</div></div>'
+    return h
   }
 
-  // Setup: live checks live in reflex-doctor on Linux and in the Reflex app on
-  // a Mac. When updates.tsv has not been written yet on Linux, note where the
-  // Tool updates section comes from; never show Linux CLI details on a Mac.
   function renderSetupSection(hasToolUpdates) {
     const linux = linuxHubHere()
-    let h = ''
     if (linux) {
-      const count = indexedFolderCount()
-      const reposVal = count === null ? '—' : String(count)
-      const reposLabel = count === 1 ? 'repo' : 'repos'
-      const agentsCount = state && Array.isArray(state.agents) ? state.agents.length : null
-      const agentsVal = agentsCount === null ? '—' : String(agentsCount)
-      const agentsLabel = agentsCount === 1 ? 'agent' : 'agents'
-      const harnessVal = effectiveSetupHarness()
-      const providerName = setupState?.providerName || SETUP_PROVIDERS[setupState?.provider || 'typesafe'] || 'TypeSafe Jev'
-      const userLabel = setupState?.user || 'This desktop'
-      h += `<div class="section" data-your-setup><div class="label">Your setup</div><div class="group"><div class="setup-card">
-        <div class="setup-card-head"><span class="setup-wordmark">REFLEX</span><span class="setup-dots" aria-hidden="true"><i class="setup-dot working"></i><i class="setup-dot waiting"></i><i class="setup-dot done"></i></span></div>
-        <div class="setup-name">${esc(userLabel)}</div>
-        <div class="setup-stats">
-          <div class="setup-stat"><b>${esc(reposVal)}</b><span>${esc(reposLabel)}</span></div>
-          <div class="setup-stat"><b>${esc(agentsVal)}</b><span>${esc(agentsLabel)}</span></div>
-          <div class="setup-stat"><b>${esc(harnessVal)}</b><span>starts new</span></div>
-          <div class="setup-stat"><b id="setupLatency">${esc(setupLatencyLabel())}</b><span>${esc(providerName)}</span></div>
-        </div>
-      </div></div></div>`
-      h += `<div class="section" data-agent-status><div class="label">Agent status</div><div class="group">
-        <div class="pref-row"><div><b>Status reporting</b><span>${esc(setupStatusDetail(setupState?.installed))}</span></div></div>
+      if (hasToolUpdates) return ''
+      return `<div class="section"><div class="label">Tool versions</div><div class="group">
+        <div class="pref-row"><div><b>All set for now</b><span>Check updates above to inspect installed releases of herdr-core, herdr, jev-fabric, and Reflex.</span></div></div>
       </div></div>`
     }
-    const doctor = '~/.local/share/reflex/bin/reflex-doctor'
-    const title = linux ? 'Check this machine' : 'Where the checks are'
-    const note = linux
-      ? 'One line per thing Reflex needs: hc, your decision key, reflexd and its token, the agents on PATH, the folders it found, the guard hooks and the rail. A missing piece prints the command that fixes it.'
-      : 'On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.'
-    const cmd = linux ? `<code class="route-cmd">${esc(doctor)}</code>` : ''
-    const copy = linux ? `<button type="button" class="btn sm" data-copy-cmd="${esc(doctor)}">Copy</button>` : ''
-    const versions =
-      linux && !hasToolUpdates
-        ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
-        : ''
-    // The list the doctor's --json mode prints, in its own order, one row per
-    // check (the Mac's CheckRow): a pass is a tick, a miss is a dashed circle
-    // beside the command that fixes it.
-    const missing = setupMissingCount()
-    const recheckBtn = linux ? `<button type="button" class="prof-refresh" data-doctor-run${setupChecksBusy ? ' disabled' : ''}>${setupChecksBusy ? 'Checking…' : 'Re-check'}</button>` : ''
-    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}${recheckBtn}`
-    const checks = linux && setupChecks
-      ? setupChecks
-          .map((r) => {
-            const fix = !r.ok && r.fix ? r.fix : ''
-            return `<div class="pref-row">${glyph(r.ok ? 'done' : 'blocked')}<div><b>${esc(r.title)}</b><span>${esc(r.detail)}</span>${
-              fix ? `<code class="route-cmd">${esc(fix)}</code>` : ''
-            }</div>${
-              fix ? `<button type="button" class="btn sm" data-copy-cmd="${esc(fix)}">Copy</button>` : ''
-            }</div>`
-          })
-          .join('')
-      : ''
-    if (checks) {
-      return `${h}<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
-        ${checks}
-        <div class="pref-row"><div><b>Same checks in a terminal</b><span>Prints these one line each, in this order, with the fix under each problem.</span>${cmd}</div>${copy}</div>
-        ${versions}
-      </div></div>`
-    }
-    // Before the first answer, or when the action could not run: the command
-    // to copy, as before (the Mac shows its rows only once a check has run).
-    const shown = linux && setupChecksBusy ? 'Checking…' : title
-    return `${h}<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
-      <div class="pref-row"><div><b>${esc(shown)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
-      ${versions}
+    return `<div class="section"><div class="label">Checks</div><div class="group">
+      <div class="pref-row"><div><b>Where the checks are</b><span>On a Mac, Setup in the Reflex app runs system checks live.</span></div></div>
     </div></div>`
   }
 
-  // The one line About's Data folder row answers with when reflex-open-in
-  // failed. Kept in this binding, not on the shared <html>, because only this
-  // pane reads it.
   let aboutNote = ''
 
-  // About: which Reflex this is, and where its parts live. linux-hub.json
-  // carries the build (reflex-updates --stamp), so this row reads like the
-  // Mac's (SettingsView.swift:2480-2482); the Mac app's copy of web/ has no
-  // such file and keeps the rows it always had.
   function renderAboutSection() {
     const linux = linuxHubHere()
     const build = linux ? reflexBuildLabel() : ''
@@ -6321,12 +6027,8 @@
     }
     h += '<div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>'
     h += '<div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents\u2019 terminals, on this machine and the machines hc reaches.</span></div></div>'
-    h += '<div class="pref-row"><div><b>Decision model</b><span>A System 1 model routes requests and can guard agent permissions; its provider and key are set in Routing.</span></div><button type="button" class="btn sm" data-set-pane="routing">Open Routing</button></div>'
+    h += '<div class="pref-row"><div><b>Decision model</b><span>A System 1 model routes requests and can guard agent permissions; its provider and key are set in Routing.</span></div></div>'
     if (linux) {
-      const vers = Array.isArray(toolUpdates) && toolUpdates.length
-        ? toolUpdates.map((t) => `${esc(t.tool)} ${esc(t.installed || 'installed')}`).join(' · ')
-        : 'Click Refresh to read installed versions of herdr-core, herdr, and jev-fabric.'
-      h += `<div class="pref-row" data-about-versions><div><b>Tool versions</b><span>${vers}</span></div><button type="button" class="btn sm" data-updates-check${updatesBusy ? ' disabled' : ''}>${updatesBusy ? 'Checking…' : 'Refresh'}</button></div>`
       h += `<div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div>${desktopHere() ? '<button type="button" class="btn sm" data-open-data>Show in Files</button>' : ''}</div>`
       if (aboutNote) h += `<div class="pref-row"><div><span>${esc(aboutNote)}</span></div></div>`
     } else {
@@ -7361,7 +7063,6 @@
 
   function renderFeedHeaderHtml(counts, totalReels) {
     return `<div class="reel-top-left">
-      <button type="button" class="reel-top-btn reel-back-btn" data-feed-back aria-label="Back" title="Back">${REEL_ICONS.chevL}</button>
       <div class="reel-tabs" role="tablist">
         <button type="button" data-feed-subtab="forYou" aria-pressed="${feedSubTab === 'forYou'}">For You${counts.forYou ? ` <span class="cnt">${counts.forYou}</span>` : ''}</button>
         <button type="button" data-feed-subtab="all" aria-pressed="${feedSubTab === 'all'}">All${counts.all ? ` <span class="cnt">${counts.all}</span>` : ''}</button>
@@ -7393,203 +7094,10 @@
     }
   }
 
-  let feedKeyFlashId = ''
-  let feedKeyFlashTimer = null
-
-  function feedBackTabName() {
-    if (lastNonFeedTab === 'settings') return 'Settings'
-    if (lastNonFeedTab === 'desktops') return 'Desktops'
-    return 'Agents'
-  }
-
-  // Board 16: the side-column key list mirrors what is on screen right now
-  // (waiting agent, open/closed post, writing, comments, or dimmed behind an overlay).
-  function feedKeySet(opts = {}) {
-    const activeEl = document.activeElement
-    const focusedDraft = opts.enteringDraft
-      ? opts.enteringDraft.closest?.('[data-feed-draft]') || null
-      : opts.leavingDraft && activeEl === opts.leavingDraft
-        ? opts.nextFocus?.closest?.('[data-feed-draft]') || null
-        : activeEl?.closest?.('[data-feed-draft]') || null
-    const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
-    const overlayOpen = Boolean(docReaderOpen || lightboxOpen || isActiveFeedVideoFullscreen())
-    let rows = []
-    if (focusedDraft) {
-      const pid = focusedDraft.dataset?.feedDraft || activeFeedReel()?.dataset?.postId || ''
-      const post = findFeedPostById(pid)
-      const inSheet = Boolean(focusedDraft.closest?.('.sheet-form')) || feedRepliesOpen.has(pid)
-      const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
-      const hasMedia = visuals.length > 0 || Boolean(focusedDraft.closest?.('.reel')?.classList?.contains?.('has-media'))
-      const isOpen = !post || post.status === 'open'
-      const modCap = /Mac|iPhone|iPad|iPod/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`) ? '⌘' : 'Ctrl'
-      if (isOpen && !hasMedia && !inSheet) {
-        rows = [
-          {caps: ['⏎'], words: 'send and mark done', id: 'send'},
-          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
-          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
-        ]
-      } else if (isOpen) {
-        rows = [
-          {caps: ['⏎'], words: 'send', id: 'send'},
-          {caps: [modCap, '⏎'], words: 'send and mark done', id: 'send-resolve'},
-          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
-          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
-        ]
-      } else {
-        rows = [
-          {caps: ['⏎'], words: 'send', id: 'send'},
-          {caps: ['Shift', '⏎'], words: 'new line', id: 'newline'},
-          {caps: ['Esc'], words: 'stop writing', id: 'escape'},
-        ]
-      }
-    } else if (feedRepliesOpen.size > 0) {
-      rows = [
-        {caps: ['R'], words: 'write a comment', id: 'reply'},
-        {caps: ['Esc'], words: 'close comments', id: 'escape'},
-      ]
-    } else {
-      const reel = activeFeedReel()
-      const backLabel = `back to ${feedBackTabName()}`
-      if (!reel) {
-        rows = [{caps: ['Esc'], words: backLabel, id: 'escape'}]
-      } else if (reel.classList?.contains?.('reel-live') || String(reel.dataset?.reelId || '').startsWith('live_')) {
-        const keys = Array.from(reel.querySelectorAll?.('[data-item][data-key]') || [])
-          .map((b) => String(b.dataset?.key || ''))
-          .filter((k) => /^[1-9]$/.test(k))
-        if (keys.length === 1) rows.push({caps: [keys[0]], range: false, words: 'answer', id: 'digits'})
-        else if (keys.length > 1) rows.push({caps: [keys[0], keys[keys.length - 1]], range: true, words: 'answer', id: 'digits'})
-        if (reel.querySelector?.('[data-item][data-key="r"]')) rows.push({caps: ['R'], words: 'review the question', id: 'reply'})
-        if (reel.dataset?.pane || reel.querySelector?.('[data-open]')?.dataset?.open) {
-          rows.push({caps: ['⏎'], words: 'open its terminal', id: 'enter'})
-        }
-        rows.push({caps: ['E'], words: 'skip', id: 'skip'})
-        rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
-        rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
-      } else {
-        const pid = reel.dataset?.postId || ''
-        const post = findFeedPostById(pid)
-        const isOpen = post ? post.status === 'open' : Boolean(reel.querySelector?.('[data-feed-dismiss]'))
-        const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
-        const slides = Array.from(reel.querySelectorAll?.('.feed-slide') || [])
-        const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(pid) || 0), Math.max(0, slides.length - 1))
-        const activeSlideKind = slides[slideIdx]?.dataset?.slideKind || visuals[slideIdx]?.kind || ''
-        const hasPlayable = activeSlideKind === 'video' || activeSlideKind === 'audio'
-        const enterWords = feedPostEnterWords(post, reel)
-        if (isOpen) {
-          const keys = Array.from(reel.querySelectorAll?.('[data-feed-choice][data-choice-key]') || [])
-            .map((b) => String(b.dataset?.choiceKey || ''))
-            .filter((k) => /^[1-9]$/.test(k))
-          if (keys.length === 1) rows.push({caps: [keys[0]], range: false, words: 'pick', id: 'digits'})
-          else if (keys.length > 1) rows.push({caps: [keys[0], keys[keys.length - 1]], range: true, words: 'pick', id: 'digits'})
-          rows.push({caps: ['R'], words: 'write a reply', id: 'reply'})
-          rows.push({caps: ['C'], words: 'comments', id: 'comments'})
-          if (hasPlayable) {
-            rows.push({caps: ['Space'], words: 'play', id: 'space'})
-            rows.push({caps: ['M'], words: 'sound', id: 'mute'})
-          }
-          if (enterWords) rows.push({caps: ['⏎'], words: enterWords, id: 'enter'})
-          rows.push({caps: ['E'], words: 'skip', id: 'skip'})
-          rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
-          rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
-        } else {
-          rows.push({caps: ['C'], words: 'comments', id: 'comments'})
-          if (hasPlayable) {
-            rows.push({caps: ['Space'], words: 'play', id: 'space'})
-            rows.push({caps: ['M'], words: 'sound', id: 'mute'})
-          }
-          if (enterWords) rows.push({caps: ['⏎'], words: enterWords, id: 'enter'})
-          rows.push({caps: ['↑', '↓'], words: 'next', id: 'nav'})
-          rows.push({caps: ['Esc'], words: backLabel, id: 'escape'})
-        }
-      }
-    }
-    if (overlayOpen) {
-      rows = rows.map((r) => (r.id === 'escape' ? {caps: ['Esc'], words: 'close', id: 'escape', lit: true} : {...r, dim: true}))
-      if (!rows.some((r) => r.id === 'escape')) rows.push({caps: ['Esc'], words: 'close', id: 'escape', lit: true})
-    }
-    return rows
-  }
-
-  function renderFeedKeyCapHtml(cap) {
-    if (cap === '⏎') return `<kbd class="feed-key-cap" data-cap="⏎" aria-label="Enter">${REEL_ICONS.keyReturn}</kbd>`
-    if (cap === '↑') return `<kbd class="feed-key-cap" data-cap="↑" aria-label="Up">${REEL_ICONS.keyUp}</kbd>`
-    if (cap === '↓') return `<kbd class="feed-key-cap" data-cap="↓" aria-label="Down">${REEL_ICONS.keyDown}</kbd>`
-    return `<kbd class="feed-key-cap" data-cap="${esc(cap)}">${esc(cap)}</kbd>`
-  }
-
-  function renderFeedKeysHtml(rows) {
-    if (!rows || !rows.length) return ''
-    const items = rows
-      .map((r) => {
-        const caps = Array.isArray(r.caps) ? r.caps : []
-        const capsHtml =
-          r.range && caps.length === 2
-            ? `${renderFeedKeyCapHtml(caps[0])}<span class="feed-key-dash" aria-hidden="true">–</span>${renderFeedKeyCapHtml(caps[1])}`
-            : caps.map(renderFeedKeyCapHtml).join('')
-        return `<div class="feed-key-row${r.lit ? ' lit' : ''}" data-key-id="${esc(r.id || '')}"><span class="feed-key-caps">${capsHtml}</span><span class="feed-key-words">${esc(r.words || '')}</span></div>`
-      })
-      .join('')
-    return `<div class="feed-keys-title">Keys</div>${items}`
-  }
-
-  function clearFeedKeyFlash() {
-    if (feedKeyFlashTimer) {
-      clearTimeout(feedKeyFlashTimer)
-      feedKeyFlashTimer = null
-    }
-    const prev = feedKeyFlashId
-    feedKeyFlashId = ''
-    if (prev) {
-      $('shell')?.querySelector?.(`#feedKeys [data-key-id="${prev}"]`)?.classList?.remove?.('hit')
-    }
-  }
-
-  function syncFeedKeys(opts = {}) {
-    if (activeTab !== 'feed') return
-    const keysEl = $('shell')?.querySelector?.('#feedKeys')
-    if (!keysEl) return
-    const rows = feedKeySet(opts)
-    const dimmed = rows.some((r) => r.dim)
-    if (feedKeyFlashId && !opts.force && !dimmed) {
-      const stillPresent = rows.some((r) => r.id === feedKeyFlashId)
-      const hitEl = keysEl.querySelector?.(`[data-key-id="${feedKeyFlashId}"]`)
-      if (!stillPresent && hitEl?.classList?.contains?.('hit')) return
-    }
-    keysEl.classList?.toggle?.('dimmed', dimmed)
-    setHtmlIfChanged(keysEl, renderFeedKeysHtml(rows))
-    if (feedKeyFlashId) {
-      keysEl.querySelector?.(`[data-key-id="${feedKeyFlashId}"]`)?.classList?.add?.('hit')
-    }
-  }
-
-  function flashFeedKey(id) {
-    if (!id || activeTab !== 'feed') return
-    const keysEl = $('shell')?.querySelector?.('#feedKeys')
-    if (!keysEl) return
-    if (feedKeyFlashId && feedKeyFlashId !== id) {
-      clearFeedKeyFlash()
-      syncFeedKeys({force: true})
-    } else {
-      clearFeedKeyFlash()
-    }
-    const row = keysEl.querySelector?.(`[data-key-id="${id}"]`)
-    if (!row) return
-    feedKeyFlashId = id
-    row.classList?.add?.('hit')
-    feedKeyFlashTimer = setTimeout(() => {
-      feedKeyFlashTimer = null
-      const finished = feedKeyFlashId
-      feedKeyFlashId = ''
-      $('shell')?.querySelector?.(`#feedKeys [data-key-id="${finished}"]`)?.classList?.remove?.('hit')
-      syncFeedKeys()
-    }, 300)
-  }
-
   function syncFeedCommentsUi(opts = {}) {
     const shell = $('shell')
     const track = shell?.querySelector?.('#feedTrack')
     syncFeedHudClass()
-    syncFeedKeys()
     if (!opts.fromPop && activeTab === 'feed') syncNavHistory()
     if (!track || typeof track.querySelectorAll !== 'function') {
       render(true)
@@ -8026,7 +7534,6 @@
       const activeIndex = Math.max(0, reels.findIndex((r) => r.dataset?.reelId === feedActiveReelId))
       if (posEl && reels.length) posEl.textContent = `${activeIndex + 1}/${reels.length}`
     }
-    if (activeTab === 'feed') syncFeedKeys()
   }
 
   function onFeedVideoFullscreenExited(vid) {
@@ -8054,7 +7561,6 @@
       }
     }
     syncViewport()
-    if (activeTab === 'feed') syncFeedKeys()
     const track = $('shell')?.querySelector?.('#feedTrack')
     if (track) {
       track.classList?.remove('video-fs')
@@ -8097,7 +7603,6 @@
         feedFsPendingTimer = null
         feedFullscreen = null
         $('shell')?.querySelector?.('#feedTrack')?.classList?.remove('video-fs')
-        if (activeTab === 'feed') syncFeedKeys()
       }
     }
     feedFsPendingTimer = setTimeout(releaseIfNotFullscreen, 1500)
@@ -8139,7 +7644,6 @@
     if (document.hidden || !authed || activeTab !== 'feed' || openPane) return true
     if (isFeedVideoFullscreen()) return true
     if ($('mediaLightbox') && !$('mediaLightbox').hidden) return true
-    if (docReaderOpen || ($('docReader') && !$('docReader').hidden)) return true
     const postId = reel?.dataset?.postId || ''
     if (postId && (feedExpanded.has(postId) || feedRepliesOpen.has(postId) || feedSending.has(postId) || feedOpening.has(postId) || feedUploading.has(feedReelDraftKey(postId)) || feedUploading.has(postId))) return true
     if (document.activeElement?.closest?.('[data-feed-reply-form]')) return true
@@ -8322,7 +7826,6 @@
     if (isReelActive) {
       const track = $('shell')?.querySelector?.('#feedTrack')
       if (track) startStoryTimerForActiveReel(track)
-      if (activeTab === 'feed') syncFeedKeys()
     }
   }
 
@@ -8636,7 +8139,6 @@
       syncReelVbarTime(r, activeTimeLabel, held)
     }
     startStoryTimerForActiveReel(track)
-    syncFeedKeys()
   }
 
   function setupFeedObserver(track) {
@@ -8720,7 +8222,6 @@
     feedLiveLeaving.clear()
     for (const t of feedOptPressed.values()) clearTimeout(t)
     feedOptPressed.clear()
-    clearFeedKeyFlash()
     // Reply polling lives across both For You and Agents tabs; only stop and
     // reset it when leaving both tabs or signing out.
     if (!authed || (activeTab !== 'feed' && activeTab !== 'agents')) {
@@ -8812,7 +8313,6 @@
           <div class="feed-desk-nav" aria-label="Scroll feed">
             <button type="button" class="feed-nav-btn" data-reel-step="-1" title="Previous (↑)" aria-label="Previous">${REEL_ICONS.chevUp}</button>
             <button type="button" class="feed-nav-btn" data-reel-step="1" title="Next (↓)" aria-label="Next">${REEL_ICONS.chevDown}</button>
-            <div class="feed-keys" id="feedKeys" aria-label="Keyboard shortcuts"></div>
           </div>
         </div>`
       feedMounted = true
@@ -8841,7 +8341,6 @@
         setupFeedObserver(liveTrack)
         updateFeedPlayback(liveTrack)
       }
-      syncFeedKeys()
       return
     }
 
@@ -8850,7 +8349,6 @@
     setHtmlIfChanged(shell.querySelector?.('#feedHeader'), headerHtml)
     if (isFeedVideoFullscreen()) {
       feedRenderDeferredAfterFs = true
-      syncFeedKeys()
       return
     }
     syncFeedHudClass()
@@ -8862,7 +8360,6 @@
         track.innerHTML = emptyHtml
         track.dataset.emptySig = emptyHtml
       }
-      syncFeedKeys()
       return
     }
     if (track.dataset.emptySig) {
@@ -8989,7 +8486,6 @@
       restoreFeedScrollPosition(track)
       updateFeedPlayback(track)
     }
-    syncFeedKeys()
   }
 
   function render(force = false) {
@@ -8999,7 +8495,8 @@
     if (!authed) {
       agentsMounted = false
       gateLoop()
-      setupChecksLoop()
+      syncPairPoll()
+      syncProfilesLoop()
       teardownFeed()
       shell.innerHTML = `<div class="lock"><div><b>${pairError ? 'This code has been used' : 'Pair with Reflex'}</b>${
         pairError
@@ -9034,9 +8531,13 @@
       const editingNewKeyword = activeEl?.id === 'newKeyword' && (typeof document.hasFocus !== 'function' || document.hasFocus())
       const editingNewRoot = activeEl?.id === 'newRoot' && (typeof document.hasFocus !== 'function' || document.hasFocus())
       const editingMachineAdd = activeEl?.id === 'machineAddHost' && (typeof document.hasFocus !== 'function' || document.hasFocus())
-      if (!force && (editingRoots || editingNewKeyword || editingNewRoot || editingMachineAdd || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) return
+      const editingTermSearch = activeEl?.id === 'termThemeSearch' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+      if (!force && (editingRoots || editingNewKeyword || editingNewRoot || editingMachineAdd || editingTermSearch || activeEl?.closest?.('[data-route], [data-set-search], [data-move-settings]'))) {
+        deferredSettingsRender = true
+        return
+      }
+      deferredSettingsRender = false
       shell.innerHTML = renderSettingsTab()
-      renderedSetupKey = setupRenderKey()
     }
   }
 
@@ -9076,8 +8577,9 @@
     remoteTimer = null
     clearInterval(gateTimer)
     gateTimer = null
-    clearInterval(setupChecksTimer)
-    setupChecksTimer = null
+    stopPairPoll()
+    clearInterval(profilesPollTimer)
+    profilesPollTimer = null
     if (next === 'feed') {
       feedActiveReelId = feedActiveReelByTab[feedSubTab] || feedActiveReelId || ''
       feedNeedsScrollRestore = Boolean(feedActiveReelId)
@@ -9091,17 +8593,17 @@
       void refreshAwake()
       void refreshTailscale()
       void refreshMachines()
-      if (linuxHubHere()) void refreshSetup()
-      void refreshPlanUsage()
-      // One doctor run when Settings opens, so the sidebar badge has a count;
-      // the timer that follows it runs only while the Setup pane is open.
-      if (linuxHubHere()) void refreshSetupChecks()
-      setupChecksLoop()
+      if (linuxHubHere()) void refreshNewKeyword()
+      if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
+      if (settingsNav.pane === 'terminal') void refreshFonts()
+      if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
+      else void refreshProfiles()
+      syncProfilesLoop()
       awakeTimer = setInterval(() => {
         void refreshAwake()
         void refreshTailscale()
         void refreshMachines()
-        if (linuxHubHere()) void refreshSetup()
+        if (linuxHubHere()) void refreshNewKeyword()
       }, 5000)
       void refreshToolUpdates()
       // The Ask bar's chord: install.sh records it in ask-key, so the row is
@@ -9109,13 +8611,14 @@
       void refreshAskKey(true)
       // Settings › Routing retests the decision model each time it opens.
       void testRouting()
-      void refreshProfiles()
+      if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
       // The Permission Guard's knobs and verdicts come from reflexd, not from
       // this page's own storage.
       if (isLinuxHost) void loadGate()
       if (linuxHubHere() && gatePaneVisible()) void loadMemory()
       void refreshRemote()
       remoteTimer = setInterval(() => void refreshRemote(), 15000)
+      syncPairPoll()
     }
     render(true)
     if (!opts.fromPop) syncNavHistory()
@@ -9139,6 +8642,7 @@
       mountEl: $('termMount'),
       touchEl: $('termTouch'),
       fontSize,
+      fontFamily: termFont,
       scaleObserver,
       optimisticEcho,
       getToken: () => token,
@@ -9456,8 +8960,7 @@
       }
     } else if (activeTab === 'feed') {
       if (actualDepth < 2 && hasFeedOverlay()) {
-        if (docReaderOpen) closeDocReader({fromPop: true})
-        else if ($('mediaLightbox') && !$('mediaLightbox').hidden) closeMediaLightbox({fromPop: true})
+        if ($('mediaLightbox') && !$('mediaLightbox').hidden) closeMediaLightbox({fromPop: true})
         else if (feedRepliesOpen.size > 0) {
           feedRepliesOpen.clear()
           syncFeedCommentsUi({fromPop: true})
@@ -10616,7 +10119,7 @@
     disarmMenuClose()
     if (openPane) {
       await api('/api/focus', {pane: openPane}).catch(() => {})
-      showTermToast('Brought to front on Mac')
+      showTermToast(linuxHubHere() ? 'Brought to front on desktop' : 'Brought to front on Mac')
     }
   }
   $('sCloseSession').onclick = (e) => {
@@ -10640,23 +10143,6 @@
     if (e.target === $('newSheet')) $('newSheet').hidden = true
   })
   $('mediaLightboxClose').onclick = () => closeMediaLightbox()
-  $('docReaderClose').onclick = () => closeDocReader()
-  $('docReaderBackdrop').onclick = () => closeDocReader()
-  $('docReaderHandle').onclick = () => closeDocReader()
-  $('docReaderCopy').onclick = () => {
-    if (!docReaderRawText) return
-    const btn = $('docReaderCopy')
-    const done = () => {
-      if (!btn) return
-      btn.textContent = 'Copied'
-      setTimeout(() => {
-        if (btn.textContent === 'Copied') btn.textContent = 'Copy'
-      }, 1500)
-    }
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(docReaderRawText).then(done).catch(() => {})
-    }
-  }
   window.addEventListener(
     'resize',
     () => {
@@ -10737,10 +10223,6 @@
         for (const pill of reel?.querySelectorAll?.('.reel-sent-pill.bad') || []) pill.remove?.()
       }
       if (reel) syncReelSendButtons(reel, pid)
-      if (activeTab === 'feed' && feedKeyFlashId === 'reply') {
-        clearFeedKeyFlash()
-        syncFeedKeys({enteringDraft: e.target})
-      }
     }
   })
 
@@ -10788,18 +10270,9 @@
   }
   document.addEventListener('focusin', (e) => {
     syncFeedDraftFocusPlayback(e)
-    if (activeTab === 'feed') {
-      const draft = e.target?.closest?.('[data-feed-draft]') || null
-      syncFeedKeys(draft ? {enteringDraft: draft} : {})
-    }
   })
   document.addEventListener('focusout', (e) => {
     syncFeedDraftFocusPlayback(e)
-    if (activeTab === 'feed') {
-      const draft = e.target?.closest?.('[data-feed-draft]') || null
-      if (draft && feedKeyFlashId === 'reply') clearFeedKeyFlash()
-      syncFeedKeys(draft ? {leavingDraft: draft, nextFocus: e.relatedTarget || null} : {})
-    }
   })
 
   document.addEventListener('paste', (e) => {
@@ -10858,10 +10331,7 @@
     // post has media or the comments sheet is open. Option+Return is left alone.
     const draftEl = e.target?.closest?.('[data-feed-draft]')
     if (draftEl && e.key === 'Enter' && !e.altKey) {
-      if (e.shiftKey) {
-        if (activeTab === 'feed') flashFeedKey('newline')
-        return
-      }
+      if (e.shiftKey) return
       e.preventDefault()
       const pid = draftEl.dataset?.feedDraft || ''
       if (!pid) return
@@ -10872,35 +10342,24 @@
       const hasReadyAtt = feedDraftReadyAttachments(dKey).length > 0
       if (!text.trim() && !hasReadyAtt && !isUploading) return
       if (e.metaKey || e.ctrlKey) {
-        if (activeTab === 'feed') {
-          const hasResolve = Boolean($('shell')?.querySelector?.('#feedKeys [data-key-id="send-resolve"]'))
-          flashFeedKey(hasResolve ? 'send-resolve' : 'send')
-        }
         const post = findFeedPostById(pid)
         const canResolve = !post || post.status === 'open'
         if (!isUploading) draftEl.blur?.()
         void replyToFeedPost(pid, text, '', {resolve: canResolve})
         return
       }
-      if (activeTab === 'feed') flashFeedKey('send')
       if (!draftEl.closest?.('.sheet-form') && !isUploading) draftEl.blur?.()
       void replyToFeedPost(pid, text)
       return
     }
     const lightboxOpen = Boolean($('mediaLightbox') && !$('mediaLightbox').hidden)
-    if (e.key === 'Escape' && docReaderOpen) {
-      closeDocReader()
-      if (activeTab === 'feed') flashFeedKey('escape')
-      return
-    }
     if (e.key === 'Escape' && lightboxOpen) {
       closeMediaLightbox()
-      if (activeTab === 'feed') flashFeedKey('escape')
       return
     }
-    // While the document reader or media lightbox is open, the obscured feed
-    // behind it does not steal keyboard shortcuts.
-    if (docReaderOpen || lightboxOpen) return
+    // While the media lightbox is open, the obscured feed behind it does not
+    // steal keyboard shortcuts.
+    if (lightboxOpen) return
     const target = e.target
     const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
     const modified = Boolean(e.metaKey || e.ctrlKey || e.altKey)
@@ -10915,27 +10374,22 @@
       if (replyEl) {
         e.preventDefault()
         replyEl.blur?.()
-        clearFeedKeyFlash()
-        syncFeedKeys({leavingDraft: replyEl, force: true})
-        flashFeedKey('escape')
         return
       }
     }
     if (authed && activeTab === 'feed' && !openPane && !typing && !modified) {
       // In a video fullscreen or modal overlay the feed does not own the keys.
-      const feedKeysFree = !isActiveFeedVideoFullscreen() && !docReaderOpen && $('mediaLightbox')?.hidden !== false
+      const feedKeysFree = !isActiveFeedVideoFullscreen() && $('mediaLightbox')?.hidden !== false
       if (e.key === 'Escape' && feedRepliesOpen.size > 0) {
         e.preventDefault()
         feedRepliesOpen.clear()
         syncFeedCommentsUi()
-        flashFeedKey('escape')
         return
       }
       if (e.key === 'Escape' && feedHudHidden) {
         e.preventDefault()
         feedHudHidden = false
         syncFeedHudClass()
-        flashFeedKey('escape')
         return
       }
       // Mac InboxView: after the comments sheet and the HUD are closed, Escape
@@ -10943,7 +10397,6 @@
       // keeps a video's own Escape from also leaving the feed.
       if (e.key === 'Escape' && !isFeedVideoFullscreen()) {
         e.preventDefault()
-        flashFeedKey('escape')
         exitFeedToLastTab()
         return
       }
@@ -10954,7 +10407,6 @@
         const review = pid ? null : reel?.querySelector?.('[data-item][data-key="r"]')
         if (review && !review.disabled) {
           e.preventDefault()
-          flashFeedKey('reply')
           review.click?.()
           return
         }
@@ -10968,7 +10420,6 @@
               feedHudHidden = false
               syncFeedHudClass()
             }
-            flashFeedKey('reply')
             draft.focus?.()
             const track = $('shell')?.querySelector?.('#feedTrack')
             if (track) updateFeedPlayback(track)
@@ -10986,9 +10437,7 @@
           if (wasOpen) {
             feedRepliesOpen.delete(pid)
             syncFeedCommentsUi()
-            flashFeedKey('comments')
           } else {
-            flashFeedKey('comments')
             feedRepliesOpen.clear()
             feedRepliesOpen.add(pid)
             syncFeedCommentsUi()
@@ -11022,12 +10471,12 @@
       }
       if (e.key === 'ArrowDown' || e.key === 'j') {
         e.preventDefault()
-        if (stepReel(1)) flashFeedKey('nav')
+        stepReel(1)
         return
       }
       if (e.key === 'ArrowUp' || e.key === 'k') {
         e.preventDefault()
-        if (stepReel(-1)) flashFeedKey('nav')
+        stepReel(-1)
         return
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -11047,7 +10496,6 @@
       if (e.key === 'm' || e.key === 'M') {
         feedMuted = !feedMuted
         syncFeedMuteUi()
-        flashFeedKey('mute')
         return
       }
       if (e.key === ' ') {
@@ -11058,7 +10506,6 @@
         const med = activeReel?.querySelectorAll?.('.feed-slide')?.[idx]?.querySelector?.('video, audio')
         if (med) {
           e.preventDefault()
-          flashFeedKey('space')
           if (med.paused) {
             if (med.tagName === 'AUDIO') {
               feedMuted = false
@@ -11082,14 +10529,12 @@
           const pid = reel?.dataset?.postId || ''
           if (pid && reel?.querySelector?.('[data-feed-open]')) {
             e.preventDefault()
-            flashFeedKey('enter')
             void openFeedPostAuthor(pid)
             return
           }
           const pane = reel?.dataset?.pane || reel?.querySelector?.('[data-open]')?.dataset?.open || ''
           if (pane) {
             e.preventDefault()
-            flashFeedKey('enter')
             openSession(pane)
             return
           }
@@ -11104,13 +10549,11 @@
         const postBtn = reel?.querySelector?.('[data-feed-dismiss]')
         if (liveBtn?.dataset?.dismiss) {
           e.preventDefault()
-          flashFeedKey('skip')
           void dismissLivePrompt(Number(liveBtn.dataset.dismiss))
           return
         }
         if (postBtn?.dataset?.feedDismiss) {
           e.preventDefault()
-          flashFeedKey('skip')
           void dismissFeedPost(postBtn.dataset.feedDismiss, false)
           return
         }
@@ -11126,7 +10569,6 @@
           null
         if (opt && !opt.disabled) {
           e.preventDefault()
-          flashFeedKey('digits')
           opt.click?.()
           return
         }
@@ -11326,11 +10768,6 @@
       }
       return
     }
-    const fBack = target.closest('[data-feed-back]')
-    if (fBack) {
-      exitFeedToLastTab()
-      return
-    }
     const fCloseComments = target.closest('[data-close-comments]')
     if (fCloseComments) {
       feedRepliesOpen.clear()
@@ -11370,10 +10807,9 @@
       const docMach =
         docBtn.dataset.docMachine ??
         docBtn.closest?.('.reel')?.dataset?.postMachine ??
-        $('docReader')?.dataset?.docMachine ??
         ''
       const docLabel = docBtn.dataset.docLabel || docPath
-      if (docPath) void openDocReader(docPath, docMach, docLabel)
+      if (docPath) void openFeedFile(docPath, docMach, docLabel)
       return
     }
     const fExp = target.closest('[data-feed-expand]')
@@ -11662,11 +11098,14 @@
     }
 
     // Permission Guard (Linux): a mode card, When away, the TUI undo delay,
-    // Shadow mode, the Deferred only filter, a refresh, Show all, an expanded
-    // decision row, or a Veto on a deferred one.
+    // Shadow mode, the Deferred only filter, a refresh, Show all, or an expanded
+    // decision row.
     const gateMode = target.closest('[data-gate-mode]')
     if (gateMode) {
-      void saveGate({mode: gateMode.dataset.gateMode})
+      const nextMode = gateMode.dataset.gateMode
+      void saveGate({mode: nextMode}).then(() => {
+        if (nextMode && nextMode !== 'off' && linuxHubHere() && !hooksStatusData) void refreshHooksStatus()
+      })
       return
     }
     const gateAway = target.closest('[data-gate-away]')
@@ -11711,11 +11150,6 @@
       render(true)
       return
     }
-    const gateVeto = target.closest('[data-gate-veto]')
-    if (gateVeto) {
-      void vetoGateDecision(gateVeto.dataset.gateVeto)
-      return
-    }
 
     // Settings › Routing memory (Linux hub): the disclosure, a × on one row,
     // Forget All and its inline confirm (the web has no dialogs).
@@ -11751,15 +11185,16 @@
 
     const afterPaneOpen = () => {
       gateLoop()
+      syncPairPoll()
+      syncProfilesLoop()
       rescanThemes()
       if (isLinuxHost && gatePaneVisible()) void loadGate()
       if (linuxHubHere() && gatePaneVisible()) void loadMemory()
+      if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
       if (linuxHubHere() && settingsNav.pane === 'setup' && !routePing) void testRouting()
-      if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetupChecks()
-      if (linuxHubHere() && settingsNav.pane === 'setup' && !hooksStatusData) void refreshHooksStatus()
-      if (linuxHubHere() && settingsNav.pane === 'rail' && !railStatusData) void refreshRailStatus()
-      setupChecksLoop()
-      void refreshPlanUsage()
+      if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
+      if (settingsNav.pane === 'terminal') void refreshFonts()
+      if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
     }
 
     const openPaneLink = target.closest('[data-open-settings-pane]')
@@ -11819,7 +11254,7 @@
       const key = settingToggle.dataset.settingToggle
       const s = currentSettingsObj()
       const cur =
-        key === 'startCore' || key === 'notifyWaiting' || key === 'notifyDone' || key === 'notifyPosts'
+        key === 'startCore'
           ? s[key] !== false
           : key === 'remote'
             ? Boolean(remoteState ? remoteState.on : s.remote)
@@ -11839,26 +11274,6 @@
     const defMachineBtn = target.closest('[data-default-machine]')
     if (defMachineBtn) {
       void saveSetting({defaultMachine: defMachineBtn.dataset.defaultMachine || ''})
-      return
-    }
-    if (target.closest('[data-open-in-refresh]')) {
-      if (openInBusy) return
-      openInBusy = true
-      render(true)
-      try {
-        const res = await runAction('openInList')
-        if (res && res.ok && res.data && Array.isArray(res.data.targets)) {
-          openInTargets = [{id: '', name: 'Default (Ask / herdr)'}, ...res.data.targets]
-          toast('Refreshed Open in list')
-        } else if (res && res.text) {
-          toast(res.text, {bad: res.ok === false})
-        }
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not load Open in list.', {bad: true})
-      } finally {
-        openInBusy = false
-        render(true)
-      }
       return
     }
     if (target.closest('[data-hotkey-install]')) {
@@ -11971,6 +11386,9 @@
     }
     if (target.closest('[data-pair-now]')) {
       if (pairBusy) return
+      stopPairPoll()
+      pairStartedAt = 0
+      pairExpiresAt = 0
       pairBusy = true
       pairActionError = ''
       render(true)
@@ -11982,6 +11400,14 @@
             const m = /https?:\/\/\S+/.exec(res.text)
             if (m) pairResult = {url: m[0], svg: ''}
           }
+          pairStartedAt = Date.now()
+          pairExpiresAt = pairStartedAt + 600_000
+          remoteState = {
+            ...(remoteState || {on: true, lan: false, bind: '127.0.0.1', port: 47823, url: '', tailnet: false}),
+            pairing: true,
+            pairState: 'open',
+          }
+          syncPairPoll()
           toast('Pairing link ready')
           void refreshRemote()
         } else {
@@ -12015,6 +11441,9 @@
       try {
         const res = await runAction('rotateToken', [], {tolerant: true})
         if (res && res.ok) {
+          stopPairPoll()
+          pairStartedAt = 0
+          pairExpiresAt = 0
           pairResult = null
           toast('Rotated token and signed out all browsers')
           void refreshRemote()
@@ -12027,41 +11456,6 @@
         rotateBusy = false
         render(true)
       }
-      return
-    }
-    if (target.closest('[data-rail-status]')) {
-      void refreshRailStatus(true)
-      return
-    }
-    if (target.closest('[data-rail-enable]')) {
-      if (railBusy) return
-      railBusy = true
-      render(true)
-      try {
-        const res = await runAction('railEnable')
-        if (res && res.ok) {
-          toast(res.text || 'Enabled reflex.rail')
-          await refreshRailStatus(false)
-        } else {
-          toast((res && res.text) || 'Could not enable rail plugin', {bad: true})
-        }
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not reach reflexd.', {bad: true})
-      } finally {
-        railBusy = false
-        render(true)
-      }
-      return
-    }
-    if (target.closest('[data-rail-peek-pin]')) {
-      const next = !(peekPinnedLocal === true)
-      peekPinnedLocal = next
-      copyCmdFallback(`omarchy-shell reflex.rail peekPin ${next ? 'true' : 'false'}`, next ? 'Pin Peek' : 'Unpin Peek')
-      render(true)
-      return
-    }
-    if (target.closest('[data-doctor-run]')) {
-      void refreshSetupChecks()
       return
     }
     if (target.closest('[data-updates-check]')) {
@@ -12247,99 +11641,7 @@
       return
     }
     if (target.closest('[data-prof-refresh]')) {
-      if (profileBusy) return
-      profileBusy = 'refresh'
-      render(true)
-      try {
-        const res = await runAction('profilesRefresh')
-        if (res && res.ok) {
-          if (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) profilesSnap = res.data
-          await refreshProfiles(true)
-          await refreshPlanUsage()
-          toast('Refreshed profiles')
-        } else {
-          toast((res && res.text) || 'Could not refresh profiles', {bad: true})
-        }
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not refresh profiles.', {bad: true})
-      } finally {
-        profileBusy = ''
-        render(true)
-      }
-      return
-    }
-    const profLoginBtn = target.closest('[data-prof-login]')
-    if (profLoginBtn) {
-      const spec = profLoginBtn.dataset.profLogin
-      if (!spec || profileBusy) return
-      profileBusy = `login:${spec}`
-      render(true)
-      try {
-        const res = await runAction('profileLogin', [spec])
-        toast((res && res.text) || (res && res.ok ? `Opened login for ${spec}` : `Could not open login for ${spec}`), {bad: !res || res.ok === false})
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not open login.', {bad: true})
-      } finally {
-        profileBusy = ''
-        render(true)
-      }
-      return
-    }
-    const profDefBtn = target.closest('[data-prof-default]')
-    if (profDefBtn) {
-      const spec = profDefBtn.dataset.profDefault
-      if (!spec || profileBusy) return
-      profileBusy = `default:${spec}`
-      render(true)
-      try {
-        const res = await runAction('profileDefault', [spec])
-        if (res && res.ok) {
-          toast(res.text || `Default set to ${spec}`)
-          await refreshConfig()
-          await refreshProfiles(true)
-        } else {
-          toast((res && res.text) || 'Could not set default profile', {bad: true})
-        }
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not set default profile.', {bad: true})
-      } finally {
-        profileBusy = ''
-        render(true)
-      }
-      return
-    }
-    const profRmBtn = target.closest('[data-prof-remove]')
-    if (profRmBtn) {
-      confirmProfileRemove = profRmBtn.dataset.profRemove || ''
-      render(true)
-      return
-    }
-    if (target.closest('[data-prof-remove-no]')) {
-      confirmProfileRemove = ''
-      render(true)
-      return
-    }
-    const profRmYesBtn = target.closest('[data-prof-remove-yes]')
-    if (profRmYesBtn) {
-      const spec = profRmYesBtn.dataset.profRemoveYes
-      if (!spec || profileBusy) return
-      profileBusy = `remove:${spec}`
-      confirmProfileRemove = ''
-      render(true)
-      try {
-        const res = await runAction('profileRemove', [spec])
-        if (res && res.ok) {
-          toast(res.text || `Removed ${spec}`)
-          await refreshProfiles(true)
-        } else {
-          toast((res && res.text) || `Could not remove ${spec}`, {bad: true})
-        }
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : `Could not remove ${spec}`, {bad: true})
-      } finally {
-        profileBusy = ''
-        render(true)
-      }
+      void triggerProfilesRefresh(false)
       return
     }
     if (target.closest('[data-pick-root-folder]')) {
@@ -12367,19 +11669,21 @@
       if (p) void removeRootPath(p)
       return
     }
+    const extraRmBtn = target.closest('[data-extra-folder-remove]')
+    if (extraRmBtn) {
+      const p = extraRmBtn.dataset.extraFolderRemove
+      if (p) void removeExtraFolder(p)
+      return
+    }
     if (target.closest('[data-roots-auto]')) {
       void saveSetting({roots: []})
       return
     }
     if (target.closest('[data-roots-refresh]')) {
-      void refreshSetup()
+      void loadApprovals()
+      void refreshExtraFolders()
       void runAction('profilesRefresh').catch(() => null)
-      return
-    }
-    const setupHarnessBtn = target.closest('[data-setup-harness-set]')
-    if (setupHarnessBtn) {
-      const spec = setupHarnessBtn.dataset.setupHarnessSet
-      if (spec) void saveSetting({harness: spec})
+      void api('/api/reindex', {}).catch(() => {})
       return
     }
 
@@ -12410,6 +11714,11 @@
       appearance = setApp.dataset.setAppearance
       store.set('reflex.appearance', appearance)
       applyAppearance()
+      return
+    }
+    const setTermMode = target.closest('[data-term-mode]')
+    if (setTermMode) {
+      applyTermMode(setTermMode.dataset.termMode)
       return
     }
     const setTermBtn = target.closest('[data-set-term]')
@@ -12589,7 +11898,25 @@
     // Settings → General → reflexd: Restart and Open log (SettingsView-1.2).
     const daemonBtn = target.closest('[data-daemon]')
     if (daemonBtn) {
-      daemonControl(daemonBtn.dataset.daemon)
+      void daemonControl(daemonBtn.dataset.daemon)
+      return
+    }
+    if (target.closest('[data-daemon-log-close]')) {
+      daemonLogOpen = false
+      render(true)
+      return
+    }
+    const logCopyBtn = target.closest('[data-daemon-log-copy]')
+    if (logCopyBtn) {
+      if (!daemonLogText) return
+      const say = (label) => {
+        logCopyBtn.textContent = label
+        setTimeout(() => {
+          if (logCopyBtn.isConnected) logCopyBtn.textContent = 'Copy'
+        }, 1200)
+      }
+      if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
+      else navigator.clipboard.writeText(daemonLogText).then(() => say('Copied'), () => say('Copy failed'))
       return
     }
     const copyCmd = target.closest('[data-copy-cmd]')
@@ -12610,7 +11937,9 @@
       token = ''
       authed = false
       gateLoop()
-      setupChecksLoop()
+      stopPairPoll()
+      clearInterval(profilesPollTimer)
+      profilesPollTimer = null
       store.set('reflex.token', '')
       stateWs?.close()
       render()
@@ -12654,6 +11983,14 @@
       newRootDraft = el.value
     } else if (el.id === 'machineAddHost') {
       machineAddHost = el.value
+    } else if (el.id === 'termThemeSearch') {
+      termThemeQuery = el.value
+      const grid = $('shell')?.querySelector?.('#termThemesGrid')
+      if (grid) {
+        const editSlot = editingSlot()
+        const slotName = editSlot === 'dark' ? termDark : termLight
+        grid.innerHTML = renderTermThemesGrid(allThemes(), editSlot, slotName, termThemeQuery)
+      }
     } else if (el.id === 'setSearch') {
       settingsQuery = el.value
       filterSettingsRows()
@@ -12663,6 +12000,13 @@
   $('shell').addEventListener('change', (e) => {
     const el = e.target
     if (!el) return
+    if (el.dataset && el.dataset.termFont !== undefined) {
+      termFont = String(el.value || '')
+      store.set('reflex.termFont', termFont)
+      termCtrl?.setFontFamily?.(termFont)
+      render(true)
+      return
+    }
     if (el.id === 'newKeyword') {
       void saveNewKeyword(el.value)
       return
@@ -12803,6 +12147,8 @@
 
   document.addEventListener('visibilitychange', () => {
     syncDesktopsLoop()
+    syncPairPoll()
+    syncProfilesLoop()
     if (document.visibilityState === 'visible' && authed) {
       void refreshState()
       void refreshConfig()
@@ -12812,7 +12158,7 @@
       if (activeTab === 'settings') {
         void refreshProfiles(true)
         void refreshPlanUsage()
-        if (linuxHubHere()) void refreshSetup()
+        if (linuxHubHere()) void refreshNewKeyword()
         if (isLinuxHost && gatePaneVisible()) void loadGate()
         if (linuxHubHere() && gatePaneVisible()) void loadMemory()
       }
@@ -12851,7 +12197,7 @@
       void refreshDesktops(true)
       void refreshProfiles()
       void refreshTailscale()
-      if (linuxHubHere()) void refreshSetup()
+      if (linuxHubHere()) void refreshNewKeyword()
       handleHash()
       if (paneLink) {
         history.replaceState(null, '', location.pathname + location.hash)

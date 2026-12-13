@@ -28,6 +28,14 @@
   const TERM_FONT_FAMILY =
     '"Reflex Mono", "Reflex Symbols", "Reflex Nerd Symbols", "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, monospace'
 
+  function buildFontFamily(name) {
+    const clean = typeof name === 'string' ? name.replace(/["'\\;{}]/g, '').trim() : ''
+    if (!clean || clean.toLowerCase() === 'reflex mono' || clean.toLowerCase() === 'default') {
+      return TERM_FONT_FAMILY
+    }
+    return `"${clean}", ${TERM_FONT_FAMILY}`
+  }
+
   function hasNerdPuaBytes(bytes) {
     // BMP Private Use Area U+E000..U+F8FF encodes in UTF-8 as:
     //   0xEE 0x80..0xBF 0x80..0xBF  (U+E000..U+EFFF)
@@ -135,6 +143,7 @@
       this.getThemeTuple = opts.getThemeTuple
 
       this.fontSize = opts.fontSize || 12
+      this.fontFamily = buildFontFamily(opts.fontFamily)
       this.lineHeight = opts.lineHeight || 1.24
       this.scaleObserver = opts.scaleObserver !== false
       this.optimisticEchoEnabled = opts.optimisticEcho !== false
@@ -210,7 +219,7 @@
       const term = new TermCtor({
         cursorBlink: true,
         cursorStyle: 'bar',
-        fontFamily: TERM_FONT_FAMILY,
+        fontFamily: this.fontFamily,
         fontSize: this.fontSize,
         lineHeight: this.lineHeight,
         customGlyphs: true,
@@ -433,7 +442,7 @@
       el.style.top = `${(offY + state.row * cell.h).toFixed(2)}px`
       el.style.width = `${(state.clearCols * cell.w).toFixed(2)}px`
       el.style.height = `${cell.h.toFixed(2)}px`
-      el.style.fontFamily = TERM_FONT_FAMILY
+      el.style.fontFamily = this.fontFamily
       el.style.fontSize = `${this.fontSize}px`
       el.style.lineHeight = `${cell.h.toFixed(2)}px`
       el.style.background = state.bgHex || theme.background || '#1a1b26'
@@ -797,6 +806,17 @@
         this.refit()
       }
       this.onFontSizeChange(clamped)
+    }
+
+    setFontFamily(name) {
+      const next = buildFontFamily(name)
+      if (next === this.fontFamily) return
+      this.fontFamily = next
+      this._echo?.reset()
+      if (this.term) {
+        this.term.options.fontFamily = next
+        this.refit()
+      }
     }
 
     setLineHeight(lh) {

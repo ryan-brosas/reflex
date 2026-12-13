@@ -270,7 +270,7 @@ async function bootDesktopsApp(opts = {}) {
   }
 }
 
-test('Desktops tab renders This Linux - Setup & Permissions card with voxl, Wayland portal, Tailscale, and camera readiness', async () => {
+test('Desktops tab omits invented Linux preflight card and renders Linux desktop card cleanly without macOS copy', async () => {
   const w = await bootDesktopsApp({
     hubOs: 'linux',
     tailscale: {at: 1, state: 'on', host: 'box.ts.net', base: 'https://box.ts.net:8443', port: 8443},
@@ -280,15 +280,11 @@ test('Desktops tab renders This Linux - Setup & Permissions card with voxl, Wayl
     },
   })
   const html = w.shell.innerHTML
-  expect(html).toContain('This Linux - Setup &amp; Permissions')
-  expect(html).toContain('voxl')
-  expect(html).toContain('Ready · v0.4.2')
-  expect(html).toContain('Wayland portal')
-  expect(html).toContain('Tailscale HTTPS')
-  expect(html).toContain('HTTPS on · port 8443')
-  expect(html).toContain('Camera')
-  expect(html).toContain('All Settings…')
+  expect(html).not.toContain('This Linux - Setup &amp; Permissions')
+  expect(html).toContain('omarchy-box')
   expect(html).toContain('This desktop')
+  expect(html).not.toContain('System Settings')
+  expect(html).not.toContain('BlackHole 2ch')
 })
 
 test('Desktops tab shows explicit error and Retry button when /api/desktops fails', async () => {

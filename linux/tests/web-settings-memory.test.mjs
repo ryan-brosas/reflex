@@ -143,7 +143,7 @@ async function bootWebApp(opts = {}) {
     const u = String(url)
     fetches.push(u)
     if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, 404)
-    if (u.endsWith('setup.json')) return currentSetup ? jsonRes(currentSetup) : jsonRes({}, 404)
+    if (u.includes('/api/settings')) return jsonRes({ok: true, settings: {jevProvider: opts.setup?.provider || opts.jevProvider || 'typesafe'}})
     if (u.includes('/api/action')) {
       const payload = init && init.body ? JSON.parse(init.body) : null
       if (payload) posts.push({url: u, body: payload})
