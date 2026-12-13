@@ -47,9 +47,14 @@ grep -qF "ln -sfn \"\$share/bin/reflex-keys\" \"\$bin/reflex-keys\"" linux/insta
 # The web Settings reads these out of the folder reflexd serves. These files sit
 # beside reflexd.env, so install.sh links them into web/ after it recopies it:
 # without the links an update hides their rows.
-for f in awake remote setup; do
+for f in awake remote; do
   grep -q "ln -sfn \.\./$f\.json \"\$share/web/$f\.json\"" linux/install.sh ||
     fail "web/$f.json is not linked into the served web folder: an update that recopies web/ hides its rows"
+done
+# setup.json, machines.json and profile-usage.json are the private ones: no link.
+for f in setup machines profile-usage; do
+  grep -q "ln -sfn .*$f\.json" linux/install.sh &&
+    fail "install.sh links $f.json into web/, which reflexd serves without a token"
 done
 
 # One run at install writes the Remote Access and setup states, so the rows are
@@ -72,7 +77,7 @@ grep -qF "printf '%s\\n' '{\"os\":\"linux\"}' > \"\$share/web.new/linux-hub.json
 
 # Real multi-run install.sh verification in a staged temp repo: REFLEX_ROOTS set
 # on a rerun rewrites REFLEX_ROOTS in reflexd.env at mode 0600, keeps the token,
-# links setup.json into web/, and updates setup.json; a subsequent rerun without
+# keeps setup.json out of web/, and updates setup.json; a subsequent rerun without
 # REFLEX_ROOTS preserves the explicit roots.
 command -v jq >/dev/null 2>&1 || {
   echo "ok: install (static only; no jq)"
@@ -158,7 +163,7 @@ run_install() {
 
 envfile="$d/home/.local/share/reflex/reflexd.env"
 setupjson="$d/home/.local/share/reflex/setup.json"
-websetup="$d/home/.local/share/reflex/web/setup.json"
+webdir="$d/home/.local/share/reflex/web"
 
 # Run 1: initial install defaults to REFLEX_ROOTS=auto.
 : >"$d/sysctl.log"
@@ -168,8 +173,12 @@ run_install SYSCTL_LOG="$d/sysctl.log"
 grep -qFx 'REFLEX_ROOTS=auto' "$envfile" || fail "initial install did not write REFLEX_ROOTS=auto"
 token1=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)
 [ -n "$token1" ] || fail "initial install wrote empty REFLEX_TOKEN"
-[ -L "$websetup" ] || fail "web/setup.json symlink missing"
-[ "$(readlink "$websetup")" = "../setup.json" ] || fail "web/setup.json symlink target mismatch"
+# machines.json, setup.json and profile-usage.json are private: reflexd serves
+# web/ without the token, so none of them is linked there (GET /api/data/<name>).
+for f in machines.json setup.json profile-usage.json; do
+  [ ! -e "$webdir/$f" ] && [ ! -L "$webdir/$f" ] ||
+    fail "install.sh links $f into web/, which reflexd serves without a token"
+done
 [ "$(jq -r '.rootsMode' "$setupjson")" = "auto" ] || fail "setup.json rootsMode not auto on Run 1"
 
 # reflex-keys: the binary in share/bin (reflex-profiles looks there), the
@@ -197,7 +206,7 @@ grep -q 'reflex-link\.service' "$d/sysctl.log" ||
 # Plan usage for the Profiles accounts: both units installed, the timer enabled
 # and restarted. Its file (written 0600 by reflex profiles usage) is NOT linked
 # into web/, which reflexd serves without the token; the page reads it through
-# the profileUsage action.
+# GET /api/data/profile-usage.json.
 unitsdir="$d/home/.config/systemd/user"
 [ -f "$unitsdir/reflex-profile-usage.service" ] ||
   fail "install.sh did not install reflex-profile-usage.service"
@@ -207,16 +216,18 @@ grep -q 'systemctl --user enable --quiet .*reflex-profile-usage\.timer' "$d/sysc
   fail "install.sh did not enable reflex-profile-usage.timer"
 grep -q 'systemctl --user restart .*reflex-profile-usage\.timer' "$d/sysctl.log" ||
   fail "install.sh did not restart reflex-profile-usage.timer"
-usagejson="$d/home/.local/share/reflex/web/profile-usage.json"
-[ ! -e "$usagejson" ] && [ ! -L "$usagejson" ] ||
-  fail "install.sh links profile-usage.json into web/, which reflexd serves without a token"
-# A link an earlier install made is gone after the next one.
-ln -s ../profile-usage.json "$usagejson"
+# Links an earlier install made are gone after the next one: web/ is rebuilt
+# from the checkout on every run (no line of install.sh removes them by name).
+for f in machines.json setup.json profile-usage.json; do
+  ln -s "../$f" "$webdir/$f"
+done
 
 # Run 2: rerun with REFLEX_ROOTS explicitly set rewrites REFLEX_ROOTS and keeps token & 0600.
 run_install REFLEX_ROOTS="$d/src:$d/work"
-[ ! -e "$usagejson" ] && [ ! -L "$usagejson" ] ||
-  fail "a rerun left the stale web/profile-usage.json link"
+for f in machines.json setup.json profile-usage.json; do
+  [ ! -e "$webdir/$f" ] && [ ! -L "$webdir/$f" ] ||
+    fail "a rerun left the stale web/$f link"
+done
 [ "$(stat -c %a "$envfile")" = 600 ] || fail "reflexd.env mode changed after rerun"
 grep -qFx "REFLEX_ROOTS=$d/src:$d/work" "$envfile" || fail "rerun ignored REFLEX_ROOTS"
 token2=$(sed -n 's/^REFLEX_TOKEN=//p' "$envfile" | tail -n 1)

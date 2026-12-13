@@ -328,17 +328,14 @@ ln -sfn ../remote.json "$share/web/remote.json"
 # Same for the tailnet: reflex-tailscale writes $share/tailscale.json, which
 # web Settings reads as a plain file.
 ln -sfn ../tailscale.json "$share/web/tailscale.json"
-# The Machines card's rows: reflex-machines-ui rewrites $share/machines.json
-# every 30 s (its own timer), and web Settings reads it as a plain file.
-ln -sfn ../machines.json "$share/web/machines.json"
-# The Accounts cards' plan usage (reflex-profile-usage.timer saves it to
-# $share/profile-usage.json, mode 0600) is not linked into web/: reflexd serves
-# web/ without the token. The page reads it through the `profileUsage` action.
-# An earlier install of this branch did link it, so that link goes.
-rm -f "$share/web/profile-usage.json"
-# Setup summary for web Settings (account name, roots, installed harnesses,
-# default harness, decision provider; no secrets). Written by reflex-roots.
-ln -sfn ../setup.json "$share/web/setup.json"
+# The Machines card's rows (machines.json), the Setup summary (setup.json: account
+# name, roots, installed harnesses, default harness, decision provider) and the
+# Accounts cards' plan usage (profile-usage.json) are private to this desktop.
+# reflex-machines-ui, reflex-roots and reflex-profiles write them into $share and
+# the page reads them through reflexd's token-authenticated GET /api/data/<name>
+# (ADR 0004). They are not linked into web/, which reflexd serves to anyone; web/
+# is rebuilt from the checkout above on every install, so the links an earlier
+# install made are gone with the old one.
 # The reflex command (feed, post, profile, ...), unless you have another.
 if [ ! -e "$bin/reflex" ] || [ -L "$bin/reflex" ]; then
   ln -sfn "$share/bin/reflex" "$bin/reflex"

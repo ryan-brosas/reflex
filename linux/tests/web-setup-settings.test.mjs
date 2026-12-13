@@ -161,7 +161,12 @@ async function bootWebApp(opts = {}) {
   const fetch = async (url, init) => {
     const u = String(url)
     fetches.push(u)
-    calls.push({url: u, method: (init && init.method) || 'GET', body: (init && init.body) || ''})
+    calls.push({
+      url: u,
+      method: (init && init.method) || 'GET',
+      body: (init && init.body) || '',
+      authorization: (init && init.headers && init.headers.authorization) || '',
+    })
     if (u === '/api/action') {
       const posted = init && init.body ? JSON.parse(init.body) : null
       actionPosts.push(posted)
@@ -189,7 +194,27 @@ async function bootWebApp(opts = {}) {
     }
     if (u.endsWith('linux-hub.json'))
       return opts.hub ? jsonRes(opts.hub) : opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
-    if (u.endsWith('setup.json')) return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
+    // The data files sit behind the token (ADR 0004): no Authorization header, 401.
+    if (u.startsWith('/api/data/')) {
+      if (!init || !init.headers || init.headers.authorization !== 'Bearer test-token') {
+        return {ok: false, status: 401, headers: {get: () => 'application/json'}, async json() {
+          return {ok: false, error: 'bad token'}
+        }}
+      }
+      const name = u.slice('/api/data/'.length)
+      if (opts.dataDown) throw new Error('offline')
+      // opts.dataStatus: reflexd answers every data file with this status (a
+      // token that lapsed since the page opened is 401).
+      if (opts.dataStatus) {
+        return {ok: false, status: opts.dataStatus, headers: {get: () => 'application/json'}, async json() {
+          return {ok: false}
+        }}
+      }
+      if (name === 'setup.json') return currentSetup ? jsonRes(currentSetup) : jsonRes({}, false, 404)
+      if (name === 'machines.json') return opts.machines ? jsonRes(opts.machines) : jsonRes({}, false, 404)
+      if (name === 'profile-usage.json') return opts.usage ? jsonRes(opts.usage) : jsonRes({}, false, 404)
+      return jsonRes({ok: false}, false, 404)
+    }
     if (u.endsWith('profiles.json')) return opts.profiles ? jsonRes(opts.profiles) : jsonRes({}, false, 404)
     if (u.includes('/api/session')) return jsonRes({ok: true})
     if (u.includes('/api/state')) return jsonRes(opts.state || {agents: [], pending: [], inbox: [], folders: 0})
@@ -881,39 +906,46 @@ const PLAN_USAGE = [
 const PROFILE_CHOICES = ['claude', 'claude[work]']
 const actionsOf = (posts, name) => posts.filter((p) => p && p.action === name).length
 
-test('plan usage comes through the token-gated profileUsage action when Profiles opens, never from a web/ file or a timer', async () => {
-  const w = await bootWebApp({
+const dataReads = (fetches, name) => fetches.filter((u) => u === `/api/data/${name}`).length
+
+test('plan usage is read from /api/data/profile-usage.json with the token when Profiles opens, never from a web/ file, an action or a timer', async () => {
+  const opts = {
     hubOs: 'linux',
     setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi', choices: PROFILE_CHOICES},
     profiles: {},
-    answers: {profileUsage: {ok: true, text: 'Read plan usage.', data: PLAN_USAGE}},
-  })
+    usage: PLAN_USAGE,
+  }
+  const w = await bootWebApp(opts)
   // Settings is open on its first pane: nothing asked for usage, and no bars.
-  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(0)
+  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(0)
 
   await w.openPane('profiles')
   await new Promise((r) => setTimeout(r, 30))
-  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(1)
+  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(1)
+  expect(w.calls.find((c) => c.url === '/api/data/profile-usage.json').authorization).toBe('Bearer test-token')
   expect(w.shell.innerHTML).toContain('class="prof-usage')
   expect(w.shell.innerHTML).toContain('width:31%')
   expect(w.shell.innerHTML).toContain('width:47%')
 
-  // The page never reads the static file: reflexd serves web/ to anyone.
-  expect(w.fetches.filter((u) => u.includes('profile-usage'))).toEqual([])
+  // The page never reads the static file (reflexd serves web/ to anyone) and
+  // never queues the retired profileUsage action.
+  expect(w.fetches.filter((u) => u.includes('profile-usage') && u !== '/api/data/profile-usage.json')).toEqual([])
+  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(0)
 
   // The awake timer's tick (5 s) and every other timer leave it alone.
   await w.tickAwake()
   await w.fireInterval(10000)
   await w.fireInterval(15000)
-  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(1)
+  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(1)
 
-  // Opening the pane again asks again; a call that fails keeps the bars it had.
+  // Opening the pane again asks again; a read that fails (offline) keeps the bars it had.
+  opts.dataDown = true
   await w.openPane('about')
   await w.openPane('profiles')
   await new Promise((r) => setTimeout(r, 30))
-  expect(actionsOf(w.actionPosts, 'profileUsage')).toBe(2)
+  expect(dataReads(w.fetches, 'profile-usage.json')).toBe(2)
   expect(w.shell.innerHTML).toContain('width:31%')
 })
 
@@ -924,11 +956,10 @@ test('a hub with no usage file saved draws the accounts without bars, and a Mac 
     state: SAMPLE_STATE,
     config: {harness: 'pi', choices: PROFILE_CHOICES},
     profiles: {},
-    answers: {profileUsage: {ok: true, text: 'No plan usage saved yet.'}},
   })
   await none.openPane('profiles')
   await new Promise((r) => setTimeout(r, 30))
-  expect(actionsOf(none.actionPosts, 'profileUsage')).toBe(1)
+  expect(dataReads(none.fetches, 'profile-usage.json')).toBe(1)
   expect(none.shell.innerHTML).toContain('claude')
   expect(none.shell.innerHTML).not.toContain('class="prof-usage')
 
@@ -940,6 +971,118 @@ test('a hub with no usage file saved draws the accounts without bars, and a Mac 
   await mac.openPane('profiles')
   expect(mac.actionPosts).toEqual([])
   expect(mac.fetches.filter((u) => u.includes('profile-usage'))).toEqual([])
+})
+
+test('machines.json and setup.json are read from /api/data with the token, not as files beside the page', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    profiles: {},
+  })
+  await w.tickAwake()
+  await w.fireInterval(10000)
+  await w.fireInterval(15000)
+  await new Promise((r) => setTimeout(r, 30))
+  for (const name of ['setup.json', 'machines.json']) {
+    expect(dataReads(w.fetches, name)).toBeGreaterThan(0)
+    for (const c of w.calls.filter((c) => c.url === `/api/data/${name}`)) expect(c.authorization).toBe('Bearer test-token')
+    expect(w.fetches.filter((u) => u.endsWith(name) && u !== `/api/data/${name}`)).toEqual([])
+  }
+})
+
+// One rule for the three data files: a read that failed (the token lapsed,
+// offline, a server error) keeps the rows on the card; only a file that is not
+// there (404) clears it.
+test('Machines keeps its rows on 401, 500 and offline and clears them only on 404', async () => {
+  const opts = {
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi'},
+    profiles: {},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected'}]},
+  }
+  const w = await bootWebApp(opts)
+  await w.openPane('machines')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('ssh me@vps')
+  const reads = () => dataReads(w.fetches, 'machines.json')
+
+  for (const [name, set, unset] of [
+    ['401', () => (opts.dataStatus = 401), () => delete opts.dataStatus],
+    ['500', () => (opts.dataStatus = 500), () => delete opts.dataStatus],
+    ['offline', () => (opts.dataDown = true), () => delete opts.dataDown],
+  ]) {
+    const before = reads()
+    set()
+    await w.tickAwake()
+    expect(reads()).toBeGreaterThan(before)
+    expect(w.shell.innerHTML).toContain('ssh me@vps')
+    expect(w.shell.innerHTML, name).not.toContain('No other machine yet')
+    unset()
+  }
+
+  delete opts.machines
+  await w.tickAwake()
+  expect(w.shell.innerHTML).not.toContain('ssh me@vps')
+  expect(w.shell.innerHTML).toContain('No other machine yet')
+})
+
+test('Setup keeps its card on 401, 500 and offline and clears it only on 404', async () => {
+  const opts = {hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, config: {harness: 'pi'}, profiles: {}}
+  const w = await bootWebApp(opts)
+  await w.openPane('setup')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('Ada Lovelace')
+
+  for (const [name, set, unset] of [
+    ['401', () => (opts.dataStatus = 401), () => delete opts.dataStatus],
+    ['500', () => (opts.dataStatus = 500), () => delete opts.dataStatus],
+    ['offline', () => (opts.dataDown = true), () => delete opts.dataDown],
+  ]) {
+    const before = dataReads(w.fetches, 'setup.json')
+    set()
+    await w.tickAwake()
+    expect(dataReads(w.fetches, 'setup.json'), name).toBeGreaterThan(before)
+    expect(w.shell.innerHTML, name).toContain('Ada Lovelace')
+    unset()
+  }
+
+  w.setSetup(null)
+  await w.tickAwake()
+  expect(w.shell.innerHTML).not.toContain('Ada Lovelace')
+})
+
+test('plan usage keeps its bars on 401 and 500 as it does offline, and clears them on 404', async () => {
+  const opts = {
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: PROFILE_CHOICES},
+    profiles: {},
+    usage: PLAN_USAGE,
+  }
+  const w = await bootWebApp(opts)
+  await w.openPane('profiles')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('width:31%')
+
+  for (const status of [401, 500]) {
+    opts.dataStatus = status
+    await w.openPane('about')
+    await w.openPane('profiles')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(w.shell.innerHTML, String(status)).toContain('width:31%')
+  }
+
+  delete opts.dataStatus
+  delete opts.usage
+  await w.openPane('about')
+  await w.openPane('profiles')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).not.toContain('width:31%')
 })
 
 test('the setup doctor runs once when Settings opens and on a timer only while the Setup pane is open', async () => {

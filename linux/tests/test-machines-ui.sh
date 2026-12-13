@@ -385,9 +385,9 @@ jq -e '.rows == []' "$d/data/machines.json" > /dev/null ||
   fail "valid empty hc list did not clear machines.json to rows: []"
 
 # --- what web Settings reads, and what the units run ---
-grep -qF "ln -sfn ../machines.json \"\$share/web/machines.json\"" linux/install.sh ||
-  fail "install.sh links no machines.json beside the page"
-grep -qF "fetch('machines.json'" web/app.js || fail "the web UI never reads machines.json"
+grep -qF 'ln -sfn ../machines.json' linux/install.sh &&
+  fail "install.sh links machines.json into web/, which reflexd serves without a token"
+grep -qF "dataFile('machines.json')" web/app.js || fail "the web UI never reads machines.json through /api/data"
 grep -qF 'renderMachinesSection' web/app.js || fail "there is no Machines card"
 awk '/if \(linuxHubHere\(\)\) \{/{g=NR} /h \+= renderMachinesSection\(\)/{if (g && NR - g == 1) ok=1} END{exit !ok}' web/app.js ||
   fail "renderMachinesSection is not gated on linuxHubHere()"
