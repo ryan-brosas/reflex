@@ -1,9 +1,16 @@
 #!/bin/sh
 # reflex-roots: manage REFLEX_ROOTS and REFLEX_HARNESS in
-# ~/.local/share/reflex/reflexd.env (mode 0600), align settings.json, and
-# restart reflexd.
+# ~/.local/share/reflex/reflexd.env (mode 0600), align settings.json,
+# restart reflexd, and publish non-secret setup metadata to $REFLEX_DATA/setup.json.
+#
+# Note: setup.json stays in $REFLEX_DATA; the page reads it through reflexd's
+# token-authenticated GET /api/data/setup.json (ADR 0004), never from web/.
+# Still, never write tokens, API keys, or credential commands into setup.json
+# or print them on stdout/stderr.
 #
 #   reflex-roots                       print roots, default harness, status info
+#   reflex-roots --json                write setup.json and print it
+#   reflex-roots --refresh             write setup.json quietly
 #   reflex-roots add PATH              add a folder to REFLEX_ROOTS and restart
 #   reflex-roots remove PATH           remove a folder from REFLEX_ROOTS and restart
 #   reflex-roots set auto|PATH...      set REFLEX_ROOTS and restart
@@ -14,6 +21,7 @@ set -u
 data=${REFLEX_DATA:-$HOME/.local/share/reflex}
 envfile=$data/reflexd.env
 settingsfile=$data/settings.json
+setupfile=$data/setup.json
 harnesses="claude codex agy pi pi-fabric opencode amp grok"
 tries=${REFLEX_ROOTS_TRIES:-30}
 case $tries in '' | *[!0-9]*) tries=30 ;; esac
@@ -27,6 +35,8 @@ die() {
 usage() {
   cat >&2 <<'EOF'
 usage: reflex-roots                       print setup summary (no secrets)
+       reflex-roots --json                write setup.json and print it
+       reflex-roots --refresh             refresh setup.json silently
        reflex-roots add [--no-restart] PATH
        reflex-roots remove [--no-restart] PATH
        reflex-roots set [--no-restart] auto|PATH...
@@ -259,6 +269,78 @@ installed_lines() {
   done
 }
 
+build_setup_json() {
+  command -v jq >/dev/null 2>&1 || die "needs jq"
+  _now=$(date +%s 2>/dev/null || printf '0')
+  _user=$(account_name)
+  _roots_raw=$(effective_roots)
+  _mode='explicit'
+  case $_roots_raw in
+    '' | auto)
+      _mode='auto'
+      _roots_raw='auto'
+      ;;
+  esac
+  _harness=$(effective_harness)
+  _prov=$(effective_provider)
+  _pname=$(provider_name "$_prov")
+  _inst=$(installed_lines | jq -Rn '[inputs | select(length > 0)]')
+  _all=$(printf '%s' "$harnesses" | tr ' ' '\n' | jq -Rn '[inputs | select(length > 0)]')
+  _roots_json='[]'
+  if [ "$_mode" = explicit ]; then
+    _roots_json=$(roots_lines "$_roots_raw" | jq -Rn '[inputs | select(length > 0)]')
+    _roots_joined=$(printf '%s' "$_roots_json" | jq -r 'join(":")')
+    if [ -n "$_roots_joined" ]; then
+      _roots_raw=$_roots_joined
+    else
+      _mode='auto'
+      _roots_raw='auto'
+    fi
+  fi
+  jq -nc \
+    --argjson at "$_now" \
+    --arg user "$_user" \
+    --arg rootsMode "$_mode" \
+    --arg rootsRaw "$_roots_raw" \
+    --argjson roots "$_roots_json" \
+    --arg harness "$_harness" \
+    --argjson harnesses "$_all" \
+    --argjson installed "$_inst" \
+    --arg provider "$_prov" \
+    --arg providerName "$_pname" \
+    '{
+      at: $at,
+      user: $user,
+      rootsMode: $rootsMode,
+      rootsRaw: $rootsRaw,
+      roots: $roots,
+      harness: $harness,
+      harnesses: $harnesses,
+      installed: $installed,
+      reporting: ["claude", "pi", "pi-fabric"],
+      provider: $provider,
+      providerName: $providerName
+    }'
+}
+
+write_setup() {
+  _json=$(build_setup_json) || return 1
+  mkdir -p "$data" || die "could not create $data"
+  _tmp=$(mktemp "$setupfile.XXXXXX") || die "could not create temp file"
+  printf '%s\n' "$_json" >"$_tmp" || {
+    rm -f "$_tmp"
+    die "could not write $setupfile"
+  }
+  chmod 600 "$_tmp" || {
+    rm -f "$_tmp"
+    die "could not set mode on $setupfile"
+  }
+  mv "$_tmp" "$setupfile" || {
+    rm -f "$_tmp"
+    die "could not write $setupfile"
+  }
+}
+
 restart_reflexd() {
   command -v systemctl >/dev/null 2>&1 ||
     die "systemctl is missing: restart reflexd yourself after editing $envfile"
@@ -292,6 +374,9 @@ status_sentence() {
 }
 
 show_summary() {
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
   _inst=$(installed_lines | tr '\n' ' ' | sed 's/ $//')
   printf 'Account: %s\n' "$(account_name)"
   printf 'Roots: %s\n' "$(effective_roots)"
@@ -348,6 +433,9 @@ cmd_add() {
     fi
   fi
   rewrite_env REFLEX_ROOTS "$_next"
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
   [ "$_restart" = 1 ] && restart_reflexd
   printf 'REFLEX_ROOTS=%s\n' "$_next"
 }
@@ -400,6 +488,9 @@ cmd_remove() {
   [ -n "$_next" ] || _next=auto
   rewrite_env REFLEX_ROOTS "$_next"
   forget_index "$_cur" "$_next"
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
   [ "$_restart" = 1 ] && restart_reflexd
   printf 'REFLEX_ROOTS=%s\n' "$_next"
 }
@@ -449,6 +540,9 @@ cmd_set() {
   _cur=$(effective_roots)
   rewrite_env REFLEX_ROOTS "$_next"
   forget_index "$_cur" "$_next"
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
   [ "$_restart" = 1 ] && restart_reflexd
   printf 'REFLEX_ROOTS=%s\n' "$_next"
 }
@@ -568,6 +662,9 @@ EOF
   fi
   rewrite_env REFLEX_HARNESS "$_spec"
   clear_settings_harness
+  if command -v jq >/dev/null 2>&1; then
+    write_setup >/dev/null 2>&1 || true
+  fi
   [ "$_restart" = 1 ] && restart_reflexd
   printf 'REFLEX_HARNESS=%s\n' "$_spec"
 }
@@ -582,6 +679,21 @@ case ${1:-} in
       exit 2
     }
     show_summary
+    ;;
+  --json)
+    [ $# -eq 1 ] || {
+      usage
+      exit 2
+    }
+    write_setup
+    cat "$setupfile"
+    ;;
+  --refresh)
+    [ $# -eq 1 ] || {
+      usage
+      exit 2
+    }
+    write_setup
     ;;
   add)
     shift

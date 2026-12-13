@@ -237,6 +237,289 @@ function titleOf(ag) {
 // space, ".", "_" or "-" appends, Backspace removes the last, Esc clears it,
 // and a second Esc puts the rail away (ReflexApp-2.5). Here the string lives in
 // Service.qml, one per shell, so every bar copy and every monitor narrows the
+// same beads; what it keeps is decided here, in one place the tests cover.
+var MAX_QUERY = 40
+// The characters the Mac's key handler appends, and nothing else: a query can
+// never carry a quote, a slash or a newline into anything that reads it.
+var QUERY_CHAR = /^[A-Za-z0-9 ._-]$/
+
+function queryOf(q) {
+  return String(q === undefined || q === null ? "" : q).slice(0, MAX_QUERY)
+}
+
+// The query with one typed character on the end, or the query as it was when
+// that character is not one the filter takes (a ";" or a "/" is ignored, as
+// the Mac ignores it rather than swallowing the key), or when it is full.
+function filterAdd(query, text) {
+  var q = queryOf(query)
+  var t = String(text === undefined || text === null ? "" : text)
+  if (q.length >= MAX_QUERY || t.length !== 1 || !QUERY_CHAR.test(t)) return q
+  return q + t
+}
+
+// Backspace: the last character off, and anything else left alone.
+function filterTrim(query) {
+  return queryOf(query).slice(0, -1)
+}
+
+// Whether a bead is what the query keeps. Matches case-insensitively across
+// whitespace-separated tokens: every token must appear in title, spec, kind,
+// folder, machine, or state word (dropping pane id).
+function matches(item, query) {
+  var q = queryOf(query).trim().toLowerCase()
+  if (q === "") return true
+  if (!item) return false
+  var tokens = q.split(/\s+/)
+  var stateWord = item.starting
+    ? "starting"
+    : ((item.stopped || item.why !== undefined) ? "stopped" : (item.mark || ""))
+  var itemSpec = item.spec || (item.kind ? spec(item.kind, item.profile) : "")
+  var parts = [
+    item.title || "", itemSpec, item.kind || "", item.folder || "",
+    item.machine || "", stateWord
+  ]
+  var hay = parts.join("\n").toLowerCase()
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i] !== "" && hay.indexOf(tokens[i]) < 0) return false
+  }
+  return true
+}
+
+// The beads the query keeps, in the order they came in.
+function filtered(beads, query) {
+  var list = Array.isArray(beads) ? beads : []
+  var q = queryOf(query)
+  if (q.trim() === "") return list.slice()
+  return list.filter(function (b) { return matches(b, q) })
+}
+
+// Indices of non-dimmed beads on the rail (what keyboard selection steps over).
+function matchingIndices(beads) {
+  var list = Array.isArray(beads) ? beads : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].dim !== true) out.push(i)
+  }
+  return out
+}
+
+// Keep `sel` when it sits on a matching index; otherwise snap to the first
+// matching index, or -1 when nothing matches.
+function snapMatch(sel, indices) {
+  var list = Array.isArray(indices) ? indices : []
+  if (list.length === 0) return -1
+  var v = Math.floor(Number(sel))
+  if (isFinite(v) && list.indexOf(v) >= 0) return v
+  return list[0]
+}
+
+// Total agents and matching agents across the rail's beads (counting inside
+// folded state chips and the stopped ring).
+function foundOf(beads, hasQuery) {
+  var list = Array.isArray(beads) ? beads : []
+  var q = hasQuery === true
+  var n = 0
+  var of = 0
+  for (var i = 0; i < list.length; i++) {
+    var b = list[i]
+    if (!b) continue
+    if (b.state === true || b.stopped === true) {
+      var c = Math.max(0, Math.floor(Number(b.count) || 0))
+      of += c
+      if (q) n += Math.max(0, Math.floor(Number(b.matches) || 0))
+      else n += c
+    } else {
+      of += 1
+      if (b.dim !== true) n += 1
+    }
+  }
+  return { n: n, of: of }
+}
+
+// An index into a list of n: 0 for an empty one and never past its end, so a
+// bead a filter took away never leaves the selection on one that is not drawn.
+function clampIndex(i, n) {
+  var c = Math.floor(Number(n) || 0)
+  if (c <= 0) return 0
+  var v = Math.floor(Number(i))
+  if (!isFinite(v) || v < 0) return 0
+  return Math.min(c - 1, v)
+}
+
+// One key press while the rail holds Find (EdgeStrip-2.0/1.8, Panels-1.6,
+// ReflexApp-2.5): first Esc clears the query (leaving the empty Find card
+// open) and a second Esc closes Find; Backspace trims; arrows step and wrap
+// over matching beads only; Enter opens the selected match; one allowed
+// character appends to the query. `matching` may be an array of matching
+// bead indices or a count of matching beads.
+function beadKeyStep(state, key, matching) {
+  var st = state || {}
+  var query = queryOf(st.query)
+  var shown = st.shown === true
+  var indices
+  if (Array.isArray(matching)) {
+    indices = matching
+  } else {
+    var cnt = Math.max(0, Math.floor(Number(matching) || 0))
+    indices = []
+    for (var m = 0; m < cnt; m++) indices.push(m)
+  }
+  var n = indices.length
+  var curRaw = Math.floor(Number(st.sel))
+  var curPos = isFinite(curRaw) ? indices.indexOf(curRaw) : -1
+  var sel = curPos >= 0 ? indices[curPos] : (n > 0 ? indices[0] : -1)
+  var k = String(key === undefined || key === null ? "" : key)
+  if (k === "esc") {
+    if (query !== "") return { result: "cleared", query: "", sel: sel >= 0 ? sel : 0, shown: true, close: false, open: false }
+    return { result: "closed", query: "", sel: 0, shown: false, close: true, open: false }
+  }
+  if (k === "back") {
+    if (query === "") return { result: "empty", query: "", sel: sel, shown: shown, close: false, open: false }
+    return { result: "ok", query: filterTrim(query), sel: sel, shown: true, close: false, open: false }
+  }
+  if (k === "up" || k === "left" || k === "down" || k === "right") {
+    if (n === 0) return { result: "empty", query: query, sel: -1, shown: shown, close: false, open: false }
+    var delta = (k === "up" || k === "left") ? -1 : 1
+    var nextPos = curPos < 0 ? (delta < 0 ? n - 1 : 0) : (curPos + delta + n) % n
+    var next = indices[nextPos]
+    return { result: (curPos >= 0 && next === indices[curPos] && shown) ? "no such bead" : "moved", query: query, sel: next, shown: true, close: false, open: false }
+  }
+  if (k === "enter") {
+    if (query === "" && !shown) return { result: "idle", query: "", sel: sel, shown: false, close: false, open: false }
+    if (n === 0) return { result: "empty", query: query, sel: -1, shown: shown, close: false, open: false }
+    return { result: "open", query: query, sel: sel, shown: shown, close: false, open: true }
+  }
+  var q = filterAdd(query, k)
+  if (q === query) return { result: "no such key", query: query, sel: sel, shown: shown, close: false, open: false }
+  return { result: "ok", query: q, sel: n > 0 ? indices[0] : -1, shown: true, close: false, open: false }
+}
+
+// The footer verb for pressing Enter on the plated bead (Panels-1.6,
+// board 17.4): answer / open terminal / open <folder> in <place> /
+// resume or dismiss / show all.
+function findVerb(bead, placeName, words, opts) {
+  if (!bead) return ""
+  var w = words || {}
+  var o = opts || {}
+  var stale = o.stale === true
+  if (bead.state === true) {
+    if (bead.mark === "waiting") return stale ? "" : (w.answer || "answer")
+    return w.showAll || "show all"
+  }
+  if (bead.stopped === true) return w.resumeOrDismiss || "resume or dismiss"
+  if (bead.starting === true) return ""
+  if (!stale && bead.mark === "waiting" && bead.askId !== null) return w.answer || "answer"
+  if (!stale && (o.hasMoveNote === true || bead.hasMoveNote === true)) return w.moveStatus || "show move status"
+  var p = String(placeName === undefined || placeName === null ? "" : placeName).trim()
+  var low = p.toLowerCase()
+  if (low === "" || low === "attach" || low === "terminal" || low === "the terminal" || low === "open terminal") {
+    return w.openTerminal || "open terminal"
+  }
+  if (bead.folder) {
+    return fill(w.openIn || "open {folder} in {place}", { folder: clip(bead.folder, 48), place: clip(p, 32) })
+  }
+  return fill(w.openInBare || "open in {place}", { place: clip(p, 32) })
+}
+
+// Pure content model for the board 17.4 Find card.
+// Returns {count, of, countLabel, title, line2, line2Accent, line3, verb, ...}.
+function findCard(beads, sel, query, words, opts) {
+  var list = Array.isArray(beads) ? beads : []
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
+  var w = words || {}
+  var o = opts || {}
+  var found = foundOf(list, hasQuery)
+  var count = found.n
+  var of = found.of
+  var countLabel = hasQuery
+    ? fill(w.of || "{n} of {of}", { n: count, of: of })
+    : (of === 1 ? (w.agentOne || "1 agent") : fill(w.agents || "{n} agents", { n: of }))
+  var escAction = hasQuery ? (w.clear || "clear") : (w.close || "close")
+  var at = snapMatch(sel, matchingIndices(list))
+  var bead = at >= 0 && at < list.length ? list[at] : null
+  if (hasQuery && (count === 0 || !bead)) {
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: true, isAgent: false,
+      mark: "", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: fill(w.noMatch || "Nothing on the rail matches \u201c{q}\u201d", { q: q }),
+      line2: w.noMatchHint || "backspace trims \u00b7 esc clears",
+      line2Accent: false, line3: "", verb: "", escAction: escAction
+    }
+  }
+  if (!bead) {
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: true, isAgent: false,
+      mark: "", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: w.noAgents || "No agents on the rail",
+      line2: w.noAgentsHint || "",
+      line2Accent: false, line3: "", verb: "", escAction: escAction
+    }
+  }
+  if (bead.state === true) {
+    var chipN = (hasQuery && typeof bead.matches === "number" && bead.matches > 0) ? bead.matches : (bead.count || 0)
+    var markWord = w[bead.mark] || String(bead.mark || "")
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: false, isAgent: false,
+      mark: bead.mark || "idle", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: chipN + " " + markWord,
+      line2: bead.mark === "waiting"
+        ? (w.chipWaitingHint || "enter answers the newest question")
+        : (w.chipHint || "enter shows them all, filtered"),
+      line2Accent: false, line3: "", verb: findVerb(bead, "", w, { stale: o.stale === true }), escAction: escAction
+    }
+  }
+  if (bead.stopped === true) {
+    var ringN = (hasQuery && typeof bead.matches === "number" && bead.matches > 0) ? bead.matches : (bead.count || 0)
+    var ringWords = {
+      restart: w.ringRestart || "lost when hc restarted",
+      crashed: w.crashed || "crashed",
+      holderLost: w.holderLost || "lost with herdr-core",
+      shutdown: w.shutdown || "lost at shutdown"
+    }
+    return {
+      count: count, of: of, countLabel: countLabel, noMatch: false, isAgent: false,
+      mark: "stopped", remote: false, kind: "", profile: "", folder: "", meta: "",
+      title: fill(w.stoppedCount || "{n} stopped", { n: ringN }),
+      line2: whyWord(bead.why || "", ringWords),
+      line2Accent: false, line3: "", verb: findVerb(bead, "", w), escAction: escAction
+    }
+  }
+  var kind = clip(bead.kind || "agent", 24)
+  var profile = clip(bead.profile || "", 64)
+  var folder = clip(bead.folder || "", 48)
+  var title = clip(bead.spec || spec(kind, profile), 40) + (folder !== "" ? " \u00b7 " + folder : "")
+  var sinceMs = Math.max(0, Number(o.sinceMs) || 0)
+  var st = bead.starting ? (w.starting || "starting") : (w[bead.mark] || bead.mark || "idle")
+  var waitAge = bead.mark === "waiting" && typeof bead.waitedMs === "number" ? age(bead.waitedMs + sinceMs) : ""
+  var meta = bead.machine
+    ? clip(bead.machine, 64) + " \u00b7 " + (waitAge !== "" ? waitAge : st)
+    : (waitAge !== "" ? st + " " + waitAge : st)
+  var qRaw = typeof o.question === "string" ? o.question : (typeof bead.question === "string" ? bead.question : "")
+  var qLine = String(qRaw).split("\n")[0].replace(/\s+/g, " ").trim()
+  var line2 = ""
+  var line2Accent = false
+  if (bead.mark === "waiting" && qLine !== "") {
+    line2 = clip(qLine, 120)
+    line2Accent = true
+  } else if (bead.title) {
+    line2 = clip(String(bead.title).replace(/\s+/g, " ").trim(), 120)
+  }
+  var line3 = ""
+  if (bead.away === true && bead.machine) {
+    line3 = clip(fill(w.away || "{machine} isn\u2019t connected", { machine: clip(bead.machine, 64) }), 120)
+  } else if (bead.startedBy) {
+    line3 = clip("\u21b3 " + fill(w.startedBy || "started by {title}", { title: bead.startedBy }), 120)
+  }
+  var placeName = o.placeName !== undefined ? o.placeName : (w.placeName || "")
+  return {
+    count: count, of: of, countLabel: countLabel, noMatch: false, isAgent: true,
+    mark: bead.mark || "idle", remote: !!bead.machine, kind: kind, profile: profile, folder: folder,
+    meta: meta, title: title, line2: line2, line2Accent: line2Accent, line3: line3,
+    verb: findVerb(bead, placeName, w, { hasMoveNote: o.hasMoveNote === true, stale: o.stale === true }), escAction: escAction
+  }
+}
+
 // Missing hold
 // ------------
 // herdr-core leaves a machine out of its list for a poll or a few (a busy
@@ -624,7 +907,7 @@ function freeze(beads, frozenKeys) {
   return kept
 }
 
-function bgBeadsOf(pasts, away) {
+function bgBeadsOf(pasts, away, query, hasQuery) {
   var list = Array.isArray(pasts) ? pasts : []
   var out = []
   var seen = Object.create(null)
@@ -648,30 +931,33 @@ function bgBeadsOf(pasts, away) {
     var title = String(p.title || "").replace(/\s+/g, " ").trim()
     if (title !== "") bead.title = clip(title, 48)
     if (machine !== "" && away && away[machine] === true) bead.away = true
+    if (hasQuery) bead.dim = !matches(bead, query)
     out.push(bead)
   }
   return out
 }
 
-function view(state, ord, connected, held, starting, stopped, recents, machines, missing, frozenKeys, bg) {
+function view(state, ord, connected, held, starting, stopped, recents, machines, missing, query, frozenKeys, bg) {
   var st = withHeld(state, missing, machines)
   // The held agents a state merged in bring their own places: a caller that
   // passes an order built from the raw state still draws them.
   var places = st === state ? ord : order(ord, st.agents)
-  var out = live(st, places, connected, starting, stopped, recents, machines, bg)
+  var out = live(st, places, connected, starting, stopped, recents, machines, query, bg)
   if (out.beads.length > 0 || out.more > 0) {
     if (Array.isArray(frozenKeys) && out.beads.length > 0) out.beads = freeze(out.beads, frozenKeys)
     return out
   }
+  if (queryOf(query).trim() !== "") return out
   if (!held || !Array.isArray(held.beads) || held.beads.length + (held.more || 0) === 0) return out
   return {
     beads: held.beads, more: held.more || 0, down: out.down, stale: true,
-    inboxCount: out.inboxCount, asks: out.asks, posts: out.posts, urgent: out.urgent, herdr: out.herdr
+    inboxCount: out.inboxCount, asks: out.asks, posts: out.posts, urgent: out.urgent, herdr: out.herdr,
+    found: foundOf(held.beads, false)
   }
 }
 
-function live(state, ord, connected, starting, stopped, recents, machines, bg) {
-  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true }
+function live(state, ord, connected, starting, stopped, recents, machines, query, bg) {
+  var out = { beads: [], more: 0, down: !connected, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } }
   if (!connected || !state || !Array.isArray(state.agents)) return out
   // Only a state reflexd sent that says the core is down is a warning.
   out.herdr = state.herdr !== false
@@ -710,6 +996,11 @@ function live(state, ord, connected, starting, stopped, recents, machines, bg) {
   for (var sa = 0; sa < starts.length; sa++) {
     if (starts[sa].machine !== "" && away[starts[sa].machine] === true) starts[sa].away = true
   }
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
+  if (hasQuery) {
+    for (var sm = 0; sm < starts.length; sm++) starts[sm].dim = !matches(starts[sm], q)
+  }
   var o = Array.isArray(ord) ? ord : []
   var liveBeads = []
   for (var j = 0; j < o.length; j++) {
@@ -744,20 +1035,26 @@ function live(state, ord, connected, starting, stopped, recents, machines, bg) {
   for (var b = 0; b < liveBeads.length; b++) {
     if (liveBeads[b].machine !== "" && away[liveBeads[b].machine] === true) liveBeads[b].away = true
   }
+  // What the query misses is dimmed, not removed, so the rail keeps its width
+  // and position under the pointer while finding (EdgeStrip-2.0, board 17.4).
+  if (hasQuery) {
+    for (var bm = 0; bm < liveBeads.length; bm++) liveBeads[bm].dim = !matches(liveBeads[bm], q)
+  }
   // Ranked and nested across all beads; past MAX_BEADS (EdgeStrip dotLimit 8),
   // fold all live beads + starting + active background sessions into one row
   // per state (waiting, working, done, idle).
-  var bgBeads = bgBeadsOf(bg, away)
+  var bgBeads = bgBeadsOf(bg, away, q, hasQuery)
   var ordered = ranked(liveBeads, o, recents)
   if (starts.length + ordered.length + bgBeads.length > MAX_BEADS) {
-    out.beads = stateRows(starts.concat(ordered).concat(bgBeads))
+    out.beads = stateRows(starts.concat(ordered).concat(bgBeads), q)
   } else {
     out.beads = starts.concat(nestBeads(ordered, byPane)).concat(bgBeads)
   }
   // The lost agents are one folded ring after the live beads, and the live
-  // beads never move for it.
-  var ring = stoppedBead(stopped)
+  // beads never move for it: non-matches set `dim` and narrow `matches`.
+  var ring = stoppedBead(stopped, q)
   if (ring) out.beads = out.beads.concat([ring])
+  out.found = foundOf(out.beads, hasQuery)
   return out
 }
 
@@ -834,28 +1131,36 @@ function nestBeads(beads, byPane) {
 
 // One row per state with its count (and match count when Find has a query),
 // in the order the rail draws states.
-function stateRows(beads) {
+function stateRows(beads, query) {
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
   var counts = Object.create(null)
+  var matchCounts = Object.create(null)
   var order = []
   var list = Array.isArray(beads) ? beads : []
   for (var i = 0; i < list.length; i++) {
     var b = list[i]
     var m = String((b && b.mark) || "idle")
+    var hit = !hasQuery || matches(b, q)
     if (!(m in counts)) {
       counts[m] = 1
+      matchCounts[m] = hit ? 1 : 0
       order.push(m)
     } else {
       counts[m]++
+      if (hit) matchCounts[m]++
     }
   }
   order.sort(function (a, b) { return markRank(a) - markRank(b) })
   var out = []
   for (var j = 0; j < order.length; j++) {
     var mark = order[j]
-    out.push({
-      pane: "", key: "state:" + mark, state: true, count: counts[mark],
+    var row = {
+      pane: "", key: "state:" + mark, state: true, count: counts[mark], matches: matchCounts[mark],
       mark: mark, machine: "", kind: "", folder: "", askId: null, waitedMs: null
-    })
+    }
+    if (hasQuery) row.dim = matchCounts[mark] === 0
+    out.push(row)
   }
   return out
 }
@@ -996,6 +1301,59 @@ function stepQuestion(inbox, pane, dir) {
 
 // $REFLEX_DATA/peek.json, written only by the rail plugin. Missing, unreadable,
 // non-object or non-boolean reads as off, so a hand edit or a half-written
+// file never pins the card.
+function peekPrefs(text) {
+  var v = null
+  try { v = JSON.parse(String(text === undefined || text === null ? "" : text)) } catch (e) { return { pinned: false } }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { pinned: false }
+  return { pinned: v.pinned === true }
+}
+
+function peekPrefsText(pinned) {
+  return JSON.stringify({ pinned: pinned === true }) + "\n"
+}
+
+// The question waiting after this one, wrapping, never the one just answered;
+// the first when that pane asks nothing any more; "" when nothing else waits.
+// Route picks and pane ids that are not addresses never come back.
+function pinNext(inbox, pane) {
+  var qs = questions(inbox)
+  if (qs.length === 0) return ""
+  var at = -1
+  for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) at = i
+  if (at < 0) return qs[0].pane
+  return qs.length < 2 ? "" : qs[(at + 1) % qs.length].pane
+}
+
+// What the card does once an answer, a dismiss, or a question answered in the
+// terminal leaves it: show the next question, or stop with the empty card.
+// Unpinned, it closes as it always did.
+function pinStep(pinned, inbox, pane) {
+  if (pinned !== true) return { act: "close" }
+  var p = pinNext(inbox, pane)
+  return p === "" ? { act: "empty" } : { act: "open", pane: p }
+}
+
+// An empty pinned card fills from the first question waiting, and only then:
+// a card showing a question is not replaced under you.
+function pinFill(phase, inbox) {
+  if (String(phase) !== "empty") return ""
+  var qs = questions(inbox)
+  return qs.length > 0 ? qs[0].pane : ""
+}
+
+// The word the IPC `peekPin` takes. omarchy-shell hands every argument over as
+// a string, and Qt turns any non-empty string into true when it is given to a
+// typed bool, so "false" and "off" would both pin. The IPC takes the text and
+// this reads it: exactly "true" or "false" (or a real boolean), and null for
+// anything else, which leaves the pin as it was.
+function pinWord(s) {
+  if (s === true || s === false) return s
+  if (s === "true") return true
+  if (s === "false") return false
+  return null
+}
+
 // The item ids the card has answered or dismissed and reflexd may still list.
 // reflexd drops each on its next poll; until then it is not a question
 // waiting, or the card would step back onto the question you just took. A set,
@@ -1055,6 +1413,24 @@ function withoutItem(inbox, ids) {
   var out = []
   for (var i = 0; i < list.length; i++) if (!list[i] || gone.indexOf(list[i].id) < 0) out.push(list[i])
   return out
+}
+
+// The phases a click away may leave standing. A stopping list and another
+// bar popout take the screen, as the Mac's forced hides do.
+var PEEK_STAYS = { ask: true, sending: true, sent: true, failed: true, move: true, empty: true }
+function peekAway(o) {
+  var v = o || {}
+  if (v.pinned !== true) return "close"
+  if (v.stopping === true || v.switching === true) return "close"
+  return PEEK_STAYS[String(v.phase)] === true ? "yield" : "close"
+}
+
+// Whether a card opened by this caller takes the keys. Only the pin's own steps
+// pass "" (after an answer, or filling the empty card), so a card that steps on
+// by itself never takes the keyboard back; a click, a notice, a key or the IPC
+// does.
+function peekTakesKeys(from) {
+  return String(from === undefined || from === null ? "" : from) !== ""
 }
 
 // One mark per waiting question beside the card's title, at most five, the one
@@ -1791,6 +2167,28 @@ function age(ms) {
 // the list every 3 s and does what a key asks.
 
 var MAX_STOPPED = 50
+var MAX_STOPPED_ROWS = 9
+
+// "1 2 3": the keys that resume the card's first n rows, as its footer lists
+// them (nine at most; the rest wait their turn, and the count still says how
+// many were lost).
+function keyList(n) {
+  var k = Math.min(MAX_STOPPED_ROWS, Math.max(0, Math.floor(Number(n) || 0)))
+  var out = []
+  for (var i = 1; i <= k; i++) out.push(String(i))
+  return out.join(" ")
+}
+
+// The card's selection moved one row: Peek's arrow keys step it without
+// resuming the row, so every row can be reached and its Dismiss armed. It
+// stays on a drawn row (0 to count - 1), and an empty card selects nothing.
+function stepIndex(sel, delta, count) {
+  var n = Math.floor(Number(count) || 0)
+  if (n <= 0) return 0
+  var i = Math.floor(Number(sel))
+  if (!isFinite(i) || i < 0) i = 0
+  return Math.max(0, Math.min(n - 1, i + (delta < 0 ? -1 : 1)))
+}
 
 // GET /api/stopped's rows as the rail and the card need them. A row whose
 // pane could reach a command is dropped, as every pane id is checked: the
@@ -1833,18 +2231,24 @@ function stoppedTitle(r) {
 }
 
 // The one folded bead for the agents hc lost: an empty ring after the live
-// beads.
-function stoppedBead(rows) {
+// beads, with a count from two and `matches` for Find.
+function stoppedBead(rows, query) {
   var list = Array.isArray(rows) ? rows : []
   if (!list.length) return null
+  var q = queryOf(query).trim()
+  var hasQuery = q !== ""
   var why = String(list[0].why || "")
+  var matchCount = (!hasQuery || matches(list[0], q)) ? 1 : 0
   for (var i = 1; i < list.length; i++) {
     if (String(list[i].why || "") !== why) why = ""
+    if (!hasQuery || matches(list[i], q)) matchCount++
   }
-  return {
-    pane: "", key: "stopped", stopped: true, count: list.length, why: why,
+  var ring = {
+    pane: "", key: "stopped", stopped: true, count: list.length, matches: matchCount, why: why,
     machine: "", kind: "", folder: "", mark: "stopped", askId: null, waitedMs: null
   }
+  if (hasQuery) ring.dim = matchCount === 0
+  return ring
 }
 
 // How it was lost, in the Mac's words (Models.StoppedInfo.line).
@@ -1897,6 +2301,32 @@ function stoppedSub(row, now, words) {
 
 // The card's rows: nine at most, each with the key that resumes it (the rest
 // wait their turn, and the ring's count still says how many). busy and failed
+// are {pane: true} maps from Service: a row on its way back says so, one that
+// could not resume says that instead.
+function stoppedCard(rows, now, words, busy, failed) {
+  var w = words || {}
+  var b = busy || {}
+  var f = failed || {}
+  var list = Array.isArray(rows) ? rows : []
+  var out = []
+  for (var i = 0; i < list.length && i < MAX_STOPPED_ROWS; i++) {
+    var r = list[i]
+    var state = b[r.pane] ? "busy" : f[r.pane] ? "failed" : ""
+    out.push({
+      key: String(i + 1),
+      pane: r.pane,
+      title: r.title,
+      machine: r.machine,
+      profile: r.profile,
+      state: state,
+      sub: state === "busy" ? subOf(r, [w.resuming || "resuming\u2026"])
+        : state === "failed" ? subOf(r, [w.couldNotResume || "couldn't resume it"])
+        : stoppedSub(r, now, w)
+    })
+  }
+  return { count: list.length, rows: out, more: Math.max(0, list.length - out.length) }
+}
+
 // Its folder as a resume takes it: "/abs/here" here, "vps:/abs/here" on
 // another machine, as the Mac's Place.on names it.
 function stopPlace(row) {
@@ -2035,6 +2465,322 @@ function parseEnv(text) {
   return out
 }
 
+// The Permission Guard (daemon/src/gate-runtime.ts, board 13): the gate a
+// harness's permission prompt goes through instead of you. reflexd owns the
+// decisions and the log; these turn the log and `reflex gate status --json`
+// into the words Peek and the chips draw. Nothing here answers a question.
+
+// The Mac's decision badges (RoutingPane.swift:1169): Approved green,
+// Deferred violet, Blocked amber, Escalated grey; a shadow decision says so.
+var GATE_BADGES = { approve: "Approved", defer: "Deferred", reject_hard: "Blocked", ask: "Escalated" }
+var GATE_COLOURS = { approve: "#40D187", defer: "#9E7AFF", reject_hard: "#FFB021", ask: "#9A9A9A" }
+var GATE_LINES = {
+  approve: "Permission Guard approved",
+  defer: "Deferred by Permission Guard",
+  reject_hard: "Permission Guard blocked",
+  ask: "Permission Guard escalated"
+}
+var GATE_WOULD = { approve: "would approve", defer: "would defer", reject_hard: "would block", ask: "would escalate" }
+var GATE_TAILS = {
+  approve: "harmless check.",
+  defer: "runs once the turn settles, then asks.",
+  reject_hard: "never runs.",
+  ask: "a question only you can answer."
+}
+var GATE_MODES = { off: "Off", harmless: "Harmless", intent: "Intent-aligned" }
+// The Mac's mode tiles (RoutingPane GateModeInfo), in the order it draws them,
+// with the one line under each.
+var GATE_MODE_LIST = ["off", "harmless", "intent"]
+var GATE_MODE_DETAIL = {
+  off: "Every permission prompt asks you directly.",
+  harmless: "Approves clearly safe checks and read commands.",
+  intent: "Approves safe progress & workflow actions; overrides cautious harness blocks."
+}
+// The undo windows the Mac's picker offers, in milliseconds.
+var GATE_UNDO_STEPS = [0, 500, 1000, 2000, 3000, 5000]
+// The harnesses the Mac's "Harness hooks" row lists. codex is last: its
+// guard rides its native hook when it has one, its terminal (TUI) otherwise.
+var GATE_HARNESSES = ["claude", "pi", "opencode", "agy", "codex"]
+
+// The verdict an event shows, as the Mac's list counts it: a shadow event
+// logged as "ask" carries what the guard would have done in rawVerdict.
+function gateVerdict(verdict, rawVerdict) {
+  var v = String(verdict === undefined || verdict === null ? "" : verdict)
+  var r = String(rawVerdict === undefined || rawVerdict === null ? "" : rawVerdict)
+  if (v === "ask" && GATE_BADGES.hasOwnProperty(r) && r !== "ask") v = r
+  return GATE_BADGES.hasOwnProperty(v) ? v : "ask"
+}
+
+// "Deferred", or "Shadow \u00b7 Deferred" in shadow mode: the badge the
+// decisions list draws in place of a verdict.
+function gateBadge(event) {
+  if (!event) return ""
+  var word = GATE_BADGES[gateVerdict(event.verdict, event.rawVerdict)]
+  return event.shadow === true ? "Shadow \u00b7 " + word : word
+}
+
+// The badge's colour, from the fixed tones above (the theme is all greys).
+function gateColour(event) {
+  if (!event) return ""
+  return GATE_COLOURS[gateVerdict(event.verdict, event.rawVerdict)] || ""
+}
+
+// The verdict line Peek draws under its 2 px rule, in the board's words:
+//   "Deferred by Permission Guard: runs once the turn settles, then asks."
+//   "Shadow \u00b7 would approve: read-only command. Nothing was answered."
+// words overrides any part from the plugin's catalog; without it the
+// English above stands, which is what tests/rail.test.mjs checks.
+function gateLine(event, words) {
+  if (!event) return ""
+  var w = words || {}
+  var v = gateVerdict(event.verdict, event.rawVerdict)
+  var detail = clip(String(event.reason || event.command || "").replace(/\s+/g, " ").trim(), 160)
+  if (detail === "") detail = w["tail." + v] || GATE_TAILS[v]
+  else if (!/[.!?]$/.test(detail)) detail += "."
+  if (event.shadow === true) {
+    return (w.shadowPrefix || "Shadow \u00b7 ") + (w["would." + v] || GATE_WOULD[v]) + ": " + detail + " " + (w.shadow || "Nothing was answered.")
+  }
+  return (w[v] || GATE_LINES[v]) + ": " + detail
+}
+
+// The mode as the settings name it: Off, Harmless, Intent-aligned.
+function gateModeName(mode) {
+  var m = String(mode === undefined || mode === null ? "" : mode)
+  return GATE_MODES.hasOwnProperty(m) ? GATE_MODES[m] : GATE_MODES.off
+}
+
+// `reflex gate status|install|uninstall --json` (scripts/reflex-gate.sh
+// check_status) or null: {agy, claude, pi, opencode: bool, codex: hook|tui}.
+function parseGateStatus(text) {
+  var s = String(text || "").trim()
+  if (s === "" || s.length > 4096 || s.charAt(0) !== "{") return null
+  var v
+  try { v = JSON.parse(s) } catch (e) { return null }
+  return v && typeof v === "object" && !Array.isArray(v) ? v : null
+}
+
+function gateHarness(kind) {
+  var k = String(kind === undefined || kind === null ? "" : kind)
+  return GATE_HARNESSES.indexOf(k) >= 0
+}
+
+// The bare harness names the chips list, as the PATH check asks for them: the
+// chips name programs (claude, codex, ...), never /api/config's specs, and a
+// profile hides its kind's bare name from those choices.
+function gateKinds() {
+  return GATE_HARNESSES.slice()
+}
+
+// Whether a chip's harness is on PATH here. The list may hold specs
+// ("claude[tom]"): a profile runs that kind's own program, so it answers for
+// its kind. Peek fades and disables a chip only when this is false, and an
+// unread list is not "missing": the chip stays clickable.
+function gateOnPath(list, kind) {
+  var k = String(kind === undefined || kind === null ? "" : kind)
+  var hs = Array.isArray(list) ? list : []
+  if (k === "") return false
+  for (var i = 0; i < hs.length; i++) {
+    var h = String(hs[i] === undefined || hs[i] === null ? "" : hs[i])
+    if (h === k) return true
+    var open = h.indexOf("[")
+    if (open > 0 && h.slice(0, open) === k) return true
+  }
+  return false
+}
+
+// The chips' rows, one per harness the Mac lists: whether its hook is
+// installed, and for codex whether a native hook or the terminal (TUI) is
+// what carries the guard.
+function gateHooks(status) {
+  var s = status && typeof status === "object" ? status : {}
+  var rows = []
+  for (var i = 0; i < GATE_HARNESSES.length; i++) {
+    var kind = GATE_HARNESSES[i]
+    var v = s[kind]
+    var note = ""
+    var installed = v === true
+    if (kind === "codex") {
+      installed = v === "hook"
+      note = installed ? "Hook" : "TUI"
+    }
+    rows.push({ kind: kind, installed: installed, note: note })
+  }
+  return rows
+}
+
+// One gate event with every string clipped: it holds a harness's command
+// line, which reaches a Text element.
+function gateEvent(e) {
+  if (!e || typeof e !== "object") return null
+  var at = Number(e.at)
+  return {
+    id: clip(e.id, 96),
+    at: at > 0 ? Math.floor(at) : 0,
+    pane: clip(e.pane, 96),
+    session: clip(e.session, 96),
+    cwd: clip(e.cwd, 400),
+    harness: clip(e.harness || "unknown", 24),
+    profile: clip(e.profile, 24),
+    source: e.source === "hook" ? "hook" : "tui",
+    verdict: gateVerdict(e.verdict, e.rawVerdict),
+    rawVerdict: gateVerdict(e.rawVerdict || e.verdict, e.rawVerdict),
+    command: clip(e.command, 400),
+    reason: clip(e.reason, 400),
+    steer: clip(e.steer, 160),
+    // How long Jev took over this decision; 0 when the event has no such field
+    // (an auto-block never asked it).
+    jevMs: jevMs(e.jevMs),
+    shadow: e.shadow === true,
+    away: e.away === true
+  }
+}
+
+function jevMs(v) {
+  var n = Number(v)
+  return n > 0 ? Math.min(Math.floor(n), 600000) : 0
+}
+
+// A decision counts as deferred for the Deferred-only filter the way the
+// Mac's row counts it: its raw verdict, so a shadow "ask" that would have
+// deferred is listed too.
+function gateIsDeferred(event) {
+  if (!event) return false
+  var raw = String(event.rawVerdict || "")
+  return raw === "defer" || raw === "reject_hard"
+}
+
+// Veto (board 13, Models-1.1): the pane a "Veto: never run it" posts to
+// /api/gate/veto, which silences the guard on that pane until the next turn.
+// The decision's own pane, else the pane the card is about, and "" when
+// neither is one: an unchecked string never reaches the body.
+function gateVetoPane(event, cardPane) {
+  var own = event && typeof event === "object" ? String(event.pane === undefined || event.pane === null ? "" : event.pane) : ""
+  if (validPane(own)) return own
+  var card = String(cardPane === undefined || cardPane === null ? "" : cardPane)
+  return validPane(card) ? card : ""
+}
+
+// The rows a card lists, newest first: only the pane the card is about, so
+// the log above one agent's question never describes another agent's command.
+// An empty pane keeps every row (a caller that has no card open), max caps the
+// list at 5 by default.
+function gateDecisions(log, pane, onlyDeferred, max) {
+  var list = log && Array.isArray(log.events) ? log.events : []
+  var want = String(pane === undefined || pane === null ? "" : pane)
+  var cap = Number(max)
+  if (!(cap > 0)) cap = 5
+  var rows = []
+  for (var i = 0; i < list.length && i < 64; i++) {
+    var e = gateEvent(list[i])
+    if (!e) continue
+    if (want !== "" && e.pane !== want) continue
+    if (onlyDeferred === true && !gateIsDeferred(e)) continue
+    rows.push(e)
+    if (rows.length >= cap) break
+  }
+  return rows
+}
+
+// "Deferred (3)": how many of the rows the card holds are deferred or blocked.
+function gateDeferredCount(rows) {
+  var list = Array.isArray(rows) ? rows : []
+  var n = 0
+  for (var i = 0; i < list.length && i < 64; i++) if (gateIsDeferred(list[i])) n++
+  return n
+}
+
+// The newest decision in /api/gate/log's payload (reflexd lists newest first),
+// or null when the guard has decided nothing yet. A pane keeps it to that
+// agent's own decisions, the same rows the card draws.
+function gateLatest(log, pane) {
+  var rows = gateDecisions(log, pane, false, 1)
+  return rows.length > 0 ? rows[0] : null
+}
+
+// "12s", "3m", "2h" since the decision; "" when its time is not known.
+function gateAgo(event, now) {
+  if (!event || !(Number(event.at) > 0)) return ""
+  var n = Number(now)
+  if (!(n > 0)) n = Date.now()
+  var ms = n - Number(event.at)
+  return age(ms > 0 ? ms : 0)
+}
+
+// The header's pills (RoutingPane's status): which way the guard is running,
+// and whether it reads you as away. "Offline" when reflexd is not answering.
+function gatePill(status, mode, connected) {
+  if (connected === false) return "Offline"
+  if (gateModeName(mode) === GATE_MODES.off) return "Off"
+  return status && status.shadow === true ? "Shadow" : "Active"
+}
+
+// "Present" or "Away", from the status reflexd last answered; "" when the
+// guard is off or the status has not arrived (nothing to say).
+function gatePresence(status, mode) {
+  if (!status || typeof status !== "object") return ""
+  if (gateModeName(mode) === GATE_MODES.off) return ""
+  return status.isAway === true ? "Away" : "Present"
+}
+
+// The mode tiles: mode, the Mac's name, and the line under it. words overrides
+// any of them from the plugin's catalog.
+function gateModes(words) {
+  var w = words || {}
+  var rows = []
+  for (var i = 0; i < GATE_MODE_LIST.length; i++) {
+    var m = GATE_MODE_LIST[i]
+    rows.push({
+      mode: m,
+      name: w["mode." + m] || GATE_MODES[m],
+      detail: w["modeDetail." + m] || GATE_MODE_DETAIL[m]
+    })
+  }
+  return rows
+}
+
+// "Auto (after 10m idle)", "Overnight (Away now)", "Always active": the
+// When away row, in the Mac's words (the minutes come from reflexd.env).
+function gateAwayName(away, awayIdleSec, words) {
+  var w = words || {}
+  var a = String(away === undefined || away === null ? "" : away)
+  if (a === "on") return w.awayOn || "Overnight (Away now)"
+  if (a === "off") return w.awayOff || "Always active"
+  var mins = Number(awayIdleSec)
+  if (!(mins >= 60)) mins = 600
+  mins = Math.floor(mins / 60)
+  return fill(w.awayAuto || "Auto (after {min}m idle)", { min: mins })
+}
+
+// "Instant (0 s)", "0.5 s", "2 s": the TUI undo delay in the Mac's words.
+function gateUndoName(undoMs, words) {
+  var w = words || {}
+  var ms = Number(undoMs)
+  if (!(ms >= 0)) ms = 0
+  if (ms >= 10000) ms = 10000
+  if (ms === 0) return w.undoInstant || "Instant (0 s)"
+  if (ms === 500) return w.undoHalf || "0.5 s"
+  return Math.round(ms / 1000) + " s"
+}
+
+// The next value in the picker, for a click that cycles: Instant, 0.5 s, 1 s,
+// 2 s, 3 s, 5 s and back to Instant.
+function gateNextUndo(undoMs) {
+  var ms = Number(undoMs)
+  if (!(ms >= 0)) ms = 0
+  for (var i = 0; i < GATE_UNDO_STEPS.length; i++) if (GATE_UNDO_STEPS[i] > ms) return GATE_UNDO_STEPS[i]
+  return GATE_UNDO_STEPS[0]
+}
+
+// Auto, Overnight, Always active, and back to Auto.
+function gateNextAway(away) {
+  var a = String(away === undefined || away === null ? "" : away)
+  if (a === "auto") return "on"
+  if (a === "on") return "off"
+  return "auto"
+}
+
+// The Permission Guard's knobs in reflexd.env, read with the same names
+// daemon/src/gate-runtime.ts:loadGateConfigFromEnv reads them
 // (REFLEX_UNDO_MS is the older name for the undo window).
 function parseGate(text) {
   var out = { mode: "off", away: "auto", awayIdleSec: 600, undoMs: 0, shadow: false }
@@ -2078,6 +2824,38 @@ function gateConfigBody(knobs, idleSec) {
     shadow: k.shadow === true,
     idleSec: idle > 0 ? Math.min(Math.floor(idle), 86400) : 0
   }
+}
+
+// The knobs reflexd is running that reflexd.env does not say, in reflex-gate-set's
+// own keys and values: the web Settings page POSTs /api/gate/config and cannot
+// write the file reflexd starts from, so the bar writes that difference into the
+// file it already watches and pushes. Only values the helper accepts come back
+// (mode, away, away-idle 30..86400, undo 0..10000, shadow on|off), so a write is
+// never refused and retried for ever; an empty list is "nothing to adopt".
+function gateAdopt(knobs, status) {
+  var k = knobs && typeof knobs === "object" ? knobs : {}
+  var s = status && typeof status === "object" && !Array.isArray(status) ? status : {}
+  var out = []
+  var mode = String(s.mode === undefined || s.mode === null ? "" : s.mode)
+  if ((mode === "off" || mode === "harmless" || mode === "intent") && mode !== k.mode) {
+    out.push({ key: "mode", value: mode })
+  }
+  var away = String(s.away === undefined || s.away === null ? "" : s.away)
+  if ((away === "auto" || away === "on" || away === "off") && away !== k.away) {
+    out.push({ key: "away", value: away })
+  }
+  var idle = Number(s.awayIdleSec)
+  if (idle >= 30 && idle <= 86400 && Math.floor(idle) !== Number(k.awayIdleSec)) {
+    out.push({ key: "away-idle", value: String(Math.floor(idle)) })
+  }
+  var undo = Number(s.undoMs)
+  if (s.undoMs !== undefined && s.undoMs !== null && undo >= 0 && undo <= 10000 && Math.floor(undo) !== Number(k.undoMs)) {
+    out.push({ key: "undo", value: String(Math.floor(undo)) })
+  }
+  if (typeof s.shadow === "boolean" && s.shadow !== (k.shadow === true)) {
+    out.push({ key: "shadow", value: s.shadow ? "on" : "off" })
+  }
+  return out
 }
 
 
@@ -2828,7 +3606,7 @@ function daemonRowRuns(row, phase) {
   if (!row || typeof row !== "object") return false
   if (row.dim === true) return false
   if (row.id === "restart" && phase === "restarting") return false
-  return row.id === "restart" || row.id === "log" || row.id === "quit"
+  return row.id === "overnight" || row.id === "restart" || row.id === "log" || row.id === "pair" || row.id === "quit"
 }
 
 // Optimistic close (Client.swift:466-478, 849-868): hide a pane as soon as
@@ -2900,12 +3678,30 @@ function withoutClosing(state, map) {
   return next
 }
 
+// Notification toggles in $REFLEX_DATA/settings.json (written by the web UI
+// via ADR 0004 /api/settings). All three default to true unless explicitly false.
+function notifyPrefsOf(raw) {
+  var prefs = { waiting: true, done: true, posts: true }
+  try {
+    var v = JSON.parse(String(raw === undefined || raw === null ? "" : raw))
+    if (v && typeof v === "object") {
+      if (v.notifyWaiting === false) prefs.waiting = false
+      if (v.notifyDone === false) prefs.done = false
+      if (v.notifyPosts === false) prefs.posts = false
+    }
+  } catch (e) {}
+  return prefs
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MAX_BEADS: MAX_BEADS, bgBeadsOf: bgBeadsOf, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf,
     starterName: starterName, groupRuns: groupRuns, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
+    MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
+    matches: matches, filtered: filtered, matchingIndices: matchingIndices, snapMatch: snapMatch,
+    foundOf: foundOf, clampIndex: clampIndex, beadKeyStep: beadKeyStep, findVerb: findVerb, findCard: findCard,
     ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
     beadKey: beadKey, freeze: freeze, newestWaiting: newestWaiting,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
@@ -2913,9 +3709,12 @@ if (typeof module !== "undefined") {
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, peek: peek, peekRoute: peekRoute, routeOf: routeOf, choice: choice,
     questions: questions, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
-    withoutItem: withoutItem, doneAdd: doneAdd, doneKeep: doneKeep, doneDrop: doneDrop, doneIds: doneIds, MAX_DONE: MAX_DONE,
+    peekPrefs: peekPrefs, peekPrefsText: peekPrefsText, pinNext: pinNext, pinStep: pinStep, pinFill: pinFill,
+    withoutItem: withoutItem, pinWord: pinWord, doneAdd: doneAdd, doneKeep: doneKeep, doneDrop: doneDrop, doneIds: doneIds, MAX_DONE: MAX_DONE,
+    peekAway: peekAway, peekTakesKeys: peekTakesKeys, PEEK_STAYS: PEEK_STAYS,
     fill: fill, arrivals: arrivals, notice: notice, routeArrivals: routeArrivals, routeNotice: routeNotice,
-    stoppedRows: stoppedRows, stoppedBead: stoppedBead,
+    stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, keyList: keyList,
+    stepIndex: stepIndex,
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
     subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody,
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
@@ -2926,7 +3725,15 @@ if (typeof module !== "undefined") {
     isActionableAsk: isActionableAsk, isQueuedCodexQuestion: isQueuedCodexQuestion,
     isCodexFolderAccess: isCodexFolderAccess, askedAfter: askedAfter,
     updates: updates, behind: behind, updateTarget: updateTarget, updateTip: updateTip,
-    parseGate: parseGate, gateConfigBody: gateConfigBody,
+    gateVerdict: gateVerdict, gateBadge: gateBadge, gateColour: gateColour, gateLine: gateLine,
+    gateModeName: gateModeName, parseGateStatus: parseGateStatus, gateHarness: gateHarness,
+    gateKinds: gateKinds, gateOnPath: gateOnPath, gateHooks: gateHooks,
+    gateEvent: gateEvent, gateLatest: gateLatest, parseGate: parseGate,
+    gateConfigBody: gateConfigBody, gateIsDeferred: gateIsDeferred, gateDecisions: gateDecisions,
+    gateVetoPane: gateVetoPane, gateAdopt: gateAdopt,
+    gateDeferredCount: gateDeferredCount, gateAgo: gateAgo, gatePill: gatePill, gatePresence: gatePresence,
+    gateModes: gateModes, gateAwayName: gateAwayName, gateUndoName: gateUndoName,
+    gateNextUndo: gateNextUndo, gateNextAway: gateNextAway,
     OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
     CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
     CLOSE_CONFIRMED_MS: CLOSE_CONFIRMED_MS, CLOSE_PENDING_MS: CLOSE_PENDING_MS,
@@ -2948,6 +3755,7 @@ if (typeof module !== "undefined") {
     moveCancellablePhase: moveCancellablePhase, moveAgentLabel: moveAgentLabel,
     moveStateEnqueue: moveStateEnqueue, moveStateDropPane: moveStateDropPane, moveStatePending: moveStatePending,
     moveExitPlan: moveExitPlan, hasMoveStatus: hasMoveStatus, peekMove: peekMove,
-    slowLine: slowLine, SLOW_MS: SLOW_MS, CALL_MS: CALL_MS
+    slowLine: slowLine, SLOW_MS: SLOW_MS, CALL_MS: CALL_MS,
+    notifyPrefsOf: notifyPrefsOf
   }
 }

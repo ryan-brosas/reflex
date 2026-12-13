@@ -1,0 +1,12 @@
+#!/bin/sh
+# reflex-theme-hook: keep $REFLEX_WEB/themes.json aligned with Omarchy's
+# active theme mode (colors.toml) and palette (ghostty.conf) whenever Omarchy
+# switches themes (~/.config/omarchy/hooks/theme-set.d/).
+set -u
+
+share=${REFLEX_DATA:-$HOME/.local/share/reflex}
+web=${REFLEX_WEB:-$share/web}
+themes_bin=${REFLEX_THEMES_BIN:-$share/bin/reflex-themes}
+
+[ -x "$themes_bin" ] || exit 0
+REFLEX_DATA=$share REFLEX_WEB=$web "$themes_bin" > /dev/null 2>&1 || true

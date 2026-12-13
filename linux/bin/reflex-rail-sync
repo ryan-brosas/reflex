@@ -83,19 +83,23 @@ fi
 command -v omarchy-shell > /dev/null 2>&1 || exit 0
 omarchy-shell shell ping > /dev/null 2>&1 || exit 0
 
-live() { omarchy-shell reflex.rail dump 2> /dev/null | jq -r '.build // empty' 2> /dev/null; }
+live() { omarchy-shell reflex.rail dump 2> /dev/null | jq -r 'select((.screens | type == "object") and ((.screens | length) > 0)) | .build // empty' 2> /dev/null; }
 # The journal from here on: mark, then failed shows the shell's load errors
 # for reflex.rail since the mark, without colour.
 esc=$(printf '\033')
 mark() { cursor=$(journalctl --user -n 0 --show-cursor --no-pager 2> /dev/null | sed -n 's/^-- cursor: //p') || cursor=""; }
-journal() { journalctl --user --after-cursor="$cursor" --no-pager -o cat 2> /dev/null | sed "s/$esc\[[0-9;]*m//g"; }
+journal() {
+  journalctl --user --after-cursor="$cursor" --no-pager -o cat 2> /dev/null |
+    sed "s/$esc\[[0-9;]*m//g" |
+    awk '/INFO: Launching config:/ { buf = ""; next } { buf = buf $0 "\n" } END { printf "%s", buf }'
+}
 failed() {
   [ -n "$cursor" ] || return 1
-  journal | grep 'load failed for reflex\.rail' | sort -u | head -n 3 | cut -c1-240 | grep .
+  journal | grep -E 'load failed for reflex\.rail|Plugin widget reflex\.rail failed' | sort -u | head -n 3 | cut -c1-240 | grep .
 }
 # why: the failure and the QML errors behind it ("Type AskBar unavailable"
 # alone does not say which line of AskBar.qml).
-why() { journal | grep -E 'load failed for reflex\.rail|plugins/reflex\.rail/[A-Za-z]+\.qml:[0-9]+:[0-9]+: ' | sort -u | head -n 6 | cut -c1-240; }
+why() { journal | grep -E 'load failed for reflex\.rail|Plugin widget reflex\.rail failed|plugins/reflex\.rail/[A-Za-z]+\.qml:[0-9]+:[0-9]+: ' | sort -u | head -n 6 | cut -c1-240; }
 # answers <hash>: true once the shell runs that build; false when it fails
 # to load, or after $wait_s.
 answers() {

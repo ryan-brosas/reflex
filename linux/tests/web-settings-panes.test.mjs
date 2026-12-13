@@ -372,3 +372,40 @@ test('JEV_PROVIDERS lists the 6 canonical providers and parseHooksStatus / parse
     {tool: 'jev-fabric', installed: '0.10.0', latest: '0.10.0', state: 'unknown'},
   ])
 })
+
+test('LINUX_PANES defines the 10 Board 15a Linux panes with Permission Guard and folded About', () => {
+  expect(S.panesForHub(false)).toBe(S.PANES)
+  expect(S.panesForHub(true)).toBe(S.LINUX_PANES)
+  expect(S.LINUX_PANES.map((p) => p.id)).toEqual([
+    'general',
+    'rail',
+    'terminal',
+    'routing',
+    'guard',
+    'projects',
+    'machines',
+    'profiles',
+    'phone',
+    'setup',
+  ])
+  expect(S.LINUX_PANES.map((p) => p.title)).toEqual([
+    'General',
+    'Rail',
+    'Terminal',
+    'Routing',
+    'Permission Guard',
+    'Projects',
+    'Machines',
+    'Profiles',
+    'Phone',
+    'Setup',
+  ])
+  expect(S.paneById('guard', true)?.tint).toBe('#ff8a4c')
+  expect(S.paneById('guard', false)).toBe(null)
+  expect(S.paneById('about', true)?.id).toBe('setup')
+  expect(S.filterPanes('about', true).map((p) => p.id)).toEqual(['setup'])
+  expect(S.filterPanes('veto', true).map((p) => p.id)).toEqual(['guard'])
+  const nav = S.openPane({pane: 'general', back: [], forward: []}, 'guard', true)
+  expect(nav).toEqual({pane: 'guard', back: ['general'], forward: []})
+  expect(S.travel(nav, 'back', true)).toEqual({pane: 'general', back: [], forward: ['guard']})
+})

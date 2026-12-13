@@ -15,6 +15,7 @@ set -u
 share=${REFLEX_DATA:-$HOME/.local/share/reflex}
 web=${REFLEX_WEB:-$share/web}
 themes_dir=$share/themes
+omarchy_dir=${REFLEX_OMARCHY_THEME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme}
 max_bytes=65536
 max_files=1000
 
@@ -103,6 +104,36 @@ BEGIN {
 }
 AWK
 
+read_omarchy_mode() {
+  if [ -f "$omarchy_dir/colors.toml" ]; then
+    mode=$(awk '
+      {
+        line = $0
+        sub(/\r$/, "", line)
+        sub(/^[ \t]+/, "", line)
+        if (line ~ /^mode[ \t]*=/) {
+          sub(/^mode[ \t]*=[ \t]*/, "", line)
+          sub(/[ \t]*#.*$/, "", line)
+          sub(/[ \t]+$/, "", line)
+          gsub(/^["'\'']|["'\'']$/, "", line)
+          line = tolower(line)
+          if (line == "dark" || line == "light") {
+            print line
+            exit
+          }
+        }
+      }
+    ' "$omarchy_dir/colors.toml" 2>/dev/null)
+    if [ -n "$mode" ]; then
+      printf '%s\n' "$mode"
+      return 0
+    fi
+  fi
+  if [ -e "$omarchy_dir/light.mode" ]; then
+    printf 'light\n'
+  fi
+}
+
 scan_records() {
   : > "$records"
   user_ghostty=${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/themes
@@ -110,6 +141,22 @@ scan_records() {
   seen_file=$tmpdir/seen_names
   : > "$seen_file"
   count=0
+  if [ -f "$omarchy_dir/ghostty.conf" ]; then
+    osize=$(wc -c < "$omarchy_dir/ghostty.conf" 2>/dev/null | tr -d '[:space:]')
+    case $osize in
+      '' | *[!0-9]*) ;;
+      *)
+        if [ "$osize" -le "$max_bytes" ]; then
+          out_row=$(REFLEX_THEME_NAME=Omarchy REFLEX_THEME_FILE="$omarchy_dir/ghostty.conf" awk -f "$parser")
+          if [ -n "$out_row" ]; then
+            printf 'Omarchy\n' >> "$seen_file"
+            printf '%s\n' "$out_row" >> "$records"
+            count=$((count + 1))
+          fi
+        fi
+        ;;
+    esac
+  fi
   for dir in "$themes_dir" "$user_ghostty" "$sys_ghostty"; do
     [ -n "$dir" ] && [ -d "$dir" ] || continue
     find -L "$dir" -maxdepth 1 -type f -print 2>/dev/null | LC_ALL=C sort > "$files"
@@ -143,12 +190,13 @@ list_json() {
   fi
   # Compact, one line per theme: the page reads this through the action
   # queue's 256 KB result record, and the static file is smaller to serve too.
-  jq -R -s -c '
+  omarchy_mode=$(read_omarchy_mode)
+  jq -R -s -c --arg desktopMode "$omarchy_mode" '
     split("\n")
     | map(select(length > 0) | split("\t"))
     | map(select(length == 21))
     | map({name: .[0], background: .[1], foreground: .[2], cursor: .[3], selection: .[4], palette: .[5:]})
-    | {themes: .}
+    | (if $desktopMode == "" then {} else {desktopMode: $desktopMode} end) + {themes: .}
   ' "$sorted"
 }
 

@@ -151,6 +151,9 @@ Item {
   // dismisses them (Rail.js's Stopped section). Read every 3 s while the link
   // is up, as the Mac's Client.stopped is, plus once on each reconnect.
   property var stopped: []
+  property bool stoppedOpen: false
+  property string stoppedScreen: ""
+  property int stoppedSel: 0
   property string stoppedArm: ""
   property var stoppedBusy: ({})
   property var stoppedFailed: ({})
@@ -160,15 +163,28 @@ Item {
   // the pane, or after 10 s.
   property var leaving: ({})
 
+  // Typing at the bar filters the rail (EdgeStrip-2.0/1.8, Panels-1.6):
+  // one filter string per shell, so every bar copy narrows the same beads.
+  property string agentQuery: ""
+  property int beadSel: 0
+  property bool beadSelShown: false
+  property string beadKeysScreen: ""
+  property bool beadKeysHeld: false
+  property bool beadKeysFocused: false
   signal closeMenus()
+  readonly property bool beadKeysFree: peekPhase === "" && !stoppedOpen && inboxScreen === "" && !askOpen
+  readonly property int beadSelAt: {
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    return Rail.snapMatch(beadSel, Rail.matchingIndices(list))
+  }
 
   // Freeze rail order (EdgeStrip-1.2): snapshot the bead keys whenever a
-  // pointer sits on any monitor's rail or while Peek, Inbox, or
+  // pointer sits on any monitor's rail or while Peek, Stopped, Inbox, Find, or
   // a bead menu is open, and release back to live ranking once all close.
   property var pointerScreens: ({})
   readonly property bool railPointerOn: Object.keys(pointerScreens).length > 0
   property bool beadMenuOpen: false
-  readonly property bool freezeActive: railPointerOn || peekPhase !== "" || inboxScreen !== "" || beadMenuOpen
+  readonly property bool freezeActive: railPointerOn || (peekPhase !== "" && !peekYielding) || stoppedOpen || inboxScreen !== "" || beadKeysHeld || beadMenuOpen
   property var frozenKeys: null
 
   onFreezeActiveChanged: {
@@ -201,7 +217,7 @@ Item {
     beadMenuOpen = open === true
   }
 
-  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, frozenKeys, pasts)
+  readonly property var view: Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, agentQuery, frozenKeys, pasts)
 
   // Newest waiting pane across the live beads or directly from agentState when
   // waiting agents are folded into the waiting chip.
@@ -210,6 +226,106 @@ Item {
     var p = InboxModel.newestWait(list)
     if (p !== "") return p
     return Rail.newestWaiting(agentState, order, recents)
+  }
+
+  function holdBeadKeys(screen, on) {
+    var s = String(screen === undefined || screen === null ? "" : screen)
+    if (on === true) {
+      if (s === "" || !beadKeysFree) return false
+      if (beadKeysScreen !== s) {
+        if (beadKeysHeld) closeBeadKeys()
+        beadKeysScreen = s
+        beadSel = 0
+        beadSelShown = false
+      }
+      beadKeysHeld = true
+      return true
+    }
+    if (!beadKeysHeld || beadKeysScreen !== s) return false
+    closeBeadKeys()
+    return true
+  }
+
+  function startFind(screen, index) {
+    var s = String(screen === undefined || screen === null ? "" : screen)
+    if (s === "") return false
+    var alreadyHere = beadKeysHeld && beadKeysScreen === s
+    if (peekPhase !== "") closePeek()
+    if (stoppedOpen) closeStopped()
+    if (inboxScreen !== "") closeInbox()
+    if (askBar.opened) askBar.close(true)
+    if (beadMenuOpen) closeMenus()
+    if (!alreadyHere) agentQuery = ""
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    var target = list.length > 0 ? Rail.clampIndex(index, list.length) : -1
+    beadSel = alreadyHere ? Rail.snapMatch(target, Rail.matchingIndices(list)) : target
+    beadSelShown = true
+    beadKeysScreen = s
+    beadKeysHeld = true
+    return true
+  }
+
+  function closeBeadKeys() {
+    beadKeysHeld = false
+    beadKeysFocused = false
+    beadKeysScreen = ""
+    beadSel = 0
+    beadSelShown = false
+    agentQuery = ""
+  }
+
+  function beadKey(key) {
+    if (!beadKeysHeld || !beadKeysFree) return "closed"
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    var prevQuery = agentQuery
+    var matching = Rail.matchingIndices(list)
+    var step = Rail.beadKeyStep({ query: prevQuery, sel: beadSelAt, shown: beadSelShown }, key, matching)
+    if (step.close) {
+      closeBeadKeys()
+      return step.result
+    }
+    if (step.open) return openBeadSel()
+    agentQuery = step.query
+    var nextList = view && Array.isArray(view.beads) ? view.beads : []
+    var nextMatching = Rail.matchingIndices(nextList)
+    if (step.query !== prevQuery && step.result === "ok" && String(key) !== "back") {
+      beadSel = nextMatching.length > 0 ? nextMatching[0] : -1
+    } else {
+      beadSel = Rail.snapMatch(step.sel, nextMatching)
+    }
+    beadSelShown = step.shown
+    return step.result
+  }
+
+  function openBeadSel() {
+    if (agentQuery === "" && !beadSelShown) return "idle"
+    var list = view && Array.isArray(view.beads) ? view.beads : []
+    var at = beadSelAt
+    var b = at >= 0 && at < list.length ? list[at] : null
+    if (!b || b.dim === true) return "empty"
+    var screen = beadKeysScreen
+    if (b.state === true) {
+      if (b.mark === "waiting") {
+        var wp = newestWaitPane()
+        if (wp === "" || view.stale === true || !openPeek(wp, screen, "keys")) return "refused"
+      } else {
+        if (!openInbox(screen)) return "refused"
+        inboxSetTab("agents")
+        inboxSetFilter(b.mark)
+      }
+    } else if (b.stopped === true) {
+      if (!openStopped(screen)) return "none"
+    } else if (b.starting === true) {
+      return "starting"
+    } else if (b.mark === "waiting" && b.askId !== null && view.stale !== true && openPeek(b.pane, screen, "keys")) {
+      // Peek owns the keys now.
+    } else if (view.stale !== true && hasMoveNote(b.pane) && openPeek(b.pane, screen, "keys")) {
+      // Peek owns the keys now.
+    } else if (!openPreferred(b.pane)) {
+      return "refused"
+    }
+    closeBeadKeys()
+    return "ok"
   }
 
   // A bead's terminal and every other place: reflex-attach focuses the window
@@ -280,6 +396,15 @@ Item {
     // unread, as the Mac's showPane does (ReflexApp.swift:1450).
     seen(pane)
     return true
+  }
+
+  function openFirstWait(screen) {
+    if (!connected || view.stale) return false
+    for (var i = 0; i < view.beads.length; i++) {
+      var b = view.beads[i]
+      if (b.mark === "waiting" && b.askId !== null) return openPeek(b.pane, screen, "click")
+    }
+    return false
   }
 
   // Seen: the inbox items a pane's terminal just showed you, dismissed
@@ -536,6 +661,17 @@ Item {
     onFileChanged: reload()
   }
 
+  FileView {
+    id: peekFile
+    path: root.dataDir + "/peek.json"
+    atomicWrites: true
+    printErrors: false
+    watchChanges: true
+    onLoaded: root.applyPeekPinned(Rail.peekPrefs(text()).pinned)
+    onLoadFailed: root.applyPeekPinned(false)
+    onFileChanged: reload()
+  }
+
   // The target a row id ("s:<pane>", "f:<path>", "new") went to, in the
   // words Jev reads (CommandBar.describe); "" when that session has gone.
   function targetOf(id, kind) {
@@ -674,6 +810,17 @@ Item {
   // settings.json holds the default harness and default target machine
   // (written by `reflex settings`, read by reflexd on every /api/config), and
   // your New project phrase (read from the file, so an edit lands at once).
+  property bool notifyWaiting: true
+  property bool notifyDone: true
+  property bool notifyPosts: true
+
+  function applyNotifyPrefs(raw) {
+    var prefs = Rail.notifyPrefsOf(raw)
+    root.notifyWaiting = prefs.waiting
+    root.notifyDone = prefs.done
+    root.notifyPosts = prefs.posts
+  }
+
   FileView {
     id: settingsFile
     path: root.dataDir + "/settings.json"
@@ -681,10 +828,12 @@ Item {
     watchChanges: true
     onLoaded: {
       root.newKeyword = Ask.keywordOf(text())
+      root.applyNotifyPrefs(text())
       if (root.connected) root.readConfig()
     }
     onLoadFailed: {
       root.newKeyword = Ask.keywordOf("")
+      root.applyNotifyPrefs("")
       if (root.connected) root.readConfig()
     }
     onFileChanged: reload()
@@ -728,6 +877,7 @@ Item {
       applyMachines(v)
       if (machinesOnly === true) return
       profilesFile.reload()
+      root.readGatePath()
       var kinds = Ask.kindsOf(v)
       if (JSON.stringify(kinds) === root.checkedKinds || pathProbe.running) return
       var probe = Ask.probeKinds(kinds)
@@ -822,19 +972,37 @@ Item {
     command: [root.awakeBin]
   }
 
-  // Overnight Mode / Permission Guard away plumbing (MenuBar.swift:146-150).
+  // Overnight Mode / Permission Guard (board 13, daemon/src/gate-runtime.ts).
+  readonly property string gateBin: dataDir + "/bin/reflex"
   readonly property string gateIdleBin: dataDir + "/bin/reflex-gate-idle"
   readonly property string gateSetBin: dataDir + "/bin/reflex-gate-set"
   property var gate: Rail.parseGate("")
   property int idleSec: 0
   property var gateStatus: null
+  property var gateLog: null
+  property var hookStatus: null
+  property var hookBusy: ({})
+  property var hookQueue: []
   property string gateError: ""
+  property string hookError: ""
   property int gatePushes: 0
   property int gateReads: 0
+  property int hookChanges: 0
   property string gateSetError: ""
   property int gateSets: 0
+  property int gateAdopts: 0
+  property string gateAdopted: ""
+  property var gateAdoptQueue: []
+  property bool vetoBusy: false
+  property string vetoPane: ""
+  property int vetoes: 0
+  property string vetoError: ""
+  property bool gateDeferredOnly: false
   property bool idleKnown: true
+  property var gateOnPath: []
+  property bool gateOnPathKnown: false
 
+  readonly property var gateLast: peekPane !== "" ? Rail.gateLatest(gateLog, peekPane) : null
   // The mode reflexd reports, else the one reflexd.env asked for.
   readonly property string gateMode: gateStatus && typeof gateStatus.mode === "string" ? gateStatus.mode : gate.mode
   readonly property string gateAway: gateStatus && typeof gateStatus.away === "string" ? gateStatus.away : gate.away
@@ -871,7 +1039,40 @@ Item {
     getJson("/api/gate/status", function (status, v) {
       if (status !== 200 || !v || typeof v !== "object" || Array.isArray(v)) return
       gateStatus = v
+      root.noteGateStatus(v)
     })
+    var q = "/api/gate/log?limit=20&active=1"
+    if (peekPane !== "" && Rail.validPane(peekPane)) q += "&pane=" + encodeURIComponent(peekPane)
+    getJson(q, function (status, v) {
+      if (status === 200 && v && Array.isArray(v.events)) gateLog = v
+    })
+  }
+
+  function vetoGate(pane) {
+    if (!connected || vetoBusy) return false
+    var p = String(pane === undefined || pane === null ? "" : pane)
+    if (!Rail.validPane(p)) return false
+    vetoPane = p
+    vetoBusy = true
+    vetoError = ""
+    post("/api/gate/veto", { pane: p }, function (status) {
+      root.vetoBusy = false
+      root.vetoPane = ""
+      if (status !== 200) {
+        root.vetoError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : "HTTP " + status, token), 160)
+        return
+      }
+      root.vetoes++
+      root.readGate()
+    })
+    return true
+  }
+
+  function setGateDeferredOnly(on) {
+    var next = on === true
+    if (next === gateDeferredOnly) return false
+    gateDeferredOnly = next
+    return true
   }
 
   function setGate(key, value) {
@@ -892,6 +1093,60 @@ Item {
       })
     }
     return next
+  }
+
+  function noteGateStatus(status) {
+    if (!status || typeof status !== "object") return false
+    if (adopt.running || gateAdoptQueue.length > 0) return false
+    if (Rail.gateAdopt(gate, status).length === 0) {
+      gateAdopted = ""
+      return false
+    }
+    if (!confirm.running) confirm.restart()
+    return true
+  }
+
+  function adoptGate() {
+    if (!connected) return false
+    getJson("/api/gate/status", function (status, v) {
+      if (status !== 200 || !v || typeof v !== "object" || Array.isArray(v)) return
+      var diff = Rail.gateAdopt(gate, v)
+      if (diff.length === 0) {
+        gateAdopted = ""
+        return
+      }
+      var sig = JSON.stringify(diff)
+      if (sig === gateAdopted) return
+      gateAdopted = sig
+      gateAdoptQueue = diff
+      runAdopt()
+    })
+    return true
+  }
+
+  function runAdopt() {
+    if (adopt.running || gateAdoptQueue.length === 0) return false
+    var one = gateAdoptQueue[0]
+    gateAdoptQueue = gateAdoptQueue.slice(1)
+    adopt.command = [gateSetBin, "--no-restart", String(one.key), String(one.value)]
+    adopt.running = true
+    return true
+  }
+
+  Process {
+    id: adopt
+    stderr: StdioCollector { id: adoptErr }
+    onExited: function (code) {
+      if (code === 0) gateAdopts++
+      else gateSetError = Rail.clip(Rail.redact(String(adoptErr.text || "").trim().split("\n")[0] || ("reflex-gate-set exited " + code), token), 160)
+      root.runAdopt()
+    }
+  }
+
+  Timer {
+    id: confirm
+    interval: 1000
+    onTriggered: root.adoptGate()
   }
 
   Process {
@@ -939,6 +1194,93 @@ Item {
     onTriggered: {
       root.readGate()
       root.readIdle()
+    }
+  }
+
+  function readGatePath() {
+    if (gatePathProbe.running) return
+    gatePathProbe.command = Ask.pathCheck(Rail.gateKinds())
+    gatePathProbe.running = true
+  }
+
+  Process {
+    id: gatePathProbe
+    stdout: StdioCollector {
+      onStreamFinished: {
+        root.gateOnPath = Ask.onPath(Rail.gateKinds(), this.text)
+        root.gateOnPathKnown = true
+      }
+    }
+  }
+
+  function refreshHooks() {
+    if (hookRunner.running || !connected) return
+    hookRunner.kind = ""
+    hookRunner.action = "status"
+    hookRunner.command = [gateBin, "gate", "status", "--json"]
+    hookRunner.running = true
+  }
+
+  function setHook(kind, action) {
+    if (!Rail.gateHarness(kind)) return false
+    if (action !== "install" && action !== "uninstall") return false
+    if (hookRunner.running || hookBusy[kind]) return false
+    var next = {}
+    for (var k in hookBusy) next[k] = hookBusy[k]
+    next[kind] = action
+    hookBusy = next
+    hookRunner.kind = kind
+    hookRunner.action = action
+    hookRunner.command = [gateBin, "gate", action, kind, "--json"]
+    hookRunner.running = true
+    return true
+  }
+
+  function queueHooks(action) {
+    if (action !== "install" && action !== "uninstall") return
+    var rows = Rail.gateHooks(hookStatus)
+    var list = []
+    for (var i = 0; i < rows.length; i++) list.push({ kind: rows[i].kind, action: action })
+    hookQueue = list
+    runHookQueue()
+  }
+
+  function runHookQueue() {
+    if (hookRunner.running || hookQueue.length === 0) return
+    var step = hookQueue[0]
+    hookQueue = hookQueue.slice(1)
+    if (!setHook(step.kind, step.action)) hookQueue = []
+  }
+
+  function hookDone(code, action, kind, out, err) {
+    var status = Rail.parseGateStatus(out)
+    if (code === 0 && status) {
+      hookStatus = status
+      hookError = ""
+      if (kind !== "") hookChanges++
+    } else {
+      hookError = Rail.clip(Rail.redact(String(err || "").trim().split("\n")[0] || ("reflex gate " + action + " exited " + code), token), 160)
+    }
+    if (kind !== "") {
+      var next = {}
+      for (var k in hookBusy) if (k !== kind) next[k] = hookBusy[k]
+      hookBusy = next
+    }
+    Qt.callLater(root.runHookQueue)
+  }
+
+  Process {
+    id: hookRunner
+    property string kind: ""
+    property string action: "status"
+    stdout: StdioCollector { id: hookOut }
+    stderr: StdioCollector { id: hookErr }
+    onExited: function (code) {
+      var kind = hookRunner.kind
+      var action = hookRunner.action
+      hookRunner.kind = ""
+      hookRunner.action = "status"
+      root.hookDone(code, action, kind, hookOut.text, hookErr.text)
     }
   }
 
@@ -1173,6 +1515,16 @@ Item {
       if (status === 200 && v && typeof v.id === "number") done(v.id, "")
       else done(-1, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
     })
+  }
+
+  function moveTell(pane, machine, prompt) {
+    if (!Rail.validPane(pane) || !machine) return false
+    if (typeof prompt !== "string" || prompt === "") return false
+    var label = Rail.fill(strings.t("ask.moving"), { machine: machine === "." ? strings.t("bus.here") : machine })
+    sendPrompt(pane, prompt, label, function (id, error) {
+      if (id < 0) root.notify(strings.t("notice.moveFailed"), Rail.redact(error, token))
+    })
+    return true
   }
 
   // A new session in a folder, with the request or none. Starting takes a
@@ -1522,11 +1874,30 @@ Item {
       crashed: strings.t("stopped.crashed"),
       holderLost: strings.t("stopped.lostHolder"),
       shutdown: strings.t("stopped.lostShutdown"),
+      stoppedCount: strings.t("stopped.count"),
+      stoppedHint: strings.t("stopped.hint"),
+      resuming: strings.t("stopped.resuming"),
+      couldNotResume: strings.t("stopped.couldNotResume"),
       minAgo: strings.t("stopped.minAgo"),
       hAgo: strings.t("stopped.hAgo"),
       dAgo: strings.t("stopped.dAgo")
     }
   }
+
+  property var stoppedCard: ({ count: 0, rows: [], more: 0 })
+  readonly property int stoppedOnWay: Object.keys(stoppedBusy).length
+  readonly property int stoppedLeft: Math.max(0, stopped.length - stoppedOnWay)
+  readonly property int stoppedFailedCount: Object.keys(stoppedFailed).length
+
+  function refreshStoppedCard() {
+    var next = Rail.stoppedCard(stopped, Date.now(), stoppedWords(), stoppedBusy, stoppedFailed)
+    if (JSON.stringify(next) === JSON.stringify(stoppedCard)) return
+    stoppedCard = next
+  }
+
+  onStoppedChanged: refreshStoppedCard()
+  onStoppedBusyChanged: refreshStoppedCard()
+  onStoppedFailedChanged: refreshStoppedCard()
 
   function refreshStopped() {
     if (!connected || stoppedCalling) return
@@ -1569,7 +1940,10 @@ Item {
     stoppedBusy = busy
     stoppedFailed = failed
     stoppedSettled = true
+    if (stoppedSel >= next.length) stoppedSel = Math.max(0, next.length - 1)
     if (JSON.stringify(next) !== JSON.stringify(stopped)) stopped = next
+    if (stoppedOpen && next.length === 0) closeStopped()
+    refreshStoppedCard()
     for (var j = 0; j < fresh.length; j++) announceStopped(fresh[j])
   }
 
@@ -1579,8 +1953,8 @@ Item {
     notices = notices.concat([[
       "omarchy-notification-send", "--app-name", "Reflex", "-g", "\uf08e", "-u", "normal", "--transient",
       title, body,
-      "--action", strings.t("inbox.resume"), "omarchy-shell", "reflex.rail", "stoppedResume",
-      "--action", strings.t("inbox.dismiss"), "omarchy-shell", "reflex.rail", "stoppedDismiss",
+      "--action", strings.t("stopped.resume"), "omarchy-shell", "reflex.rail", "stoppedResume",
+      "--action", strings.t("stopped.dismiss"), "omarchy-shell", "reflex.rail", "stoppedDismiss",
       "--with", row.pane
     ]])
     stoppedAnnounced++
@@ -1590,6 +1964,53 @@ Item {
   function indexOfStopped(pane) {
     for (var i = 0; i < stopped.length; i++) if (stopped[i].pane === pane) return i
     return -1
+  }
+
+  function openStopped(screen) {
+    if (!stopped.length) return false
+    closeBeadKeys()
+    closePeek()
+    stoppedArm = ""
+    stoppedSel = 0
+    stoppedFailed = ({})
+    stoppedError = ""
+    stoppedOpen = true
+    stoppedScreen = String(screen || "")
+    refreshStoppedCard()
+    refreshStopped()
+    return true
+  }
+
+  function closeStopped() {
+    disarmStopped.stop()
+    stoppedArm = ""
+    stoppedOpen = false
+    stoppedScreen = ""
+  }
+
+  function stoppedKey(key) {
+    if (!stoppedOpen) return "closed"
+    if (key === "esc") {
+      closeStopped()
+      return "ok"
+    }
+    if (key === "del" || key === "x") return armDismiss(stoppedSel)
+    if (key === "enter") {
+      var sel = stopped[stoppedSel]
+      return sel && resumeStopped(sel.pane) ? "ok" : "refused"
+    }
+    if (key === "down" || key === "right" || key === "up" || key === "left") {
+      var step = Rail.stepIndex(stoppedSel, key === "up" || key === "left" ? -1 : 1, stopped.length)
+      if (step === stoppedSel) return "no such row"
+      stoppedSel = step
+      return "moved"
+    }
+    if (!/^[1-9]$/.test(key)) return "no such key"
+    var i = Number(key) - 1
+    var row = stopped[i]
+    if (!row) return "no such row"
+    stoppedSel = i
+    return resumeStopped(row.pane) ? "ok" : "refused"
   }
 
   function armStoppedDismiss(pane) {
@@ -1606,6 +2027,7 @@ Item {
     }
     stoppedError = ""
     stoppedArm = row.pane
+    stoppedSel = index
     disarmStopped.restart()
     return "armed"
   }
@@ -1636,6 +2058,7 @@ Item {
     leave(pane, Date.now())
     var next = stopped.slice(0, i).concat(stopped.slice(i + 1))
     stopped = next
+    if (!next.length) closeStopped()
     post("/api/close", { pane: pane }, function (status, v) {
       if (status === 200 && v && v.ok === true) return
       // It stayed: say why, let it back, and let the next read put it in.
@@ -1852,6 +2275,8 @@ Item {
   property var peekSent: null
   property var peekShown: null
   property bool peekFocused: false
+  property bool peekPinned: false
+  property bool peekYielding: false
   // The items this card has answered or dismissed. reflexd drops each on its
   // next poll, so until then the same question is still in the inbox and the
   // card would step back onto it. A set (Rail.doneAdd), not one id: each step
@@ -1995,6 +2420,7 @@ Item {
   onPeekLiveChanged: {
     if (peekPhase !== "ask") return
     if (peekLive) peekShown = peekLive
+    else if (peekPinned && connected && Rail.questionIndex(agentState ? agentState.inbox : null, peekPane) < 0) settlePeek(peekPane)
     else failPeek(connected ? "moved" : "send", connected ? "" : "down")
   }
 
@@ -2002,7 +2428,9 @@ Item {
     var v = Rail.peek(agentState, pane)
     var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
     if ((!v && !mv) || !connected) return false
+    closeBeadKeys()
     if (inboxScreen !== "") closeInbox()
+    if (stoppedOpen) closeStopped()
     if (peeked.hasOwnProperty(from)) {
       var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc, keys: peeked.keys }
       n[from]++
@@ -2011,6 +2439,7 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
+    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = pane
     peekRouteItem = -1
     peekScreen = String(screen || "")
@@ -2022,6 +2451,8 @@ Item {
     if (v) {
       peekShown = peekLive || Question.view(v, "", null, Quickshell.env("HOME") || "")
       peekPhase = "ask"
+      root.readGate()
+      root.refreshHooks()
     } else {
       peekShown = mv
       peekPhase = "move"
@@ -2040,6 +2471,7 @@ Item {
     var v = Rail.peekRoute(agentState, id)
     if (!v || !connected) return false
     if (inboxScreen !== "") closeInbox()
+    if (stoppedOpen) closeStopped()
     if (peeked.hasOwnProperty(from)) {
       var n = { click: peeked.click, notice: peeked.notice, ipc: peeked.ipc }
       n[from]++
@@ -2048,6 +2480,7 @@ Item {
     afterSent.stop()
     receiptWait.stop()
     peekPhase = ""
+    if (Rail.peekTakesKeys(from)) peekYielding = false
     peekPane = ""
     peekRouteItem = id
     peekScreen = String(screen || "")
@@ -2058,6 +2491,8 @@ Item {
     busShown = ""
     peekShown = Question.view(v, "", null, Quickshell.env("HOME") || "")
     peekPhase = "ask"
+    root.readGate()
+    root.refreshHooks()
     return true
   }
 
@@ -2074,6 +2509,7 @@ Item {
   function closePeek() {
     afterSent.stop()
     receiptWait.stop()
+    peekYielding = false
     peekPhase = ""
     peekPane = ""
     peekRouteItem = -1
@@ -2081,6 +2517,57 @@ Item {
     peekSent = null
     peekDispatch = -1
     busShown = ""
+  }
+
+  function setPeekPinned(on) {
+    applyPeekPinned(on === true)
+    peekFile.setText(Rail.peekPrefsText(peekPinned))
+    return peekPinned ? "pinned" : "unpinned"
+  }
+
+  function applyPeekPinned(on) {
+    peekPinned = on
+    if (!peekPinned && (peekYielding || peekPhase === "empty")) closePeek()
+  }
+
+  function awayPeek(switching) {
+    var s = Rail.peekAway({ pinned: peekPinned, phase: peekPhase, stopping: stoppedOpen, switching: switching === true })
+    if (s !== "yield") {
+      closePeek()
+      return "closed"
+    }
+    peekYielding = true
+    return "yielded"
+  }
+
+  function takePeekKeys() {
+    if (peekPhase === "") return "closed"
+    peekYielding = false
+    return "ok"
+  }
+
+  function emptyPeek() {
+    afterSent.stop()
+    receiptWait.stop()
+    peekPhase = "empty"
+    peekPane = ""
+    peekRouteItem = -1
+    peekShown = null
+    peekSent = null
+    peekDispatch = -1
+    busShown = ""
+  }
+
+  function settlePeek(pane) {
+    if (!peekPinned) {
+      closePeek()
+      return
+    }
+    var inbox = Rail.withoutItem(agentState ? agentState.inbox : null, peekDone)
+    var s = Rail.pinStep(true, inbox, pane)
+    if (s.act === "open" && openPeek(s.pane, peekScreen, "")) return
+    if (pane !== "" && Rail.questionIndex(inbox, pane) >= 0 && openPeek(pane, peekScreen, "")) return
+    emptyPeek()
   }
 
   function failPeek(failure, detail) {
@@ -2149,6 +2636,10 @@ Item {
     moveFile.reload()
     checkMoves()
     syncMovePeek()
+    if (peekPhase === "empty") {
+      var fillPane = Rail.pinFill(peekPhase, Rail.withoutItem(agentState ? agentState.inbox : null, peekDone))
+      if (fillPane !== "") openPeek(fillPane, peekScreen, "")
+    }
     if (frontPane !== "") seen(frontPane)
   }
 
@@ -2247,7 +2738,7 @@ Item {
   Timer {
     id: afterSent
     interval: 900
-    onTriggered: root.closePeek()
+    onTriggered: root.settlePeek(root.peekPane)
   }
 
   // What a key on the card does: 1-9 and ⇥ answer, enter opens the terminal,
@@ -2268,6 +2759,7 @@ Item {
       closePeek()
       return open(pane) ? "ok" : "refused"
     }
+    if (peekYielding) return "no keys"
     if (key === "tab") {
       if (Rail.choice(peekShown, "\u21e5")) return answer("\u21e5")
       return nextPeek(1)
@@ -2299,7 +2791,7 @@ Item {
     peekPhase = "sending"
     post("/api/dismiss", { item: id }, function (status, v) {
       if (peekPhase !== "sending") return
-      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) closePeek()
+      if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) settlePeek(peekPane)
       else failPeek("dismiss", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))
     })
     return "ok"
@@ -2429,11 +2921,12 @@ Item {
     back: strings.t("daemon.back"),
     failed: strings.t("daemon.failed"),
     log: strings.t("daemon.log"),
+    pair: strings.t("daemon.pair"),
     quit: strings.t("daemon.quit"),
     overnightOn: strings.t("inbox.overnightOn"),
     overnightAuto: strings.t("inbox.overnightAuto")
   })
-  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords, { show: gateMode !== "off", on: gateAway === "on" })
+  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords, { show: gateMode !== "off", on: gateAway === "on", pair: true })
 
   function openDaemonMenu() {
     daemonMenuOpen = true
@@ -2484,6 +2977,13 @@ Item {
     var out = runDaemon("log")
     if (out === "ok") closeDaemonMenu()
     return out
+  }
+
+  function pairPhone() {
+    Util.execArgv(["xdg-terminal-exec", dataDir + "/bin/reflex-pair"])
+    closeDaemonMenu()
+    closeInbox()
+    return "ok"
   }
 
   // Quit Reflex: the daemon and Machines' tunnels stop, the popup closes, and
@@ -2560,6 +3060,7 @@ Item {
     }
     if (row.id === "restart") return restartReflexd()
     if (row.id === "log") return openReflexdLog()
+    if (row.id === "pair") return pairPhone()
     if (row.id === "quit") return quitReflex()
     return "nothing"
   }
@@ -2579,6 +3080,7 @@ Item {
     if (name === "") return false
     // One card at a time: Peek and the inbox never stack, and the Ask bar
     // steps aside (keeping what was typed) rather than fight for the keys.
+    closeBeadKeys()
     if (peekPhase !== "") closePeek()
     if (askBar.opened) askBar.close(true)
     inboxScreen = name
@@ -2838,6 +3340,7 @@ Item {
     target: askBar
     function onOpenedChanged() {
       if (root.askOpen) {
+        if (root.beadKeysHeld) root.closeBeadKeys()
         memoryFile.reload()
         if (root.peekPhase !== "") root.closePeek()
       }
@@ -2874,20 +3377,24 @@ Item {
     var next = {}
     for (var k in bumps) if (now - bumps[k] < 5000) next[k] = bumps[k]
     var words = { waiting: strings.t("notice.waiting"), noQuestion: strings.t("peek.noQuestion") }
+    var queued = false
     for (var i = 0; i < r.fresh.length; i++) {
       next[r.fresh[i]] = now
       arrivals++
-      var n = Rail.notice(s, r.fresh[i], words)
+      var n = root.notifyWaiting ? Rail.notice(s, r.fresh[i], words) : null
       // An argv, never a shell. Agent text is the headline and description
       // only; the pane, checked, goes after --with, where the script keeps
       // untrusted words (omarchy-notification-send).
-      if (n) notices = notices.concat([noticeArgv({
-        title: n.title, body: n.body, pane: n.pane,
-        actions: [{ label: strings.t("notice.answer"), ipc: "peekHere" }]
-      })])
+      if (n) {
+        notices = notices.concat([noticeArgv({
+          title: n.title, body: n.body, pane: n.pane,
+          actions: [{ label: strings.t("notice.answer"), ipc: "peekHere" }]
+        })])
+        queued = true
+      }
     }
     bumps = next
-    sendNotice()
+    if (queued) sendNotice()
   }
 
   // Finished, posted, and notes (board 10)
@@ -2946,6 +3453,7 @@ Item {
     for (var i = 0; i < r.fresh.length; i++) {
       var made = Rail.itemNotice(s, r.fresh[i], words)
       if (!made) continue
+      if (made.kind === "finished" && !root.notifyDone) continue
       notices = notices.concat([noticeArgv(made)])
       counted(made.kind)
       sent++
@@ -2966,7 +3474,7 @@ Item {
     var r = Rail.routeArrivals(s ? s.inbox : null, routeSeen, !routeSettled)
     routeSeen = r.known
     routeSettled = true
-    if (!r.fresh.length) return 0
+    if (!r.fresh.length || !root.notifyWaiting) return 0
     var words = { route: strings.t("notice.route") }
     var list = s && Array.isArray(s.inbox) ? s.inbox : []
     var sent = 0
@@ -3016,7 +3524,7 @@ Item {
       var r = Rail.postArrivals(v.forYou, postSeen, !postsSettled, frontPane)
       postSeen = r.known
       postsSettled = true
-      if (!r.fresh.length) return
+      if (!r.fresh.length || !root.notifyPosts) return
       var words = noticeWords()
       for (var i = 0; i < r.fresh.length; i++) {
         var made = Rail.postNotice(r.fresh[i], words)
@@ -3205,9 +3713,11 @@ Item {
       if (r.id !== id) continue
       var v = Rail.busView(r, busWords())
       if (!v) return false
+      closeBeadKeys()
       afterSent.stop()
       receiptWait.stop()
       peekPhase = ""
+      peekYielding = false
       peekPane = v.pane
       peekRouteItem = -1
       peekScreen = String(screen || "")
@@ -3223,9 +3733,27 @@ Item {
     return false
   }
 
-  // reflex-bus.service owns the listener; the rail polls pending requests.
+  // The bus answered while the shell is up. It runs until it fails; a
+  // helper that exits restarts after a backoff timer.
   function startBus() {
+    if (!busListen.running) busListen.running = true
     if (!busPoll.running) busPoll.start()
+  }
+
+  Process {
+    id: busListen
+    command: [root.busBin]
+    stderr: StdioCollector { id: busListenErr }
+    onExited: function (code) {
+      root.busError = Rail.clip(busListenErr.text.trim().split("\n")[0] || ("exited " + code), 160)
+      busListenRetry.restart()
+    }
+  }
+
+  Timer {
+    id: busListenRetry
+    interval: 5000
+    onTriggered: if (!busListen.running) busListen.running = true
   }
 
   Timer {
@@ -3642,7 +4170,8 @@ Item {
 
   function lost(reason) {
     if (retry.running) return
-    var snap = Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, null, pasts)
+    if (beadKeysHeld || agentQuery !== "") closeBeadKeys()
+    var snap = Rail.view(agentState, order, connected, held, Ask.starting(starts), stopped, recents, machineList, missingHold, "", null, pasts)
     if (!held && !snap.stale && snap.beads.length + snap.more > 0) {
       held = { beads: snap.beads, more: snap.more }
       hold.restart()
@@ -3671,6 +4200,7 @@ Item {
     stoppedKnown = ({})
     stoppedSettled = false
     stopped = []
+    if (stoppedOpen) closeStopped()
     lastError = Rail.redact(reason, token)
     failures++
     retry.interval = Rail.backoff(failures)
@@ -3708,6 +4238,7 @@ Item {
       answered: answered,
       updates: { behind: behindTools, target: updateTarget, runs: updateRuns },
       peeked: peeked,
+      peekPinned: peekPinned,
       waits: Object.keys(waits),
       settled: settled,
       arrivals: arrivals,
@@ -3727,6 +4258,7 @@ Item {
         failure: peekFailure,
         detail: peekDetail,
         focused: peekFocused,
+        yielding: peekYielding,
         count: peekCount,
         index: peekIndex,
         sent: peekSent,
@@ -3779,6 +4311,16 @@ Item {
       feedOpen: view.posts,
       feedUrgent: view.urgent,
       screens: screens,
+      railKeys: {
+        query: agentQuery,
+        held: beadKeysHeld,
+        focused: beadKeysFocused,
+        screen: beadKeysScreen,
+        sel: beadSelAt,
+        shown: beadSelShown,
+        drawn: view.beads.length,
+        found: view.found || { n: 0, of: 0 }
+      },
       recents: recents.slice(0, 8),
       memory: { sends: memory.sends.length, corrections: memory.corrections.length },
       frontPane: frontPane,
@@ -3789,12 +4331,26 @@ Item {
         away: gateAway,
         isAway: gateStatus ? gateStatus.isAway : false,
         idleSec: idleSec,
+        idleKnown: idleKnown,
         shadow: gateStatus ? gateStatus.shadow === true : gate.shadow,
+        deferredOnly: gateDeferredOnly,
         pushes: gatePushes,
         reads: gateReads,
         sets: gateSets,
         setError: gateSetError,
+        adopts: gateAdopts,
+        vetos: vetoes,
+        vetoError: vetoError,
+        last: gateLast ? { harness: gateLast.harness, verdict: gateLast.verdict, shadow: gateLast.shadow, source: gateLast.source, jevMs: gateLast.jevMs, command: gateLast.command, reason: gateLast.reason, pane: gateLast.pane } : null,
+        decisions: gateLog && Array.isArray(gateLog.events) ? gateLog.events.length : 0,
         error: gateError
+      },
+      hooks: {
+        status: hookStatus,
+        busy: Object.keys(hookBusy),
+        queued: hookQueue.length,
+        changed: hookChanges,
+        error: hookError
       },
       harness: harness,
       harnesses: harnesses,
@@ -3806,13 +4362,16 @@ Item {
       stopped: stopped.map(function (r) { return r.pane + " " + r.why }),
       stoppedReads: stoppedReads,
       stoppedAt: stoppedAt,
+      stoppedOpen: stoppedOpen,
       stoppedArm: stoppedArm,
+      stoppedSel: stoppedSel,
       stoppedBusy: Object.keys(stoppedBusy),
       stoppedFailed: Object.keys(stoppedFailed),
       stoppedError: stoppedError,
       stoppedAnnounced: stoppedAnnounced,
       resumed: resumed,
       stoppedDismissed: stoppedDismissed,
+      stoppedCard: stoppedCard,
       bus: {
         pending: busPending.map(function (r) { return r.id + " " + r.op }),
         noticed: busNoticed,
@@ -3893,6 +4452,7 @@ Item {
         // mode the web Settings page just set is not reset by a reconnect.
         root.readIdle()
         root.readGate()
+        root.refreshHooks()
       } else if (status === WebSocket.Error) {
         root.lost(socket.errorString)
       } else if (status === WebSocket.Closed && socket.active) {
@@ -3956,6 +4516,12 @@ Item {
     // Tab and shift+tab on the card: the next or previous waiting question,
     // the way the card's own ⇥ steps through them.
     function nextPeek(dir: int): string { return root.nextPeek(dir) }
+    function peekPin(on: string): string {
+      var w = Rail.pinWord(on)
+      return w === null ? "refused" : root.setPeekPinned(w)
+    }
+    function peekAway(): string { return root.awayPeek(false) }
+    function peekTakeKeys(): string { return root.takePeekKeys() }
     // A route item (reflexd asking where a request should go): Peek on it by
     // item id, and the Answer of its notice. No pane, so no terminal behind it.
     function peekRoute(item: string): string {
@@ -3964,7 +4530,28 @@ Item {
     function peekRouteHere(item: string): string {
       return root.openRoute(item, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", "notice") ? "ok" : "no question"
     }
+    function stoppedHere(screen: string): string {
+      return root.openStopped(screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "")) ? "ok" : "none"
+    }
+    function stoppedKey(key: string): string { return root.stoppedKey(key) }
     function stoppedResume(pane: string): string { return root.resumeStopped(pane) ? "ok" : "refused" }
+    function find(): string {
+      return root.startFind(Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", 0) ? "ok" : "refused"
+    }
+    function beadsHold(screen: string): string {
+      return root.holdBeadKeys(screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), true) ? "held" : "refused"
+    }
+    function beadsRelease(): string {
+      root.closeBeadKeys()
+      return "released"
+    }
+    function beadsKey(key: string): string { return root.beadKey(key) }
+    function beadsType(text: string): string {
+      var t = String(text === undefined || text === null ? "" : text)
+      var out = ""
+      for (var i = 0; i < t.length && i < 200; i++) out = root.beadKey(t.charAt(i))
+      return out
+    }
     function stoppedDismiss(pane: string): string { return root.dismissStopped(pane) ? "ok" : "refused" }
     // A post's Open (board 10): the web app, where the For You feed
     // and the inbox are read and answered (reflex-web, ADR 0001).
@@ -4019,13 +4606,17 @@ Item {
       root.saveMemory(Memory.forget())
       return n
     }
-    function reconnect(): void {
+    function reconnect(): string {
       root.failures = 0
       root.connect()
+      return "ok"
     }
-    function gateRead(): void {
+    function gateHook(kind: string, action: string): string { return root.setHook(kind, action) ? "ok" : "busy" }
+    function gateHooks(action: string): string { root.queueHooks(action); return "ok" }
+    function gateRead(): string {
       root.readGate()
       root.readIdle()
+      return "ok"
     }
     // A Claude background session's Remove (Sessions.swift:
     // removeBackground): "confirm" arms it, the same pane again within ten

@@ -96,6 +96,8 @@ function checkThemeImport(args: readonly string[]): string | null {
 export const ACTIONS = Object.freeze({
   restart: {desktopOnly: false, validate: noArgs},
   log: {desktopOnly: false, validate: noArgs},
+  railStatus: {desktopOnly: false, validate: noArgs},
+  railEnable: {desktopOnly: false, validate: noArgs},
   doctor: {desktopOnly: false, validate: noArgs},
   updatesCheck: {desktopOnly: false, validate: noArgs},
   update: {desktopOnly: false, validate: oneArg((s) => UPDATE_TOOLS.has(s), 'tool')},

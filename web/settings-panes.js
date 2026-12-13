@@ -4,19 +4,20 @@
 // Ported from the Mac's SettingsPane (app/Sources/Reflex/SettingsView.swift:10):
 // the same titles, keyword lists and blurbs, so the same search words land on
 // the same pane on both platforms. Linux-only rows still hang off
-// isLinuxHost/linuxHubHere in app.js; nothing here is platform-wrong.
+// linuxHubHere() in app.js; nothing here is platform-wrong.
 //
 // Pure: no document, no QML, no storage. The pure functions are covered by
 // linux/tests/web-settings-panes.test.mjs under bun (linux/check.sh).
 ;(() => {
-  // Tints are the Mac's IconTile colours (SettingsView.swift:44), as hex so a
+  // Tints are Paper Board 15a/15b IconTile colours, as hex so a
   // tile reads the same in the light and the dark page.
   const PANES = [
     {
       id: 'general',
       title: 'General',
       glyph: '⚙',
-      tint: '#737373',
+      icon: 'sliders',
+      tint: '#8a8a8a',
       blurb: 'How Reflex starts, where it shows up, and the agent new sessions use.',
       keywords:
         'login startup dock cmd tab hotkey option double agent harness claude codex pi pi-fabric daemon reflexd restart log appearance light dark keep awake caffeinate sleep battery display',
@@ -25,15 +26,17 @@
       id: 'rail',
       title: 'Edge & Rail',
       glyph: '❯',
+      icon: 'rail',
       tint: '#5c8cff',
       blurb: 'The tab and rail at the right edge of your screen.',
-      keywords: 'edge tab rail rest questions surface visible bar plugin peek',
+      keywords: 'edge tab rail rest questions surface visible bar plugin peek notifications open in',
     },
     {
       id: 'terminal',
       title: 'Terminal',
       glyph: '>_',
-      tint: '#292929',
+      icon: 'terminal',
+      tint: '#b3b3b3',
       blurb: 'Font and colours for agent terminals.',
       keywords:
         'font geist mono size theme colour color tokyo night ghostty optimistic typing local echo latency remote sandbox',
@@ -42,7 +45,8 @@
       id: 'routing',
       title: 'Routing',
       glyph: '⑂',
-      tint: '#9e7aff',
+      icon: 'routing',
+      tint: '#a78bfa',
       blurb:
         'A System 1 decision model routes your requests and can guard agent permissions. Pick a provider; it learns from your choices.',
       keywords:
@@ -52,6 +56,7 @@
       id: 'projects',
       title: 'Projects',
       glyph: '▤',
+      icon: 'folder',
       tint: '#3399f2',
       blurb: 'The folders Reflex can start new sessions in.',
       keywords: 'folders roots repositories index herdr session new project keyword',
@@ -60,6 +65,7 @@
       id: 'machines',
       title: 'Machines',
       glyph: '▣',
+      icon: 'machines',
       tint: '#29b3c7',
       blurb: "The machines hc runs agents on: their sessions show up here with this desktop's, and move between them.",
       keywords:
@@ -69,6 +75,7 @@
       id: 'profiles',
       title: 'Profiles',
       glyph: '◉',
+      icon: 'profiles',
       tint: '#ed5c8c',
       blurb:
         "Your harnesses' other accounts. Each keeps its own login and sessions, stays signed in on every machine, and a machine can start in one by default.",
@@ -79,6 +86,7 @@
       id: 'phone',
       title: 'Phone',
       glyph: '▭',
+      icon: 'phone',
       tint: '#40d187',
       blurb: 'Control your agents and stream your machines from your phone or browser.',
       keywords:
@@ -88,6 +96,7 @@
       id: 'setup',
       title: 'Setup',
       glyph: '✓',
+      icon: 'setup',
       tint: '#ffb021',
       blurb: 'Everything Reflex needs, checked live.',
       keywords:
@@ -97,11 +106,120 @@
       id: 'about',
       title: 'About',
       glyph: 'i',
-      tint: '#737373',
+      icon: 'about',
+      tint: '#8a8a8a',
       blurb: 'Reflex, herdr-core, and System 1 decision models.',
       keywords: 'version',
     },
   ]
+
+  // Linux / Omarchy 10-pane layout (Paper Board 15a): dedicated Permission
+  // Guard pane, Rail title, and About folded into Setup.
+  const LINUX_PANES = [
+    {
+      id: 'general',
+      title: 'General',
+      glyph: '⚙',
+      icon: 'sliders',
+      tint: '#8a8a8a',
+      blurb: 'How Reflex runs on this desktop, how it looks, and keeping awake.',
+      keywords:
+        'login startup start with login startCore hc herdr-core daemon reflexd restart log appearance light dark system omarchy keep awake sleep battery display',
+    },
+    {
+      id: 'rail',
+      title: 'Rail',
+      glyph: '❯',
+      icon: 'rail',
+      tint: '#5c8cff',
+      blurb: 'Your agents in the Omarchy bar, the Ask bar, and what reaches you.',
+      keywords:
+        'rail bar bead omarchy ask bar hotkey super+r notifications waiting done posts open in editor files terminal for you words',
+    },
+    {
+      id: 'terminal',
+      title: 'Terminal',
+      glyph: '>_',
+      icon: 'terminal',
+      tint: '#b3b3b3',
+      blurb: 'Colours and font for terminals inside this app.',
+      keywords:
+        'font jetbrains geist mono size theme colour color omarchy catppuccin tokyo night ghostty optimistic typing local echo phone keyboard',
+    },
+    {
+      id: 'routing',
+      title: 'Routing',
+      glyph: '⑂',
+      icon: 'routing',
+      tint: '#a78bfa',
+      blurb: 'The model that sends each request to the right agent. It learns from you.',
+      keywords:
+        'jev decision provider api key keyring credential typesafe gemini openai luna openrouter vercel subq extended context 262k test dry run candidates memory forget learned routes',
+    },
+    {
+      id: 'guard',
+      title: 'Permission Guard',
+      glyph: '⛨',
+      icon: 'shield',
+      tint: '#ff8a4c',
+      blurb: 'Answers safe permission prompts for you, and passes the rest on.',
+      keywords:
+        'permission guard auto approve overnight away idle undo delay hook hooks claude codex pi opencode agy shadow harmless intent veto recent decisions deferred blocked',
+    },
+    {
+      id: 'projects',
+      title: 'Projects',
+      glyph: '▤',
+      icon: 'folder',
+      tint: '#3399f2',
+      blurb: 'The folders Reflex can start agents in.',
+      keywords: 'folders roots repositories index herdr session new project keyword ask bar rebuild',
+    },
+    {
+      id: 'machines',
+      title: 'Machines',
+      glyph: '▣',
+      icon: 'machines',
+      tint: '#29b3c7',
+      blurb: 'The computers hc runs agents on, and what they may do here.',
+      keywords:
+        'remote machines ssh tunnel herdr tailscale remove retry reconnect add machine move sessions approve files commands run trust',
+    },
+    {
+      id: 'profiles',
+      title: 'Profiles',
+      glyph: '◉',
+      icon: 'profiles',
+      tint: '#ed5c8c',
+      blurb: "Your harnesses' other accounts, and where new sessions start.",
+      keywords:
+        'profile account login sign in work personal claude codex agy pi pi-fabric opencode amp grok default holder refresh usage plan',
+    },
+    {
+      id: 'phone',
+      title: 'Phone',
+      glyph: '▭',
+      icon: 'phone',
+      tint: '#40d187',
+      blurb: 'Reach your agents from your phone or another browser.',
+      keywords:
+        'remote qr tailscale https serve pair code sign out all lan wifi token browser',
+    },
+    {
+      id: 'setup',
+      title: 'Setup',
+      glyph: '✓',
+      icon: 'setup',
+      tint: '#ffb021',
+      blurb: 'What Reflex needs on this desktop, checked live, and its version.',
+      keywords:
+        'setup doctor checks herdr jev-fabric updates update about version data folder',
+    },
+  ]
+
+  function panesForHub(linux) {
+    return linux ? LINUX_PANES : PANES
+  }
 
   function norm(text) {
     return String(text == null ? '' : text)
@@ -118,20 +236,23 @@
     return norm(pane.title).includes(q) || norm(pane.keywords).includes(q) || norm(pane.blurb).includes(q)
   }
 
-  function filterPanes(query) {
-    return PANES.filter((p) => matches(p, query))
+  function filterPanes(query, linux) {
+    return panesForHub(linux).filter((p) => matches(p, query))
   }
 
-  function paneById(id) {
-    const want = String(id == null ? '' : id)
-    return PANES.find((p) => p.id === want) || null
+  function paneById(id, linux) {
+    const raw = String(id == null ? '' : id)
+    const want = linux && raw === 'about' ? 'setup' : raw
+    const list = panesForHub(linux)
+    return list.find((p) => p.id === want) || null
   }
 
   // SettingsNav (SettingsView.swift:109): a pane change records the old pane
   // in back and drops forward; travelling moves one across, never duplicates.
-  function openPane(nav, id) {
-    const found = paneById(id)
-    const cur = nav && paneById(nav.pane) ? nav : {pane: PANES[0].id, back: [], forward: []}
+  function openPane(nav, id, linux) {
+    const found = paneById(id, linux)
+    const list = panesForHub(linux)
+    const cur = nav && paneById(nav.pane, linux) ? nav : {pane: list[0].id, back: [], forward: []}
     if (!found || found.id === cur.pane) return cur
     return {
       pane: found.id,
@@ -140,8 +261,9 @@
     }
   }
 
-  function travel(nav, dir) {
-    const cur = nav && paneById(nav.pane) ? nav : {pane: PANES[0].id, back: [], forward: []}
+  function travel(nav, dir, linux) {
+    const list = panesForHub(linux)
+    const cur = nav && paneById(nav.pane, linux) ? nav : {pane: list[0].id, back: [], forward: []}
     const from = dir === 'forward' ? cur.forward : cur.back
     const stay = dir === 'forward' ? cur.back : cur.forward
     if (!from.length) return cur
@@ -385,6 +507,8 @@
 
   const api = {
     PANES,
+    LINUX_PANES,
+    panesForHub,
     matches,
     filterPanes,
     paneById,

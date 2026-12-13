@@ -552,23 +552,12 @@ const dataFileHeld = () => {
   const dir = mkdtempSync(join(tmpdir(), 'rx-law-data-'))
   try {
     writeFileSync(join(dir, 'settings.json'), '{"secret":1}')
+    writeFileSync(join(dir, 'machines.json'), '{"rows":[]}')
+    writeFileSync(join(dir, 'setup.json'), 'x'.repeat(MAX_DATA_BYTES + 1))
     symlinkSync(join(dir, 'settings.json'), join(dir, 'profile-usage.json'))
 
     return dataFile.compare(({allowlisted, isRegularFile, withinLimit}) => {
-      let name: string
-      if (!allowlisted) {
-        name = withinLimit ? '../settings.json' : 'setup.json'
-      } else if (!isRegularFile) {
-        if (withinLimit) {
-          name = 'profile-usage.json' // symlink -> 404
-        } else {
-          rmSync(join(dir, 'machines.json'), {force: true})
-          name = 'machines.json' // missing -> 404
-        }
-      } else {
-        name = 'machines.json'
-        writeFileSync(join(dir, 'machines.json'), withinLimit ? '{"rows":[]}' : 'x'.repeat(MAX_DATA_BYTES + 1))
-      }
+      const name = !allowlisted ? '../settings.json' : !isRegularFile ? 'profile-usage.json' : withinLimit ? 'machines.json' : 'setup.json'
       const res = readDataFile(dir, name)
       return {
         allow: res.ok,
@@ -587,20 +576,19 @@ function traversalAndAllowlistStringsHeld(): {checked: number; failure?: string}
   try {
     writeFileSync(join(dir, 'settings.json'), '{"secret":1}')
     writeFileSync(join(dir, 'reflexd.env'), 'REFLEX_TOKEN=fake')
-    writeFileSync(join(dir, 'setup.json'), '{"harness":"pi"}')
     for (const badId of ['', '..', '../settings', '../../etc/passwd', '0123456789abcdef/../x', 'ABCDEF0123456789', '0123456789abcde', '0123456789abcdef\0']) {
       const res = readActionStatus(dir, badId)
       checked++
       if (res.ok || res.status !== 400) return {checked, failure: `readActionStatus(${JSON.stringify(badId)}) returned ${JSON.stringify(res)}`}
     }
-    for (const badName of ['', 'settings.json', 'reflexd.env', 'setup.json', '../settings.json', '..%2fsettings.json', 'machines.json/', '/machines.json', 'machines.json\0', 'Machines.json']) {
+    for (const badName of ['', 'settings.json', 'reflexd.env', '../settings.json', '..%2fsettings.json', 'machines.json/', '/machines.json', 'machines.json\0', 'Machines.json']) {
       const res = readDataFile(dir, badName)
       checked++
       if (res.ok || res.status !== 404) return {checked, failure: `readDataFile(${JSON.stringify(badName)}) returned ${JSON.stringify(res)}`}
     }
     const sortedAllowlist = [...DATA_FILES].sort()
     checked++
-    if (JSON.stringify(sortedAllowlist) !== JSON.stringify(['machines.json', 'profile-usage.json'])) {
+    if (JSON.stringify(sortedAllowlist) !== JSON.stringify(['machines.json', 'profile-usage.json', 'setup.json'])) {
       return {checked, failure: `unexpected DATA_FILES: ${JSON.stringify(sortedAllowlist)}`}
     }
     return {checked}

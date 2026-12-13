@@ -150,10 +150,14 @@ else
 fi
 
 # 8. Omarchy agent look / rail plugin runtime check (read-only)
-plugin_installed="${XDG_DATA_HOME:-$HOME/.local/share}/omarchy/plugins/reflex.rail"
+plugin_installed="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/reflex.rail"
 if command -v omarchy-shell > /dev/null 2>&1; then
   if dump_out=$(omarchy-shell reflex.rail dump 2>/dev/null) && [ -n "$dump_out" ]; then
-    record "omarchy-agent-look" "ok" "omarchy-shell reflex.rail responds to dump" ""
+    if command -v jq > /dev/null 2>&1 && ! printf '%s' "$dump_out" | jq -e '(.screens | type == "object") and ((.screens | length) > 0)' > /dev/null 2>&1; then
+      record "omarchy-agent-look" "fail" "omarchy-shell reflex.rail service responds but bar widget is not mounted (screens: {})" "check journalctl --user for 'Plugin widget reflex.rail failed' and run ./linux/bin/reflex-rail-sync"
+    else
+      record "omarchy-agent-look" "ok" "omarchy-shell reflex.rail responds to dump and is mounted on screen" ""
+    fi
   elif [ -d "$plugin_installed" ]; then
     record "omarchy-agent-look" "skip" "plugin installed at $plugin_installed but omarchy-shell reflex.rail is not active" "run ./linux/bin/reflex-rail-sync"
   else

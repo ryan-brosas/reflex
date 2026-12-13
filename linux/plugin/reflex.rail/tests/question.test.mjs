@@ -375,8 +375,14 @@ test("abbreviatingHome shortens $HOME paths and Peek QML wires choice preview, c
   expect(peekQml).toContain("TextEdit {")
   expect(peekQml).toContain("selectByMouse: true")
   expect(peekQml).toContain("textFormat: TextEdit.PlainText")
-  // Cuts verified: no Permission Guard dashboard, Pinned Peek, or Stopped card.
-  expect(peekQml).not.toContain("stoppedColumn")
-  expect(peekQml).not.toContain("emptyBox")
-  expect(peekQml).not.toContain("veto")
+  // Restored Paper Boards 7, 13, 17.6 + Omarchy native Ui & qmllint fixes.
+  expect(peekQml).toContain("stoppedColumn")
+  expect(peekQml).toContain("emptyBox")
+  expect(peekQml).toContain("decVeto")
+  expect(peekQml).toContain("pinCap")
+  expect(peekQml).toContain("gateRule")
+  expect(peekQml).toContain("PanelSeparator")
+  expect(peekQml).toContain("PanelToolTip")
+  expect(peekQml).toContain("readonly property bool isLong:")
+  expect(peekQml).not.toContain("readonly property bool long:")
 })

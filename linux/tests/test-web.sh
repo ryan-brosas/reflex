@@ -155,10 +155,11 @@ if STUB_GRANT='abc";rm -rf x;"' "$subject" --open 2>/dev/null; then fail "bad gr
 # web/ is shipped to the Mac app as well (scripts/build-app.sh copies it), so
 # the Permission Guard's Settings section has to hang off the platform check: a
 # Mac that sees it would offer knobs it does not have.
-grep -qF 'if (isLinuxHost) h += renderGateSection()' web/app.js || fail "the Permission Guard section is not gated on Linux"
+! grep -qF 'isLinuxHost' web/app.js || fail "web/app.js still gates Linux UI on browser user-agent"
+grep -qF "if (wants('guard') && linuxHubHere())" web/app.js || fail "the Permission Guard section is not gated on linuxHubHere()"
 # Opening Settings reads the Guard only on Linux (the settings branch also
 # reads rows every platform has, so the check sits on the call itself).
-grep -qF "if (isLinuxHost) void loadGate()" web/app.js || fail "the Permission Guard is read on every platform"
+grep -qF 'if (linuxHubHere()) void loadGate()' web/app.js || fail "the Permission Guard is read on non-Linux hubs"
 # The guard's pane after the Mac's RoutingPane (2.1, 2.4, 2.5, 2.6, 3.1): the
 # three mode cards each with its own words, the Off/Active/Shadow and
 # Present/Away pills, every TUI undo step, and the decisions list with its
@@ -176,7 +177,7 @@ for attr in data-gate-filter data-gate-refresh data-gate-showall data-gate-expan
   grep -qF "$attr" web/app.js || fail "Recent decisions has no $attr"
 done
 grep -qF 'setInterval(() => void loadGate(), 4000)' web/app.js || fail "the guard is not re-read every 4 s while it is on"
-grep -qF 'isLinuxHost && gatePaneVisible()' web/app.js || fail "gateLoop is not gated on authed and the Routing pane"
+grep -qF 'linuxHubHere() && gatePaneVisible()' web/app.js || fail "gateLoop is not gated on linuxHubHere(), authed, and the Guard pane"
 grep -qF 'if (gatePaneVisible() && gateSnapshot() !== before) render()' web/app.js || fail "loadGate re-renders unchanged state or other Settings panes"
 grep -qF 'class="pref-row gate-stack"' web/app.js || fail "When away and TUI undo delay do not stack on narrow panes"
 grep -qF '.pref-row.gate-stack {' web/styles.css || fail "web/styles.css lacks .pref-row.gate-stack"
@@ -196,13 +197,14 @@ grep -qF 'data-set-back' web/app.js || fail "no settings back step"
 grep -qF 'data-set-forward' web/app.js || fail "no settings forward step"
 # Every pane the Mac has is in the registry and draws something: a section
 # dropped in a split would leave a blank window.
-for pane in general rail terminal routing projects machines profiles phone setup about; do
+for pane in general rail terminal routing projects machines profiles phone setup about guard; do
   grep -qF "id: '$pane'" web/settings-panes.js || fail "pane $pane is missing from the registry"
   grep -qF "wants('$pane')" web/app.js || fail "pane $pane draws no section"
 done
 # Sidebar keeps every pane in the DOM with hidden toggled so clearing search
 # after a re-render restores the other panes.
-grep -qF 'rx.PANES.map(row)' web/app.js || fail "settings sidebar drops filtered panes from the DOM"
+grep -Eq '(rx\.PANES|panes)\.map\(row\)' web/app.js || fail "settings sidebar drops filtered panes from the DOM"
+grep -qF "ids.has(p.id) ? '' : ' hidden'" web/app.js || fail "settings sidebar does not preserve filtered panes via hidden"
 # Scan now calls reflexd's /api/reindex instead of copying read-only reflex-scan,
 # and Rail never offers the repo-only reflex-rail-sync path.
 grep -qF "api('/api/reindex'" web/app.js || fail "Projects Scan now does not call /api/reindex"

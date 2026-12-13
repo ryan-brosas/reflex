@@ -19,6 +19,9 @@ export type Settings = {
   awakeMode: AwakeMode
   awakeBattery: AwakeBattery
   awakeDisplay: boolean
+  notifyWaiting: boolean
+  notifyDone: boolean
+  notifyPosts: boolean
   openIn: string
   jevProvider: JevProvider
   jevLongContext: boolean
@@ -39,6 +42,9 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   awakeMode: 'agents',
   awakeBattery: 20,
   awakeDisplay: false,
+  notifyWaiting: true,
+  notifyDone: true,
+  notifyPosts: true,
   openIn: '',
   jevProvider: 'typesafe',
   jevLongContext: false,
@@ -115,6 +121,9 @@ const VALIDATORS = new Map<keyof Settings, Validator>([
   ['awakeMode', (v) => (typeof v === 'string' && AWAKE_MODES.has(v) ? null : 'expected off, agents, or always')],
   ['awakeBattery', (v) => (typeof v === 'number' && Number.isInteger(v) && AWAKE_BATTERIES.has(v) ? null : 'expected 0, 10, 15, 20, 30, or 50')],
   ['awakeDisplay', checkBool],
+  ['notifyWaiting', checkBool],
+  ['notifyDone', checkBool],
+  ['notifyPosts', checkBool],
   ['openIn', (v) => (typeof v === 'string' && SHORT_ID_RE.test(v) ? null : 'invalid openIn target')],
   ['jevProvider', (v) => (typeof v === 'string' && JEV_PROVIDERS.has(v) ? null : 'unknown decision provider')],
   ['jevLongContext', checkBool],

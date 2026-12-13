@@ -248,7 +248,7 @@ validate_action() {
     and (. as $doc | (.args // []) as $a | .action as $act |
       if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder" or $act == "routeKeyRemove" or $act == "routeKeyOpen" or $act == "pickFolder" or $act == "hotkeyInstall") and ($doc.local != true) then
         error("Change this on the desktop itself.")
-      elif ($act | IN("restart", "log", "doctor", "updatesCheck",
+      elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
                       "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
                       "openData", "themesList", "themesFolder", "foldersList", "pickFolder", "hotkeyInstall")) then
@@ -429,6 +429,59 @@ dispatch_action() {
       else
         write_done "$id" false "$out"
       fi
+      ;;
+    railStatus)
+      om=$(find_cmd omarchy) || { write_done_text "$id" false "omarchy CLI not found."; return 0; }
+      if run_capture "$out" "$om" plugin list --json && jq -e 'type == "array"' "$out" >/dev/null 2>&1; then
+        shell_active=false
+        if os=$(find_cmd omarchy-shell) && "$os" shell ping >/dev/null 2>&1; then
+          shell_active=true
+        fi
+        jq --argjson active "$shell_active" '
+          (first(.[] | select(.id == "reflex.rail"))
+            // first(.[] | select((.id | tostring | endswith(".reflex.rail")) or .id == "reflex"))
+            // null) as $p
+          | {shellActive: $active, plugin: $p, installed: ($p != null), enabled: ($p.enabled // false)}
+        ' "$out" > "$data"
+        summary=$(jq -r '
+          if .installed and .enabled and .shellActive then "Rail enabled and running."
+          elif .installed and .enabled then "Rail enabled (shell not running)."
+          elif .installed then "Rail installed (disabled)."
+          else "Rail plugin not installed."
+          end
+        ' "$data")
+        write_done_text "$id" true "$summary" "$data"
+      else
+        write_done "$id" false "$out"
+      fi
+      ;;
+    railEnable)
+      om=$(find_cmd omarchy) || { write_done_text "$id" false "omarchy CLI not found."; return 0; }
+      if ! run_capture "$out" "$om" plugin enable reflex.rail --section right --index 0; then
+        write_done "$id" false "$out"
+        return 0
+      fi
+      synced=false
+      if sync_bin=$(find_cmd reflex-rail-sync 2>/dev/null || true) && [ -n "$sync_bin" ]; then
+        sync_dir=$(CDPATH='' cd -- "$(dirname -- "$sync_bin")" && pwd)
+        if [ -d "$sync_dir/../plugin/reflex.rail" ] || [ -d "$sync_dir/../../linux/plugin/reflex.rail" ] || [ "$sync_dir" != "$here" ]; then
+          sync_out="$TMP_DIR/$id.sync.txt"
+          if run_capture "$sync_out" "$sync_bin"; then
+            cat -- "$sync_out" >> "$out"
+            synced=true
+          else
+            cat -- "$sync_out" >> "$out"
+            write_done "$id" false "$out"
+            return 0
+          fi
+        fi
+      fi
+      if [ "$synced" = false ]; then
+        printf 'Skipped reflex-rail-sync (not installed).\n' >> "$out"
+      fi
+      jq -n --argjson synced "$synced" '{synced: $synced}' > "$data"
+      [ -s "$out" ] || printf 'Enabled reflex.rail.\n' > "$out"
+      write_done "$id" true "$out" "$data"
       ;;
     doctor)
       doc=$(find_cmd reflex-doctor) || { write_done_text "$id" false "reflex-doctor not found."; return 0; }
@@ -856,7 +909,9 @@ dispatch_action() {
         SUPER+*|ALT+*|CTRL+*|SHIFT+*) ;;
         *) chord=SUPER+R ;;
       esac
-      printf '%s\n' "$chord" > "$REFLEX_DATA/ask-key"
+      ask_tmp="$TMP_DIR/$id.ask-key"
+      printf '%s\n' "$chord" > "$ask_tmp"
+      write_json_0600 "$REFLEX_DATA/ask-key" "$ask_tmp"
       reloaded=false
       if hc_ctl=$(find_cmd hyprctl 2>/dev/null || true) && [ -n "$hc_ctl" ]; then
         if run_capture "$out" "$hc_ctl" reload; then

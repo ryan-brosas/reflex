@@ -29,6 +29,12 @@ function place(width, height, reserved) {
 var CLOSE_KEY = "ctrl+shift+backspace"
 var CLOSE_MS = 3000
 
+// A dry run (RoutingPane's Try routing, in the bar): rank the words, say
+// where Enter would send them, and send nothing. It is a free
+// /api/candidates call, and it never arms a send, so Enter still sends and
+// this key never does.
+var DRY_KEY = "ctrl+shift+enter"
+
 // Recents kept, as on the Mac.
 var MAX_RECENTS = 60
 
@@ -50,6 +56,7 @@ var SENT_MS = 700
 var RECEIPT_MS = 3000
 var MAX_ASK_FOLDERS = 8
 var MAX_SEARCH_FOLDERS = 5
+var MAX_MOVE_ROWS = 6
 
 function setOf(list) {
   var s = Object.create(null)
@@ -125,7 +132,7 @@ function tokensOf(o) {
 // The token set last, as it shows, or "".
 function lastToken(t) {
   var k = tokensOf(t)
-  return k.resume ? "/resume" : k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? "@" + k.machine : ""
+  return k.resume ? "/resume" : k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? (k.machine === "." ? "@here" : "@" + k.machine) : ""
 }
 
 // Backspace on an empty field: the last token off (/resume, then /new,
@@ -207,11 +214,16 @@ function defaultMachineOf(v, machines) {
   return ""
 }
 
-// The machines list (`@`): reflexd's machines. o: { request, machines }.
+// The machines list (`@`): reflexd's machines (plus @here when moving from another machine). o: { request, machines, hasHere }.
 function machineRows(o, w) {
   var list = Array.isArray(o.machines) ? o.machines : []
   var q = machineQuery(o.request) || ""
   var out = []
+  if (o.hasHere === true) {
+    if (q === "" || "here".indexOf(q) === 0 || q === ".") {
+      out.push(commandRow({ token: "@here", apply: { machine: "." }, state: "connected" }, o, w))
+    }
+  }
   for (var i = 0; i < list.length; i++) {
     var m = list[i]
     if (!m || typeof m.name !== "string") continue
@@ -440,7 +452,7 @@ function machineNamed(machines, word) {
 // sessions reflexd serves (the Mac's SlashCommand.all, CommandBar.swift:76).
 // o: { harnesses, harness (the default), machine }.
 function commands(o) {
-  var remote = !!o.machine
+  var remote = !!(o.machine && o.machine !== ".")
   var dflt = remote ? splitSpec(o.harness || "pi").kind : (o.harness || "pi")
   var raw = Array.isArray(o.harnesses) ? o.harnesses : []
   var hs
@@ -469,9 +481,9 @@ function commands(o) {
 
 function commandRow(c, o, w) {
   var a = c.apply
-  var remote = !!o.machine
+  var remote = !!(o.machine && o.machine !== ".")
   var dflt = remote ? splitSpec(o.harness || "pi").kind : (o.harness || "pi")
-  var mLabel = a.machine
+  var mLabel = a.machine === "." ? (w["move.here"] || "this machine") : a.machine
   var sp = a.harness ? splitSpec(a.harness) : null
   var away = !!(a.machine && c.state && c.state !== "connected")
   var detail = a.harness ? (
@@ -490,14 +502,19 @@ function commandRow(c, o, w) {
 }
 
 // A finished token in the field (CommandModel.textChanged): the whole field
-// "/claude " or "/new ", or a leading "@vps " (typed or pasted) with
+// "/claude " or "/new ", or a leading "@vps " / "@here " (typed or pasted) with
 // any words after it. { tokens, rest } or null. o: { tokens, harnesses,
-// harness, machines }.
+// harness, machines, hasHere }.
 function tokenOf(text, o) {
   var t = String(text === undefined || text === null ? "" : text)
   var k = tokensOf(o.tokens)
   var at = /^@(\S+)\s/.exec(t)
   if (at) {
+    if (o.hasHere === true && (at[1].toLowerCase() === "here" || at[1] === ".")) {
+      k.machine = "."
+      k.newFolder = false
+      return { tokens: k, rest: t.slice(at[0].length).trim() }
+    }
     var m = machineNamed(o.machines, at[1])
     if (!m) return null
     k.machine = m
@@ -517,7 +534,7 @@ function tokenOf(text, o) {
     if (cs[i].apply.resume) k.resume = true
     return { tokens: k, rest: "" }
   }
-  if (k.machine) {
+  if (k.machine && k.machine !== ".") {
     var sp = splitSpec(sl[1])
     var kind = sp.kind.toLowerCase()
     // A profile is a name reflex.sh accepts ([A-Za-z0-9._-]): anything else,
@@ -549,7 +566,7 @@ function scoped(list, tokens) {
   var k = tokensOf(tokens)
   var want = splitSpec(k.harness)
   return (Array.isArray(list) ? list : []).filter(function (s) {
-    if (k.machine && s.machine !== k.machine) return false
+    if (k.machine && (k.machine === "." ? s.machine !== "" : s.machine !== k.machine)) return false
     if (!k.harness) return true
     if (s.kind !== want.kind) return false
     return want.profile === "" || s.profile === want.profile
@@ -569,7 +586,7 @@ function placeholder(tokens, w, images) {
     if (sp.profile !== "") return Rail.fill(w["ask.placeholderProfile"], { kind: sp.kind, profile: sp.profile })
     return Rail.fill(w["ask.placeholderHarness"], { kind: k.harness })
   }
-  if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine })
+  if (k.machine) return Rail.fill(w["ask.placeholderMachine"], { machine: k.machine === "." ? (w["move.here"] || "this machine") : k.machine })
   return w["ask.placeholder"] || ""
 }
 
@@ -1250,6 +1267,83 @@ function pickName(o, pick) {
   return bareLabel(pick.replace(/^[sfr]:/, ""))
 }
 
+// The dry run's line (RoutingPane's ProbeResultCard): "Would route" or
+// "Would ask you", where it would go, the ms TypeSafe took (a dash when it
+// could not be reached), and that nothing was sent. null when there is no
+// request, or no answer for these words yet. o: { mode, request, pick, answer,
+// answerText, rows, newFolder, machine }.
+function dryOf(o, words) {
+  var w = words || {}
+  if (!o || o.mode !== "ask") return null
+  var request = String(o.request === undefined || o.request === null ? "" : o.request).trim()
+  if (request === "") return null
+  var noMs = w["ask.dryNoMs"] || "\u2014"
+  if (o.newFolder && !o.machine) {
+    var newVerdict = w["ask.dryAsk"] || "Would ask you"
+    var newTarget = Rail.clip(w["ask.dryNew"] || "a new agent in a new folder", 60)
+    return {
+      verdict: newVerdict,
+      target: newTarget,
+      ms: null,
+      status: Rail.fill(w["ask.dryHead"] || "{verdict} \u2192 {target}", { verdict: newVerdict, target: newTarget }),
+      meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: noMs }),
+      line: Rail.fill(w["ask.dryLine"] || "{verdict} \u2192 {target} \u00b7 {ms} \u00b7 dry run, nothing sent", { verdict: newVerdict, target: newTarget, ms: noMs })
+    }
+  }
+  var r = o.answer
+  if (!r || o.answerText !== request) return null
+  // reflexd could not rank them at all: no verdict, the dash, nothing sent.
+  if (r.ok !== true) {
+    return {
+      verdict: "",
+      target: "",
+      ms: null,
+      status: w["ask.dryNoRank"] || "No ranking",
+      meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: noMs }),
+      line: Rail.fill(w["ask.dryFailed"] || "No ranking \u00b7 {ms} \u00b7 dry run, nothing sent", { ms: noMs })
+    }
+  }
+  var ms = typeof r.ms === "number" && isFinite(r.ms) ? Math.max(0, Math.round(r.ms)) : null
+  var msText = ms === null ? noMs : ms + " ms"
+  var pick = String(o.pick || "")
+  // The pill is TypeSafe's own word (RoutingPane's isUnsure), not the pick's.
+  var go = !!(r.decision && r.decision.decision === "go")
+  var verdict = go ? (w["ask.dryRoute"] || "Would route") : (w["ask.dryAsk"] || "Would ask you")
+  var target = pick === "new" ? (w["ask.dryNew"] || "a new agent in a new folder") : pick === "" ? (w["ask.dryNone"] || "nothing to route to yet") : pickName(o, pick)
+  target = Rail.clip(target, 60)
+  return {
+    verdict: verdict,
+    target: target,
+    ms: ms,
+    status: Rail.fill(w["ask.dryHead"] || "{verdict} \u2192 {target}", { verdict: verdict, target: target }),
+    meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: msText }),
+    line: Rail.fill(w["ask.dryLine"] || "{verdict} \u2192 {target} \u00b7 {ms} \u00b7 dry run, nothing sent", { verdict: verdict, target: target, ms: msText })
+  }
+}
+
+// TypeSafe's reason line for a dry run (CommandBar / RoutingPane).
+function dryReason(o) {
+  if (!o || o.mode !== "ask") return ""
+  var request = String(o.request === undefined || o.request === null ? "" : o.request).trim()
+  if (request === "") return ""
+  var r = o.answer
+  if (!r || r.ok !== true || o.answerText !== request) return ""
+  var d = r.decision
+  if (!d || typeof d !== "object") return ""
+  var why = typeof d.why === "string" ? d.why : (typeof d.reason === "string" ? d.reason : "")
+  return Rail.clip(String(why).replace(/\s+/g, " ").trim(), 120)
+}
+
+// Transient reflexd startup / indexing responses worth retrying briefly on dry run.
+function isWarmingError(r) {
+  if (!r || r.ok === true) return false
+  if (r.warming === true) return true
+  var e = String(r.error || "").toLowerCase()
+  return e.indexOf("warming") >= 0 || e.indexOf("starting") >= 0 || e.indexOf("not ready") >= 0 ||
+    e.indexOf("indexing") >= 0 || e.indexOf("not answering") >= 0 || e.indexOf("econnrefused") >= 0 ||
+    e.indexOf("http 502") >= 0 || e.indexOf("http 503") >= 0
+}
+
 // Whether a send or routing failure is due to a missing provider key/credential
 // and should offer the one-click "Set up Routing" button (CommandBar.swift:1666).
 function needsRoutingSetup(o) {
@@ -1298,6 +1392,68 @@ function sessionRow(s, words, bp) {
   }
 }
 
+// What the window's Move button says to an agent (Boat.movePrompt): only the
+// agent knows what its work needs besides the project, so it says, and the
+// move copies them from wherever it is. Reflex's skill makes `reflex move
+// self` something it can run.
+function movePrompt(machine, words) {
+  var w = words || {}
+  var to = machine === "" || machine === "." ? "here" : machine
+  var what = to === "here"
+    ? (w["ask.moveHereWhat"] || "this machine, where Reflex runs")
+    : Rail.fill(w["ask.moveMachineWhat"] || "my machine {machine}", { machine: machine })
+  return Rail.fill(w["ask.moveSelf"] ||
+    "Move this session to {machine} ({what}) with the reflex skill: work out everything this work needs besides this project, then reflex move self --to {machine} PATH...",
+    { machine: to, what: what })
+}
+
+// The move row for one session (a session as Ask.sessions makes it): it asks
+// the agent to move itself to MACHINE.
+function moveRow(s, machine, words) {
+  var w = words || {}
+  var to = machine === "" ? "." : machine
+  var place = to === "." ? (w["move.here"] || "this machine") : to
+  var title = Rail.fill(w["ask.moveRow"] || "Move {kind} in {folder} to {place}",
+    { kind: s.kind, folder: s.folder, place: place })
+  return {
+    id: "mv:" + s.pane + ":" + to, kind: "move", pane: s.pane, agent: s.kind, machine: to,
+    title: title, detail: w["ask.moveRowDetail"] || "it works out what its work needs, then moves itself",
+    chip: s.machine, mark: s.mark, bp: null, pick: false, label: title, header: "",
+    prompt: movePrompt(to, w)
+  }
+}
+
+// Sessions eligible to move to tokens.machine: movable harness with a known
+// session id, harness-scoped (not machine-scoped), and not already on tokens.machine.
+function moveCandidates(list, tokens) {
+  var k = tokensOf(tokens)
+  if (!k.machine) return []
+  var byHarness = scoped(list, { harness: k.harness })
+  return byHarness.filter(function (s) {
+    if (!s || Rail.MOVE_KINDS[s.kind] !== true || typeof s.session !== "string" || s.session === "") return false
+    var on = s.machine === undefined || s.machine === null ? "" : String(s.machine)
+    return on !== k.machine && !(on === "" && k.machine === ".")
+  })
+}
+
+// The move rows that belong to a list of sessions: every eligible one listed
+// (capped at MAX_MOVE_ROWS), when a machine token names where it should go and
+// that is not where it already is.
+function moveRows(list, machine, words) {
+  var to = String(machine === undefined || machine === null ? "" : machine)
+  if (to === "") return []
+  var ss = Array.isArray(list) ? list : []
+  var out = []
+  for (var i = 0; i < ss.length && out.length < MAX_MOVE_ROWS; i++) {
+    var s = ss[i]
+    if (!s || !s.pane || Rail.MOVE_KINDS[s.kind] !== true || typeof s.session !== "string" || s.session === "") continue
+    var on = s.machine === undefined || s.machine === null ? "" : String(s.machine)
+    if (on === to || (on === "" && to === ".")) continue
+    out.push(moveRow(s, to, words))
+  }
+  return out
+}
+
 // The rows (CommandModel.buildRows). o: { mode, request, sessions, pasts
 // (the earlier ones reflexd serves, Ask.pastsOf), folders (the index's, for
 // this scope), answer, answerText, kind (the harness the bar will start: a
@@ -1336,6 +1492,10 @@ function rows(o, words) {
     } else {
       var live = matches(o.sessions || [], o.request)
       out = live.map(function (s) { return sessionRow(s, w, null) })
+      // A machine token says where to go: eligible sessions from other
+      // machines are offered to move there (Boat-1.1).
+      var moveFrom = Array.isArray(o.moveSessions) ? matches(o.moveSessions, o.request) : live
+      out = out.concat(moveRows(moveFrom, o.machine, w))
       out = out.concat(ps)
       // Under a machine token, its folders even before you type (board 6);
       // /resume is about earlier sessions only.
@@ -1354,6 +1514,12 @@ function rows(o, words) {
       return x !== y ? y - x : a.i - b.i
     })
     out = ss.map(function (e) { return e.row })
+    var askMoveFrom = Array.isArray(o.moveSessions) ? o.moveSessions : ss.map(function (e) { return e.s })
+    if (o.request) {
+      var matchedMove = matches(askMoveFrom, o.request)
+      if (matchedMove.length > 0) askMoveFrom = matchedMove
+    }
+    out = out.concat(moveRows(askMoveFrom, o.machine, w))
     var seen = Object.create(null)
     var fs = []
     var ranked = r && r.ok && Array.isArray(r.ranked) ? r.ranked : []
@@ -1420,6 +1586,7 @@ function rows(o, words) {
 function headers(list, mode, pickOnTop, unsure, w) {
   function group(k) {
     if (k === "session") return mode === "search" ? (w["ask.openSession"] || "") : (w["ask.sessions"] || "")
+    if (k === "move") return w["ask.move"] || ""
     if (k === "folder") return w["ask.startFolder"] || ""
     // The earlier sessions, after the live ones (CommandBar.swift:1629).
     if (k === "resume") return w["ask.resumeGroup"] || ""
@@ -1499,6 +1666,7 @@ function enterPlan(o) {
   // With an image and no words, Enter sends the image: there is something to
   // do with it (board 9, state 1).
   if (o.mode === "search" || (!o.request && !o.images)) {
+    if (r.kind === "move") return { act: "move", pane: r.pane, machine: r.machine, prompt: r.prompt, label: r.label }
     // An earlier session: bring it back (attach, fork or resume by how it
     // was saved), and open its terminal once its pane is there.
     if (r.kind === "resume") return { act: "resume", session: r.session, cwd: r.cwd, profile: r.profile || "", agent: r.agent, past: r.past || "", mode: o.fork ? "fork" : r.mode, text: "", open: true, label: r.label }
@@ -1507,6 +1675,7 @@ function enterPlan(o) {
     return { act: "none" }
   }
   if (!o.userPicked && (o.thinking || (o.wants && o.answerText !== o.request))) return { act: "wait" }
+  if (r.kind === "move") return { act: "move", pane: r.pane, machine: r.machine, prompt: r.prompt, label: r.label }
   // From a request: bring it back and send the words there (CommandBar.swift:1056).
   if (r.kind === "resume") return { act: "resume", session: r.session, cwd: r.cwd, profile: r.profile || "", agent: r.agent, past: r.past || "", mode: o.fork ? "fork" : r.mode, text: o.request, open: false, label: r.label }
   if (r.kind === "session") return { act: "send", pane: r.pane, text: o.request, label: r.label }
@@ -1572,6 +1741,7 @@ function enterLabel(mode, row, words, kind, naming) {
   if (row.kind === "newFolder") return naming ? (words["ask.createStart"] || "") : (words["ask.nameFolder"] || "")
   if (row.kind === "chooseFolder") return words["ask.chooseFolderAction"] || ""
   if (row.kind === "session") return mode === "search" ? (words["ask.openTerminal"] || "") : Rail.fill(words["ask.sendTo"], { kind: row.agent || "agent" })
+  if (row.kind === "move") return row.title || (words["ask.move"] || "")
   if (row.kind === "folder") return Rail.fill(words["ask.startIn"], { kind: row.start || kind || "pi", folder: row.title })
   // Resume, Fork or Attach, by how it was saved; "and send" with a request
   // (CommandBar.swift:1727).
@@ -1638,6 +1808,7 @@ function footer(o, words) {
   // words: a command, or the folder picker (CommandBar.swift:1643).
   var enterable = o.text || numberOf(o.images) > 0 || (o.selected && (o.selected.kind === "chooseFolder" || o.selected.kind === "command"))
   if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && !awayBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  var hasDry = typeof o.dry === "string" ? o.dry !== "" : !!(o.dry && (o.dry.status || o.dry.line))
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
   // An image the machine can't take: the send stops, and the footer says why
   // (board 9, state 5).
@@ -1671,13 +1842,25 @@ function footer(o, words) {
     }
   } else if (awayMachine) {
     warn(Rail.fill(w["ask.defaultAway"], { machine: awayMachine }))
+  } else if (hasDry && typing && o.text) {
+    // A dry run (DRY_KEY): where Enter would send these words, how long
+    // TypeSafe took, and that nothing went. Typing again takes it away.
+    if (typeof o.dry === "string") {
+      out.status = o.dry
+    } else {
+      out.status = o.dry.status || o.dry.line
+      out.meta = o.dry.meta || ""
+    }
   } else if (o.thinking) out.status = w["ask.reading"] || ""
   else if (o.indexing && o.text) out.status = w["ask.indexing"] || ""
   else if (o.answer && o.text) {
     if (o.answer.ok) {
       out.status = o.unsure ? (w["ask.notSure"] || "") : (w["ask.typesafe"] || "")
       if (typeof o.answer.ms === "number") out.meta = Math.round(o.answer.ms) + " ms"
-      if (typing) out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+      if (typing) {
+        out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
+        out.hints.push({ key: DRY_KEY, what: w["ask.tryRouting"] || "" })
+      }
     } else warn(notAnswering(o.answer.error, w))
   } else if (numberOf(o.images) > 0 && typing) {
     // Board 9, state 1: how an image got here, and how to take it off.
@@ -1782,7 +1965,9 @@ function parseDraft(text) {
 function restoreTokens(d, machines, harnesses) {
   var k = tokensOf(d)
   var m = ""
-  if (k.machine !== "") {
+  if (k.machine === ".") {
+    m = "."
+  } else if (k.machine !== "") {
     var found = machineNamed(machines, k.machine)
     if (found !== "" && found.toLowerCase() === k.machine.toLowerCase()) m = found
   }
@@ -1986,7 +2171,7 @@ if (typeof module !== "undefined") {
     closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
     found: found, folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
-    needsRoutingSetup: needsRoutingSetup, pickName: pickName, bareLabel: bareLabel,
+    DRY_KEY: DRY_KEY, dryOf: dryOf, dryReason: dryReason, isWarmingError: isWarmingError, needsRoutingSetup: needsRoutingSetup, pickName: pickName, bareLabel: bareLabel,
     pastsOf: pastsOf, pastMatches: pastMatches, resumeRow: resumeRow, pastMode: pastMode, pastAgo: pastAgo,
     pastById: pastById, pastOfAction: pastOfAction, MAX_PASTS: MAX_PASTS, MAX_RESUME_ROWS: MAX_RESUME_ROWS,
     MAX_ASK_RESUME: MAX_ASK_RESUME,
@@ -1998,6 +2183,7 @@ if (typeof module !== "undefined") {
     starterFallback: starterFallback, hasProfile: hasProfile, probeKinds: probeKinds,
     splitSpec: splitSpec, validSpec: validSpec, spawnSpec: spawnSpec, spawnBody: spawnBody,
     pathCheck: pathCheck, machineNamed: machineNamed, commands: commands, tokenOf: tokenOf, scoped: scoped,
+    moveCandidates: moveCandidates, moveRows: moveRows, movePrompt: movePrompt, MAX_MOVE_ROWS: MAX_MOVE_ROWS,
     machineRows: machineRows,
     placeholder: placeholder, suggestedName: suggestedName, cleanName: cleanName, validName: validName,
     keywordOf: keywordOf, keywordHit: keywordHit,
