@@ -1507,13 +1507,22 @@ function peekTakesKeys(from) {
 var MAX_DOTS = 5
 function dots(count, index) {
   var n = Math.floor(Number(count))
-  if (!(n > 1)) return []
-  var shown = Math.min(n, MAX_DOTS)
+  if (!(n > 1) || n > MAX_DOTS) return []
+  var shown = n
   var at = Math.floor(Number(index))
   if (!(at >= 0) || at >= n) at = 0
   var out = []
   for (var i = 0; i < shown; i++) out.push(i === at)
   return out
+}
+
+// Past five waiting questions the dots give way to "2 of 7" (board 17.5).
+function dotsLabel(count, index, template) {
+  var n = Math.floor(Number(count))
+  if (!(n > MAX_DOTS)) return ""
+  var at = Math.floor(Number(index))
+  if (!(at >= 0) || at >= n) at = 0
+  return fill(template || "{n} of {of}", { n: at + 1, of: n })
 }
 
 // Peek (slice 4)
@@ -1646,6 +1655,27 @@ function peek(state, pane, machines) {
   }
 }
 
+// A route choice reflexd words "\u2192 pi \u00b7 reflex (62%)" or "new pi in
+// jev-fabric (9%)" is drawn as a glyph, the place and a right-aligned
+// likelihood (board 17.7); a label of any other shape stays as it is.
+var ROUTE_LIVE = "\uf061"
+var ROUTE_NEW = "\uf067"
+function routeOptions(options) {
+  var out = []
+  for (var i = 0; i < options.length; i++) {
+    var o = options[i]
+    var m = /^(\u2192\s*)?(.*?)\s*\((\d{1,3})%\)$/.exec(String(o.label))
+    if (!m || m[2] === "") {
+      out.push(o)
+      continue
+    }
+    var fresh = !m[1] && /^new\s/i.test(m[2])
+    var title = fresh ? m[2].charAt(0).toUpperCase() + m[2].slice(1) : m[2]
+    out.push({ key: o.key, label: title, keys: o.keys, glyph: fresh ? ROUTE_NEW : ROUTE_LIVE, pct: m[3] + "%" })
+  }
+  return out
+}
+
 // The Peek card for a route item (reflexd asking where a request should go),
 // or null when it is not in the inbox. No pane and no bead: keyed by item id,
 // the title is the Mac's route card ("Where should this go?", the request as
@@ -1655,7 +1685,7 @@ function peekRoute(state, itemId) {
   if (!state || typeof itemId !== "number" || !(itemId > 0)) return null
   var item = routeOf(state.inbox, itemId)
   if (!item) return null
-  var options = optionsOf(item)
+  var options = routeOptions(optionsOf(item))
   return {
     pane: "",
     route: true,
@@ -3776,8 +3806,91 @@ function notifyPrefsOf(raw) {
   return prefs
 }
 
+// A TUI approval still inside its undo window (board 13): the row reflexd's
+// /api/gate/status lists in pendingUndo for this pane, with the milliseconds
+// left at now, or null.
+function gateUndoFor(status, pane, now) {
+  var list = status && Array.isArray(status.pendingUndo) ? status.pendingUndo : []
+  var t = Number(now)
+  if (!(t > 0)) t = Date.now()
+  for (var i = 0; i < list.length && i < 64; i++) {
+    var r = list[i]
+    if (!r || r.pane !== pane) continue
+    var until = Number(r.until)
+    var left = until > 0 ? until - t : Number(r.leftMs)
+    if (!(left > 0)) return null
+    return { pane: pane, leftMs: Math.floor(left), reason: clip(String(r.reason || "").replace(/\s+/g, " ").trim(), 120) }
+  }
+  return null
+}
+
+// "Permission Guard approves in 2 s \u00b7 harmless check"
+function gateUndoLine(undo, template) {
+  if (!undo) return ""
+  var s = Math.max(1, Math.ceil(undo.leftMs / 1000))
+  var line = fill(template || "Permission Guard approves in {s} s", { s: s })
+  return undo.reason !== "" ? line + " \u00b7 " + undo.reason : line
+}
+
+// The Peek card for a working agent whose newest guard decision deferred its
+// command (board 13): the command and two keyed rows, one to let it run when
+// the turn ends and one to veto it. null for anything else.
+function peekGate(state, pane, log, words) {
+  if (!state || !validPane(pane)) return null
+  var ev = gateLatest(log, pane)
+  if (!ev || ev.shadow || ev.rawVerdict !== "defer") return null
+  var agents = Array.isArray(state.agents) ? state.agents : []
+  var agent = null
+  for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
+  if (!agent || markOf(agent.status) !== "working") return null
+  var w = words || {}
+  var kind = clip(agent.kind || "agent", 24)
+  var profile = clip(agent.profile ? String(agent.profile) : "", 64)
+  var folder = clip(folderOf(agent.cwd), 48)
+  var s = clip(spec(kind, profile), 40)
+  return {
+    pane: pane,
+    itemId: 0,
+    machine: machineOf(pane),
+    kind: kind,
+    listed: true,
+    profile: profile,
+    spec: s,
+    folder: folder,
+    head: clip(folder !== "" ? s + " \u00b7 " + folder : s, MAX_HEAD),
+    mark: "working",
+    waitedMs: null,
+    question: clip(ev.command || ev.reason, MAX_QUESTION),
+    via: "gate",
+    header: "",
+    code: "",
+    note: "",
+    options: [
+      { key: "1", label: w.letRun || "Let it run when the turn ends", keys: null },
+      { key: "2", label: w.veto || "Veto: never run it", keys: null }
+    ]
+  }
+}
+
+// What a bead's tooltip adds about the guard's last word on its agent:
+// "Blocked while you were away: rm -rf ~/.config \u00b7 9m". "" when it has
+// blocked or deferred nothing.
+function gateTip(event, now, words) {
+  if (!event || event.shadow) return ""
+  var w = words || {}
+  var head = ""
+  if (event.verdict === "reject_hard") head = event.away ? (w.blockedAway || "Blocked while you were away") : (w.blocked || "Blocked by Permission Guard")
+  else if (event.rawVerdict === "defer") head = w.deferred || "Deferred by Permission Guard"
+  if (head === "") return ""
+  var what = clip(String(event.command || event.reason || "").replace(/\s+/g, " ").trim(), 60)
+  var ago = gateAgo(event, now)
+  return head + (what !== "" ? ": " + what : "") + (ago !== "" ? " \u00b7 " + ago : "")
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
+    dotsLabel: dotsLabel, routeOptions: routeOptions, gateUndoFor: gateUndoFor, gateUndoLine: gateUndoLine,
+    peekGate: peekGate, gateTip: gateTip,
     MAX_BEADS: MAX_BEADS, bgBeadsOf: bgBeadsOf, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf,

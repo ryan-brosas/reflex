@@ -378,7 +378,7 @@ test("abbreviatingHome shortens $HOME paths and Peek QML wires choice preview, c
   // Restored Paper Boards 7, 13, 17.6 + Omarchy native Ui & qmllint fixes.
   expect(peekQml).toContain("stoppedColumn")
   expect(peekQml).toContain("emptyBox")
-  expect(peekQml).toContain("decVeto")
+  expect(peekQml).not.toContain("decVeto")
   expect(peekQml).toContain("pinCap")
   expect(peekQml).toContain("gateRule")
   expect(peekQml).toContain("PanelSeparator")

@@ -139,6 +139,8 @@ BarWidget {
         ? strings.t("tip.attachBg")
         : bead && bead.mark === "waiting" && bead.askId !== null && !stale
         ? strings.t("tip.peek")
+        : (bead && bead.mark === "waiting" && bead.askId === null && !stale && moveNote === "")
+        ? strings.t("tip.cleared")
         : (moveNote !== "" && !stale
             ? strings.t("tip.move")
             : (bead && bead.folder && preferredPlaceNameFor(bead) !== ""
@@ -152,6 +154,10 @@ BarWidget {
     }
     var text = Rail.tooltip(bead, words, since, hint, rail ? rail.harnesses : [], question)
     if (moveNote !== "") text = text + " \u00b7 " + moveNote
+    var gateEv = rail && bead && bead.pane ? Rail.gateLatest(rail.gateLog, bead.pane) : null
+    var gateWords = { blockedAway: strings.t("gate.blockedAway"), blocked: strings.t("gate.blockedTip"), deferred: strings.t("gate.defer") }
+    var gateNote = Rail.gateTip(gateEv, 0, gateWords)
+    if (gateNote !== "") text = text + " \u00b7 " + gateNote
     return stale ? text + " \u00b7 " + strings.t("reconnecting") : text
   }
 
@@ -204,6 +210,7 @@ BarWidget {
     }
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     if (!stale && rail.hasMoveNote(bead.pane) && rail.openPeek(bead.pane, screenName, "click")) return
+    if (bead.mark === "working" && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     rail.openPreferred(bead.pane)
   }
 
@@ -757,6 +764,30 @@ BarWidget {
   property real peekH: 12
   onPeekBeadXChanged: if (peekBeadX >= 0) peekX = peekBeadX
   onPeekBeadYChanged: if (peekBeadY >= 0) peekY = peekBeadY
+
+  property bool peekSettled: false
+  readonly property string peekPhaseNow: rail ? rail.peekPhase : ""
+  onPeekPhaseNowChanged: {
+    if (peekPhaseNow === "") {
+      peekSettled = false
+      peekSettle.stop()
+    } else if (!peekSettled) {
+      peekSettle.restart()
+    }
+  }
+  Timer {
+    id: peekSettle
+    interval: 200
+    onTriggered: root.peekSettled = true
+  }
+  Behavior on peekX {
+    enabled: root.peekSettled && !Style.reduceMotion
+    NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+  }
+  Behavior on peekY {
+    enabled: root.peekSettled && !Style.reduceMotion
+    NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+  }
   onPeekBeadWidthChanged: if (peekBeadWidth > 0) peekW = peekBeadWidth
   onPeekBeadHeightChanged: if (peekBeadHeight > 0) peekH = peekBeadHeight
 
@@ -1183,8 +1214,16 @@ BarWidget {
     }
   }
 
+  Item {
+    id: routeAnchor
+    x: root.vertical ? (root.width - width) / 2 : row.x + ask.x + ask.width / 2 - 1
+    y: root.vertical ? row.y + ask.y + ask.height / 2 - 1 : (root.height - height) / 2
+    width: root.vertical ? 12 : 2
+    height: root.vertical ? 2 : 12
+  }
+
   Peek {
-    anchorItem: peekAnchor
+    anchorItem: root.rail && root.rail.peekRouteItem > 0 ? routeAnchor : peekAnchor
     bar: root.bar
     owner: root
     rail: root.rail
