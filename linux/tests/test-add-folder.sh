@@ -34,6 +34,21 @@ out=$(run "$d/home/projects/notes")
 grep -qxF "$d/home/projects/notes" "$d/data/folders.txt" || fail "plain folder under a root not remembered"
 rm -f "$d/data/folders.txt"
 
+# 1c. A repository under a root that the scan never reaches (hidden or build
+# folder, or deeper than REFLEX_SCAN_DEPTH) is remembered; a reachable one is not.
+p=$d/home/projects
+mkdir -p "$p/.hidden/r/.git" "$p/node_modules/r/.git" "$p/a/b/c/d/e/f/.git" "$p/a/b/c/d/e/.git"
+for r in "$p/.hidden/r" "$p/node_modules/r" "$p/a/b/c/d/e/f"; do
+  out=$(run "$r")
+  [ "$out" = "$r" ] || fail "repo the scan never reaches was treated as covered: $r ('$out')"
+  grep -qxF "$r" "$d/data/folders.txt" || fail "unreached repo not remembered: $r"
+done
+out=$(run "$p/a/b/c/d/e")
+[ -z "$out" ] || fail "repo within depth printed '$out'"
+out=$(env REFLEX_SCAN_DEPTH=8 HOME="$d/home" REFLEX_DATA="$d/data" REFLEX_ROOTS="$p" "$subject" "$p/a/b/c/d/e/f")
+[ -z "$out" ] || fail "REFLEX_SCAN_DEPTH was not honoured: '$out'"
+rm -f "$d/data/folders.txt"
+
 # 2. Outside the roots: printed, and remembered once, with trailing slashes
 # gone.
 out=$(run "$d/outside/new/")

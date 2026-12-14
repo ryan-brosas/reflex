@@ -27,7 +27,18 @@ exit 0
 EOF
 cat > "$d/bin/omarchy-notification-send" <<'EOF'
 #!/bin/sh
+# The real CLI takes options, then <headline> [description], then --action
+# after them; --action first makes it the headline and the call fails.
 echo "notify $*" >> "$LOG"
+while [ $# -gt 0 ]; do
+  case $1 in
+    --app-name | -u | -g | -i | -t | -r | --image) shift 2 ;;
+    -p | --transient | --sticky) shift ;;
+    --action | --exec) echo "omarchy-notification-send: no headline before $1" >&2; exit 1 ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 1 ] || exit 1
 EOF
 cat > "$d/bin/ss" <<'EOF'
 #!/bin/sh
@@ -59,6 +70,8 @@ run
 grep -q 'Reflex is starting it again' "$LOG" || fail "no restarting words"
 grep -q 'Open its log to see why' "$LOG" || fail "no log hint"
 grep -q -e '--action Open log omarchy-shell reflex.rail openReflexdLog' "$LOG" || fail "no Open log action"
+grep -q -e '-u critical [^-].* --action Open log' "$LOG" || fail "actions must follow the headline and description"
+! grep -q 'notify-send' "$LOG" || fail "fell back to notify-send, so the actions never rendered"
 ! grep -q tok123 "$LOG" "$d/out" || fail "token leaked"
 
 # The same crash again: told once, not once per retry.

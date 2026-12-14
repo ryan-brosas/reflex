@@ -453,6 +453,7 @@ Item {
     dryWhenReady = false
     dryRetries = 0
     pendingId = -1
+    pendingResume = null
     copyPlan = null
     copyLine = ""
     copyLeft = []
@@ -831,7 +832,7 @@ Item {
     var plan = Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
-      parent: newParent, offline: offline, away: machineAway, images: images.length, fork: !!fork
+      parent: newParent, offline: offline, away: machineAway, images: images.length, fork: !!fork, try: tokTry
     })
     // A new try at it: the last image trouble is over.
     imageProblem = ""
@@ -1094,6 +1095,7 @@ Item {
   function sendTo(pane, text, words, label, openAfter) {
     askPause.stop()
     sendWhenReady = false
+    pendingResume = null
     forgetDraft()
     remember("s:" + pane, words)
     var tk = ++ticket
@@ -2877,7 +2879,7 @@ Item {
             verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            text: root.t("ask.resumeEmpty")
+            text: root.t(root.note.resumeOffline ? "ask.resumeOffline" : "ask.resumeEmpty")
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: 13

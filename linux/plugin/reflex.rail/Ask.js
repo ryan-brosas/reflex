@@ -1254,8 +1254,9 @@ function noteState(o) {
   var dryAsking = !!o.try && !!o.dryWhenReady && !o.hasDry && !busy
   var resumeReading = !!o.resume && o.mode === "search" && o.rowCount === 0 && !!o.connected && o.pastsReads === 0 && o.pastCount === 0
   var resumeEmpty = !!o.resume && o.mode === "search" && o.request === "" && o.rowCount === 0 && !resumeReading
+  var resumeOffline = resumeEmpty && !o.connected
   return {
-    dryStale: dryStale, dryShown: dryShown, dryAsking: dryAsking, resumeReading: resumeReading, resumeEmpty: resumeEmpty,
+    dryStale: dryStale, dryShown: dryShown, dryAsking: dryAsking, resumeReading: resumeReading, resumeEmpty: resumeEmpty, resumeOffline: resumeOffline,
     noteShown: dryAsking || dryShown || resumeReading || resumeEmpty
   }
 }
@@ -2039,7 +2040,7 @@ function draftOf(o) {
   // then hands the request back instead of losing it.
   if (o.phase && o.phase !== "typing" && o.phase !== "failed" && o.phase !== "copying") return null
   var k = o.tokens || {}
-  return { text: text, harness: k.harness || "", machine: k.machine || "", newFolder: !!k.newFolder, images: imagePaths(o.images) }
+  return { text: text, harness: k.harness || "", machine: k.machine || "", newFolder: !!k.newFolder, try: !!k.try, images: imagePaths(o.images) }
 }
 
 // “fix the login page…”: its words on one line, 36 characters at most.
@@ -2058,7 +2059,7 @@ function parseDraft(text) {
   if (t === "" || t.length > MAX_DRAFT) return null
   var h = typeof v.harness === "string" && validSpec(v.harness) ? v.harness : ""
   var m = typeof v.machine === "string" && MACHINE_NAME.test(v.machine) ? v.machine : ""
-  return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m, images: imagePaths(v.images) }
+  return { text: t, harness: h, machine: m, newFolder: v.newFolder === true && !m, try: v.try === true, images: imagePaths(v.images) }
 }
 
 // The tokens of an unsent draft that still fit (Board 18.2 states 5-6):
@@ -2086,7 +2087,7 @@ function restoreTokens(d, machines, harnesses) {
       }
     }
   }
-  return { machine: m, harness: h, newFolder: !!(k.newFolder && m === ""), resume: false }
+  return { machine: m, harness: h, newFolder: !!(k.newFolder && m === ""), resume: false, try: !!k.try }
 }
 
 // TypeSafe's pick is above the rows on screen (CommandBar.pickAbove): a

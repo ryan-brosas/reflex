@@ -457,4 +457,27 @@ HOME="$d4/home" REFLEX_DATA="$d4/data" REFLEX_PROC="$d4/proc" PATH="$d/bin:$PATH
 [ "$(awk -F '\t' '$2 == "closedsession0002" { print $7 }' "$d4/data/sessions.tsv")" = past ] || fail "a closed session left past: $(cat "$d4/data/sessions.tsv")"
 rm -rf "$d4"
 
+# The id must be a whole word, not a piece of one; an open file counts by its
+# name (a leading timestamp_ allowed); reflexd and herdr holding a session
+# file say nothing about it.
+d5=$(mktemp -d)
+mkdir -p "$d5/data" "$d5/home/.claude/projects/p" "$d5/proc/10" "$d5/proc/11" "$d5/proc/12" "$d5/proc/13"
+for id in piecesession0001 reflexdreads0002 stampedopen0003 wordsession0004; do
+  printf '{"type":"user","cwd":"/w/app","message":{"role":"user","content":"Session %s"}}\n' "$id" \
+    > "$d5/home/.claude/projects/p/$id.jsonl"
+done
+printf 'grep\0xpiecesession0001y\0' > "$d5/proc/10/cmdline"
+printf 'reflexd\n' > "$d5/proc/11/comm"
+mkdir -p "$d5/proc/11/fd" "$d5/proc/12/fd"
+ln -s "$d5/home/.claude/projects/p/reflexdreads0002.jsonl" "$d5/proc/11/fd/7"
+ln -s "/x/2026-01-01T00-00-00_stampedopen0003.jsonl" "$d5/proc/12/fd/9"
+printf 'claude\0--resume=wordsession0004\0' > "$d5/proc/13/cmdline"
+HOME="$d5/home" REFLEX_DATA="$d5/data" REFLEX_PROC="$d5/proc" PATH="$d/bin:$PATH" sh "$subject" || fail "whole-word run failed"
+st() { awk -F '\t' -v i="$1" '$2 == i { print $7 }' "$d5/data/sessions.tsv"; }
+[ "$(st piecesession0001)" = past ] || fail "an id inside a longer word marked elsewhere: $(cat "$d5/data/sessions.tsv")"
+[ "$(st reflexdreads0002)" = past ] || fail "reflexd holding a session file marked it elsewhere"
+[ "$(st stampedopen0003)" = elsewhere ] || fail "an open timestamped file was not elsewhere"
+[ "$(st wordsession0004)" = elsewhere ] || fail "--flag=id was not elsewhere"
+rm -rf "$d5"
+
 echo "ok: index"

@@ -129,6 +129,7 @@
   "ask.resumeFailed": "Couldn\u2019t bring it back: {why}",
   "ask.resumeGone": "{kind} no longer has that session.",
   "ask.resumeEmpty": "No earlier sessions yet. They show here once you\u2019ve used claude, pi, pi-fabric or codex.",
+  "ask.resumeOffline": "reflexd is offline. Start it with systemctl --user start reflexd.",
   "ask.resumeReading": "Reading your earlier sessions\u2026",
   "ask.cmdTry": "See where a request would go. Nothing is sent.",
   "ask.placeholderTry": "Type a request to see where it would go\u2026",
