@@ -58,7 +58,7 @@ Run the full check suite before committing or pushing:
 ./linux/check.sh
 ```
 
-Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify` across all units, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse + `qml-lint.sh` + `qml-types.sh` (Qt 6 `qmllint` with `qs` mapped to the Omarchy shell, fails on `[incompatible-type]`, skips without Qt 6 or the shell), `qml-load.sh` (compiles every rail `.qml` with the real Quickshell on a private Xvfb, `qs` mapped to the Omarchy shell, fails on any component error, skips without `quickshell` or `Xvfb`, never reaches a running shell), `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, hermetic `scripts/test-*`, rail `bun test`, `web-*.test.mjs`, and `term-resize.test.mjs`):
+Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify` across all units, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse + `qml-lint.sh` + `qml-types.sh` (Qt 6 `qmllint` with `qs` mapped to the Omarchy shell, fails on `[incompatible-type]`, an unresolved `[import]` or a qmllint failure, skips without Qt 6 or the shell), `qml-load.sh` (compiles every rail `.qml` with the real Quickshell on a private Xvfb, `qs` mapped to the Omarchy shell, fails on a compile-time component error (bad types, missing modules, unknown properties, literal fractional sizes; not runtime binding errors), skips without `quickshell` or `Xvfb`, never reaches a running shell), `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, hermetic `scripts/test-*`, rail `bun test`, `web-*.test.mjs`, and `term-resize.test.mjs`):
 ```sh
 ./linux/check.sh --linux-only
 ```

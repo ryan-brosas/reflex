@@ -1,11 +1,13 @@
 #!/bin/sh
 # qml-load.sh: compile every rail plugin .qml with the real Quickshell, so a
-# component that cannot load (a Timer inside a KeyboardPanel's default
+# component that cannot compile (a Timer inside a KeyboardPanel's default
 # property, a fractional font.pixelSize, a missing import) fails here and not
-# in the live bar. Quickshell runs offscreen-style on a private Xvfb with
-# WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE unset and a private
-# XDG_RUNTIME_DIR, so it can never reach a running desktop shell. Components
-# are only compiled (Qt.createComponent), nothing is instantiated.
+# in the live bar. It catches compile-time component errors (bad types,
+# missing modules, unknown properties, literal fractional sizes), not runtime
+# binding errors: components are only compiled (Qt.createComponent), nothing is
+# instantiated. Quickshell runs on a private Xvfb with WAYLAND_DISPLAY,
+# HYPRLAND_INSTANCE_SIGNATURE and DBUS_SESSION_BUS_ADDRESS unset and a private
+# XDG_RUNTIME_DIR, so it cannot reach a running desktop shell.
 #
 #   linux/tests/qml-load.sh [DIR]   DIR defaults to linux/plugin/reflex.rail
 #
@@ -13,7 +15,7 @@
 # REQUIRE_QML_LOAD=1 a missing quickshell, Xvfb or shell dir fails instead of
 #                    skipping (CI sets it)
 #
-# Exit 0 every file loads or skipped, 1 a component error (or a missing tool
+# Exit 0 every file loads or skipped, 1 a compile error (or a missing tool
 # with REQUIRE_QML_LOAD=1).
 set -u
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,6 +31,19 @@ unavailable() {
   exit 0
 }
 
+nl=$(printf '\n_')
+nl=${nl%_}
+unsafe_name() {
+  case $1 in
+    *'"'* | *\\* | *"$nl"*) return 0 ;;
+  esac
+  return 1
+}
+refuse() {
+  echo "FAIL: qml-load: refusing $1 with a double quote, backslash or newline in it (it goes into the generated QML string): $2" >&2
+  exit 1
+}
+
 command -v quickshell > /dev/null 2>&1 || unavailable "quickshell not installed"
 command -v Xvfb > /dev/null 2>&1 || unavailable "Xvfb not installed"
 [ -f "$shell_dir/shell.qml" ] || unavailable "no Omarchy shell at $shell_dir (set OMARCHY_SHELL_DIR)"
@@ -37,6 +52,7 @@ command -v Xvfb > /dev/null 2>&1 || unavailable "Xvfb not installed"
   exit 1
 }
 dir=$(cd "$dir" && pwd)
+unsafe_name "$dir" && refuse "a plugin dir" "$dir"
 shell_dir=$(cd "$shell_dir" && pwd)
 
 tmp=$(mktemp -d)
@@ -48,12 +64,13 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' HUP INT TERM
 
 files=""
 n=0
 for f in "$dir"/*.qml; do
   [ -e "$f" ] || continue
+  unsafe_name "$f" && refuse "a file name" "$f"
   files="$files\"$(basename "$f")\","
   n=$((n + 1))
 done
@@ -100,7 +117,7 @@ done
 }
 disp=$(head -n1 "$tmp/disp")
 
-env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u XAUTHORITY \
+env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS \
   DISPLAY=":$disp" QT_QPA_PLATFORM=xcb XDG_RUNTIME_DIR="$tmp/xdg" \
   timeout 60 quickshell -p "$root/shell.qml" > "$tmp/log" 2>&1 &
 qpid=$!
