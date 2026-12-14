@@ -7,3 +7,4 @@ app/.build/
 .probe-mode-check
 !integrations/opencode/
 !integrations/opencode/**
+.pi/

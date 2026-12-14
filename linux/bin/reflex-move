@@ -661,15 +661,18 @@ move_one() { # move_one PANE [PATH...]
     back_here "$_bmsg" "$kind" "$cwd" "$sess" "$profile"
     return 1
   fi
-  if ! wait_session "$rsess" "$to" "" 60 "$_api_did" > /dev/null; then
+  : > "$_ef"
+  if ! wait_session "$rsess" "$to" "" 60 "$_api_did" > "$_ef"; then
     rm -f "$_ef"
     _bmsg=$wait_err
     [ -n "$_bmsg" ] || _bmsg="$name didn't come up on $place"
     back_here "$_bmsg" "$kind" "$cwd" "$sess" "$profile"
     return 1
   fi
+  _mp=$(head -n 1 "$_ef" 2> /dev/null) || _mp=""
   rm -f "$_ef"
   state_del "$pane"
+  if valid_pane "$_mp"; then say "moved-pane=$_mp"; fi
   printf 'moved\n'
   return 0
 }

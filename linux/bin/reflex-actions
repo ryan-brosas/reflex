@@ -246,12 +246,13 @@ validate_action() {
     and (.action | type == "string")
     and ((.args == null) or ((.args | type == "array") and (.args | length <= 3) and all(.args[]; (type == "string") and (ctrl | not))))
     and (. as $doc | (.args // []) as $a | .action as $act |
-      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder" or $act == "routeKeyRemove" or $act == "routeKeyOpen" or $act == "pickFolder" or $act == "hotkeyInstall") and ($doc.local != true) then
+      if ($act == "pair" or $act == "rotateToken" or $act == "tailscaleOn" or $act == "tailscaleOff" or $act == "openData" or $act == "themesFolder" or $act == "railEnable" or $act == "routeKeyRemove" or $act == "routeKeyOpen" or $act == "pickFolder" or $act == "hotkeyInstall") and ($doc.local != true) then
         error("Change this on the desktop itself.")
       elif ($act | IN("restart", "log", "railStatus", "railEnable", "doctor", "updatesCheck",
                       "hooksStatus", "pair", "rotateToken", "tailscaleOn", "tailscaleOff",
                       "profilesRefresh", "memoryList", "memoryForget", "openInList", "fontsList",
-                      "openData", "themesList", "themesFolder", "foldersList", "pickFolder", "hotkeyInstall")) then
+                      "openData", "themesList", "themesFolder", "foldersList", "pickFolder", "hotkeyInstall",
+                      "routeProviders")) then
         ($a | length == 0)
       elif $act == "update" then
         ($a | length == 1) and ($a[0] | IN("herdr-core", "herdr", "jev-fabric", "jev", "instabox", "boat", "reflex", "all"))
@@ -281,6 +282,9 @@ validate_action() {
         ($a | length == 1) and ($a[0] | test("^(send|corr|correction|s|c):[0-9]{1,6}(:[0-9]{1,16})?$"))
       elif $act == "folderRemove" then
         ($a | length == 1) and ($a[0] | path_ok)
+      elif $act == "folderCheck" then
+        ($a | length == 1)
+        and ($a[0] | if . == "~" then true elif startswith("~/") then (.[1:] | path_ok) else path_ok end)
       elif $act == "themeImport" then
         ($a | length == 2)
         and ($a[0] | test("^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}$"))
@@ -414,8 +418,8 @@ dispatch_action() {
 
   case "$action" in
     restart)
-      sc=$(find_cmd systemctl) || { write_done_text "$id" false "systemctl not found."; return 0; }
-      if run_capture "$out" "$sc" --user restart reflexd; then
+      rd=$(find_cmd reflex-daemon) || { write_done_text "$id" false "reflex-daemon not found."; return 0; }
+      if run_capture "$out" "$rd" restart; then
         [ -s "$out" ] || printf 'Restarted reflexd.\n' > "$out"
         write_done "$id" true "$out"
       else
@@ -555,6 +559,8 @@ dispatch_action() {
     machineAdd)
       ensure_ssh_auth_sock
       madd=$(find_cmd reflex-machine-add) || { write_done_text "$id" false "reflex-machine-add not found."; return 0; }
+      REFLEX_MACHINE_CONNECT_WAIT=${REFLEX_MACHINE_CONNECT_WAIT:-8}
+      export REFLEX_MACHINE_CONNECT_WAIT
       if run_capture "$out" "$madd" --add "$arg0"; then
         write_done "$id" true "$out"
       else
@@ -609,7 +615,7 @@ dispatch_action() {
       ;;
     pair)
       pair_bin=$(find_cmd reflex-pair) || { write_done_text "$id" false "reflex-pair not found."; return 0; }
-      if ! run_capture "$out" "$pair_bin" --yes --no-wait; then
+      if ! run_capture "$out" "$pair_bin" --no-wait; then
         write_done "$id" false "$out"
         return 0
       fi
@@ -788,6 +794,23 @@ dispatch_action() {
       fi
       write_done_text "$id" true "Loaded folders." "$data"
       ;;
+    folderCheck)
+      tilde='~'
+      case $arg0 in
+        "$tilde") fc_path=$HOME ;;
+        "$tilde"/*) fc_path=$HOME/${arg0#"$tilde"/} ;;
+        *) fc_path=$arg0 ;;
+      esac
+      fc_path=${fc_path%/}
+      [ -n "$fc_path" ] || fc_path=/
+      if [ -d "$fc_path" ]; then
+        jq -n --arg path "$fc_path" '{path: $path, exists: true}' > "$data"
+        write_done_text "$id" true "$fc_path" "$data"
+      else
+        jq -n --arg path "$fc_path" '{path: $path, exists: false}' > "$data"
+        write_done_text "$id" false "$fc_path isn't a folder on this desktop." "$data"
+      fi
+      ;;
     folderRemove)
       folders_file="$REFLEX_DATA/folders.txt"
       if [ -f "$folders_file" ]; then
@@ -848,6 +871,10 @@ dispatch_action() {
       else
         write_done "$id" false "$out"
       fi
+      ;;
+    routeProviders)
+      rr=$(find_cmd reflex-route) || { write_done_text "$id" false "reflex-route not found."; return 0; }
+      run_json_action "$id" "Read the routing keys." "$rr" providers --json
       ;;
     routeKeyRemove)
       rr=$(find_cmd reflex-route) || { write_done_text "$id" false "reflex-route not found."; return 0; }

@@ -5,7 +5,7 @@
 // calls these; BarWidget.qml only draws the result.
 
 // EdgeStrip.swift dotLimit = 8: past 8 live items, fold into one row per state.
-var MAX_BEADS = 8
+var MAX_BEADS = 12
 var MAX_MESSAGE = 16 * 1024 * 1024
 var DEFAULT_PORT = 47823
 
@@ -207,6 +207,17 @@ function groupRuns(beads) {
   }
   if (curGroup !== "" && list.length - 1 > start) runs.push({ group: curGroup, start: start, end: list.length - 1 })
   return runs
+}
+
+// The repeater rows that are live beads, in bead order. A bead that left stays
+// in the model for its fade, so a bead's index and its repeater row differ
+// until it goes; every index into the beads maps through this. leaving: a
+// list of booleans, one per repeater row.
+function liveRows(leaving) {
+  var rows = []
+  var list = Array.isArray(leaving) ? leaving : []
+  for (var i = 0; i < list.length; i++) if (!list[i]) rows.push(i)
+  return rows
 }
 
 // How an agent that started another is named under it: its spec and folder
@@ -580,6 +591,37 @@ function awayOf(machines) {
   return out
 }
 
+// The toast for an open that failed (boards 8 and 17.3): title and body. A
+// machine that is away says so and that its beads come back; a shell is "a
+// shell"; any other place names the folder it was to open.
+function openFailure(o, words) {
+  var w = words || {}
+  var machine = String(o.machine || "")
+  if (machine !== "" && o.away === true) {
+    return {
+      title: fill(w.couldNotOpenAgent || "Couldn't open {name} on {machine}", { name: clip(o.spec || o.place, 48), machine: machine }),
+      body: fill(w.awayBody || "{machine} isn\u2019t connected. Its beads light up again when it is.", { machine: machine })
+    }
+  }
+  var title
+  var shell = o.shell === true
+  var folder = clip(o.folder, 48)
+  if (shell) {
+    title = machine !== ""
+      ? fill(w.couldNotOpenShellMachine || "Couldn't open a shell on {machine}", { machine: machine })
+      : (w.couldNotOpenShell || "Couldn't open a shell")
+  } else if (folder !== "") {
+    title = machine !== ""
+      ? fill(w.couldNotOpenInMachine || "Couldn't open {folder} in {place} on {machine}", { folder: folder, place: clip(o.place, 32), machine: machine })
+      : fill(w.couldNotOpenIn || "Couldn't open {folder} in {place}", { folder: folder, place: clip(o.place, 32) })
+  } else {
+    title = machine !== ""
+      ? fill(w.couldNotOpenMachine || "Couldn't open {name} on {machine}", { name: clip(o.place, 32), machine: machine })
+      : fill(w.couldNotOpen || "Couldn't open {name}", { name: clip(o.place, 32) })
+  }
+  return { title: title, body: clip(o.why, 160) }
+}
+
 // The agents held for a machine, and their panes (what Service.qml probes).
 function heldOn(hold, machine) {
   var xs = mapOf(hold && hold.lastOn)[String(machine || "")]
@@ -809,12 +851,13 @@ function paneGone(v) {
   return SHELLS.indexOf(name) >= 0
 }
 
-// The rail as drawn. Past MAX_BEADS working and waiting keep a bead each (a
-// waiting bead is where a click answers the question), and done and idle fold
-// into one row per state with its count: the row says how many and opens the
-// whole list, so the bar cannot grow and no agent slips off the count (the
-// Mac's Rail.dots). Inside a state the panes switched to last come first
-// (recents, Service.qml's).
+// The rail as drawn. Up to MAX_BEADS agents get a bead each. Past that, done
+// and idle fold first into one chip per state with its count; working folds
+// only when waiting and working alone pass MAX_BEADS, and waiting folds last
+// (a waiting bead is where a click answers the question). A chip says how
+// many and opens the whole list, so the bar cannot grow and no agent slips off
+// the count (board 17.1). Inside a state the panes switched to last come
+// first (recents, Service.qml's).
 //
 // held: the beads last drawn before reflexd went away ({beads, more}), kept
 // by Service.qml for up to 15 s. While nothing live replaces them, they
@@ -1040,15 +1083,34 @@ function live(state, ord, connected, starting, stopped, recents, machines, query
   if (hasQuery) {
     for (var bm = 0; bm < liveBeads.length; bm++) liveBeads[bm].dim = !matches(liveBeads[bm], q)
   }
-  // Ranked and nested across all beads; past MAX_BEADS (EdgeStrip dotLimit 8),
-  // fold all live beads + starting + active background sessions into one row
-  // per state (waiting, working, done, idle).
   var bgBeads = bgBeadsOf(bg, away, q, hasQuery)
   var ordered = ranked(liveBeads, o, recents)
-  if (starts.length + ordered.length + bgBeads.length > MAX_BEADS) {
-    out.beads = stateRows(starts.concat(ordered).concat(bgBeads), q)
-  } else {
+  var folded = foldedMarks(starts.concat(ordered).concat(bgBeads))
+  if (folded === null) {
     out.beads = starts.concat(nestBeads(ordered, byPane)).concat(bgBeads)
+  } else {
+    var chipped = []
+    var kept = []
+    var shownByPane = Object.create(null)
+    for (var ko = 0; ko < ordered.length; ko++) {
+      if (folded[ordered[ko].mark] === true) {
+        chipped.push(ordered[ko])
+      } else {
+        kept.push(ordered[ko])
+        shownByPane[ordered[ko].pane] = byPane[ordered[ko].pane]
+      }
+    }
+    var keptStarts = []
+    for (var ks = 0; ks < starts.length; ks++) {
+      if (folded[starts[ks].mark] === true) chipped.push(starts[ks])
+      else keptStarts.push(starts[ks])
+    }
+    var keptBg = []
+    for (var kb = 0; kb < bgBeads.length; kb++) {
+      if (folded[bgBeads[kb].mark] === true) chipped.push(bgBeads[kb])
+      else keptBg.push(bgBeads[kb])
+    }
+    out.beads = keptStarts.concat(nestBeads(kept, shownByPane)).concat(keptBg).concat(stateRows(chipped, q))
   }
   // The lost agents are one folded ring after the live beads, and the live
   // beads never move for it: non-matches set `dim` and narrow `matches`.
@@ -1127,6 +1189,33 @@ function nestBeads(beads, byPane) {
     out.push(b)
   }
   return out
+}
+
+// The marks that fold into a chip, or null while everyone keeps a bead.
+function foldedMarks(beads) {
+  if (beads.length <= MAX_BEADS) return null
+  var waiting = 0
+  var working = 0
+  var folded = Object.create(null)
+  var chips = 0
+  for (var i = 0; i < beads.length; i++) {
+    var m = beads[i].mark
+    if (m === "waiting") waiting++
+    else if (m === "working") working++
+    else if (folded[m] !== true) {
+      folded[m] = true
+      chips++
+    }
+  }
+  // A chip is drawn in place of its beads, so what is drawn is the beads
+  // that stay plus one chip per folded state; never more than MAX_BEADS.
+  if (waiting + working + chips > MAX_BEADS) {
+    folded.working = true
+    chips++
+    working = 0
+  }
+  if (waiting + working + chips > MAX_BEADS) folded.waiting = true
+  return folded
 }
 
 // One row per state with its count (and match count when Find has a query),
@@ -1213,8 +1302,11 @@ function routeOf(inbox, itemId) {
 // first, the way asksOf reads them. A route pick is keyed by item id and is
 // not a pane's question, so it is not one of these dots.
 
-// Every question waiting on you, one per pane, in the inbox's own order.
-function questions(inbox) {
+// Every question waiting on you, one per pane, in the inbox's own order, or
+// in the rail's when railOrder (the panes of the beads, left to right) is
+// given: board 17.5's "newest question first, the rail's waiting order", so
+// Tab steps to the next bead along. A pane the rail does not draw goes last.
+function questions(inbox, railOrder) {
   var asks = asksOf(inbox)
   var list = Array.isArray(inbox) ? inbox : []
   var out = []
@@ -1222,7 +1314,12 @@ function questions(inbox) {
     var it = list[i]
     if (it && it.kind === "ask" && validPane(it.pane) && typeof it.id === "number" && asks[it.pane] === it) out.push(it)
   }
-  return out
+  if (!Array.isArray(railOrder) || railOrder.length === 0) return out
+  var place = Object.create(null)
+  for (var j = 0; j < railOrder.length; j++) if (typeof railOrder[j] === "string" && !(railOrder[j] in place)) place[railOrder[j]] = j
+  var keyed = out.map(function (q, n) { return { q: q, n: n, k: q.pane in place ? place[q.pane] : Number.MAX_SAFE_INTEGER } })
+  keyed.sort(function (a, b) { return a.k !== b.k ? (a.k < b.k ? -1 : 1) : a.n - b.n })
+  return keyed.map(function (e) { return e.q })
 }
 
 // The pane with the newest waiting question directly from state (used when
@@ -1269,10 +1366,19 @@ function newestWaiting(state, ord, recents) {
   return qs.length > 0 ? qs[0].pane : ""
 }
 
+// Whether the card changing from one question to another fades its content
+// in (board 17.5, 120 ms): both are questions, and they differ. The first open
+// (no key before) and a close (no key after) do not fade.
+function crossFades(fromKey, toKey) {
+  var a = String(fromKey === undefined || fromKey === null ? "" : fromKey)
+  var b = String(toKey === undefined || toKey === null ? "" : toKey)
+  return a !== "" && b !== "" && a !== b
+}
+
 // Where `pane` sits among them, 0-based; -1 when it is not one of them (a
 // route card has no pane, and a question just answered is gone).
-function questionIndex(inbox, pane) {
-  var qs = questions(inbox)
+function questionIndex(inbox, pane, railOrder) {
+  var qs = questions(inbox, railOrder)
   for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) return i
   return -1
 }
@@ -1281,8 +1387,8 @@ function questionIndex(inbox, pane) {
 // does (EdgeStrip.swift:534, (index + 1) % count). "" when there is no other
 // question, so a lone wait keeps ⇥ for its own answer. A card with no pane (a
 // route pick) steps to the first question, or to the last going back.
-function stepQuestion(inbox, pane, dir) {
-  var qs = questions(inbox)
+function stepQuestion(inbox, pane, dir, railOrder) {
+  var qs = questions(inbox, railOrder)
   if (qs.length < 2) return ""
   var d = dir < 0 ? -1 : 1
   var at = -1
@@ -1316,8 +1422,8 @@ function peekPrefsText(pinned) {
 // The question waiting after this one, wrapping, never the one just answered;
 // the first when that pane asks nothing any more; "" when nothing else waits.
 // Route picks and pane ids that are not addresses never come back.
-function pinNext(inbox, pane) {
-  var qs = questions(inbox)
+function pinNext(inbox, pane, railOrder) {
+  var qs = questions(inbox, railOrder)
   if (qs.length === 0) return ""
   var at = -1
   for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) at = i
@@ -1328,17 +1434,17 @@ function pinNext(inbox, pane) {
 // What the card does once an answer, a dismiss, or a question answered in the
 // terminal leaves it: show the next question, or stop with the empty card.
 // Unpinned, it closes as it always did.
-function pinStep(pinned, inbox, pane) {
+function pinStep(pinned, inbox, pane, railOrder) {
   if (pinned !== true) return { act: "close" }
-  var p = pinNext(inbox, pane)
+  var p = pinNext(inbox, pane, railOrder)
   return p === "" ? { act: "empty" } : { act: "open", pane: p }
 }
 
 // An empty pinned card fills from the first question waiting, and only then:
 // a card showing a question is not replaced under you.
-function pinFill(phase, inbox) {
+function pinFill(phase, inbox, railOrder) {
   if (String(phase) !== "empty") return ""
-  var qs = questions(inbox)
+  var qs = questions(inbox, railOrder)
   return qs.length > 0 ? qs[0].pane : ""
 }
 
@@ -1439,13 +1545,22 @@ function peekTakesKeys(from) {
 var MAX_DOTS = 5
 function dots(count, index) {
   var n = Math.floor(Number(count))
-  if (!(n > 1)) return []
-  var shown = Math.min(n, MAX_DOTS)
+  if (!(n > 1) || n > MAX_DOTS) return []
+  var shown = n
   var at = Math.floor(Number(index))
   if (!(at >= 0) || at >= n) at = 0
   var out = []
   for (var i = 0; i < shown; i++) out.push(i === at)
   return out
+}
+
+// Past five waiting questions the dots give way to "2 of 7" (board 17.5).
+function dotsLabel(count, index, template) {
+  var n = Math.floor(Number(count))
+  if (!(n > MAX_DOTS)) return ""
+  var at = Math.floor(Number(index))
+  if (!(at >= 0) || at >= n) at = 0
+  return fill(template || "{n} of {of}", { n: at + 1, of: n })
 }
 
 // Peek (slice 4)
@@ -1543,7 +1658,7 @@ function optionsOf(item) {
 // The Peek card for a pane (PeekView), or null when it has no question.
 // via "reflexd": answered with POST /api/answer {item, key, pane}; "" when
 // there is nothing to press here (Peek offers the terminal).
-function peek(state, pane) {
+function peek(state, pane, machines) {
   if (!state || !validPane(pane)) return null
   var item = asksOf(state.inbox)[pane]
   if (!item) return null
@@ -1558,6 +1673,7 @@ function peek(state, pane) {
     pane: pane,
     itemId: item.id,
     machine: machineOf(pane),
+    away: machineOf(pane) !== "" && awayOf(machines)[machineOf(pane)] === true,
     kind: kind,
     // Whether reflexd lists an agent for this pane: the card names the agent
     // when it can, the item's own label only when it cannot.
@@ -1577,6 +1693,27 @@ function peek(state, pane) {
   }
 }
 
+// A route choice reflexd words "\u2192 pi \u00b7 reflex (62%)" or "new pi in
+// jev-fabric (9%)" is drawn as a glyph, the place and a right-aligned
+// likelihood (board 17.7); a label of any other shape stays as it is.
+var ROUTE_LIVE = "\uf061"
+var ROUTE_NEW = "\uf067"
+function routeOptions(options) {
+  var out = []
+  for (var i = 0; i < options.length; i++) {
+    var o = options[i]
+    var m = /^(\u2192\s*)?(.*?)\s*\((\d{1,3})%\)$/.exec(String(o.label))
+    if (!m || m[2] === "") {
+      out.push(o)
+      continue
+    }
+    var fresh = !m[1] && /^new\s/i.test(m[2])
+    var title = fresh ? m[2].charAt(0).toUpperCase() + m[2].slice(1) : m[2]
+    out.push({ key: o.key, label: title, keys: o.keys, glyph: fresh ? ROUTE_NEW : ROUTE_LIVE, pct: m[3] + "%" })
+  }
+  return out
+}
+
 // The Peek card for a route item (reflexd asking where a request should go),
 // or null when it is not in the inbox. No pane and no bead: keyed by item id,
 // the title is the Mac's route card ("Where should this go?", the request as
@@ -1586,7 +1723,7 @@ function peekRoute(state, itemId) {
   if (!state || typeof itemId !== "number" || !(itemId > 0)) return null
   var item = routeOf(state.inbox, itemId)
   if (!item) return null
-  var options = optionsOf(item)
+  var options = routeOptions(optionsOf(item))
   return {
     pane: "",
     route: true,
@@ -1960,6 +2097,21 @@ function said(body, max) {
     .map(bare)
     .filter(function (l) { return l !== "" })
   return clip(ls.join(" "), max || 300)
+}
+
+// The harnesses whose own session file reflexd can read a last reply from
+// (GET /api/session-reply, ADR 0004 §5).
+function replyKind(kind) {
+  return kind === "claude" || kind === "pi" || kind === "pi-fabric"
+}
+
+// The first n lines of a reply, blank lines dropped, each cut to a line.
+function replyLines(text, n) {
+  var ls = String(text === undefined || text === null ? "" : text)
+    .split("\n")
+    .map(function (l) { return l.replace(/\s+/g, " ").trim() })
+    .filter(function (l) { return l !== "" })
+  return ls.slice(0, n || 2).map(function (l) { return clip(l, 160) }).join("\n")
 }
 
 // The items that arrived since the last state, and the ones now known.
@@ -2411,7 +2563,7 @@ function tooltip(bead, words, sinceMs, hint, harnesses, question) {
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
   var awayLine = bead.away
-    ? clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120)
+    ? clip(fill(w.away || "{machine} isn\u2019t connected. This is what it last showed.", { machine: clip(bead.machine, 64) }), 120)
     : ""
   var qLine = bead.mark === "waiting" && typeof question === "string"
     ? clip(question.replace(/\s+/g, " ").trim(), 120)
@@ -3074,6 +3226,19 @@ function redact(text, token) {
 // these only read what it says and refuse what it must not be given.
 
 var OPEN_IN_DEFAULT = "attach"
+
+// The place a bead's plain click runs, from one machine's listing: the place
+// it names as preferred (Rail.openList always sets one), else the terminal.
+// null when the listing holds neither (not read yet), so a caller never shows
+// a raw id such as "files" for a machine that has no Files.
+function preferredPlace(list) {
+  var targets = list && Array.isArray(list.targets) ? list.targets : []
+  var ids = [list && list.preferred ? list.preferred : "", OPEN_IN_DEFAULT]
+  for (var i = 0; i < ids.length; i++) {
+    for (var j = 0; j < targets.length; j++) if (targets[j] && ids[i] && targets[j].id === ids[i]) return targets[j]
+  }
+  return null
+}
 var OPEN_PLACE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 var OPEN_KINDS = ["herdr", "files", "terminal", "editor"]
 var MAX_PLACES = 32
@@ -3355,13 +3520,12 @@ function movePlaces(machines, on, words) {
   var w = words || {}
   var here = String(on === undefined || on === null ? "" : on)
   var out = []
-  if (here !== "") out.push({ name: ".", label: w["move.here"] || "this machine" })
+  if (here !== "") out.push({ name: ".", label: String(w["move.here"] || ""), away: false })
   var list = Array.isArray(machines) ? machines : []
   for (var i = 0; i < list.length && out.length < 17; i++) {
     var m = list[i]
     if (!m || typeof m.name !== "string" || m.name === "" || m.name === here) continue
-    if (m.state !== "" && m.state !== "connected") continue
-    out.push({ name: m.name, label: m.name })
+    out.push({ name: m.name, label: m.name, away: m.state !== "" && m.state !== "connected" })
   }
   return out
 }
@@ -3608,7 +3772,7 @@ function moveExitPlan(code, stdout, stderr, pane, machine, words) {
   var targetPane = pane
   var errLines = []
   for (var i = 0; i < rawErrLines.length; i++) {
-    var m = /^reflex-move:\s*recovered-pane=(\S+)$/.exec(rawErrLines[i])
+    var m = /^reflex-move:\s*(?:recovered|moved)-pane=(\S+)$/.exec(rawErrLines[i])
     if (m) {
       if (m[1] === "none") targetPane = ""
       else if (validPane(m[1])) targetPane = m[1]
@@ -3695,7 +3859,7 @@ function daemonRowRuns(row, phase) {
   if (!row || typeof row !== "object") return false
   if (row.dim === true) return false
   if (row.id === "restart" && phase === "restarting") return false
-  return row.id === "overnight" || row.id === "restart" || row.id === "log" || row.id === "pair" || row.id === "quit"
+  return row.id === "restart" || row.id === "log"
 }
 
 // Optimistic close (Client.swift:466-478, 849-868): hide a pane as soon as
@@ -3782,12 +3946,95 @@ function notifyPrefsOf(raw) {
   return prefs
 }
 
+// A TUI approval still inside its undo window (board 13): the row reflexd's
+// /api/gate/status lists in pendingUndo for this pane, with the milliseconds
+// left at now, or null.
+function gateUndoFor(status, pane, now) {
+  var list = status && Array.isArray(status.pendingUndo) ? status.pendingUndo : []
+  var t = Number(now)
+  if (!(t > 0)) t = Date.now()
+  for (var i = 0; i < list.length && i < 64; i++) {
+    var r = list[i]
+    if (!r || r.pane !== pane) continue
+    var until = Number(r.until)
+    var left = until > 0 ? until - t : Number(r.leftMs)
+    if (!(left > 0)) return null
+    return { pane: pane, leftMs: Math.floor(left), reason: clip(String(r.reason || "").replace(/\s+/g, " ").trim(), 120) }
+  }
+  return null
+}
+
+// "Permission Guard approves in 2 s \u00b7 harmless check"
+function gateUndoLine(undo, template) {
+  if (!undo) return ""
+  var s = Math.max(1, Math.ceil(undo.leftMs / 1000))
+  var line = fill(template || "Permission Guard approves in {s} s", { s: s })
+  return undo.reason !== "" ? line + " \u00b7 " + undo.reason : line
+}
+
+// The Peek card for a working agent whose newest guard decision deferred its
+// command (board 13): the command and two keyed rows, one to let it run when
+// the turn ends and one to veto it. null for anything else.
+function peekGate(state, pane, log, words) {
+  if (!state || !validPane(pane)) return null
+  var ev = gateLatest(log, pane)
+  if (!ev || ev.shadow || ev.rawVerdict !== "defer") return null
+  var agents = Array.isArray(state.agents) ? state.agents : []
+  var agent = null
+  for (var i = 0; i < agents.length; i++) if (agents[i] && agents[i].pane === pane) agent = agents[i]
+  if (!agent || markOf(agent.status) !== "working") return null
+  var w = words || {}
+  var kind = clip(agent.kind || "agent", 24)
+  var profile = clip(agent.profile ? String(agent.profile) : "", 64)
+  var folder = clip(folderOf(agent.cwd), 48)
+  var s = clip(spec(kind, profile), 40)
+  return {
+    pane: pane,
+    itemId: 0,
+    machine: machineOf(pane),
+    kind: kind,
+    listed: true,
+    profile: profile,
+    spec: s,
+    folder: folder,
+    head: clip(folder !== "" ? s + " \u00b7 " + folder : s, MAX_HEAD),
+    mark: "working",
+    waitedMs: null,
+    question: clip(ev.command || ev.reason, MAX_QUESTION),
+    via: "gate",
+    header: "",
+    code: "",
+    note: "",
+    options: [
+      { key: "1", label: w.letRun || "Let it run when the turn ends", keys: null },
+      { key: "2", label: w.veto || "Veto: never run it", keys: null }
+    ]
+  }
+}
+
+// What a bead's tooltip adds about the guard's last word on its agent:
+// "Blocked while you were away: rm -rf ~/.config \u00b7 9m". "" when it has
+// blocked or deferred nothing.
+function gateTip(event, now, words) {
+  if (!event || event.shadow) return ""
+  var w = words || {}
+  var head = ""
+  if (event.verdict === "reject_hard") head = event.away ? (w.blockedAway || "Blocked while you were away") : (w.blocked || "Blocked by Permission Guard")
+  else if (event.rawVerdict === "defer") head = w.deferred || "Deferred by Permission Guard"
+  if (head === "") return ""
+  var what = clip(String(event.command || event.reason || "").replace(/\s+/g, " ").trim(), 60)
+  var ago = gateAgo(event, now)
+  return head + (what !== "" ? ": " + what : "") + (ago !== "" ? " \u00b7 " + ago : "")
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
+    dotsLabel: dotsLabel, routeOptions: routeOptions, gateUndoFor: gateUndoFor, gateUndoLine: gateUndoLine,
+    peekGate: peekGate, gateTip: gateTip,
     MAX_BEADS: MAX_BEADS, bgBeadsOf: bgBeadsOf, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf,
-    starterName: starterName, groupRuns: groupRuns, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
+    starterName: starterName, groupRuns: groupRuns, liveRows: liveRows, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
     MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
     matches: matches, filtered: filtered, matchingIndices: matchingIndices, snapMatch: snapMatch,
     foundOf: foundOf, clampIndex: clampIndex, beadKeyStep: beadKeyStep, findVerb: findVerb, findCard: findCard,
@@ -3797,7 +4044,7 @@ if (typeof module !== "undefined") {
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, peek: peek, peekRoute: peekRoute, routeOf: routeOf, choice: choice,
-    questions: questions, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
+    questions: questions, crossFades: crossFades, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
     peekPrefs: peekPrefs, peekPrefsText: peekPrefsText, pinNext: pinNext, pinStep: pinStep, pinFill: pinFill,
     withoutItem: withoutItem, pinWord: pinWord, doneAdd: doneAdd, doneKeep: doneKeep, doneDrop: doneDrop, doneIds: doneIds, MAX_DONE: MAX_DONE,
     peekAway: peekAway, peekTakesKeys: peekTakesKeys, PEEK_STAYS: PEEK_STAYS,
@@ -3807,7 +4054,7 @@ if (typeof module !== "undefined") {
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
     subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody,
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
-    postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,
+    postArrivals: postArrivals, postNotice: postNotice, said: said, replyKind: replyKind, replyLines: replyLines, MAX_POSTS: MAX_POSTS,
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     askBound: askBound, askChordOf: askChordOf, askTip: askTip,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf,
@@ -3823,13 +4070,13 @@ if (typeof module !== "undefined") {
     gateDeferredCount: gateDeferredCount, gateAgo: gateAgo, gatePill: gatePill, gatePresence: gatePresence,
     gateModes: gateModes, gateAwayName: gateAwayName, gateUndoName: gateUndoName,
     gateNextUndo: gateNextUndo, gateNextAway: gateNextAway,
-    OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
+    OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, preferredPlace: preferredPlace, openPlace: openPlace, openList: openList,
     CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
     CLOSE_CONFIRMED_MS: CLOSE_CONFIRMED_MS, CLOSE_PENDING_MS: CLOSE_PENDING_MS,
     closingStart: closingStart, closingConfirm: closingConfirm, closingDrop: closingDrop,
     closingPrune: closingPrune, withoutClosing: withoutClosing,
     HOLD_MS: HOLD_MS, FORGET_MS: FORGET_MS, emptyHold: emptyHold, connectedOf: connectedOf,
-    awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
+    awayOf: awayOf, openFailure: openFailure, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
     holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,
     holdForget: holdForget, holdForgetMachine: holdForgetMachine, withHeld: withHeld,
     daemonRowRuns: daemonRowRuns,

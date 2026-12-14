@@ -491,7 +491,7 @@ note_post() { # note_post NAME -> the item number, or - when the reply had none
   # The Machines card's button copies a command; it cannot run one (a web page
   # and reflexd's action queue both stop short of that), so the body names what
   # the button really does and leaves the command in its tooltip and the copy.
-  body="Reflex hasn't reached $who for 10 minutes. Its agents keep running there, and their waiting questions stay in your inbox until it answers again. Settings → Machines → Copy Try Again gives the command that reconnects it now."
+  body="Reflex hasn't reached $who for 10 minutes. Its agents keep running there, and their waiting questions stay in your inbox until it answers again. Settings → Machines → Reconnect gives the command that reconnects it now."
   # shellcheck disable=SC2016 # $t and $b bind in jq, not sh
   payload=$(jq -cn --arg t "$(note_title "$who")" --arg b "$body" \
     '{pane: "", agent: "reflex", title: $t, body: $b}') || return 1

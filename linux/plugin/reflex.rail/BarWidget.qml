@@ -7,9 +7,9 @@ import qs.Ui
 import "Rail.js" as Rail
 import "Inbox.js" as InboxModel
 
-// The rail: one bead per agent up to MAX_BEADS (past that, working and waiting
-// keep a bead each while done and idle fold into one row per state with its
-// count), then Ask. Every monitor's bar
+// The rail: one bead per agent up to MAX_BEADS (past that, done and idle fold
+// first into one chip per state with its count, working only when waiting and
+// working pass MAX_BEADS, waiting last), then Ask. Every monitor's bar
 // builds its own copy; they all draw what the one service holds, and tell it
 // how many beads they drew (the e2e test reads that).
 // preview, when set, is drawn instead of the service's view: the board
@@ -105,12 +105,12 @@ BarWidget {
 
   function tip(bead) {
     var words = {
-      working: strings.t("hover.working"),
-      waiting: strings.t("hover.waiting"),
-      done: strings.t("hover.done"),
-      idle: strings.t("hover.idle"),
-      stopped: strings.t("hover.stopped"),
-      starting: strings.t("hover.starting"),
+      working: strings.t("working"),
+      waiting: strings.t("waiting"),
+      done: strings.t("done"),
+      idle: strings.t("idle"),
+      stopped: strings.t("stopped"),
+      starting: strings.t("starting"),
       // The ring's tooltip (board 7): how many were lost, why, and what a
       // click does.
       restart: strings.t("stopped.lostRestart"),
@@ -139,9 +139,13 @@ BarWidget {
         ? strings.t("tip.attachBg")
         : bead && bead.mark === "waiting" && bead.askId !== null && !stale
         ? strings.t("tip.peek")
+        : (bead && bead.mark === "waiting" && bead.askId === null && !stale && moveNote === "")
+        ? strings.t("tip.cleared")
         : (moveNote !== "" && !stale
             ? strings.t("tip.move")
-            : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() }))
+            : (bead && bead.folder && preferredPlaceNameFor(bead) !== ""
+                ? Rail.fill(strings.t("tip.clickIn"), { folder: bead.folder, name: preferredPlaceNameFor(bead) })
+                : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() })))
     }
     var question = bead && typeof bead.question === "string" ? bead.question : ""
     if (question === "" && rail && bead && bead.mark === "waiting" && bead.pane) {
@@ -150,6 +154,10 @@ BarWidget {
     }
     var text = Rail.tooltip(bead, words, since, hint, rail ? rail.harnesses : [], question)
     if (moveNote !== "") text = text + " \u00b7 " + moveNote
+    var gateEv = rail && bead && bead.pane ? Rail.gateLatest(rail.gateLog, bead.pane) : null
+    var gateWords = { blockedAway: strings.t("gate.blockedAway"), blocked: strings.t("gate.blockedTip"), deferred: strings.t("gate.defer") }
+    var gateNote = Rail.gateTip(gateEv, 0, gateWords)
+    if (gateNote !== "") text = text + " \u00b7 " + gateNote
     return stale ? text + " \u00b7 " + strings.t("reconnecting") : text
   }
 
@@ -174,7 +182,7 @@ BarWidget {
     if (!rail || preview) return
     if (!rail.openInbox(screenName)) return
     rail.inboxSetTab("agents")
-    if (stateWord) rail.inboxSetStateFilter(stateWord)
+    if (stateWord) rail.inboxSetFilter(stateWord)
   }
 
   // A bead's click: a waiting chip opens Peek on the newest question, while
@@ -202,6 +210,7 @@ BarWidget {
     }
     if (bead.mark === "waiting" && bead.askId !== null && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     if (!stale && rail.hasMoveNote(bead.pane) && rail.openPeek(bead.pane, screenName, "click")) return
+    if (bead.mark === "working" && !stale && rail.openPeek(bead.pane, screenName, "click")) return
     rail.openPreferred(bead.pane)
   }
 
@@ -527,23 +536,18 @@ BarWidget {
   function preferredPlaceNameFor(bead) {
     if (!rail || !bead) return ""
     var list = rail.openLists ? rail.openLists[bead.machine || ""] : null
-    var id = list && list.preferred ? list.preferred : rail.openInPreferred
-    var places = list && list.targets ? list.targets : []
-    for (var i = 0; i < places.length; i++) {
-      if (places[i].id !== id) continue
-      return places[i].kind === "herdr" ? "" : placeLabel(places[i])
-    }
-    return id && id !== "attach" ? id : ""
+    var place = Rail.preferredPlace(list)
+    return place && place.kind !== "herdr" ? placeLabel(place) : ""
   }
 
   function nearestBeadIndex(boxPos) {
-    var count = beadRepeater.count
+    var count = root.liveRowList().length
     if (count <= 0) return 0
     var skipDim = keysOpen && !!rail && rail.agentQuery.trim() !== ""
     var bestIdx = 0
     var bestDist = Infinity
     for (var i = 0; i < count; i++) {
-      var item = beadRepeater.itemAt(i)
+      var item = root.cellAt(i)
       if (!item) continue
       if (skipDim && item.bead && item.bead.dim === true) continue
       var center = root.vertical
@@ -641,10 +645,12 @@ BarWidget {
     property string glyph: ""
     property string label: ""
     property bool checked: false
+    property bool dim: false
     property color tint: Commons.Color.popups.text
     signal picked()
     width: parent ? parent.width : 0
     height: 28
+    opacity: dim ? 0.4 : 1
 
     Rectangle {
       anchors.fill: parent
@@ -697,6 +703,7 @@ BarWidget {
       id: hit
       anchors.fill: parent
       hoverEnabled: true
+      enabled: !menuRow.dim
       cursorShape: Qt.PointingHandCursor
       onClicked: menuRow.picked()
     }
@@ -727,23 +734,23 @@ BarWidget {
   // Over its bead while the bead is drawn; where it last was when it is
   // not (folded into its state row, or gone), without reading its own x/y.
   readonly property real peekBeadX: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   readonly property real peekBeadY: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? row.y + beadBox.y + beadRow.y + item.y + item.beadOffsetY : -1
   }
   readonly property real peekBeadWidth: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? item.beadWidth : -1
   }
   readonly property real peekBeadHeight: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? item.beadHeight : -1
   }
   property real peekX: 0
@@ -752,6 +759,30 @@ BarWidget {
   property real peekH: 12
   onPeekBeadXChanged: if (peekBeadX >= 0) peekX = peekBeadX
   onPeekBeadYChanged: if (peekBeadY >= 0) peekY = peekBeadY
+
+  property bool peekSettled: false
+  readonly property string peekPhaseNow: rail ? rail.peekPhase : ""
+  onPeekPhaseNowChanged: {
+    if (peekPhaseNow === "") {
+      peekSettled = false
+      peekSettle.stop()
+    } else if (!peekSettled) {
+      peekSettle.restart()
+    }
+  }
+  Timer {
+    id: peekSettle
+    interval: 200
+    onTriggered: root.peekSettled = true
+  }
+  Behavior on peekX {
+    enabled: root.peekSettled && !Style.reduceMotion
+    NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+  }
+  Behavior on peekY {
+    enabled: root.peekSettled && !Style.reduceMotion
+    NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+  }
   onPeekBeadWidthChanged: if (peekBeadWidth > 0) peekW = peekBeadWidth
   onPeekBeadHeightChanged: if (peekBeadHeight > 0) peekH = peekBeadHeight
 
@@ -761,13 +792,13 @@ BarWidget {
     return -1
   }
   readonly property real menuBeadX: {
-    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(menuIndex)
+    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(menuIndex)
     return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   readonly property real menuBeadY: {
-    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(menuIndex)
+    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(menuIndex)
     return item ? row.y + beadBox.y + beadRow.y + item.y + item.beadOffsetY : -1
   }
   property real menuX: 0
@@ -793,23 +824,23 @@ BarWidget {
 
   readonly property int keysIndex: root.keysOpen && root.rail ? root.rail.beadSelAt : -1
   readonly property real keysBeadX: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   readonly property real keysBeadY: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? row.y + beadBox.y + beadRow.y + item.y + item.beadOffsetY : -1
   }
   readonly property real keysBeadWidth: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? item.beadWidth : -1
   }
   readonly property real keysBeadHeight: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? item.beadHeight : -1
   }
   property real keysX: 0
@@ -1178,8 +1209,16 @@ BarWidget {
     }
   }
 
+  Item {
+    id: routeAnchor
+    x: root.vertical ? (root.width - width) / 2 : row.x + ask.x + ask.width / 2 - 1
+    y: root.vertical ? row.y + ask.y + ask.height / 2 - 1 : (root.height - height) / 2
+    width: root.vertical ? 12 : 2
+    height: root.vertical ? 2 : 12
+  }
+
   Peek {
-    anchorItem: peekAnchor
+    anchorItem: root.rail && root.rail.peekRouteItem > 0 ? routeAnchor : peekAnchor
     bar: root.bar
     owner: root
     rail: root.rail
@@ -1512,9 +1551,10 @@ BarWidget {
         delegate: MenuRow {
           required property var modelData
           glyph: "\uf187"
+          dim: modelData.away === true
           label: modelData.name === "."
             ? strings.t("menu.moveHere")
-            : Rail.fill(strings.t("menu.moveTo"), { machine: modelData.label })
+            : Rail.fill(strings.t("menu.moveRow"), { machine: modelData.label, state: modelData.away === true ? strings.t("menu.moveAway") : strings.t("menu.moveConnected") })
           onPicked: root.moveTo(modelData.name)
         }
       }
@@ -1638,8 +1678,17 @@ BarWidget {
 
   property int modelRev: 0
 
+  // Bead rows still fading out sit in beadRepeater, so a bead's index is not
+  // its repeater row: map through the live rows only.
+  function liveRowList() {
+    var flags = []
+    for (var i = 0; i < beadModel.count; i++) flags.push(beadModel.get(i).leaving === true)
+    return Rail.liveRows(flags)
+  }
+
   function cellAt(i) {
-    return i >= 0 && i < beadRepeater.count ? beadRepeater.itemAt(i) : null
+    var rows = root.liveRowList()
+    return i >= 0 && i < rows.length ? beadRepeater.itemAt(rows[i]) : null
   }
 
   readonly property var groupRuns: Rail.groupRuns(root.beads)
@@ -1676,16 +1725,55 @@ BarWidget {
       targetSet[k] = true
       targetKeys.push(k)
     }
+    // A bead that leaves (hc says it really ended, board 17.3) fades out over
+    // 160 ms before its cell goes, so the others slide in after it is gone;
+    // one that comes back inside that time just fades in again.
+    var fading = false
+    var gone = ({})
+    for (var lk in root.leavingBeads) gone[lk] = root.leavingBeads[lk]
+    var instant = Style.reduceMotion || root.preview
     for (var r = beadModel.count - 1; r >= 0; r--) {
-      if (!targetSet[beadModel.get(r).beadKey]) beadModel.remove(r, 1)
+      var rk = beadModel.get(r).beadKey
+      if (targetSet[rk]) {
+        if (beadModel.get(r).leaving) beadModel.setProperty(r, "leaving", false)
+        delete gone[rk]
+      } else if (instant) {
+        beadModel.remove(r, 1)
+        delete gone[rk]
+      } else if (!beadModel.get(r).leaving) {
+        gone[rk] = root.seenBeads[rk] || null
+        beadModel.setProperty(r, "leaving", true)
+        fading = true
+      }
     }
+    root.leavingBeads = gone
+    var pos = 0
     for (var t = 0; t < targetKeys.length; t++) {
       var key = targetKeys[t]
+      while (pos < beadModel.count && beadModel.get(pos).leaving) pos++
       var cur = beadModelIndex(key)
-      if (cur < 0) beadModel.insert(t, { beadKey: key })
-      else if (cur !== t) beadModel.move(cur, t, 1)
+      if (cur < 0) beadModel.insert(pos, { beadKey: key, leaving: false })
+      else if (cur !== pos) beadModel.move(cur, pos, 1)
+      pos++
     }
+    root.seenBeads = root.beadsByKey
+    if (fading) leaveTimer.restart()
     modelRev++
+  }
+
+  property var leavingBeads: ({})
+  property var seenBeads: ({})
+
+  Timer {
+    id: leaveTimer
+    interval: Style.duration(160)
+    onTriggered: {
+      for (var r = beadModel.count - 1; r >= 0; r--) {
+        if (beadModel.get(r).leaving) beadModel.remove(r, 1)
+      }
+      root.leavingBeads = ({})
+      root.modelRev++
+    }
   }
 
   Grid {
@@ -1728,7 +1816,8 @@ BarWidget {
         onClicked: function (mouse) {
           if (root.rail && !root.preview) {
             root.closeMenu()
-            root.rail.startFind(root.screenName, root.nearestBeadIndex(root.vertical ? mouse.y : mouse.x))
+            var near = root.nearestBeadIndex(root.vertical ? mouse.y : mouse.x)
+            if (!root.rail.holdBeadKeys(root.screenName, true, near)) root.rail.startFind(root.screenName, near)
           }
         }
       }
@@ -1756,6 +1845,9 @@ BarWidget {
             && !!lastCell && !!lastCell.bead && lastCell.bead.dim === true) ? 0.2
             : (root.stale || (!!firstCell && !!firstCell.bead && firstCell.bead.away === true
               && !!lastCell && !!lastCell.bead && lastCell.bead.away === true) ? 0.4 : 1)
+          Behavior on opacity {
+            NumberAnimation { duration: Style.reduceMotion || root.preview ? 0 : Style.duration(160) }
+          }
         }
       }
 
@@ -1799,7 +1891,8 @@ BarWidget {
             id: cell
             required property string beadKey
             required property int index
-            readonly property var bead: root.beadsByKey[beadKey] || null
+            required property bool leaving
+            readonly property var bead: root.beadsByKey[beadKey] || (leaving ? root.leavingBeads[beadKey] : null) || null
             readonly property bool isState: !!bead && bead.state === true
             readonly property real leftGap: root.beadLayout.left[beadKey] !== undefined
               ? root.beadLayout.left[beadKey] : (index > 0 ? 6 : 0)
@@ -1809,7 +1902,7 @@ BarWidget {
             readonly property real beadWidth: cell.isState ? stateRow.implicitWidth : 12
             readonly property real beadHeight: cell.isState ? stateRow.implicitHeight : 12
             readonly property bool selected: root.keysOpen && !!root.rail && root.rail.beadSelShown
-              && root.rail.beadSelAt >= 0 && cell.index === root.rail.beadSelAt
+              && root.rail.beadSelAt >= 0 && !cell.leaving && root.modelRev >= 0 && root.liveRowList()[root.rail.beadSelAt] === cell.index
               && !!cell.bead && cell.bead.dim !== true
             readonly property bool queryActive: !!root.rail && root.rail.agentQuery.trim() !== ""
             width: root.vertical ? (cell.isState ? Math.max(12, stateRow.implicitWidth) : 12) : (leftGap + beadWidth)
@@ -1817,6 +1910,7 @@ BarWidget {
 
             Item {
               id: slot
+              enabled: !cell.leaving
               // The bar asks its target this before it shows a tooltip.
               readonly property bool tooltipHovered: hover.containsMouse && !root.keysCardShown
               x: cell.beadOffsetX
@@ -1824,8 +1918,12 @@ BarWidget {
               width: cell.beadWidth
               height: cell.beadHeight
               // Non-matches during Find drop to 20% opacity; stale daemon or away remote sit at 40%.
-              opacity: !!cell.bead && cell.bead.dim === true ? 0.2
+              opacity: cell.leaving ? 0
+                : !!cell.bead && cell.bead.dim === true ? 0.2
                 : (root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1)
+              Behavior on opacity {
+                NumberAnimation { duration: Style.reduceMotion || root.preview ? 0 : Style.duration(160) }
+              }
 
               // Board 8 plate behind a selected folded state chip.
               Rectangle {
@@ -2080,7 +2178,7 @@ BarWidget {
         y: root.vertical ? 3 : 0
         textFormat: Text.PlainText
         text: root.countLabel
-        color: root.askCount > 0 ? Rail.colour("waiting") : root.secondary
+        color: Rail.colour("waiting")
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: 11
         font.bold: true

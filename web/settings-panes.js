@@ -233,7 +233,32 @@
     if (!pane) return false
     const q = norm(query)
     if (!q) return true
-    return norm(pane.title).includes(q) || norm(pane.keywords).includes(q) || norm(pane.blurb).includes(q)
+    return (
+      norm(pane.title).includes(q) ||
+      norm(pane.keywords).includes(q) ||
+      norm(pane.blurb).includes(q) ||
+      (ROW_LABELS[pane.id] || []).some((l) => norm(l).includes(q))
+    )
+  }
+
+  const ROW_LABELS = {
+    general: ['Start with login', 'Background daemon', 'Start herdr-core automatically', 'Appearance', 'Mode', 'Battery floor', 'Also block idle'],
+    rail: ['Ask bar', 'A bead’s click opens', 'Shortcut', 'Waiting', 'Finished', 'For You posts', 'Steering words'],
+    terminal: ['Terminal colours', 'Import theme…', 'Font', 'Size', 'Optimistic typing', 'Keyboard height', 'Key preview', 'Haptics', 'Key repeat', 'Smart tap zones', 'Fit wide terminals'],
+    routing: ['Extended context (262k)', 'Pick a model', 'Test the model', 'Try routing'],
+    guard: ['Permission Guard'],
+    projects: ['Find folders in', 'Added from the Ask bar', 'New folders go in', 'Folder index'],
+    machines: ['Your machines', 'Move every session', 'Move itself here', 'Take files from this desktop', 'Run commands on this desktop', 'Add a machine'],
+    profiles: ['New sessions start as', 'Accounts', 'Add a profile', 'Start new sessions on'],
+    phone: ['Let your phone reach Reflex', 'Tailscale HTTPS', 'Pair a phone', 'Sign out every phone and browser', 'Sign out this browser'],
+    setup: ['Your setup', 'This desktop', 'Check again', 'Updates', 'About'],
+  }
+
+  function rowHits(pane, query) {
+    const q = norm(query)
+    if (!pane || !q) return []
+    const labels = ROW_LABELS[pane.id] || []
+    return labels.filter((l) => norm(l).includes(q)).slice(0, 2)
   }
 
   function filterPanes(query, linux) {
@@ -259,6 +284,17 @@
       back: cur.back.concat(cur.pane).slice(-50),
       forward: [],
     }
+  }
+
+  // The browser's back or forward landed on a pane: step the nav there when it
+  // is the next one either way, else jump (history and nav then differ).
+  function travelTo(nav, id, linux) {
+    const found = paneById(id, linux)
+    if (!found) return nav
+    const cur = nav && paneById(nav.pane, linux) ? nav : null
+    if (cur && cur.back[cur.back.length - 1] === found.id) return travel(cur, 'back', linux)
+    if (cur && cur.forward[cur.forward.length - 1] === found.id) return travel(cur, 'forward', linux)
+    return openPane(nav, found.id, linux)
   }
 
   function travel(nav, dir, linux) {
@@ -309,8 +345,66 @@
   // as a warning: "always" runs a sandbox's commands here without asking.
   function approvalFooter(run) {
     return run === 'always'
-      ? {text: 'Commands from boat and instabox sandboxes run here without asking.', warn: true}
-      : {text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.', warn: false}
+      ? {
+          text: 'Commands from any machine run here without asking. What an agent there read could steer what runs here.',
+          warn: true,
+        }
+      : {text: 'Commands from sandboxes ask, unless you choose Always allow.', warn: false}
+  }
+
+  const SIGN_IN_RE = /sign.?in|log.?in|auth|credential|permission denied|publickey|token/i
+  const UPDATE_RE = /update|upgrade|outdated|too old|incompatible/i
+  const UNREACHABLE_RE = /unreach|timed? ?out|refused|no route|resolve|down|closed|lost|reset/i
+
+  function machineAdvice(res, host) {
+    const ok = Boolean(res && res.ok)
+    const raw = String((res && res.text) || '').trim()
+    const first = raw.split('\n').find((l) => l.trim()) || ''
+    const h = String(host || '')
+    if (ok) return {ok: true, text: 'Signed in, and hc is there. Add it.', cmd: ''}
+    if (/hc isn't on it/i.test(raw)) return {ok: false, text: "Signed in, but hc isn't on it.", cmd: ''}
+    if (/Nothing answers SSH/i.test(raw)) return {ok: false, text: 'Nothing answers ssh there. Turn on sshd on that machine.', cmd: ''}
+    if (/know this one's SSH key/i.test(raw)) {
+      return {
+        ok: false,
+        text: "This desktop's key isn't on it yet. Run the line below once with its password, then Test again.",
+        cmd: 'ssh-copy-id ' + h,
+      }
+    }
+    if (/hasn't met that one|key changed/i.test(raw)) {
+      return {
+        ok: false,
+        text: "This desktop hasn't met it yet, or its key changed. Run the line below once, check the fingerprint, then Test again.",
+        cmd: 'ssh ' + h,
+      }
+    }
+    if (/Can't reach it/i.test(raw)) return {ok: false, text: "Can't reach it. Is it awake, and on your network or tailnet?", cmd: ''}
+    if (/allows only some users/i.test(raw)) return {ok: false, text: 'It let you in, then closed the connection. Its sshd allows only some users.', cmd: ''}
+    return {ok: false, text: first || 'ssh did not get through.', cmd: ''}
+  }
+
+  function machineStatus(row, agentCount) {
+    const r = row && typeof row === 'object' ? row : {}
+    const n = Number.isFinite(agentCount) ? agentCount : 0
+    const agents = n === 0 ? 'No agents' : n === 1 ? '1 agent' : n + ' agents'
+    const blob = [r.reason, r.state, r.why].filter((x) => typeof x === 'string' && x).join(' ')
+    if (r.enabled === false) return {tone: 'idle', text: 'Off in hc', retry: false, busy: false}
+    if (r.link === 'connecting') return {tone: 'busy', text: 'Connecting…', retry: true, busy: true}
+    if (SIGN_IN_RE.test(blob)) return {tone: 'warn', text: 'Sign-in needed there', retry: true, busy: false}
+    if (r.link === 'connected') {
+      const hcState = typeof r.state === 'string' ? r.state : ''
+      if (hcState && hcState !== 'connected' && UPDATE_RE.test(blob)) {
+        return {tone: 'warn', text: 'Its hc needs an update', retry: false, busy: false}
+      }
+      if (hcState && hcState !== 'connected' && r.why) return {tone: 'warn', text: String(r.why), retry: true, busy: false}
+      if (!hcState) return {tone: 'ok', text: 'herdr tunnel · ' + agents, retry: false, busy: false}
+      return {tone: 'ok', text: agents, retry: false, busy: false}
+    }
+    if (r.link === 'down' && r.reason && UNREACHABLE_RE.test(blob)) {
+      return {tone: 'warn', text: "Can't reach it. Is it awake, and on your tailnet?", retry: true, busy: false}
+    }
+    if (r.link === 'down' && r.reason) return {tone: 'warn', text: String(r.reason), retry: true, busy: false}
+    return {tone: 'idle', text: 'Away · not reachable over ssh', retry: true, busy: false}
   }
 
   // Setup's live checks (SettingsView.swift:2446 CheckRow), as
@@ -376,13 +470,27 @@
     if (phase === 'failed') {
       return {line: err ? `reflexd didn't come back \u00b7 ${err}` : "reflexd didn't come back", tone: 'waiting'}
     }
-    if (v.offline) return {line: 'reflexd stopped', tone: 'idle'}
+    if (v.offline) return {line: 'reflexd stopped', tone: 'waiting'}
     // Not offline and no state yet is the page still connecting, as at every
     // boot: it has not heard that reflexd is down.
     if (!v.hasState) return {line: 'connecting\u2026', tone: 'idle'}
     const n = Math.floor(Number(v.agents))
     const count = Number.isFinite(n) && n > 0 ? n : 0
     return {line: count === 1 ? '1 agent' : `${count} agents`, tone: 'done'}
+  }
+
+  function daemonRow(s) {
+    const v = s || {}
+    const phase = String(v.phase == null ? '' : v.phase)
+    const err = String(v.error == null ? '' : v.error).trim()
+    const stopped = 'It starts again by itself in a few seconds.'
+    const owns = 'Owns what the rail and this app show.'
+    if (phase === 'restarting') return {title: 'Restarting\u2026', detail: owns, tone: 'idle'}
+    if (phase === 'failed' || v.offline) return {title: 'Stopped', detail: err || stopped, tone: 'waiting'}
+    if (!v.hasState) return {title: 'Connecting\u2026', detail: owns, tone: 'idle'}
+    const n = Math.floor(Number(v.agents))
+    const count = Number.isFinite(n) && n > 0 ? n : 0
+    return {title: `Running \u00b7 ${count === 1 ? '1 agent' : `${count} agents`}`, detail: owns, tone: 'done'}
   }
 
   // The one client for queued actions: queues a reflex-actions job through
@@ -460,12 +568,25 @@
 
   const JEV_PROVIDERS = [
     {id: 'typesafe', name: 'TypeSafe Jev', subtitle: 'Direct Jev API'},
-    {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1 · 0.10+'},
-    {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna · 0.10+'},
-    {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap · jev-fabric 0.7+'},
+    {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1', min: '0.10.0'},
+    {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna', min: '0.10.0'},
+    {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap', min: '0.7.0'},
     {id: 'openrouter', name: 'OpenRouter', subtitle: 'OpenRouter gateway'},
     {id: 'vercel', name: 'Vercel', subtitle: 'AI Gateway'},
   ]
+
+  function versionAtLeast(have, min) {
+    const a = String(have || '').split('.').map((x) => parseInt(x, 10) || 0)
+    const b = String(min || '').split('.').map((x) => parseInt(x, 10) || 0)
+    for (let i = 0; i < 3; i++) {
+      if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0)
+    }
+    return true
+  }
+
+  function providerTooOld(provider, jevVersion) {
+    return Boolean(provider && provider.min && jevVersion && !versionAtLeast(jevVersion, provider.min))
+  }
 
   const HOOK_HARNESS_LIST = ['claude', 'codex', 'pi', 'opencode', 'agy']
 
@@ -485,6 +606,65 @@
       }
     }
     return any ? out : null
+  }
+
+  function setupBoardRows(checks, ctx) {
+    const c = ctx && typeof ctx === 'object' ? ctx : {}
+    const by = {}
+    for (const r of Array.isArray(checks) ? checks : []) if (r && typeof r.id === 'string') by[r.id] = r
+    const rows = []
+    const plural = (n) => (n === 1 ? '1 agent' : n + ' agents')
+    if (by.hc) {
+      const ok = by.hc.ok === true
+      rows.push({
+        id: 'hc',
+        title: ok ? 'hc running' : 'hc not running',
+        detail: ok && Number.isFinite(c.agents) ? plural(c.agents) : by.hc.detail,
+        ok,
+        action: '',
+      })
+    }
+    const tok = by['your-token']
+    if (tok) {
+      const ok = tok.ok === true
+      rows.push({id: 'reflexd', title: ok ? 'Reflex answering' : 'Reflex not answering', detail: ok ? 'With your token.' : tok.detail, ok, action: ''})
+    }
+    const key = by['decision-key']
+    if (key) {
+      const ok = key.ok === true
+      rows.push({
+        id: 'decision-key',
+        title: 'Decision key',
+        detail: ok ? 'Saved in your keyring.' : 'Not set. Add it in Routing.',
+        ok,
+        action: ok ? '' : 'routing',
+      })
+    }
+    if (c.jevVersion) rows.push({id: 'jev-fabric', title: 'jev-fabric', detail: c.jevVersion + '.', ok: true, action: ''})
+    const kinds = Array.isArray(c.installed) ? [...new Set(c.installed.map((x) => String(x || '').split('[')[0].trim()).filter(Boolean))] : []
+    if (kinds.length) {
+      rows.push({id: 'agents', title: 'Agents on this desktop', detail: kinds.join(', '), more: c.statusDetail || '', ok: true, action: ''})
+    }
+    if (c.railKnown) {
+      rows.push({
+        id: 'rail',
+        title: 'Rail',
+        detail: c.railOff ? 'Not on the bar. Put it back in Rail.' : 'On the bar.',
+        ok: !c.railOff,
+        action: c.railOff ? 'rail' : '',
+      })
+    }
+    const hooks = by['guard-hooks']
+    if (hooks) {
+      const off = /^off\b/.test(hooks.detail)
+      rows.push({id: 'guard-hooks', title: 'Guard hooks', detail: off ? 'Not installed.' : 'Installed for ' + hooks.detail.replace(/, ([^,]*)$/, ' and $1') + '.', ok: !off, action: ''})
+    }
+    const pi = by['pi-extension']
+    if (pi) {
+      const ok = pi.ok === true
+      rows.push({id: 'pi-extension', title: 'pi extension', detail: ok ? 'Installed.' : 'Not installed.', ok, action: ''})
+    }
+    return rows
   }
 
   function parseToolUpdatesData(raw) {
@@ -514,15 +694,24 @@
     paneById,
     openPane,
     travel,
+    travelTo,
     APPROVALS,
     approvalValue,
     approvalFooter,
+    machineStatus,
+    machineAdvice,
+    setupBoardRows,
+    rowHits,
+    ROW_LABELS,
     aboutVersion,
     daemonLine,
+    daemonRow,
     queueAction,
     HARNESS_ORDER,
     sortHarnesses,
     JEV_PROVIDERS,
+    versionAtLeast,
+    providerTooOld,
     HOOK_HARNESS_LIST,
     parseHooksStatus,
     parseToolUpdatesData,

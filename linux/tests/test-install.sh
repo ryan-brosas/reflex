@@ -347,8 +347,9 @@ assert h["mouse"] == {"enabled": True, "mods": "Control"}
 assert h["binding"] == {"key": "O", "mods": "Control|Shift"}
 assert "action" not in h
 rx = re.compile(h["regex"])
-for u in ("https://example.com/a", "http://127.0.0.1:47823", "file:///tmp/notes.txt", "mailto:you@example.com"):
+for u in ("https://example.com/a", "http://127.0.0.1:47823", "mailto:you@example.com"):
     assert rx.search(u), f"regex missed {u}"
+assert not rx.search("file:///tmp/notes.txt"), "regex matches a file link"
 PY
 
 # Fixture 2: Idempotent on rerun.
@@ -416,6 +417,18 @@ printf '[url]\n%s\n' "launch = custom \${url}" > "$foot_ini"
 XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-foot-hints > /dev/null
 grep -qF "launch = custom \${url}" "$foot_ini" || fail "foot.ini overwrote existing launch"
 ! grep -qF 'launch = xdg-open' "$foot_ini" || fail "foot.ini appended duplicate launch"
+
+# --configure-kitty-hints maps ctrl+click once and respects an existing map.
+mkdir -p "$d/cfg/kitty"
+kitty_conf=$d/cfg/kitty/kitty.conf
+printf 'font_size 11\n' >"$kitty_conf"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-kitty-hints > /dev/null
+grep -qF 'mouse_map ctrl+left click ungrabbed mouse_handle_click link' "$kitty_conf" || fail "kitty.conf did not add the ctrl+click map"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-kitty-hints > /dev/null
+[ "$(grep -c '^mouse_map ctrl+left' "$kitty_conf")" -eq 1 ] || fail "kitty.conf rerun duplicated the map"
+printf 'mouse_map ctrl+left click ungrabbed mouse_handle_click selection\n' >"$kitty_conf"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-kitty-hints > /dev/null
+! grep -qF 'handle_click link' "$kitty_conf" || fail "kitty.conf overwrote the user's ctrl+left map"
 
 # The Ask bar's chord (SettingsView-1.4, Hotkey-1.1/1.2): wire-up in install.sh
 # and real execution of install.sh's own Ask-bar bind + crib functions against
@@ -495,7 +508,7 @@ assert_key "SUPER+ALT+R" "SUPER+R taken"
 grep -qF 'o.bind("SUPER + ALT + R", "Reflex Ask", { ipc = "reflex.rail.ask" })' "$binds" ||
   fail "SUPER+R taken did not append SUPER+ALT+R"
 [ "$(wc -l < "$hypr_log")" -eq 1 ] || fail "SUPER+ALT+R fallback did not reload Hyprland"
-grep -qxF 'Ask bar: SUPER+ALT+R' "$d/out" || fail "fallback did not echo SUPER+ALT+R"
+grep -qxF 'Ask bar: SUPER+ALT+R (SUPER+R was already another shortcut)' "$d/out" || fail "fallback did not echo SUPER+ALT+R with its reason"
 grep -q 'SUPER+ALT+R *the Ask bar' "$d/out" || fail "fallback crib missing SUPER+ALT+R"
 ! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "fallback crib wrongly named SUPER+R"
 
@@ -508,6 +521,15 @@ assert_key "taken" "both taken"
 [ ! -s "$hypr_log" ] || fail "both taken still reloaded Hyprland"
 ! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "both taken crib wrongly named SUPER+R"
 grep -q 'omarchy-shell reflex\.rail ask.*the Ask bar' "$d/out" || fail "both taken crib missing unbound hint"
+grep -qxF 'Ask bar: no key. SUPER+R and SUPER+ALT+R are both taken. Click the Ask glyph, or see Settings › Rail.' "$d/out" || fail "both taken did not say so as the board does"
+
+# 3b. A chord was held before but its line is gone: it is back, and says why.
+printf '%s\n' '[]' > "$hypr_json"
+printf '%s\n' '-- user binds' > "$binds"
+printf '%s\n' 'SUPER+R' > "$d/share/ask-key"
+run_ask
+assert_key "SUPER+R" "line gone"
+grep -qxF "Ask bar: SUPER+R (its line was gone from your key bindings, so it’s back)" "$d/out" || fail "re-added line did not say it was gone: $(cat "$d/out")"
 
 # 4. Hyprland silent -> records unasked, binds nothing, crib never names SUPER+R.
 printf '%s\n' '-- user binds' > "$binds"
@@ -516,6 +538,7 @@ assert_key "unasked" "Hyprland silent"
 ! grep -q 'reflex\.rail\.ask' "$binds" || fail "Hyprland silent still wrote a bind line"
 ! grep -q 'SUPER+R *the Ask bar' "$d/out" || fail "unasked crib wrongly named SUPER+R"
 grep -q 'omarchy-shell reflex\.rail ask.*the Ask bar' "$d/out" || fail "unasked crib missing unbound hint"
+grep -qxF "Ask bar: no key. Hyprland didn’t answer. Install again from inside Omarchy." "$d/out" || fail "silent Hyprland did not say so as the board does"
 
 # 5. Missing bindings.lua -> records missing, does not create file, crib never names SUPER+R.
 rm -f "$binds"

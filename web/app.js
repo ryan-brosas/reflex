@@ -592,6 +592,7 @@
   let approvalsBusy = false
   let daemonSettingsError = ''
   let daemonSettingsBusy = false
+  let settingsSaveBusy = false
   let extraFolders = []
   let extraFoldersLoaded = false
   let daemonLogText = ''
@@ -600,23 +601,33 @@
   let hotkeyBusy = false
   let routeKeyBusy = ''
   let routeKeyNote = ''
-  const routeSavedKeys = new Set()
-  const routeRemovedKeys = new Set()
+  let routeKeys = null
+  let routeKeyWatch = null
   let newRootDraft = ''
+  let rootsModeDraft = ''
+  let settingsPhonePane = false
+  let rootsAddError = ''
+  let reindexPhase = ''
+  let reindexDoneCount = null
+  let reindexDoneAt = 0
   let machineAddHost = ''
   let machineTestOut = null
   let machineBusy = ''
   let confirmMachineRemove = ''
   let moveBusy = false
+  let moveLines = []
+  let machineMenuFor = ''
+  let machineRemoveError = ''
   let profilesPollTimer = null
   let profilesRefreshing = false
   let pairResult = null
   let pairBusy = false
+  let pairSheetOpen = false
+  let pairTickTimer = null
   let pairActionError = ''
   let pairStartedAt = 0
   let pairExpiresAt = 0
   let pairPollTimer = null
-  let confirmRotateToken = false
   let rotateBusy = false
   let tailscaleBusy = false
   let updatesBusy = false
@@ -635,12 +646,17 @@
   let feedPrefsDirty = false
   let feedPrefsBusy = false
   let profActionBusy = ''
-  let confirmProfRemove = ''
-  let addMachineOpen = false
-  let aboutDiscOpen = false
+  let profSigningIn = ''
+  let profSignTimer = null
+  let profPickBusy = ''
+  let profPickFail = null
+  let addMachineOpen = true
+  let updateResults = {}
+  let toolUpdatesAt = 0
   const armedDanger = new Map() // key -> {until, timer}
   const keptOpenSet = new Set()
-  const rowSaveState = new Map() // key -> {state, retryFn, timer}
+  const rowSaveState = new Map() // key -> {state, retryFn, reason, timer}
+  let reconnecting = false
   const REPORTING_HARNESSES = ['claude', 'pi', 'pi-fabric']
   const APPROVALS_FRESH_MS = 10_000
 
@@ -776,7 +792,7 @@
     const raw = pathOnMachine(p)
     return raw.split('/').filter(Boolean).pop() || raw || String(p || '')
   }
-  const word = {working: 'Working', blocked: 'Needs you', done: 'Done', idle: 'Idle'}
+  const word = {working: 'Working', blocked: 'Waiting', done: 'Done', idle: 'Idle'}
   const norm = (s) => (word[s] ? s : 'idle')
   const asks = (i) => i.options && i.options.length > 0
   const ago = (ms) => {
@@ -1375,6 +1391,8 @@
     try {
       const r = await fetch('/updates.tsv', {cache: 'no-store'})
       toolUpdates = r.ok ? parseToolUpdates(await r.text()) : []
+      const lm = r.ok ? Date.parse(r.headers && r.headers.get ? r.headers.get('last-modified') || '' : '') : NaN
+      if (Number.isFinite(lm)) toolUpdatesAt = lm
     } catch {
       toolUpdates = []
     }
@@ -2493,7 +2511,7 @@
     return (m ? m + ':' : '') + p
   }
 
-  function beginStarting(cwd, kind, profile, dispatchId) {
+  function beginStarting(cwd, kind, profile, dispatchId, stage = 'starting…') {
     const before = new Set(((state && state.agents) || []).map((a) => a.pane))
     pendingStarts.push({
       id: 'start:' + ++pendingStartSeq,
@@ -2502,7 +2520,9 @@
       kind: String(kind || ''),
       profile: String(profile || ''),
       machine: pathMachine(cwd),
-      stage: 'starting…',
+      stage,
+      failed: '',
+      settledAt: 0,
       dispatchId: typeof dispatchId === 'number' ? dispatchId : null,
       before,
     })
@@ -2534,7 +2554,13 @@
       // receipt whose pane never appears gets a 6 s grace window (Mac
       // Client.reconcileStarting).
       const r = s.dispatchId == null ? null : receipts.find((x) => x && String(x.id) === String(s.dispatchId))
-      if (r && !r.ok) continue
+      if (r && !r.ok) {
+        s.failed = String(r.detail || '').trim() || 'failed'
+        if (!s.settledAt) s.settledAt = now
+        else if (now - s.settledAt > START_SETTLE_MS) continue
+        keep.push(s)
+        continue
+      }
       if (agents.some((a) => a && !s.before.has(a.pane) && placeOfAgent(a) === placeOf(s.cwd))) continue
       if (r && r.ok) {
         const d = String(r.detail || '')
@@ -2592,7 +2618,7 @@
     const summary = state
       ? fleetSummary({
           agents: state.agents.length,
-          starting: pendingStarts.length,
+          starting: pendingStarts.filter((st) => !st.failed).length,
           working,
           waiting: qsCount,
           stopped: stoppedSessions.length,
@@ -2603,7 +2629,7 @@
       : offline
         ? `<span class="chip bad">Offline</span>`
         : !state.herdr
-          ? `<span class="chip bad">Core offline</span>`
+          ? `<span class="chip bad">hc isn't running</span>`
           : `<span class="chip sum" title="${esc(summary)}">${glyph(working || pendingStarts.length ? 'working' : state.agents.length ? 'done' : 'idle')}<span class="chip-text">${esc(summary)}</span></span>`
 
     return `<header class="top">
@@ -2690,14 +2716,15 @@
     const ups = s.inbox.filter((i) => !asks(i))
     const topHtml = renderTopBar()
 
-    // Needs You cards
+    // Waiting cards
     let needsHtml = ''
     if (qs.length) {
-      needsHtml += `<div class="section"><div class="label">Needs you <span class="n">${qs.length}</span></div>`
+      needsHtml += `<div class="section"><div class="label">Waiting <span class="n">${qs.length}</span></div>`
       needsHtml += qs
         .map((i) => {
           const pend = s.pending.find((p) => p.item === i.id)
           const g = gist(i.body)
+          const ask = askViewOf(i)
           const ag = s.agents.find((a) => a.pane === i.pane)
           const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((i.agent || '').split(' · ')[0], true)
           return `<div class="q${i.kind === 'route' ? ' route' : ''}${fresh('q' + i.id)}">
@@ -2706,15 +2733,20 @@
               ${i.pane ? `<button type="button" class="open" data-open="${esc(i.pane)}">Open</button>` : ''}
               <button type="button" class="x" data-dismiss="${i.id}" aria-label="Dismiss">${xIcon}</button>
             </div>
-            ${g ? `<div class="gist">${esc(g)}</div>` : ''}
+            ${ask && ask.header ? `<div class="ask-badge">${esc(ask.header)}</div>` : ''}${g ? `<div class="gist">${esc(g)}</div>` : ''}
             ${
               pend
                 ? `<div class="sent">${glyph('working')} ${esc(pend.label.replace(/^→ /, ''))}</div>`
                 : `<div class="opts">${i.options
-                    .map(
-                      (o) =>
-                        `<button type="button" class="opt" data-item="${i.id}" data-key="${esc(o.key)}" data-pane="${esc(i.pane || '')}"><span class="key">${esc(o.key)}</span><span>${esc(o.label)}</span></button>`,
-                    )
+                    .map((o) => {
+                      const c = ask && ask.choices ? ask.choices[o.key] : null
+                      const label = c ? c.label : o.label
+                      const detail = c && c.detail ? c.detail : ''
+                      const body = detail
+                        ? `<span class="opt-body"><span>${esc(label)}</span><span class="detail">${esc(detail)}</span></span>`
+                        : `<span>${esc(label)}</span>`
+                      return `<button type="button" class="opt" data-item="${i.id}" data-key="${esc(o.key)}" data-pane="${esc(i.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
+                    })
                     .join('')}</div>`
             }
           </div>`
@@ -2777,7 +2809,7 @@
         }
       }
       // Mac EdgeStrip: past eight agents the strip narrows the list by state,
-      // each chip counted ("All 14", "Working 3", "Needs you 1", "Idle 8").
+      // each chip counted ("All 14", "Working 3", "Waiting 1", "Idle 8").
       if (s.agents.length > 8) {
         filtersHtml += `<button type="button" class="pill" data-fstatus="all" aria-pressed="${filterStatus === 'all'}">All ${s.agents.length}</button>`
         for (const k of ['blocked', 'working', 'done', 'idle']) {
@@ -2896,12 +2928,12 @@
             return true
           })
     const startRowHtml = (st) =>
-      `<div class="row starting">
-        ${glyph('working')}
+      `<div class="row starting${st.failed ? ' failed' : ''}">
+        ${glyph(st.failed ? 'blocked' : 'working')}
         ${harnessLogoTile(st.kind)}
         <div class="text">
           <div class="t1"><span>${esc(leaf(st.cwd))}</span>${st.profile ? `<span class="pchip">${esc(st.profile)}</span>` : ''}${st.machine ? `<span class="mchip">${esc(st.machine)}</span>` : ''}</div>
-          <div class="t2">${esc(st.kind)} · ${esc(st.stage)}</div>
+          <div class="t2">${st.failed ? `Couldn't start · ${esc(st.failed)}` : `${esc(st.kind)} · ${esc(st.stage)}`}</div>
         </div>
       </div>`
 
@@ -2919,7 +2951,7 @@
       bodyHtml += `<div class="section"><div class="label">Agents ${agents.length ? `<span class="n">${agents.length}</span>` : ''}<button type="button" class="act" data-new-session>+ New / Resume</button></div>`
       bodyHtml += agents.length
         ? listHtml
-        : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Try clearing your search or filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
+        : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Clear the search or the filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
       bodyHtml += `</div>`
     }
 
@@ -2945,7 +2977,7 @@
     } else if (!qs.length && s.agents.length) {
       bodyHtml += `<div class="section"><div class="group allclear">
         <svg width="22" height="22" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="10" stroke="currentColor" stroke-width="1.6"/><path d="m6.5 11.2 3 3 6-6.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <div><b>All clear</b><span>Nothing needs you right now.</span></div>
+        <div><b>Nothing is waiting for you</b><span>When an agent asks or posts, it shows here.</span></div>
       </div></div>`
     }
 
@@ -2970,7 +3002,7 @@
   function renderAgentsInto(shell) {
     if (!state) {
       agentsMounted = false
-      shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? (linuxHubHere() ? 'Cannot reach your desktop' : 'Cannot reach your Mac') : 'Connecting to reflexd…'}</b>${offline ? 'Check Tailscale or Wi-Fi and pull to refresh.' : 'Loading live agents and inbox.'}</div></div></div>`
+      shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? "Can't reach Reflex" : 'Connecting to reflexd…'}</b>${offline ? 'Check that reflexd is running and that Tailscale or Wi-Fi is up.' : 'Loading live agents and inbox.'}</div></div></div>`
       return
     }
     syncFeedLiveReplyTick()
@@ -3442,10 +3474,17 @@
     }
   }
 
+  const AWAKE_MODE_WORDS = {
+    agents: 'So an agent working through the night isn\u2019t stopped by sleep. Lets go a minute after the last one stops.',
+    always: 'As long as Reflex runs.',
+    off: 'This desktop sleeps as usual.',
+  }
+
   function awakeText(s) {
-    if (!s) return ''
-    if (s.holding) return `Awake — ${s.why || 'holding'}`
-    return `Not holding: ${s.why || (s.mode === 'off' ? 'keep awake is off' : 'no agent is working')}`
+    if (!s) return 'Keep awake isn\u2019t reporting. It starts when the rail connects to Reflex.'
+    if (s.holding) return `Awake \u00b7 ${s.why || 'holding'}`
+    if (s.battery && s.percent !== null && /^On battery/.test(s.why)) return `Let go \u00b7 battery at ${s.percent}%`
+    return `Not holding \u00b7 ${s.why || (s.mode === 'off' ? 'keep awake is off' : 'no agent is working')}`
   }
 
   async function refreshAwake() {
@@ -3459,13 +3498,101 @@
     if (activeTab === 'settings' && awakeText(awakeState) !== before) render()
   }
 
-  // RoutingPane.pingHeadline: what the last live test said.
-  function routeTestLine() {
-    if (!routePing) return 'Not tested yet.'
-    if (routePing.state === 'testing') return 'Asking…'
-    if (routePing.state === 'ok') return `Answering · ${routePing.ms} ms`
-    if (routePing.state === 'failed') return `Isn't answering: ${routePing.error}`
-    return 'reflexd is not answering yet.'
+  function routeProviderList() {
+    return settingsRegistry()?.JEV_PROVIDERS || []
+  }
+
+  function routeProviderTooOld(p) {
+    const rx = settingsRegistry()
+    return Boolean(rx && rx.providerTooOld(p, routeKeys ? routeKeys.jevVersion : ''))
+  }
+
+  function routeProviderName() {
+    const id = currentSettingsObj().jevProvider || 'typesafe'
+    const p = routeProviderList().find((x) => x.id === id)
+    return p ? p.name : 'TypeSafe Jev'
+  }
+
+  function routeActiveTooOld() {
+    const id = currentSettingsObj().jevProvider || 'typesafe'
+    return routeProviderTooOld(routeProviderList().find((x) => x.id === id))
+  }
+
+  function routePillHtml() {
+    const check =
+      '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
+    if (routeActiveTooOld()) return '<span class="route-pill warn">Update needed</span>'
+    if (!routePing) return '<span class="route-pill">Not tested</span>'
+    if (routePing.state === 'testing') return '<span class="route-pill">Testing…</span>'
+    if (routePing.state === 'ok') return `<span class="route-pill ok">${check}${routePing.ms} ms</span>`
+    return '<span class="route-pill warn">Offline</span>'
+  }
+
+  function routeDecisionHtml() {
+    const name = routeProviderName()
+    const ver = routeKeys && routeKeys.jevVersion ? `<span class="route-ver">jev-fabric ${esc(routeKeys.jevVersion)}</span>` : ''
+    const sub = 'Asks one typed question per request. No chat model rewrites your words.'
+    const testing = Boolean(routePing && routePing.state === 'testing')
+    let head = `<b>${esc(name)}</b>`
+    let tone = 'idle'
+    let extra = ''
+    if (routeActiveTooOld()) {
+      head = '<b>jev-fabric is too old for ' + esc(name) + '.</b>'
+      tone = 'waiting'
+      extra = '<button type="button" class="btn sm" data-route-open-setup>Open Setup</button>'
+    } else if (!routePing) {
+      head = `<b>${esc(name)}</b>`
+    } else if (testing) {
+      head = `<b>Asking ${esc(name)}…</b>`
+      tone = 'working'
+    } else if (routePing.state === 'ok') {
+      head = `<b>Answering via ${esc(name)}</b>${ver}`
+      tone = 'done'
+    } else {
+      head = `<b>${esc(name)} isn\u2019t answering</b>`
+      tone = 'waiting'
+    }
+    const reason = routePing && routePing.state === 'failed' ? `<span class="is-amber">${esc(routePing.error)}</span>` : `<span>${sub}</span>`
+    const test = extra || `<button type="button" class="btn sm" data-route-test${testing ? ' disabled' : ''}>${testing ? 'Testing…' : 'Test'}</button>`
+    return `<div class="daemon-id">${glyph(tone)}<span>${head}${reason}${testing ? '<i class="thinking-line"></i>' : ''}</span></div><div class="pref-ctl">${test}</div>`
+  }
+
+  function routeKeysLoad(data) {
+    if (!data || !Array.isArray(data.providers)) return false
+    routeKeys = {
+      providers: data.providers.map((x) => ({id: String(x.id), active: x.active === true, keySaved: x.keySaved === true})),
+      credentialCommand: data.credentialCommand === true,
+      jevVersion: typeof data.jevVersion === 'string' ? data.jevVersion : '',
+    }
+    return true
+  }
+
+  async function loadRouteKeys() {
+    if (!authed || !linuxHubHere()) return
+    const before = JSON.stringify(routeKeys)
+    try {
+      const r = await runAction('routeProviders')
+      if (r && r.ok) routeKeysLoad(r.data)
+    } catch {}
+    if (routingPaneVisible() && JSON.stringify(routeKeys) !== before) render()
+  }
+
+  function loadRouteState() {
+    void loadMemory()
+    void loadRouteKeys()
+  }
+
+  function watchRouteKeys() {
+    if (routeKeyWatch) clearInterval(routeKeyWatch)
+    let n = 0
+    routeKeyWatch = setInterval(() => {
+      n++
+      void loadRouteKeys()
+      if (n >= 20 || !routingPaneVisible()) {
+        clearInterval(routeKeyWatch)
+        routeKeyWatch = null
+      }
+    }, 3000)
   }
 
   function setupLatencyLabel() {
@@ -3476,8 +3603,10 @@
   }
 
   function paintRouteTest() {
-    const el = $('routeTest')
-    if (el) el.textContent = routeTestLine()
+    const el = $('routeDecision')
+    if (el) el.innerHTML = routeDecisionHtml()
+    const pill = $('routePill')
+    if (pill) pill.innerHTML = routePillHtml()
     const lat = $('setupLatency')
     if (lat) lat.textContent = setupLatencyLabel()
   }
@@ -3492,7 +3621,7 @@
       routePing =
         res && res.ok === true
           ? {state: 'ok', ms: Number(res.ms) || 0}
-          : {state: 'failed', error: String((res && res.error) || 'no answer')}
+          : {state: 'failed', error: String((res && res.error) || 'Check the key above.')}
     } catch {
       routePing = {state: 'failed', error: 'reflexd is not answering yet.'}
     }
@@ -3502,10 +3631,12 @@
   // The Mac's actionSymbol (RoutingPane.swift:1158): a row leads with a mark
   // for what would happen, and its title says the word.
   function routeActionSymbol(type) {
-    if (type === 'prompt') return {sym: '▮', what: 'Send'}
-    if (type === 'spawn') return {sym: '⊞', what: 'New agent'}
-    if (type === 'resume') return {sym: '↺', what: 'Resume'}
-    return {sym: '→', what: 'Run'}
+    const svg = (body) =>
+      `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+    if (type === 'spawn') return {sym: svg('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'), what: 'New agent'}
+    if (type === 'resume') return {sym: svg('<polyline points="1 4 1 10 7 10"/><path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/>'), what: 'Resume'}
+    const arrow = svg('<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>')
+    return {sym: arrow, what: type === 'prompt' ? 'Send' : 'Run'}
   }
 
   // ProbeResultCard: "Would route" or "Would ask you", the pick and why, the
@@ -3557,14 +3688,14 @@
     routeProbeBusy = true
     routeProbeResult = null
     routeProbeError = ''
-    paintRouteCard('<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>')
+    paintRouteCard(`<div class="route-wait"><i class="thinking-line"></i>Asking ${esc(routeProviderName())} to rank your agents and folders\u2026</div>`)
     try {
       const res = await api('/api/candidates', {text})
       const err = (res && res.ok === false && (res.error || 'Routing unavailable')) || (res && res.decision && res.decision.error) || ''
-      if (!res || res.ok === false || err) routeProbeError = String(err || 'Routing unavailable')
+      if (!res || res.ok === false || err) routeProbeError = `${routeProviderName()} isn\u2019t answering. Check the key above.`
       else routeProbeResult = res
     } catch {
-      routeProbeError = 'reflexd is not answering yet.'
+      routeProbeError = `${routeProviderName()} isn\u2019t answering. Check the key above.`
     }
     routeProbeBusy = false
     paintRouteCard(routeCardHtml())
@@ -3819,6 +3950,26 @@
     if (activeTab === 'settings') render()
   }
 
+  function watchProfileLogin(spec) {
+    profSigningIn = spec
+    if (profSignTimer) clearInterval(profSignTimer)
+    let n = 0
+    profSignTimer = setInterval(async () => {
+      n++
+      try {
+        await runAction('profilesRefresh')
+        await refreshProfiles(true)
+      } catch {}
+      const row = profileLoginRows().find((r) => r.profile === spec)
+      if ((n >= 2 && loginWorks(row) === true) || n >= 20) {
+        clearInterval(profSignTimer)
+        profSignTimer = null
+        profSigningIn = ''
+        if (activeTab === 'settings') render(true)
+      }
+    }, 6000)
+  }
+
   function profileCard(spec) {
     const parts = splitHarnessSpec(spec)
     const kind = parts.kind
@@ -3865,13 +4016,17 @@
     const actionsHtml = canAct
       ? `<div class="prof-acts" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
           ${!isDefault ? `<button type="button" class="btn sm" data-prof-default="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>${profActionBusy === `default:${spec}` ? 'Setting…' : 'Make default'}</button>` : ''}
-          <button type="button" class="btn sm" data-prof-login="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>${profActionBusy === `login:${spec}` ? 'Signing in…' : 'Sign in'}</button>
-          ${
-            confirmProfRemove === spec
-              ? `<button type="button" class="btn sm danger armed" data-prof-remove-yes="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>Confirm Remove</button><button type="button" class="btn sm" data-prof-remove-no>Cancel</button>`
-              : `<button type="button" class="btn sm danger" data-prof-remove="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>Remove</button>`
-          }
-        </div>`
+          <button type="button" class="btn sm" data-prof-login="${esc(spec)}"${profActionBusy || profSigningIn === spec ? ' disabled' : ''}>${profActionBusy === `login:${spec}` || profSigningIn === spec ? 'Signing in…' : 'Sign in'}</button>
+          <button type="button" class="btn sm danger${isDangerArmed(`profRemove:${spec}`) ? ' armed' : ''}" data-prof-remove="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>Remove</button>
+        </div>${
+          isDangerArmed(`profRemove:${spec}`)
+            ? '<div class="prof-detail">Click again to remove it: its login and sessions here are deleted.</div>'
+            : ''
+        }${
+          profSigningIn === spec
+            ? `<div class="prof-detail">Finish the sign-in in the terminal that opened: <code>reflex profile login '${esc(spec)}'</code></div>`
+            : ''
+        }`
       : ''
     return (
       '<div class="prof-card"><div class="prof-top"><span class="prof-spec">' +
@@ -3910,15 +4065,17 @@
         const options = [''].concat(placeNames(place, h))
         const tint = HARNESS_TINT[h] || ''
         const opts = options
-          .map((n) => `<option value="${esc(n)}"${n === current ? ' selected' : ''}>${esc(n || 'your own')}</option>`)
+          .map((n) => `<option value="${esc(n)}"${n === current ? ' selected' : ''}>${esc(n || 'none')}</option>`)
           .join('')
-        const box = tint ? ` style="border-color:${tint}66"` : ''
+        const pickKey = `${place.name}|${h}`
+        const busy = profPickBusy === pickKey
+        const box = tint ? ` style="border-color:${tint}66;background:${tint}${current ? '26' : '0f'}"` : ''
         const head = tint ? ` style="color:${tint}"` : ''
         const tip = `Set what a bare ${h} on ${title} starts as`
         return (
-          `<span class="prof-pick" title="${esc(tip)}"${box}>` +
+          `<span class="prof-pick${busy ? ' busy' : ''}" title="${esc(tip)}"${box}>` +
           `<span class="prof-pick-h"${head}>${esc(h)}</span>` +
-          `<select class="set-select" style="min-width:96px" data-prof-pick="${esc(place.name)}|${esc(h)}">${opts}</select></span>`
+          `<select class="set-select" data-prof-pick="${esc(pickKey)}"${busy || !place.connected || !place.read && place.name ? ' disabled' : ''}>${opts}</select>${busy ? ROW_SPIN_SVG : ''}</span>`
         )
       })
       .join('')
@@ -3958,12 +4115,14 @@
         .map((spec) => {
           const on = spec === dflt
           const tip = on ? `New sessions start as ${spec}.` : `Set default harness to ${spec}`
-          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-harness="${esc(spec)}" aria-pressed="${on}" title="${esc(tip)}">${specHtml(spec)}</button>`
+          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-harness="${esc(spec)}" aria-pressed="${on}" title="${esc(tip)}"${savesOff() ? ' disabled' : ''}>${specHtml(spec)}</button>`
         })
         .join('') || '<span class="prof-none">No harness is offered yet.</span>') +
       '</div>'
     h +=
-      '<div class="prof-detail">Applies immediately when routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks one for one session.</div></div></div>'
+      '<div class="prof-detail">When routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks another for one session.</div>' +
+      rowSaveErrorHtml('harness') +
+      '<div class="prof-save">' + rowSaveHtml('harness') + '</div></div></div>'
 
     const cards = specs.map((spec) => profileCard(spec))
     if (!specs.length) {
@@ -3988,6 +4147,9 @@
     h += '</div></div>'
 
     h += '<div class="section"><div class="label">Default on each machine</div><div class="group">'
+    if (profPickFail) {
+      h += `<div class="prof-fail" role="alert"><span><b>Couldn\u2019t change it</b><span>${esc(profPickFail)}</span></span><button type="button" class="btn sm" data-prof-fail-ok>OK</button></div>`
+    }
     for (const place of machinePlaces()) h += machinePlaceRow(place)
     h +=
       '<div class="prof-detail">Choosing a profile updates that machine’s default immediately. A bare agent on that machine (claude, codex, agy…) starts in its default. A session stays in the profile it started in.</div></div></div>'
@@ -3995,9 +4157,7 @@
     const signIn = "reflex profile login 'claude[work]'"
     const seed = "reflex keys seed 'claude[work]'"
     h += '<div class="section"><div class="label">Add a profile</div><div class="group">'
-    h += here
-      ? '<div class="prof-detail">Sign in to a profile in a terminal, then hand it to this desktop to keep fresh and share.</div>'
-      : '<div class="prof-detail">Sign in to a profile in a terminal. It is kept under ~/.reflex/profiles on this desktop; a machine that keeps logins fresh hands it out (there: reflex keys seed).</div>'
+    h += '<div class="prof-detail">In a terminal: sign it in. It is kept under ~/.reflex/profiles on this machine.</div>'
     h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
     h += '</div></div>'
     if (linuxHubHere()) {
@@ -4005,10 +4165,13 @@
       const s = currentSettingsObj()
       const defMach = typeof s.defaultMachine === 'string' ? s.defaultMachine : (serverConfig.defaultMachine || '')
       const machChoices = ['', ...new Set([...knownMachines(), ...(defMach ? [defMach] : [])])]
+      const awayNames = new Set(machinePlaces().filter((p) => p.name && !p.connected).map((p) => p.name))
       h += `<div class="section"><div class="label">Start new sessions on</div><div class="group"><div class="pref-row">
-        <div><b>Default machine</b><span>Where new sessions start when no @machine is named.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-setting-select="defaultMachine"', machChoices.map((m) => [m, m || 'This desktop']), defMach, {disabled: daemonSettingsBusy})}${rowSaveHtml('defaultMachine')}</div>
-      </div></div></div>`
+        <div><span>When routing or the Ask bar starts a session and you named no machine. @vps in the Ask bar picks another for one session.</span></div>
+        <div class="pref-ctl"><div class="seg">${machChoices
+          .map((m) => `<button type="button" data-default-machine="${esc(m)}" aria-pressed="${m === defMach}"${savesOff() ? ' disabled' : ''}>${esc(m || 'This desktop')}${awayNames.has(m) ? ' (away)' : ''}</button>`)
+          .join('')}</div>${rowSaveHtml('defaultMachine')}</div>
+      </div>${rowSaveErrorHtml('defaultMachine')}<div class="prof-detail">The default machine sits with the default profile; reflexd reads it live, so the Ask bar and the phone obey it.</div></div></div>`
       h += keptDisclosureHtml('profiles', ['~/.local/share/reflex/web/profiles.json', '~/.local/share/reflex/profile-usage.json', '~/.local/share/reflex/settings.json'])
     }
     return h
@@ -4175,19 +4338,23 @@
   // A card, a picker or a switch: reflexd applies it now, and the bar writes
   // the same knobs into reflexd.env, so a restart comes back with what was
   // picked here.
-  async function saveGate(patch) {
+  async function saveGate(patch, rowKey = '') {
     if (gateBusy) return
     gateBusy = true
     gateNote = ''
     gateNoteIsReadErr = false
+    if (rowKey) {
+      setRowSave(rowKey, 'saving')
+      if (gatePaneVisible()) render(true)
+    }
     try {
       const out = await api('/api/gate/config', gateConfigBody({...gateKnobs(gateStatus), ...patch}))
       if (out && typeof out === 'object') gateStatus = out
+      if (rowKey) setRowSave(rowKey, 'saved')
     } catch (e) {
-      gateNote =
-        e && e.message === 'token'
-          ? 'Sign in again to change the Permission Guard.'
-          : "Could not change the Permission Guard; the bar's Peek writes reflexd.env directly."
+      const reason = e && e.message === 'token' ? 'Sign in again.' : 'Reflex isn\u2019t answering.'
+      if (rowKey) setRowSave(rowKey, 'error', null, reason)
+      else gateNote = reason
     }
     gateBusy = false
     if (gatePaneVisible()) render()
@@ -4218,6 +4385,17 @@
   // decided on, every TUI undo step, the shadow switch, and the decisions list
   // with its total, its Deferred only filter, expandable rows and a refresh.
   // reflexd answers all of it and this page writes no file.
+  function gateDetailGrid(e, command, reason) {
+    const kv = [
+      ['command', command],
+      ['pane', String((e && e.pane) || '')],
+      ['cwd', String((e && e.cwd) || '')],
+      ['session', String((e && (e.session || e.sessionId)) || '')],
+      ['reason', reason],
+    ].filter(([, v]) => v)
+    return `<dl class="gate-detail">${kv.map(([key, v]) => `<dt>${key}</dt><dd>${key === 'command' ? `<code>${esc(v)}</code>` : esc(v)}</dd>`).join('')}</dl>`
+  }
+
   function renderGateSection() {
     const k = gateKnobs(gateStatus)
     const st = gateStatus || {}
@@ -4225,19 +4403,22 @@
     const n = (v) => Number(v) || 0
     const deferredCount = n(counts.defer) + n(counts.reject_hard)
     const total = n(counts.total) > 0 ? n(counts.total) : 0
-    const off = gateBusy ? ' disabled' : ''
+    const down = savesDown()
+    const off = gateBusy || down ? ' disabled' : ''
 
     // The three cards, with the Mac's own words under each (GateModeInfo).
-    const cards = [
+    const cardsList = [
       ['off', 'Off', 'Every permission prompt asks you directly.'],
       ['harmless', 'Harmless', 'Approves clearly safe checks and read commands.'],
       ['intent', 'Intent-aligned', 'Approves safe progress & workflow actions; overrides cautious harness blocks.'],
     ]
+    const cards = cardsList
       .map(
         ([v, title, detail]) =>
           `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"${off}><b>${title}</b><span>${detail}</span></button>`,
       )
       .join('')
+    const modeDetail = (cardsList.find(([v]) => v === k.mode) || cardsList[0])[2]
 
     // The header's pills (RoutingPane.swift:573, 987): Off, Active or Shadow,
     // and Present or Away with the idle time that decided it.
@@ -4251,8 +4432,9 @@
       k.mode === 'off' || !gateStatus
         ? ''
         : `<span class="gate-pill" title="${esc(awayTip)}">${st.isAway ? 'Away' : 'Present'} \u00b7 idle ${esc(gateIdle(st.idleSec))}</span>`
-    const pills =
-      k.mode === 'off'
+    const pills = down
+      ? '<span class="gate-pill offline">Offline</span>'
+      : k.mode === 'off'
         ? '<span class="gate-pill">Off</span>'
         : `${k.shadow ? '<span class="gate-pill shadow">Shadow</span>' : '<span class="gate-pill on">Active</span>'}${presence}`
 
@@ -4293,7 +4475,7 @@
         )}" aria-expanded="${open}"${off}><b>${esc(badge)}</b>${where ? `<span>${esc(where)}</span>` : ''}${
           detail && !open ? `<span class="gate-cmd">${esc(detail)}</span>` : ''
         }${meta ? `<span class="gate-when">${esc(meta)}</span>` : ''}</button>${
-          open && detail ? `<div class="gate-detail">${command ? `<code>${esc(command)}</code>` : ''}${reason ? `<span>${esc(reason)}</span>` : ''}</div>` : ''
+          open && detail ? gateDetailGrid(e, command, reason) : ''
         }${tail}</div>`
       })
       .join('')
@@ -4306,7 +4488,7 @@
       : 'No permission prompts evaluated yet. Decisions appear here live and persist for running sessions (reflex gate log).'
 
     const awayOptions = [
-      ['auto', `Auto (${Math.round(k.awayIdleSec / 60)}m idle)`],
+      ['auto', `Auto (after ${Math.round(k.awayIdleSec / 60)}m idle)`],
       ['on', 'Overnight (Away now)'],
       ['off', 'Always active'],
     ]
@@ -4319,22 +4501,25 @@
       ['5000', '5 s'],
     ]
 
-    return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group" data-gate>
-      <div class="gate-modes">${cards}</div>
+    return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group${down ? ' gate-down' : ''}" data-gate>
+      <div class="pref-row"><div><b>Mode</b><span${down ? ' class="gate-warn"' : ''}>${esc(down ? 'reflexd is not answering yet.' : modeDetail)}</span></div><div class="pref-ctl">${rowSaveHtml('gateMode')}</div></div>
+      <div class="gate-modes">${cards}</div>${
+        down ? '<div class="gate-down-note">The mode you chose is kept and pushed again when reflexd is back (every 15 s with your idle time).</div>' : ''
+      }
       ${
         k.mode === 'off'
           ? ''
           : `<div class="pref-row gate-stack">
         <div><b>When away</b><span>${esc(awayDetail)}</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away, {disabled: gateBusy})}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away, {disabled: gateBusy || down})}${rowSaveHtml('gateAway')}</div>
       </div>
       <div class="pref-row gate-stack">
         <div><b>TUI undo delay</b><span>Wait before pressing one-time Yes on terminal prompts (Codex and unhooked panes). Hooked harnesses answer immediately.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs), {disabled: gateBusy})}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs), {disabled: gateBusy || down})}${rowSaveHtml('gateUndo')}</div>
       </div>
       <div class="pref-row">
-        <div><b>Shadow mode</b><span>Log the verdict and answer nothing.</span></div>
-        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {disabled: gateBusy, label: 'Shadow mode'})}</div>
+        <div><b>Shadow mode</b><span>Evaluate and log ${esc(routeProviderName())}\u2019s verdicts without approving or denying anything.</span></div>
+        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {label: 'Shadow mode', disabled: gateBusy || down})}${rowSaveHtml('gateShadow')}</div>
       </div>
       ${(() => {
         const hookNames = settingsRegistry()?.HOOK_HARNESS_LIST || ['claude', 'codex', 'pi', 'opencode', 'agy']
@@ -4345,29 +4530,15 @@
               .map((name) => {
                 const val = hMap[name]
                 const installed = name === 'codex' ? val === 'hook' : val === true
-                return `<span class="gate-hook-chip${installed ? ' on' : ''}" title="${esc(name === 'codex' ? (val === 'hook' ? 'Native Hook' : 'TUI Watcher') : installed ? 'Installed' : 'Not installed')}"><i class="dot" aria-hidden="true"></i>${esc(name)}</span>`
+                const tui = name === 'codex' && val === 'tui'
+                const attr = installed ? `data-hooks-remove="${esc(name)}"` : `data-hooks-install="${esc(name)}"`
+                return `<button type="button" class="gate-hook-chip${installed ? ' on' : ''}" ${attr} aria-pressed="${installed}" title="${esc(installed ? 'Installed. Click to remove.' : 'Not installed. Click to install.')}"${hooksBusy || down ? ' disabled' : ''}><i class="dot" aria-hidden="true"></i>${esc(name)}${tui ? ' <small>TUI</small>' : ''}</button>`
               })
               .join('')}</div></div>`
           : ''
-        const hooksRowsHtml = hMap
-          ? hookNames
-              .filter((name) => Object.prototype.hasOwnProperty.call(hMap, name))
-              .map((name) => {
-                const val = hMap[name]
-                const installed = name === 'codex' ? val === 'hook' : val === true
-                const label = name === 'codex' ? (val === 'hook' ? 'Native Hook' : 'TUI Watcher') : installed ? 'Installed' : 'Not installed'
-                return `<div class="pref-row"><div><b>${esc(name)}</b><span>${esc(label)}</span></div>${
-                  installed
-                    ? `<button type="button" class="btn sm" data-hooks-remove="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Remove</button>`
-                    : `<button type="button" class="btn sm primary" data-hooks-install="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Install</button>`
-                }</div>`
-              })
-              .join('')
-          : `<div class="pref-row"><div><b>Permission Guard hooks</b><span>Check or install native PermissionRequest hooks for installed harnesses.</span></div></div>`
         return `<div class="gate-hooks" data-hooks-section>
-          <div class="pref-row"><div><b>Harness hooks</b><span>Installed per harness from here or <code class="md-code">reflex gate install</code>.</span></div><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-status${hooksBusy ? ' disabled' : ''}>${hooksBusy ? 'Checking…' : 'Check'}</button><button type="button" class="btn sm primary" data-hooks-install="all"${hooksBusy ? ' disabled' : ''}>Install all</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy ? ' disabled' : ''}>Remove all</button></div></div>
+          <div class="pref-row"><div><b>Harness hooks</b><span>Click a harness to toggle its hook. Hooks stay strictly inert outside Reflex terminals.</span></div><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-reinstall${hooksBusy || down ? ' disabled' : ''}>Reinstall All</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy || down ? ' disabled' : ''}>Remove All</button></div></div>
           ${chipsHtml}
-          ${hooksRowsHtml}
         </div>`
       })()}
       <div class="pref-row">
@@ -4389,7 +4560,10 @@
       }
       ${gateNote ? `<div class="pref-row"><div><span>${esc(gateNote)}</span></div></div>` : ''}
       <div class="prof-detail">Hard-blocked destructive commands (rm -rf /, force-push, DB drops, secret exfiltration) and open design questions always escalate to you.</div>
-    </div></div>${keptDisclosureHtml('guard', ['~/.local/share/reflex/reflexd.env', '~/.local/share/reflex/gate-log.jsonl'])}`
+    </div></div>${keptDisclosureHtml('guard', [
+      'live in reflexd (/api/gate/config), written back to reflexd.env by the rail',
+      'hooks via reflex-gate-hooks (status --json, install, uninstall)',
+    ])}`
   }
 
   // ---------- Settings › Routing: memory (Linux hub only) ----------
@@ -4401,7 +4575,6 @@
   let memoryBusy = false
   let memoryNote = ''
   let memoryExpanded = false
-  let memoryConfirm = false
 
   // An ID the queue accepts: the entry's id plus its own `at`, so a list and a
   // click cannot disagree about which row the × meant.
@@ -4420,20 +4593,19 @@
     const nc = l.corrections.length
     const ns = l.sends.length
     if (!nc && !ns) {
-      return 'Remembers your recent sends (6 hours) so follow-ups like \u201calso add tests there\u201d land in the same session, plus any route you override. Kept on the hub.'
+      return 'Remembers your sends for 6 hours, so a follow-up lands with the same agent. Kept on this desktop.'
     }
     const parts = []
     if (nc > 0) parts.push(`${nc} learned ${nc === 1 ? 'correction' : 'corrections'}`)
     if (ns > 0) parts.push(`${ns} recent ${ns === 1 ? 'send' : 'sends'}`)
-    return parts.join(' \u00b7 ') + '. Kept on the hub.'
+    return parts.join(', ') + '.'
   }
 
-  // How many entries the confirm row promises to clear, with the Mac's plurals.
-  function memoryClearLine() {
+  function memoryArmedLine() {
     const l = memoryLists(memoryData) || {sends: [], corrections: []}
     const nc = l.corrections.length
     const ns = l.sends.length
-    return `Clears ${nc} learned ${nc === 1 ? 'correction' : 'corrections'} and ${ns} recent ${ns === 1 ? 'send' : 'sends'}.`
+    return `Click again. ${nc} ${nc === 1 ? 'correction' : 'corrections'} and ${ns} ${ns === 1 ? 'send' : 'sends'} go.`
   }
 
   function memoryArg(e, id) {
@@ -4475,31 +4647,21 @@
     const total = l.corrections.length + l.sends.length
     const empty = total === 0
     const off = memoryBusy ? ' disabled' : ''
-    const provId = currentSettingsObj().jevProvider || 'typesafe'
-    const provider = SETUP_PROVIDERS[provId] || 'The decision model'
-
-    const confirmRow = memoryConfirm
-      ? `<div class="pref-row mem-confirm"><div><b>Forget all routing memory?</b><span>${esc(memoryClearLine())} ${esc(
-          provider,
-        )} will start fresh on the hub.</span></div><div class="mem-confirm-actions"><button type="button" class="btn sm danger" data-memory-forget-yes${off}>Forget All</button><button type="button" class="btn sm" data-memory-forget-no${off}>Cancel</button></div></div>`
-      : ''
-
     const lists = !memoryExpanded
       ? ''
-      : `${l.corrections.length ? `<div class="mem-sub">Learned corrections (${l.corrections.length})</div>${memoryRows(l.corrections, 'corrections')}` : ''}${
-          l.sends.length ? `<div class="mem-sub">Recent sends (${l.sends.length})</div>${memoryRows(l.sends, 'sends')}` : ''
+      : `${l.corrections.length ? `<div class="mem-sub">Corrections</div>${memoryRows(l.corrections, 'corrections')}` : ''}${
+          l.sends.length ? `<div class="mem-sub">Recent sends</div>${memoryRows(l.sends, 'sends')}` : ''
         }`
 
     const forgetArmed = isDangerArmed('memoryForget')
     return `<div class="section"><div class="label">Memory</div><div class="group" data-memory>
       <div class="pref-row"><div><b>Routing memory</b><span>${esc(memorySummary())}</span></div><button type="button" class="btn sm danger${forgetArmed ? ' armed' : ''}" data-memory-forget${
         empty || !memoryData || memoryBusy ? ' disabled' : ''
-      }>${forgetArmed ? 'Confirm Forget all' : 'Forget All'}</button></div>
-      ${confirmRow}
+      }>${forgetArmed ? esc(memoryArmedLine()) : 'Forget all'}</button></div>
       ${
         empty
           ? ''
-          : `<div class="pref-row"><div><button type="button" class="gate-more" data-memory-expand aria-expanded="${memoryExpanded}"${off}>Inspect learned routes (${total})</button></div></div>${lists}`
+          : `<div class="pref-row"><div><button type="button" class="gate-more" data-memory-expand aria-expanded="${memoryExpanded}"${off}>Learned routes (${total})</button></div></div>${lists}`
       }
       ${memoryNote ? `<div class="pref-row"><div><span>${esc(memoryNote)}</span></div></div>` : ''}
     </div></div>`
@@ -4560,7 +4722,6 @@
     if (memoryBusy) return
     memoryBusy = true
     memoryNote = ''
-    memoryConfirm = false
     if (routingPaneVisible()) render()
     try {
       const r = await runAction('memoryForget')
@@ -4656,87 +4817,133 @@
     if (activeTab === 'settings' && remoteKey(remoteState) !== before) render()
   }
 
-  // The Connection rows that turn the phone and other browsers on: the switch,
-  // the on-this-Wi-Fi warning when there is no Tailscale, the pairing code and
-  // the sign-out that makes every paired browser ask for a code again
-  // (SettingsView.swift:1588, 1703). Empty unless reflex-remote has written its
-  // state (install.sh runs it once, so on Linux it always has), so a Mac never
-  // sees it.
-  function renderRemoteRows() {
-    const r = remoteState
-    if (!r) return ''
-    const locked = !desktopHere()
-    const dis = locked || daemonSettingsBusy ? ' disabled' : ''
-    const s = currentSettingsObj()
-    const lanOn = s.remoteLAN === true
-    const when = r.at ? new Date(r.at * 1000).toLocaleString() : ''
-    let h = `<div class="pref-row">
-        <div><b>${r.on ? 'Your phone and browsers can reach Reflex' : 'Reflex is on this machine only'}</b><span>${
-          r.on
-            ? `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env, so ${esc(r.url || 'this network')} answers.`
-            : `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env: only this machine reaches it.`
-        }${when ? ` (last changed ${esc(when)})` : ''}</span></div>
-        <div class="pref-ctl">${swToggleHtml('data-setting-toggle="remote"', r.on, {disabled: locked || daemonSettingsBusy, label: 'Remote access'})}${rowSaveHtml('remote')}</div>
-      </div>
-      <div class="pref-row">
-        <div><b>Allow on LAN / Wi-Fi</b><span>Listen on this network interface even without Tailscale (plain HTTP on trusted Wi-Fi only).</span></div>
-        <div class="pref-ctl">${swToggleHtml('data-setting-toggle="remoteLAN"', lanOn, {disabled: locked || daemonSettingsBusy, label: 'Allow on LAN / Wi-Fi'})}${rowSaveHtml('remoteLAN')}</div>
-      </div>`
-    if (daemonSettingsError) {
-      h += `<div class="pref-row"><div><span style="color:var(--amber)">${esc(daemonSettingsError)}</span></div></div>`
-    } else if (locked) {
-      h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
+  function pairFailureLine(text) {
+    const t = String(text || '')
+    if (/can.?t reach this machine/i.test(t)) {
+      return 'Couldn’t make a code. Reflex isn’t reachable from a phone yet. Turn on Let your phone reach Reflex.'
     }
-    if (r.on && !r.tailnet) {
-      h += `<div class="pref-row">
-        <div><b>Allow on this Wi-Fi</b><span>No Tailscale on this machine, so that address is plain HTTP on your network, unencrypted: a phone on the same Wi-Fi can reach Reflex, and so can anyone else on it. Fine on your own network, not on a shared one.</span></div>
-      </div>`
-    } else if (r.on) {
-      h += `<div class="pref-row">
-        <div><b>Over Tailscale</b><span>Tailscale is up, so that address works wherever your tailnet is; on this Wi-Fi it is plain HTTP.</span></div>
-      </div>`
-    }
+    return 'Couldn’t make a code. ' + (t.split('\n').find((l) => l.trim()) || '').trim()
+  }
+
+  function pairCountdownText() {
+    const left = Math.max(0, Math.round((pairExpiresAt - Date.now()) / 1000))
+    return Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' left'
+  }
+
+  function stopPairTick() {
+    if (pairTickTimer) clearInterval(pairTickTimer)
+    pairTickTimer = null
+  }
+
+  function startPairTick() {
+    stopPairTick()
+    pairTickTimer = setInterval(() => {
+      const el = document.querySelector('[data-pair-countdown]')
+      if (!el) {
+        stopPairTick()
+        return
+      }
+      if (Date.now() > pairExpiresAt) {
+        stopPairTick()
+        render(true)
+        return
+      }
+      el.textContent = pairCountdownText()
+    }, 1000)
+  }
+
+  function renderPairSheet(locked) {
+    if (!pairSheetOpen) return ''
+    const status = pairingStatusKind(remoteState)
     const safeSvg =
       pairResult && typeof pairResult.svg === 'string' && /^\s*<svg[\s\S]*<\/svg>\s*$/i.test(pairResult.svg) && !/<script|<foreignObject|javascript:|on[a-z]+\s*=/i.test(pairResult.svg)
         ? pairResult.svg
         : ''
     const pairUrl = pairResult && typeof pairResult.url === 'string' ? pairResult.url : ''
-    const pairStatus = pairingStatusKind(r)
-    h += `<div class="pref-row">
-        <div><b>Pair a phone</b><span>Generates a one-time pairing link and QR code, good for ten minutes.${r.pairing && pairStatus !== 'paired' ? ' A pairing code is live now.' : ''}</span></div>
-        <button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>${pairBusy ? 'Pairing…' : 'Pair'}</button>
-      </div>`
-    if (pairActionError) {
-      h += `<div class="pref-row"><div><span style="color:var(--red)">${esc(pairActionError)}</span></div></div>`
-    }
-    if (pairStatus === 'paired') {
-      h += `<div class="pair-qr-box pair-done" data-pair-result>
-        <b>Your phone is in</b>
-        <span>Add the page to your Home Screen to keep it one tap away.</span>
-      </div>`
-    } else if (pairStatus === 'expired') {
-      h += `<div class="pair-qr-box pair-expired" data-pair-result>
-        <b>This code expired</b>
-        <div><button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>New Code</button></div>
-      </div>`
+    let body = ''
+    if (pairBusy) {
+      body = '<p class="omarchy-modal-msg">Making a code…</p>'
+    } else if (pairActionError) {
+      body = '<p class="omarchy-modal-msg pair-fail" data-pair-failure style="color:var(--amber)">' + esc(pairActionError) + '</p>'
+    } else if (status === 'paired') {
+      body = '<div class="pair-done-line" data-pair-result><span class="pair-check" aria-hidden="true">✓</span><b>Your phone is in</b></div>'
+    } else if (status === 'expired') {
+      body = '<p class="omarchy-modal-msg" data-pair-result>This code ended. Show a new one.</p><div><button type="button" class="btn sm primary" data-pair-now' + (locked ? ' disabled' : '') + '>Show code</button></div>'
     } else if (pairUrl || safeSvg) {
-      h += `<div class="pair-qr-box" data-pair-result>`
-      if (safeSvg) h += `<div class="pair-qr-svg"><img alt="Pairing QR" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeSvg)}"></div>`
-      if (pairUrl) {
-        h += `<div class="pair-qr-url">${esc(pairUrl)}</div><div><button type="button" class="btn sm" data-copy-cmd="${esc(pairUrl)}">Copy link</button></div>`
-      }
-      h += `</div>`
+      body = '<div data-pair-result>' +
+        (safeSvg ? '<div class="pair-qr-frame"><img alt="Pairing QR" width="220" height="220" src="data:image/svg+xml;charset=utf-8,' + encodeURIComponent(safeSvg) + '"></div>' : '') +
+        (pairUrl ? '<div class="pair-qr-url">' + esc(pairUrl) + '</div><div><button type="button" class="btn sm" data-copy-cmd="' + esc(pairUrl) + '">Copy link</button></div>' : '') +
+        '<div class="pair-wait" data-pair-wait>Waiting for your phone… <span data-pair-countdown>' + esc(pairCountdownText()) + '</span></div></div>'
     }
+    return '<div class="omarchy-modal-backdrop" data-pair-backdrop><div class="omarchy-modal pair-sheet" data-pair-sheet role="dialog" aria-modal="true" aria-label="Pair a phone">' +
+      '<div class="omarchy-modal-head"><span>Pair a phone</span></div><div class="omarchy-modal-body">' + body + '</div>' +
+      '<div class="omarchy-modal-foot"><button type="button" class="omarchy-btn" data-pair-done>Done</button></div></div></div>'
+  }
+
+  function renderPhoneSection() {
+    const r = remoteState
+    const ts = tailscaleState
+    const locked = !desktopHere()
+    const busy = locked || savesOff()
+    const s = currentSettingsObj()
+    const tsRuns = Boolean(ts && ts.state !== 'off' && ts.state !== 'no-cli')
+    const tsOn = ts?.state === 'on'
+    let detail
+    if (locked) detail = 'Change this on the desktop itself. Turning it off would cut this phone off.'
+    else if (!r || !r.on) detail = 'Only this desktop can reach Reflex.'
+    else if (tsOn || r.tailnet) detail = 'Encrypted over Tailscale. Works anywhere your tailnet does.'
+    else detail = 'Reachable on this Wi-Fi only.'
+    let h = '<div class="section" data-phone-reach><div class="label">Reach</div><div class="group">'
+    if (r) {
+      h += '<div class="pref-row"><div><b>Let your phone reach Reflex</b><span>' + esc(detail) + '</span></div><div class="pref-ctl">' +
+        swToggleHtml('data-setting-toggle="remote"', r.on, {disabled: busy, label: 'Let your phone reach Reflex'}) + rowSaveHtml('remote') + '</div></div>'
+    }
+    if (daemonSettingsError) h += '<div class="pref-row"><div><span style="color:var(--amber)">' + esc(daemonSettingsError) + '</span></div></div>'
+    const hostLine = ts && ts.host ? ts.host + (ts.ip ? ' · ' + ts.ip : '') : ''
+    let tsLine = ''
+    if (tsRuns) tsLine = hostLine
+    else if (ts?.state === 'no-cli') tsLine = 'Not installed. Put Tailscale here and on your phone for a private link that works anywhere.'
+    else if (ts?.state === 'off') tsLine = 'Not running. Start Tailscale, then come back.'
+    if (ts) h += '<div class="pref-row"><div><b>Tailscale</b></div><div class="ts-line" style="font:12px var(--mono);color:var(--ink2)">' + esc(tsLine) + '</div></div>'
+    if (tsRuns) {
+      const fixes = {
+        'no-magicdns': 'Turn on MagicDNS in the Tailscale admin first.',
+        'no-https': 'Turn on HTTPS certificates in the Tailscale admin.',
+        'ports-taken': 'Ports 443, 8443 and 10000 are all taken by other services.',
+      }
+      const remoteBase = !!ts.base && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(ts.base)
+      const fix = fixes[ts.state] || (ts.state === 'serve-unreadable' ? ts.message : '')
+      const act = tsOn
+        ? (remoteBase ? '<button type="button" class="btn sm" data-tailscale="copy">Copy address</button>' : '') +
+          '<button type="button" class="btn sm" data-tailscale-action="off"' + (tailscaleBusy || locked ? ' disabled' : '') + '>' + (tailscaleBusy ? 'Turning off…' : 'Turn off') + '</button>'
+        : '<button type="button" class="btn sm primary" data-tailscale-action="on"' + (tailscaleBusy || locked ? ' disabled' : '') + '>' + (tailscaleBusy ? 'Turning on…' : 'Turn on') + '</button>'
+      h += '<div class="pref-row"><div><b>Tailscale HTTPS</b><span>' + esc(tsOn ? 'Lets phones stream a desktop, use the clipboard and lock the keyboard.' : 'Off') + '</span>' +
+        (fix ? '<span class="ts-fix" style="color:var(--amber)">' + esc(fix) + '</span>' : '') + '</div>' +
+        '<div class="pref-ctl"><span style="font:600 13px var(--mono)">' + esc(tailscaleValue(ts)) + '</span>' + act + '</div></div>'
+    }
+    if (r && r.on && !tsOn && !r.tailnet) {
+      h += '<div class="pref-row"><div><b>Allow on this Wi-Fi</b><span style="color:var(--amber)">Unencrypted. Anyone on this network could read what passes, even the key that types into your agents. Only on networks you trust.</span></div><div class="pref-ctl">' +
+        swToggleHtml('data-setting-toggle="remoteLAN"', s.remoteLAN === true, {disabled: busy, label: 'Allow on this Wi-Fi'}) + rowSaveHtml('remoteLAN') + '</div></div>'
+    }
+    h += '</div></div>'
     const rotateArmed = isDangerArmed('rotateToken')
-    h += `<div class="pref-row">
-        <div><b>Sign out every browser</b><span>Writes a new token and restarts Reflex, so every paired phone and browser needs a pairing code again.</span></div>
-        ${
-          confirmRotateToken
-            ? `<div style="display:flex;gap:6px"><button type="button" class="btn sm danger armed" data-rotate-yes${locked || rotateBusy ? ' disabled' : ''}>${rotateBusy ? 'Signing out…' : 'Confirm'}</button><button type="button" class="btn sm" data-rotate-no>Cancel</button></div>`
-            : `<button type="button" class="btn sm danger${rotateArmed ? ' armed' : ''}" data-rotate-token${locked || rotateBusy ? ' disabled' : ''}>${rotateBusy ? 'Signing out…' : rotateArmed ? 'Confirm Sign out all' : 'Sign out all'}</button>`
-        }
-      </div>`
-    return h
+    h += '<div class="section" data-phone-pair><div class="label">Pair</div><div class="group">' +
+      '<div class="pref-row"><div><b>Pair a phone</b><span>A one-time code that signs one phone or browser in. It ends after 10 minutes.</span></div><button type="button" class="btn sm primary" data-pair-now' + (locked || pairBusy ? ' disabled' : '') + '>' + (pairBusy ? 'Making a code…' : 'Show code') + '</button></div>' +
+      '<div class="pref-row"><div><b>Sign out every phone and browser</b><span>Click again. Every phone and browser needs a new code, this one too.</span></div><button type="button" class="btn sm danger' + (rotateArmed ? ' armed' : '') + '" data-rotate-token' + (locked || rotateBusy ? ' disabled' : '') + '>' + (rotateBusy ? 'Signing out…' : 'Sign out all') + '</button></div>' +
+      '</div></div>'
+    const host = location.hostname
+    const local = host === '127.0.0.1' || host === 'localhost'
+    const conn = location.protocol === 'https:' ? host + ' · encrypted' : local ? 'Connected to ' + host + ' · secure on this desktop' : 'Plain http · turn on Tailscale HTTPS'
+    h += '<div class="section" data-phone-browser><div class="label">This browser</div><div class="group">' +
+      '<div class="pref-row"><div><b>This browser</b><span' + (location.protocol !== 'https:' && !local ? ' style="color:var(--amber)"' : '') + '>' + esc(conn) + '</span></div></div>' +
+      '<div class="pref-row signout-row"><div><b>Sign out this browser</b><span>This browser needs a new code to come back.</span></div><button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign out this browser">Sign out</button></div>' +
+      '</div></div>'
+    h += keptDisclosureHtml('phone', [
+      'settings.json (remote, remoteLAN), applied when reflexd restarts',
+      'reflex-remote · reflex-tailscale --on | --off · reflex-pair',
+      'the token lives in reflexd.env and never in this page',
+    ])
+    return h + renderPairSheet(locked)
   }
 
   // tailscale.json, as linux/bin/reflex-tailscale writes it: a state, this
@@ -5101,19 +5308,17 @@
         feedPrefsDirty = false
         feedPrefsLoaded = true
         setRowSave('feedPrefs', 'saved')
-        toast('Saved For You words')
         return true
       }
-      setRowSave('feedPrefs', 'error', () => void saveFeedPrefs(rules))
-      toast((res && res.error) || 'Could not save For You words', {bad: true})
+      setRowSave('feedPrefs', 'error', null, String((res && res.error) || 'Reflex isn\u2019t answering.'))
       return false
     } catch {
-      setRowSave('feedPrefs', 'error', () => void saveFeedPrefs(rules))
-      toast('Could not save For You words', {bad: true})
+      setRowSave('feedPrefs', 'error', null, 'Reflex isn\u2019t answering.')
       return false
     } finally {
       feedPrefsBusy = false
-      if (activeTab === 'settings') render(true)
+      if (document.activeElement && document.activeElement.id === 'feedPrefsRules') paintFeedPrefs()
+      else if (activeTab === 'settings') render(true)
     }
   }
 
@@ -5223,18 +5428,46 @@
   }
 
   async function addRootPath(raw) {
-    const t = String(raw || '').trim()
-    if (!isValidRootInput(t)) {
-      toast('Enter an absolute path starting with / (no colons, quotes, or backslashes)', {bad: true})
+    const typed = String(raw || '').trim()
+    rootsAddError = ''
+    if (!isValidRootInput(typed)) {
+      rootsAddError = `Couldn't save: ${typed || 'that'} isn't a folder on this desktop.`
+      if (activeTab === 'settings') render(true)
       return false
+    }
+    let t = typed
+    try {
+      const chk = await runAction('folderCheck', [typed])
+      if (chk && chk.ok === false && chk.data && chk.data.exists === false) {
+        rootsAddError = `Couldn't save: ${chk.text || `${typed} isn't a folder on this desktop.`}`
+        if (activeTab === 'settings') render(true)
+        return false
+      }
+      const resolved = String((chk && chk.data && chk.data.path) || '').trim()
+      if (chk && chk.ok && resolved) t = resolved
+      else if (typed.startsWith('~')) {
+        rootsAddError = "Couldn't save: Reflex isn't answering."
+        if (activeTab === 'settings') render(true)
+        return false
+      }
+    } catch {
+      if (typed.startsWith('~')) {
+        rootsAddError = "Couldn't save: Reflex isn't answering."
+        if (activeTab === 'settings') render(true)
+        return false
+      }
     }
     const existing = currentRootsList()
     const next = existing.includes(t) ? existing : [...existing, t]
     const ok = await saveSetting({roots: next}, {quiet: true})
     if (ok) {
       rootsAddPath = ''
+      rootsModeDraft = 'explicit'
       toast(`Added ${t}`)
-      void api('/api/reindex', {}).catch(() => {})
+      void reindexWhenUp()
+      if (activeTab === 'settings') render(true)
+    } else {
+      rootsAddError = "Couldn't save: Reflex isn't answering."
       if (activeTab === 'settings') render(true)
     }
     return ok
@@ -5244,10 +5477,11 @@
     const target = String(p || '').trim()
     if (!target) return
     const remaining = currentRootsList().filter((r) => r !== target)
-    const ok = await saveSetting({roots: remaining}, {quiet: true})
+    const ok = await saveSetting({roots: remaining.length > 0 ? remaining : 'auto'}, {quiet: true})
     if (ok) {
+      if (remaining.length === 0) rootsModeDraft = 'explicit'
       toast(`Removed ${target}`)
-      void api('/api/reindex', {}).catch(() => {})
+      void reindexWhenUp()
       if (activeTab === 'settings') render(true)
     }
   }
@@ -5302,6 +5536,7 @@
       if (res && res.ok) {
         const parsed = rx && typeof rx.parseToolUpdatesData === 'function' ? rx.parseToolUpdatesData(res.data) : null
         if (parsed) toolUpdates = parsed
+        toolUpdatesAt = Date.now()
         if (!quiet) toast(res.text || 'Checked for updates')
       } else if (!quiet && res && res.text) {
         toast(res.text, {bad: true})
@@ -5341,7 +5576,8 @@
     hooksBusy = true
     render(true)
     try {
-      const res = await runAction(action, args)
+      if (action === 'hooksReinstall') await runAction('hooksRemove', [])
+      const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)
       const rx = settingsRegistry()
       const parsed = rx && typeof rx.parseHooksStatus === 'function' ? rx.parseHooksStatus(res && res.data) : null
       if (res && res.ok) {
@@ -5361,8 +5597,67 @@
 
   function repoCountText(n) {
     if (n === null) return ''
+    if (linuxHubHere()) {
+      if (n === 0) return 'Indexing…'
+      return n === 1 ? '1 folder' : `${n.toLocaleString('en-US')} folders`
+    }
     if (n === 0) return 'indexing…'
     return n === 1 ? '1 repository' : `${n} repositories`
+  }
+
+  function agoText(at) {
+    const sec = Math.max(0, Math.round((Date.now() - at) / 1000))
+    if (sec < 60) return 'just now'
+    const min = Math.round(sec / 60)
+    if (min < 60) return `${min} min ago`
+    return `${Math.round(min / 60)} h ago`
+  }
+
+  function shortHome(p) {
+    const home = String(setupState?.home || '')
+    if (home && (p === home || p.startsWith(home + '/'))) return '~' + p.slice(home.length)
+    const m = /^\/home\/[^/]+(\/.*)?$/.exec(p)
+    return m ? '~' + (m[1] || '') : p
+  }
+
+  async function rebuildFolderIndex() {
+    if (reindexPhase === 'busy') return
+    const before = indexedFolderCount()
+    reindexPhase = 'busy'
+    if (activeTab === 'settings') render(true)
+    try {
+      await api('/api/reindex', {})
+    } catch (err) {
+      reindexPhase = ''
+      toast(`Could not scan folders: ${err?.message || err}`, {bad: true})
+      if (activeTab === 'settings') render(true)
+      return
+    }
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 500))
+      const now = indexedFolderCount()
+      if (i >= 1 && now !== null && now > 0 && (now !== before || i >= 5)) break
+    }
+    reindexDoneCount = indexedFolderCount()
+    reindexDoneAt = Date.now()
+    reindexPhase = 'done'
+    if (activeTab === 'settings') render(true)
+    setTimeout(() => {
+      if (reindexPhase === 'done') {
+        reindexPhase = ''
+        if (activeTab === 'settings') render(true)
+      }
+    }, 4000)
+  }
+
+  async function reindexWhenUp() {
+    for (let i = 0; i < 8; i++) {
+      try {
+        await api('/api/reindex', {})
+        return
+      } catch {}
+      await new Promise((r) => setTimeout(r, 1000))
+    }
   }
 
   function effectiveSetupHarness() {
@@ -5408,10 +5703,10 @@
       quiet.push(kind)
     }
     quiet.sort()
-    if (!quiet.length) return 'Claude Code, pi and pi-fabric report working, done and questions themselves.'
+    if (!quiet.length) return 'claude, pi and pi-fabric say when they’re working, waiting or done.'
     const few = quiet.length === 1
-    return `Claude Code, pi and pi-fabric report working, done and questions themselves; ${quiet.join(', ')} ${
-      few ? "doesn't" : "don't"
+    return `claude, pi and pi-fabric say when they’re working, waiting or done. ${quiet.join(', ')} ${
+      few ? 'doesn’t' : 'don’t'
     } yet, so ${few ? 'it shows' : 'they show'} without a status.`
   }
 
@@ -5461,14 +5756,14 @@
     return `<div class="set-stepper"><button type="button" ${decAttr}${opts.decDisabled ? ' disabled' : ''} aria-label="Decrease">−</button><span class="set-stepper-val">${esc(valText)}</span><button type="button" ${incAttr}${opts.incDisabled ? ' disabled' : ''} aria-label="Increase">+</button></div>`
   }
 
-  function setRowSave(key, stateWord, retryFn = null) {
+  function setRowSave(key, stateWord, retryFn = null, reason = '') {
     const prev = rowSaveState.get(key)
     if (prev && prev.timer) clearTimeout(prev.timer)
     if (!stateWord) {
       rowSaveState.delete(key)
       return
     }
-    const entry = {state: stateWord, retryFn, timer: null}
+    const entry = {state: stateWord, retryFn, reason, timer: null}
     if (stateWord === 'saved') {
       entry.timer = setTimeout(() => {
         const cur = rowSaveState.get(key)
@@ -5476,22 +5771,124 @@
           rowSaveState.delete(key)
           if (activeTab === 'settings') render(true)
         }
-      }, 2200)
+      }, 1600)
     }
     rowSaveState.set(key, entry)
+  }
+
+  const ROW_SPIN_SVG =
+    '<svg class="row-spin" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.55"/></svg>'
+  const ROW_CHECK_SVG =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
+  function rowSaveErrorHtml(key) {
+    const entry = rowSaveState.get(key)
+    if (!entry || entry.state !== 'error') return ''
+    return '<div class="prof-detail row-error-line" style="color:var(--amber)">Couldn’t save: Reflex isn’t answering.</div>'
   }
 
   function rowSaveHtml(key) {
     const entry = rowSaveState.get(key)
     if (!entry) return ''
-    if (entry.state === 'saving') return '<span class="row-save is-saving">Saving…</span>'
-    if (entry.state === 'saved') return '<span class="row-save is-saved">Saved</span>'
-    if (entry.state === 'error') {
-      return `<span class="row-save is-error">Couldn't save${
-        entry.retryFn ? `<button type="button" class="row-retry" data-row-retry="${esc(key)}">Retry</button>` : ''
-      }</span>`
-    }
+    if (entry.state === 'error' && (key === 'harness' || key === 'defaultMachine')) return ''
+    if (entry.state === 'saving') return `<span class="row-save is-saving" data-row-saving>${ROW_SPIN_SVG}Saving…</span>`
+    if (entry.state === 'saved') return `<span class="row-save is-saved">${ROW_CHECK_SVG}Saved</span>`
+    if (entry.state === 'restart') return `<span class="row-save is-saved">${ROW_CHECK_SVG}Saved \u00b7 Reflex restarts to use it</span>`
+    if (entry.state === 'restarting') return `<span class="row-save is-saving" data-row-saving>${ROW_SPIN_SVG}Restarting Reflex…</span>`
+    if (entry.state === 'error') return `<span class="row-save-err" data-row-err="${esc(entry.reason || 'Reflex isn\u2019t answering.')}" hidden></span>`
     return ''
+  }
+
+  function paintRowSave(root) {
+    if (!root || !root.querySelectorAll) return
+    for (const m of root.querySelectorAll('[data-row-err]')) {
+      const row = m.closest('.pref-row')
+      const detail = row && row.firstElementChild ? row.firstElementChild.querySelector('span') : null
+      if (detail) {
+        detail.textContent = `Couldn't save: ${m.getAttribute('data-row-err')}`
+        detail.classList.add('is-amber')
+      }
+    }
+    for (const m of root.querySelectorAll('[data-row-saving]')) {
+      const row = m.closest('.pref-row')
+      if (row) row.classList.add('row-busy')
+    }
+  }
+
+  function setReconnecting(on) {
+    reconnecting = on
+    let veil = document.getElementById('reconnectVeil')
+    if (!veil && on) {
+      veil = document.createElement('div')
+      veil.id = 'reconnectVeil'
+      veil.className = 'reconnect-veil'
+      veil.setAttribute('role', 'status')
+      veil.textContent = 'Reconnecting\u2026'
+      document.body.appendChild(veil)
+    }
+    if (veil) veil.hidden = !on
+  }
+
+  async function reflexHealthy() {
+    try {
+      const r = await fetch('/api/health', {cache: 'no-store'})
+      return r.ok
+    } catch {
+      return false
+    }
+  }
+
+  const RESTART_HEALTH_MS = 20000
+  async function waitReflexHealthy(timeoutMs) {
+    const t0 = Date.now()
+    while (!(await reflexHealthy())) {
+      if (Date.now() - t0 >= timeoutMs) return false
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return true
+  }
+
+  // Resolves true only when reflexd answers /api/health again and /api/settings
+  // gives its settings back; a timeout while it is still down is false.
+  async function waitForReflexBack(rowKey = '', timeoutMs = 30000) {
+    const t0 = Date.now()
+    let down = false
+    let up = false
+    if (rowKey) setRowSave(rowKey, 'restart')
+    if (activeTab === 'settings') render(true)
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 600))
+      up = await reflexHealthy()
+      const waited = Date.now() - t0
+      if (!up && !down) {
+        down = true
+        setReconnecting(true)
+        if (rowKey) setRowSave(rowKey, 'restarting')
+        if (activeTab === 'settings') render(true)
+      } else if (up && (down || waited > 6000)) {
+        break
+      }
+      if (waited > timeoutMs) break
+    }
+    setReconnecting(false)
+    let fresh = false
+    if (up) {
+      try {
+        const res = await api('/api/settings')
+        if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
+          const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
+          approvals = snap
+          daemonSettings = snap
+          fresh = true
+        }
+      } catch {}
+    }
+    const back = up && fresh
+    if (rowKey) {
+      if (back) setRowSave(rowKey, 'saved')
+      else setRowSave(rowKey, 'error', null, 'Reflex isn\u2019t answering.')
+    }
+    if (activeTab === 'settings') render(true)
+    return back
   }
 
   function armDanger(key) {
@@ -5519,6 +5916,33 @@
     armedDanger.delete(key)
   }
 
+  const KEPT_GENERAL = [
+    '~/.local/share/reflex/settings.json (awakeMode, awakeBattery, awakeDisplay, startCore)',
+    'reflex-awake holds a logind inhibitor lock',
+    '`systemctl --user status reflexd`',
+    '`journalctl --user -u reflexd`',
+  ]
+
+  const KEPT_RAIL = [
+    '~/.local/share/reflex/settings.json (openIn, notifyWaiting, notifyDone, notifyPosts)',
+    'For You words in reflexd\u2019s feed (/api/feed/prefs)',
+    'SUPER+R is one line in ~/.config/hypr/bindings.lua',
+    'the plugin is reflex.rail (omarchy plugin enable reflex.rail)',
+  ]
+
+  function appearanceSectionHtml() {
+    return `<div class="section"><div class="label">Appearance</div><div class="group appearance-card">
+        <div class="seg appearance-seg" role="group" aria-label="Appearance">${[
+          ['system', 'System'],
+          ['light', 'Light'],
+          ['dark', 'Dark'],
+        ]
+          .map(([v, l]) => `<button type="button" data-set-appearance="${v}" aria-pressed="${appearance === v}">${l}</button>`)
+          .join('')}</div>
+        <p class="appearance-note">System follows your Omarchy theme. Only this app changes. Your terminals keep Omarchy\u2019s colours.</p>
+    </div></div>`
+  }
+
   function keptDisclosureHtml(id, paths, note = '') {
     if (!linuxHubHere()) return ''
     const open = keptOpenSet.has(id)
@@ -5536,6 +5960,13 @@
     if (lastPosture === 'handheld') return true
     try {
       if (matchMedia('(pointer: coarse)').matches) return true
+    } catch {}
+    return false
+  }
+
+  function settingsHandheld() {
+    try {
+      return matchMedia('(pointer: coarse)').matches || matchMedia('(max-width: 759px)').matches
     } catch {}
     return false
   }
@@ -5572,7 +6003,7 @@
       : null
     const line = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
     const tone = d ? d.tone : state && !offline ? 'done' : 'idle'
-    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span></div>`
+    return `<div class="set-ident"><img class="set-ident-mark" src="/favicon.png" alt="" width="28" height="28"><span><b>Reflex</b><span class="set-ident-line">${glyph(tone)}<span>${esc(line)}</span></span></span></div>`
   }
 
   // With reflexd down the page has nothing to call: it is served by the reflexd
@@ -5613,8 +6044,11 @@
     }
     daemonCtl = {phase: 'restarting', error: ''}
     render()
+    setReconnecting(true)
     const out = await runAction('restart', [], {timeoutMs: 30000, everyMs: 1000, tolerant: true})
-    if (out && out.ok) {
+    const back = await waitReflexHealthy(RESTART_HEALTH_MS)
+    setReconnecting(false)
+    if (back && out && out.ok) {
       daemonCtl = {phase: '', error: ''}
       render()
       toast('reflexd is back')
@@ -5635,7 +6069,7 @@
     toast('reflexd is back')
   }
 
-  function renderSettingsSidebar(rx) {
+  function settingsListHtml(rx, part) {
     const linux = linuxHubHere()
     const panes = typeof rx.panesForHub === 'function' ? rx.panesForHub(linux) : rx.PANES
     const activePane = (typeof rx.paneById === 'function' ? rx.paneById(settingsNav.pane, linux) : null) || panes[0]
@@ -5643,25 +6077,44 @@
     const matched = typeof rx.filterPanes === 'function' ? rx.filterPanes(settingsQuery, linux) : panes
     const ids = new Set(matched.map((p) => p.id))
     const q = String(settingsQuery || '').trim()
+    const handheld = settingsHandheld()
+    const chev = '<svg class="set-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>'
+    const mark = (label) => {
+      const i = label.toLowerCase().indexOf(q.toLowerCase())
+      if (i < 0 || !q) return esc(label)
+      return esc(label.slice(0, i)) + '<b>' + esc(label.slice(i, i + q.length)) + '</b>' + esc(label.slice(i + q.length))
+    }
     const row = (p) => {
+      if ((part === 'setup') !== (p.id === 'setup')) return ''
       const missing = p.id === 'setup' ? setupMissingCount() : 0
       const icoBg = `${p.tint}29`
-      const hitsHtml =
-        q && ids.has(p.id) && p.keywords
-          ? `<div class="set-subhits">${p.keywords
-              .split(/\s+/)
-              .filter((kw) => kw.toLowerCase().includes(q.toLowerCase()))
-              .slice(0, 2)
-              .map((kw) => `<button type="button" class="set-subhit" data-set-pane="${esc(p.id)}"><span>${esc(kw)}</span></button>`)
-              .join('')}</div>`
-          : ''
+      const hits = q && ids.has(p.id) && typeof rx.rowHits === 'function' ? rx.rowHits(p, q) : []
+      const hitsHtml = hits.length
+        ? `<div class="set-subhits">${hits
+            .map((l) => `<button type="button" class="set-subhit" data-set-pane="${esc(p.id)}" data-set-row="${esc(l)}"><span>${mark(l)}</span></button>`)
+            .join('')}</div>`
+        : ''
       return `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === activeId}"${ids.has(p.id) ? '' : ' hidden'}>
         <span class="set-ico" style="background:${esc(icoBg)};color:${esc(p.tint)}" aria-hidden="true">${paneIconSvg(p.icon || p.id)}</span>
-        <span class="set-row-title">${esc(p.title)}</span>${
+        ${handheld ? `<span class="set-row-text"><span class="set-row-title">${esc(p.title)}</span><span class="set-row-blurb">${esc(p.blurb)}</span></span>` : `<span class="set-row-title">${esc(p.title)}</span>`}${
           missing > 0 ? `<span class="set-badge warn">${missing}</span>` : ''
-        }
+        }${handheld ? chev : ''}
       </button>${hitsHtml}`
     }
+    if (part === 'setup') return panes.map(row).join('')
+    return `${panes.map(row).join('')}
+        <div class="set-none" id="setNoMatch"${ids.size ? ' hidden' : ''}><span data-set-none-text>No settings match “${esc(settingsQuery)}”</span><div class="set-search-hint">Try awake, key, phone or theme.</div></div>`
+  }
+
+  function settingsSetupShown(rx) {
+    const linux = linuxHubHere()
+    const matched = typeof rx.filterPanes === 'function' ? rx.filterPanes(settingsQuery, linux) : []
+    const panes = typeof rx.panesForHub === 'function' ? rx.panesForHub(linux) : rx.PANES
+    return panes.some((p) => p.id === 'setup') && matched.some((p) => p.id === 'setup')
+  }
+
+  function renderSettingsSidebar(rx) {
+    const q = String(settingsQuery || '').trim()
     return `<aside class="set-side" aria-label="Settings">
       <label class="set-search">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m16.5 16.5 4.5 4.5"/></svg>
@@ -5670,23 +6123,40 @@
       </label>
       ${settingsIdentityHtml()}
       <nav class="set-list" id="setList" role="tablist" aria-label="Settings panes">
-        ${panes.map(row).join('')}
-        <div class="set-none" id="setNoMatch"${ids.size ? ' hidden' : ''}>No settings match “${esc(settingsQuery)}”<div class="set-search-hint">Try awake, key, phone or theme.</div></div>
+        ${settingsListHtml(rx, 'main')}
+      </nav>
+      <nav class="set-list set-list-setup" id="setListSetup" role="tablist" aria-label="Setup"${settingsSetupShown(rx) ? '' : ' hidden'}>
+        ${settingsListHtml(rx, 'setup')}
       </nav>
     </aside>`
   }
 
   function settingsShell(rx, pane, body) {
+    if (settingsHandheld()) {
+      const icoBgH = `${pane.tint}29`
+      if (!settingsPhonePane) {
+        return `<div class="settings set-handheld" data-settings data-posture="handheld" data-view="list" data-pane="${esc(pane.id)}">${renderSettingsSidebar(rx)}</div>`
+      }
+      const offlineH = linuxHubHere() && offline && pane.id !== 'terminal' ? '<div class="set-offline" data-set-offline style="color:var(--amber)">Reflex isn’t answering. It starts again by itself.</div>' : ''
+      return `<div class="settings set-handheld" data-settings data-posture="handheld" data-view="pane" data-pane="${esc(pane.id)}">
+      <section class="set-pane" role="tabpanel" aria-labelledby="setPaneTitle">
+        <div class="set-head"><button type="button" class="set-up" data-set-list>‹ Settings</button><span class="set-head-ico" style="background:${esc(icoBgH)};color:${esc(pane.tint)}" aria-hidden="true">${paneIconSvg(pane.icon || pane.id)}</span><h2 id="setPaneTitle">${esc(pane.title)}</h2></div>
+        <div class="set-body">${offlineH}${body}</div>
+      </section></div>`
+    }
     const backOff = settingsNav.back.length ? '' : ' disabled'
     const fwdOff = settingsNav.forward.length ? '' : ' disabled'
+    const paneTitle = (id) => (rx.paneById(id, linuxHubHere()) || {}).title || ''
+    const backTip = settingsNav.back.length ? 'Back to ' + paneTitle(settingsNav.back[settingsNav.back.length - 1]) : 'Back'
+    const fwdTip = settingsNav.forward.length ? 'Forward to ' + paneTitle(settingsNav.forward[settingsNav.forward.length - 1]) : 'Forward'
     const icoBg = `${pane.tint}29`
     return `<div class="settings" data-settings data-pane="${esc(pane.id)}">
       ${renderSettingsSidebar(rx)}
       <section class="set-pane" role="tabpanel" aria-labelledby="setPaneTitle">
         <div class="set-head">
           <div class="set-steps">
-            <button type="button" class="set-step back" data-set-back aria-label="Back" title="Back"${backOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
-            <button type="button" class="set-step" data-set-forward aria-label="Forward" title="Forward"${fwdOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+            <button type="button" class="set-step back" data-set-back aria-label="${esc(backTip)}" title="${esc(backTip)}"${backOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+            <button type="button" class="set-step" data-set-forward aria-label="${esc(fwdTip)}" title="${esc(fwdTip)}"${fwdOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
           </div>
           <span class="set-head-ico" style="background:${esc(icoBg)};color:${esc(pane.tint)}" aria-hidden="true">${paneIconSvg(pane.icon || pane.id)}</span>
           <div class="set-heading">
@@ -5694,7 +6164,7 @@
             <p class="set-blurb">${esc(pane.blurb)}</p>
           </div>
         </div>
-        <div class="set-body">${body}</div>
+        <div class="set-body">${linuxHubHere() && offline && pane.id !== 'terminal' ? '<div class="set-offline" data-set-offline style="color:var(--amber)">Reflex isn’t answering. It starts again by itself.</div>' : ''}${body}</div>
       </section>
     </div>`
   }
@@ -5702,20 +6172,36 @@
   // The search narrows the sidebar as you type, without re-rendering (a
   // re-render would drop the field's focus); the open pane stays open, as the
   // Mac's List keeps its selection while its rows filter.
+  function flashSettingsRow(label) {
+    const shell = $('shell')
+    if (!shell || !shell.querySelectorAll) return
+    const want = String(label || '').trim().toLowerCase()
+    const cands = shell.querySelectorAll('.set-body .pref-row, .set-body .label, .set-body .machine-card, .set-body .prof-detail')
+    for (const el of cands) {
+      const b = el.querySelector ? el.querySelector('b') : null
+      const text = String((b || el).textContent || '').trim().toLowerCase()
+      if (text === want || (!b && text.startsWith(want))) {
+        el.scrollIntoView?.({behavior: 'smooth', block: 'center'})
+        el.classList?.add('row-flash')
+        setTimeout(() => el.classList?.remove('row-flash'), 1200)
+        return
+      }
+    }
+  }
+
   function filterSettingsRows() {
     const rx = settingsRegistry()
     const shell = $('shell')
     const list = shell && shell.querySelector ? shell.querySelector('#setList') : null
     if (!rx || !list) return
-    const ids = new Set(rx.filterPanes(settingsQuery, linuxHubHere()).map((p) => p.id))
-    for (const row of list.querySelectorAll('[data-set-pane]')) row.hidden = !ids.has(row.dataset.setPane)
+    list.innerHTML = settingsListHtml(rx, 'main')
+    const setupList = shell.querySelector('#setListSetup')
+    if (setupList) {
+      setupList.innerHTML = settingsListHtml(rx, 'setup')
+      setupList.hidden = !settingsSetupShown(rx)
+    }
     const clr = shell.querySelector('[data-set-search-clear]')
     if (clr) clr.hidden = !String(settingsQuery || '').trim()
-    const none = shell.querySelector('#setNoMatch')
-    if (none) {
-      none.hidden = ids.size > 0
-      none.textContent = `No settings match “${settingsQuery}”`
-    }
   }
 
   // The Ask hotkey (SettingsView-1.4, Hotkey-1.1): the chord install.sh bound,
@@ -5723,7 +6209,14 @@
   // grant: the bind is the whole story), and the exact line to add to
   // ~/.config/hypr/bindings.lua when none is. b is what ask-key holds, from
   // parseAskKey.
+  function askKeycapsHtml(chord) {
+    const keys = String(chord || 'SUPER+R').split('+').filter(Boolean)
+    return keys.map((k) => `<span class="keycap-kit${k.length > 1 ? ' wide' : ''}">${esc(k)}</span>`).join('<span class="keycap-plus">+</span>')
+  }
+
   function renderAskHotkeySection(b) {
+    const ask = `<div class="pref-row"><div><b>Ask bar</b><span>Type a task. Reflex sends it to a fitting agent, or starts one. Reflex itself opens from the Omarchy launcher.</span></div><div class="pref-ctl ask-keys">${askKeycapsHtml(b && b.chord)}</div></div>`
+    if (!b || b.state === 'bound') return `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group">${ask}</div></div>`
     const cmd = (c) => `<code>${esc(c)}</code>`
     const bindLine = (chord) => `o.bind("${chord.split('+').join(' + ')}", "Reflex Ask", { ipc = "reflex.rail.ask" })`
     const copy = (command, label) =>
@@ -5743,15 +6236,14 @@
               : b.state === 'unread'
                 ? 'Your bindings.lua has the Reflex Ask line, but its chord could not be read here: it is whatever that line says.'
                 : `The Ask bar's chord is not recorded yet. Click Install hotkey, or open it with ${openIt}.`
-    const badge = b.state === 'bound' ? `<span class="route-provider-badge">Ready · ${esc(b.chord)}</span>` : '<span class="route-provider-key">Not bound</span>'
     const actionBtn =
       b.state === 'bound'
         ? ''
         : desktopHere()
           ? `<button type="button" class="btn sm primary" data-hotkey-install${hotkeyBusy ? ' disabled' : ''}>${hotkeyBusy ? 'Installing…' : 'Install hotkey'}</button>`
           : copy(line, 'Copy bind')
-    return `<div class="section" data-ask-hotkey><div class="label">Ask hotkey ${badge}</div><div class="group">
-      <div class="pref-row"><div><b>Ask bar</b><span>${stateText}</span></div>${actionBtn}</div>
+    return `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group">${ask}
+      <div class="pref-row"><div><b>Shortcut</b><span>${stateText}</span></div>${actionBtn}</div>
     </div></div>`
   }
 
@@ -5783,16 +6275,25 @@
     )
   }
 
+  function termPreviewHtml(t) {
+    const bg = (t && t[0]) || '#1a1b26'
+    const fg = (t && t[1]) || '#c0caf5'
+    const pal = String((t && t[2]) || '').split(/\s+/).filter(Boolean)
+    const c = (i) => pal[i] || fg
+    const span = (color, text) => `<span style="color:${esc(color)}">${esc(text)}</span>`
+    return `<span class="term-preview" aria-hidden="true" style="background:${esc(bg)};color:${esc(fg)}"><span>${span(c(4), '~/VCS/jev-fabric')} ${span(c(5), 'main')}</span><span>${span(c(2), '\u276f')} claude</span><span>${span(c(2), '\u25cf')} Read ${span(c(4), 'src/follow.ts')}</span><span>${span(c(2), '  + fuel loop bounded at 64')}</span><span>${span(c(3), '?')} Run the tests now? 1 Yes  2 No</span></span>`
+  }
+
   function renderTermThemesGrid(all, editSlot, slotName, query) {
     const names = filteredThemeNames(all, editSlot, query)
-    if (!names.length) return '<div class="prof-none" style="padding:8px 0">No matching themes.</div>'
+    if (!names.length) return `<div class="prof-none" style="padding:8px 0">No theme matches \u201c${esc(String(query || '').trim())}\u201d.</div>`
     return `<div class="term-theme-list">${names
       .map((name) => {
         const t = all[name] || []
         const bg = t[0] || '#1a1b26'
         const fg = t[1] || '#c0caf5'
         const pal = String(t[2] || '').split(/\s+/).filter(Boolean)
-        const dots = [bg, fg, pal[1], pal[2], pal[4], pal[5]].filter(Boolean).slice(0, 6)
+        const dots = [pal[1] || fg, pal[2] || fg, pal[4] || fg]
         const swatchDots = dots.map((c) => `<i style="background:${esc(c)}"></i>`).join('')
         const badge = name === 'Omarchy' ? '<span class="set-badge" style="margin-left:6px">desktop</span>' : ''
         return `<button type="button" class="term-theme-row" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="term-theme-name"><span>${esc(name)}</span>${badge}</span><span class="term-theme-swatches" aria-hidden="true">${swatchDots}</span></button>`
@@ -5821,28 +6322,26 @@
       const awakeDisplayOn = typeof s.awakeDisplay === 'boolean' ? s.awakeDisplay : Boolean(awakeState?.display)
       const rx = settingsRegistry()
       const nAgents = state && Array.isArray(state.agents) ? state.agents.length : 0
-      const d = rx && typeof rx.daemonLine === 'function'
-        ? rx.daemonLine({hasState: !!state, offline, agents: nAgents, phase: daemonCtl.phase, error: daemonCtl.error})
-        : null
-      const daemonStatus = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : nAgents === 1 ? '1 agent' : `${nAgents} agents`
+      const dr = rx && typeof rx.daemonRow === 'function'
+        ? rx.daemonRow({hasState: !!state, offline, agents: nAgents, phase: daemonCtl.phase, error: daemonCtl.error})
+        : {title: 'Reflex', detail: '', tone: 'idle'}
       const daemonBusy = daemonCtl.phase === 'restarting'
       h += `<div class="section" data-general-daemon data-general-settings><div class="label">Reflex</div><div class="group">
-        <div class="pref-row"><div><b>Start with login</b><span>systemd user unit (<code>reflexd.service</code>)</span></div><span class="set-badge">Enabled</span></div>
         <div class="pref-row">
-          <div><b>Background daemon</b><span>${esc(daemonStatus)}</span></div>
+          <div class="daemon-id">${glyph(dr.tone)}<span><b>${esc(dr.title)}</b><span>${esc(dr.detail)}</span></span></div>
           <div style="display:flex;gap:6px">
-            <button type="button" class="btn sm" data-daemon="restart"${daemonBusy ? ' disabled' : ''}>${daemonBusy ? 'Restarting…' : 'Restart'}</button>
             <button type="button" class="btn sm" data-daemon="log"${daemonBusy || daemonLogBusy ? ' disabled' : ''}>${daemonLogBusy ? 'Loading…' : 'Open log'}</button>
+            <button type="button" class="btn sm" data-daemon="restart"${daemonBusy ? ' disabled' : ''}>${daemonBusy ? 'Restarting…' : 'Restart'}</button>
           </div>
         </div>
-        <div class="pref-row"><div><b>Start herdr-core automatically</b><span>Start hc when Reflex launches if it is not running yet.</span></div>
-          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="startCore"', startCoreOn, {disabled: daemonSettingsBusy, label: 'Start herdr-core automatically'})}${rowSaveHtml('startCore')}</div>
+        <div class="pref-row"><div><b>Start hc again when it stops</b><span>If hc stops, Reflex starts it again within a minute. Your agents live in hc.</span></div>
+          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="startCore"', startCoreOn, {disabled: savesDown(), label: 'Start hc again when it stops'})}${rowSaveHtml('startCore')}</div>
         </div>
       </div></div>`
       if (daemonLogOpen) {
         h += `<div class="omarchy-modal-backdrop" data-daemon-log-backdrop><div class="omarchy-modal wide" data-daemon-log role="dialog" aria-modal="true" aria-label="reflexd log">
           <div class="omarchy-modal-head">
-            <span>reflexd log (last 200 lines)</span>
+            <span>reflexd log · last 200 lines</span>
             <div class="omarchy-modal-acts">
               <button type="button" class="omarchy-btn" data-daemon-log-copy${daemonLogText ? '' : ' disabled'}>Copy</button>
               <button type="button" class="omarchy-btn" data-daemon-log-close>Close</button>
@@ -5851,53 +6350,33 @@
           <div class="omarchy-modal-body"><pre class="daemon-log-pre">${esc(daemonLogText || 'No log output.')}</pre></div>
         </div></div>`
       }
-      h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
-        <div class="seg">${[
-          ['system', 'System'],
-          ['light', 'Light'],
-          ['dark', 'Dark'],
-        ]
-          .map(([v, l]) => `<button type="button" data-set-appearance="${v}" aria-pressed="${appearance === v}">${l}</button>`)
-          .join('')}</div>
-      </div></div>`
+      h += appearanceSectionHtml()
+      const noBattery = Boolean(awakeState) && !awakeState.battery
       h += `<div class="section"><div class="label">Keep awake</div><div class="group">
-        <div class="pref-row"><div><b>${esc(awakeText(awakeState) || 'Keep awake is not reporting')}</b><span>${
-          awakeState
-            ? (awakeState.battery ? `Battery at ${awakeState.percent}%` : 'No battery on this machine')
-            : 'Reflex starts reflex-awake when the rail connects to reflexd.'
-        }</span></div></div>
-        <div class="pref-row"><div><b>Mode</b><span>Keep this desktop awake while agents work or always.</span></div>
-          <div class="pref-ctl"><div class="seg">${[
-            ['off', 'Off'],
-            ['agents', 'Agents'],
+        <div class="pref-row"><div><b>Keep this desktop awake</b><span>${esc(AWAKE_MODE_WORDS[awakeModeVal] || AWAKE_MODE_WORDS.agents)}</span></div>
+          <div class="pref-ctl">${setSelectHtml('data-setting-select="awakeMode"', [
+            ['agents', 'While agents work'],
             ['always', 'Always'],
-          ].map(([v, lbl]) => `<button type="button" data-setting-set="awakeMode" data-setting-val="${v}" aria-pressed="${awakeModeVal === v}">${lbl}</button>`).join('')}</div>${rowSaveHtml('awakeMode')}</div>
+            ['off', 'Off'],
+          ], awakeModeVal, {disabled: savesOff()})}${rowSaveHtml('awakeMode')}</div>
         </div>
-        <div class="pref-row"><div><b>Battery floor</b><span>Release keep-awake at or below this battery charge.</span></div>
+        <div class="pref-row"><div><b>On battery, let it sleep</b><span>${noBattery ? 'This desktop has no battery.' : 'Unplugged and at or below this charge, Reflex stops holding it awake.'}</span></div>
           <div class="pref-ctl">${setSelectHtml('data-setting-num="awakeBattery"', [
             [0, 'Never'],
-            [10, '10%'],
-            [15, '15%'],
-            [20, '20%'],
-            [30, '30%'],
-            [50, '50%'],
-          ], awakeBatteryVal, {disabled: daemonSettingsBusy})}${rowSaveHtml('awakeBattery')}</div>
+            [10, 'At 10%'],
+            [15, 'At 15%'],
+            [20, 'At 20%'],
+            [30, 'At 30%'],
+            [50, 'At 50%'],
+          ], awakeBatteryVal, {disabled: noBattery || savesDown()})}${rowSaveHtml('awakeBattery')}</div>
         </div>
-        <div class="pref-row"><div><b>Also block idle</b><span>Inhibit screen idle lock in addition to system sleep.</span></div>
-          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="awakeDisplay"', awakeDisplayOn, {disabled: daemonSettingsBusy, label: 'Also block idle'})}${rowSaveHtml('awakeDisplay')}</div>
+        <div class="pref-row"><div><b>Keep the screen on too</b><span>Holds the screen from idling while Reflex holds the desktop awake, through Omarchy's idle toggle, and puts it back when Reflex lets go.</span></div>
+          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="awakeDisplay"', awakeDisplayOn, {disabled: savesDown(), label: 'Keep the screen on too'})}${rowSaveHtml('awakeDisplay')}</div>
         </div>
-      </div></div>`
-      h += keptDisclosureHtml('general', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/reflexd.env', '~/.config/systemd/user/reflexd.service'])
+      </div><div class="awake-foot"><svg class="awake-foot-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/></svg><span data-awake-foot>${esc(awakeText(awakeState))}</span></div></div>`
+      h += keptDisclosureHtml('general', KEPT_GENERAL)
     } else if (wants('general')) {
-      h += `<div class="section"><div class="label">Appearance</div><div class="group" style="padding:14px">
-        <div class="seg">${[
-          ['system', 'System'],
-          ['light', 'Light'],
-          ['dark', 'Dark'],
-        ]
-          .map(([v, l]) => `<button type="button" data-set-appearance="${v}" aria-pressed="${appearance === v}">${l}</button>`)
-          .join('')}</div>
-      </div></div>`
+      h += appearanceSectionHtml()
     }
 
     if (wants('rail')) h += renderRailSection()
@@ -5923,27 +6402,40 @@
       const darkT = all[termDark] || THEMES['Tokyo Night']
       const lightT = all[termLight] || THEMES['Tokyo Night Day']
       const fontFmt = Number.isInteger(fontSize) ? `${fontSize}px` : `${fontSize.toFixed(1)}px`
-      h += `<div class="section"><div class="label">Terminal Theme</div><div class="group">
+      const modeWords =
+        termMode === 'follow'
+          ? 'Following the app, terminals switch with General \u203a Appearance.'
+          : termMode === 'dark'
+            ? 'Always dark, whatever the app is set to.'
+            : 'Always light, whatever the app is set to.'
+      const nerdDefault = fonts.find((f) => f === 'JetBrainsMono Nerd Font')
+      const fontOpts = [['', nerdDefault || 'Default (Reflex Mono)'], ...fonts.filter((f) => f !== nerdDefault).map((f) => [f, f])]
+      const slotCard = (slot, t, name) =>
+        `<button type="button" class="term-slot-card" data-term-slot="${slot}" aria-pressed="${editSlot === slot}">${termPreviewHtml(t)}<span class="term-slot-meta"><b>${esc(name)}</b><span>${slot === 'dark' ? 'Dark' : 'Light'}</span>${inUseSlot === slot ? '<span class="term-inuse">In use</span>' : ''}</span></button>`
+      const linkIcon =
+        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
+      h += `<div class="term-intro">Terminals you open from the rail use your Omarchy terminal and its theme. These settings are for terminals inside this app.</div>`
+      h += `<div class="section"><div class="label">Terminal colours</div><div class="group">
         <div class="term-slot-cards">
-          <button type="button" class="term-slot-card" data-term-slot="dark" aria-pressed="${editSlot === 'dark'}">
-            <span class="term-slot-swatch" style="background:${esc(darkT[0])};color:${esc(darkT[1])}">Aa</span>
-            <span class="term-slot-meta"><b>Dark slot${inUseSlot === 'dark' ? ' · In use' : ''}</b><span>${esc(termDark)}</span></span>
-          </button>
-          <button type="button" class="term-slot-card" data-term-slot="light" aria-pressed="${editSlot === 'light'}">
-            <span class="term-slot-swatch" style="background:${esc(lightT[0])};color:${esc(lightT[1])}">Aa</span>
-            <span class="term-slot-meta"><b>Light slot${inUseSlot === 'light' ? ' · In use' : ''}</b><span>${esc(termLight)}</span></span>
-          </button>
+          ${slotCard('dark', darkT, termDark)}
+          <button type="button" class="term-link${termLinked ? ' paired' : ''}" data-toggle-term-link aria-pressed="${termLinked}" title="${termLinked ? 'Paired. Picking one picks its sibling.' : 'Not paired.'}" aria-label="Keep pairs together">${linkIcon}</button>
+          ${slotCard('light', lightT, termLight)}
+        </div>
+        <div class="pref-row"><div><b>Terminal colours</b><span>${esc(modeWords)}</span></div>
+          <div class="seg">${[
+            ['follow', 'Follow the app'],
+            ['dark', 'Always dark'],
+            ['light', 'Always light'],
+          ]
+            .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}">${l}</button>`)
+            .join('')}</div>
         </div>
         <div class="pref-row"><div><b>Keep pairs together</b><span>Picking Tokyo Night picks Tokyo Night Day, and back.</span></div>
           ${swToggleHtml('data-toggle-term-link', termLinked, {label: 'Keep pairs together'})}
         </div>
-        <div style="padding:12px 14px">
-          <input type="search" id="termThemeSearch" class="field term-theme-search" placeholder="Search themes…" value="${esc(termThemeQuery)}" autocomplete="off" spellcheck="false">
-          <div id="termThemesGrid">${renderTermThemesGrid(all, editSlot, slotName, termThemeQuery)}</div>
-        </div>
         ${
           pairs.length
-            ? `<div class="term-pair-chips">${pairs
+            ? `<div class="pref-row"><div><b>Start from a pair</b></div></div><div class="term-pair-chips">${pairs
                 .map(
                   (p) =>
                     `<button type="button" class="pair-chip${termDark === p.dark && termLight === p.light ? ' active' : ''}" data-term-pair="${esc(p.name)}" aria-pressed="${termDark === p.dark && termLight === p.light}">${esc(p.name)}</button>`,
@@ -5951,50 +6443,53 @@
                 .join('')}</div>`
             : ''
         }
+      </div></div>`
+      h += `<div class="section"><div class="label">Themes</div><div class="group">
+        <div class="pref-row"><div class="seg">${[
+          ['dark', 'Dark'],
+          ['light', 'Light'],
+        ]
+          .map(([v, l]) => `<button type="button" data-term-slot="${v}" aria-pressed="${editSlot === v}">${l}</button>`)
+          .join('')}</div></div>
+        <div style="padding:0 14px 12px">
+          <input type="search" id="termThemeSearch" class="field term-theme-search" placeholder="Search ${editSlot} themes" value="${esc(termThemeQuery)}" autocomplete="off" spellcheck="false">
+          <div id="termThemesGrid">${renderTermThemesGrid(all, editSlot, slotName, termThemeQuery)}</div>
+        </div>
         ${
           linux
-            ? `<div class="pref-row"><div><b>Import theme…</b><span>Ghostty format, with a <code>background</code> line.</span></div>
+            ? `<div class="pref-row"><div><b>Import theme\u2026</b><span>Every Ghostty theme on this desktop, and any you import here.</span></div>
               <div style="display:flex;gap:8px;align-items:center">
-                <label class="btn sm">Import theme…<input type="file" multiple data-term-import hidden></label>
+                <label class="btn sm">Import theme\u2026<input type="file" multiple data-term-import hidden></label>
                 ${desktopHere() ? '<button type="button" class="btn sm" data-term-folder>Show themes folder</button>' : ''}
               </div></div>`
             : ''
         }
       </div></div>`
-      h += `<div class="section"><div class="label">Terminal typography &amp; echo</div><div class="group">
-        <div class="pref-row"><div><b>Terminal colours</b><span>Choose whether terminal colors follow Reflex or stay dark or light.</span></div>
-          <div class="seg">${[
-            ['follow', 'Follow Reflex'],
-            ['dark', 'Always dark'],
-            ['light', 'Always light'],
-          ]
-            .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}">${l}</button>`)
-            .join('')}</div>
-        </div>
+      h += `<div class="section"><div class="label">Font</div><div class="group">
         ${
           linux
-            ? `<div class="pref-row"><div><b>Font</b><span>Monospace font family for interactive terminals.</span></div>
-          ${setSelectHtml('data-term-font', [['', 'Default (Reflex Mono)'], ...fonts.map((f) => [f, f])], termFont)}
+            ? `<div class="pref-row"><div><b>Font${desktopHere() ? '' : ' <span class="desktop-only-tag">desktop only</span>'}</b><span>${desktopHere() ? (termFont ? 'Your pick. The default is the same as Omarchy.' : 'The default, the same as Omarchy.') : 'Change this on the desktop itself.'}</span></div>
+          ${setSelectHtml('data-term-font', fontOpts, termFont, {disabled: !desktopHere()})}
         </div>`
             : ''
         }
         <div class="pref-row">
           <div><b>Size</b><span>Applies to interactive terminal views.</span></div>
-          ${setStepperHtml(fontFmt, 'data-fs-delta="-0.5"', 'data-fs-delta="0.5"', {decDisabled: fontSize <= 9, incDisabled: fontSize >= 22})}
+          <div class="pref-ctl">${rowSaveHtml('termSize')}${setStepperHtml(fontFmt, 'data-fs-delta="-0.5"', 'data-fs-delta="0.5"', {decDisabled: fontSize <= 9, incDisabled: fontSize >= 22})}</div>
         </div>
         <div class="pref-row">
-          <div><b>Optimistic typing</b><span>Show keystrokes immediately on remote machines, sandboxes, and mobile links before the echo returns.</span></div>
+          <div><b>Optimistic typing</b><span>Shows your keys at once on other machines, before they echo back.</span></div>
           ${swToggleHtml('data-toggle-echo', optimisticEcho, {label: 'Optimistic typing'})}
         </div>
       </div></div>`
       if (isHandheldPosture()) {
         h += `<div class="section" data-phone-keyboard-settings><div class="label">Phone keyboard</div><div class="group">
           <div class="pref-row">
-            <div><b>${linux ? 'Scale remote-sized terminal' : 'Scale Mac-sized terminal'}</b><span>Fit a wider terminal window cleanly without taking its size.</span></div>
-            ${swToggleHtml('data-toggle-scale', scaleObserver, {label: linux ? 'Scale remote-sized terminal' : 'Scale Mac-sized terminal'})}
+            <div><b>${linux ? 'Fit wide terminals' : 'Scale Mac-sized terminal'}</b><span>${linux ? 'Shrinks a wide terminal to fit your screen. Off lets you pan.' : 'Fit a wider terminal window cleanly without taking its size.'}</span></div>
+            ${swToggleHtml('data-toggle-scale', scaleObserver, {label: linux ? 'Fit wide terminals' : 'Scale Mac-sized terminal'})}
           </div>
           <div class="pref-row">
-            <div><b>Code Keyboard height</b><span>Size of keys in the custom programmer keyboard.</span></div>
+            <div><b>Keyboard height</b><span>Size of the keys on the code keyboard.</span></div>
             <div class="seg" style="width:190px">${[
               ['compact', 'S'],
               ['normal', 'M'],
@@ -6004,24 +6499,30 @@
               .join('')}</div>
           </div>
           <div class="pref-row">
-            <div><b>Key callout popup</b><span>Show magnified symbol above finger when swiping corners.</span></div>
-            ${swToggleHtml('data-toggle-preview', kbdPreview, {label: 'Key callout popup'})}
+            <div><b>Key preview</b><span>Shows the key above your thumb as you swipe.</span></div>
+            ${swToggleHtml('data-toggle-preview', kbdPreview, {label: 'Key preview'})}
           </div>
           <div class="pref-row">
-            <div><b>Haptic feedback</b><span>Subtle tap vibration on supported phones.</span></div>
-            ${swToggleHtml('data-toggle-haptics', kbdHaptics, {label: 'Haptic feedback'})}
+            <div><b>Haptics</b><span>A light tap when you press a key.</span></div>
+            ${swToggleHtml('data-toggle-haptics', kbdHaptics, {label: 'Haptics'})}
           </div>
           <div class="pref-row">
-            <div><b>Key repeat</b><span>Hold a key or spacebar arrow to repeat continuously.</span></div>
+            <div><b>Key repeat</b><span>Hold a key or an arrow to repeat it.</span></div>
             ${swToggleHtml('data-toggle-repeat', kbdRepeat, {label: 'Key repeat'})}
           </div>
           <div class="pref-row">
-            <div><b>Dynamic tap zones</b><span>Subtly expand likely next keys and adapt to thumb offset.</span></div>
-            ${swToggleHtml('data-toggle-dynamic-zones', kbdDynamicZones, {label: 'Dynamic tap zones'})}
+            <div><b>Smart tap zones</b><span>Keys you’ll likely hit next grow a little.</span></div>
+            ${swToggleHtml('data-toggle-dynamic-zones', kbdDynamicZones, {label: 'Smart tap zones'})}
           </div>
         </div></div>`
       }
-      if (linux) h += keptDisclosureHtml('terminal', ['~/.local/share/reflex/themes', '~/.local/share/reflex/web/themes.json'])
+      if (linux) {
+        h += keptDisclosureHtml('terminal', [
+          'In this browser (each phone and browser keeps its own)',
+          'reflex.termDark, reflex.termLight, reflex.termMode, reflex.termLinked, reflex.font, reflex.fs, reflex.echo',
+          'theme files: ~/.config/ghostty/themes, Ghostty\u2019s own themes, ~/.local/share/reflex/themes (reflex-themes)',
+        ])
+      }
     }
 
     const routeLocal = (desktops || []).find((d) => d && d.local)
@@ -6029,108 +6530,91 @@
     if (routeLinux) ensureSettings()
     const rxProviders = settingsRegistry()?.JEV_PROVIDERS || [
       {id: 'typesafe', name: 'TypeSafe Jev', subtitle: 'Direct Jev API'},
-      {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1 · 0.10+'},
-      {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna · 0.10+'},
-      {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap · jev-fabric 0.7+'},
+      {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1', min: '0.10.0'},
+      {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna', min: '0.10.0'},
+      {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap', min: '0.7.0'},
       {id: 'openrouter', name: 'OpenRouter', subtitle: 'OpenRouter gateway'},
       {id: 'vercel', name: 'Vercel', subtitle: 'AI Gateway'},
     ]
     const sRoute = currentSettingsObj()
     const activeProv = sRoute.jevProvider || 'typesafe'
     const longCtxOn = sRoute.jevLongContext === true
+    const longCtxOk = activeProv === 'typesafe'
+    const keyLock = !desktopHere()
+    const activeKey = routeKeys ? routeKeys.providers.find((x) => x.id === activeProv) : null
     const provTilesHtml = routeLinux
       ? `<div class="route-providers" data-route-providers>${rxProviders
           .map((p) => {
             const active = p.id === activeProv
-            const saved =
-              routeSavedKeys.has(p.id) ||
-              (active && routePing && routePing.state === 'ok')
-            const removed = routeRemovedKeys.has(p.id) || (active && routePing && routePing.state === 'failed')
-            const keyBadge = saved
-              ? '<span class="route-provider-key saved">Key saved</span>'
-              : removed
-                ? '<span class="route-provider-key">No key</span>'
-                : '<span class="route-provider-key">Keyring</span>'
-            const keyLock = !desktopHere()
-            return `<div class="route-provider${active ? ' active' : ''}" data-route-provider="${esc(p.id)}">
-              <button type="button" class="route-provider-pick" data-route-select="${esc(p.id)}" aria-pressed="${active}">
-                <div class="route-provider-head"><b>${esc(p.name)}</b>${active ? '<span class="route-provider-badge">Active</span>' : ''}</div>
-                <div class="route-provider-sub">${esc(p.subtitle)}</div>
+            const old = routeProviderTooOld(p)
+            const saved = Boolean(routeKeys && routeKeys.providers.find((x) => x.id === p.id && x.keySaved))
+            return `<div class="route-provider${active ? ' active' : ''}${old ? ' gated' : ''}" data-route-provider="${esc(p.id)}">
+              <button type="button" class="route-provider-pick" data-route-select="${esc(p.id)}" aria-pressed="${active}"${old || savesOff() ? ' disabled' : ''}>
+                <div class="route-provider-head"><b>${esc(p.name)}</b></div>
+                <div class="route-provider-sub">${esc(old ? `Needs jev-fabric ${p.min.replace(/\.0$/, '')}` : p.subtitle)}</div>
               </button>
-              <div class="route-provider-meta">${keyBadge}</div>
-              <div class="route-provider-acts">
-                <button type="button" class="btn sm" data-route-key-open="${esc(p.id)}"${keyLock || routeKeyBusy === `open:${p.id}` ? ' disabled' : ''}>${routeKeyBusy === `open:${p.id}` ? 'Opening…' : 'Set key…'}</button>
-                <button type="button" class="btn sm" data-route-key-remove="${esc(p.id)}"${keyLock || routeKeyBusy === `remove:${p.id}` ? ' disabled' : ''}>${routeKeyBusy === `remove:${p.id}` ? 'Removing…' : 'Remove key'}</button>
-              </div>
+              ${saved ? '<div class="route-provider-meta"><span class="route-provider-key saved">Key saved</span></div>' : ''}
             </div>`
           })
           .join('')}</div>
+        ${rowSaveState.has('jevProvider') ? `<div class="pref-row"><div><span>The model that sends each request.</span></div><div class="pref-ctl">${rowSaveHtml('jevProvider')}</div></div>` : ''}
         <div class="pref-row">
-          <div><b>Extended context (262k)</b><span>TypeSafe’s opt-in 262k window for large routing or gate states; slower than the default.</span></div>
-          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="jevLongContext"', longCtxOn, {disabled: daemonSettingsBusy, label: 'Extended context'})}${rowSaveHtml('jevLongContext')}</div>
+          <div><b>Extended context</b><span>${longCtxOk ? '' : 'TypeSafe only. '}A bigger window for big routing or guard states. Slower.</span></div>
+          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="jevLongContext"', longCtxOn, {label: 'Extended context', disabled: !longCtxOk || savesDown()})}${rowSaveHtml('jevLongContext')}</div>
+        </div>`
+      : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe\u2019s extended-context switch.</span></div></div>'
+    const keyState = !routeKeys ? 'unknown' : routeKeys.credentialCommand ? 'command' : activeKey && activeKey.keySaved ? 'keyring' : 'none'
+    const keyPill = {keyring: ['Keyring', 'ok'], command: ['Command', 'cmd'], none: ['Not set', 'warn'], unknown: ['', '']}[keyState]
+    const keyGroupHtml = routeLinux
+      ? `<div class="section" data-route-keys><div class="label">Key${keyPill[0] ? `<span class="route-pill ${keyPill[1]}">${keyPill[0]}</span>` : ''}</div><div class="group">
+        <div class="pref-row"><div><b>API key</b><span>${keyState === 'keyring' ? 'Saved in your keyring. ' : ''}Keys never pass through this page. Add or replace one in a terminal.</span></div>
+          <div class="pref-ctl">${keyLock ? '<span class="row-save">Change it on the desktop itself.</span>' : `<button type="button" class="btn sm" data-route-key-open="${esc(activeProv)}"${routeKeyBusy === `open:${activeProv}` ? ' disabled' : ''}>${routeKeyBusy === `open:${activeProv}` ? 'Opening…' : 'Set key…'}</button>${keyState === 'keyring' ? `<button type="button" class="btn sm" data-route-key-remove="${esc(activeProv)}"${routeKeyBusy === `remove:${activeProv}` ? ' disabled' : ''}>${routeKeyBusy === `remove:${activeProv}` ? 'Removing…' : 'Remove key'}</button>` : ''}<button type="button" class="btn sm" data-route-copy="reflex-route key ${esc(activeProv)}">Copy line</button>`}</div>
         </div>
-        ${routeKeyNote ? `<div class="pref-row"><div><span>${esc(routeKeyNote)}</span></div></div>` : ''}`
-      : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe’s extended-context switch; on Linux, ~/.local/share/reflex/bin/reflex-route in a terminal.</span></div></div>'
+        <div class="pref-row"><div><b>Credential command</b><span>${keyState === 'command' ? 'On. Reflex runs it to read the key.' : 'Off. Reflex reads the key from your keyring.'} Set in a terminal. A page can\u2019t set a command that runs here.</span></div>
+          <div class="pref-ctl">${keyLock ? '<span class="row-save">Change it on the desktop itself.</span>' : '<button type="button" class="btn sm" data-route-copy="reflex-route credential &#39;[&quot;op&quot;,&quot;read&quot;,&quot;op://Vault/Jev/credential&quot;]&#39;">Copy line</button>'}</div>
+        </div>
+        ${routeKeyNote ? `<div class="pref-row"><div><span>${esc(routeKeyNote)}</span></div></div>` : ''}
+      </div></div>`
+      : ''
 
     const routeCard = routeProbeBusy
-      ? '<div class="route-wait">Asking the decision model to rank your live agents and folders…</div>'
+      ? `<div class="route-wait"><i class="thinking-line"></i>Asking ${esc(routeProviderName())} to rank your agents and folders\u2026</div>`
       : routeCardHtml()
 
-    // The Mac prompts this field with Onboarding.trialSuggestion: a request
-    // about a folder you have, else the dark-mode example (Onboarding.swift:1016,
-    // RoutingPane.swift:469).
     const probeFolder = (foldersCache || []).find((f) => f && f.name && !f.machine)
     const probeHint = probeFolder
       ? `fix the flaky test in ${probeFolder.name}`
       : 'add a dark mode toggle to the settings page'
 
-    if (wants('routing')) h += `<div class="section" data-route><div class="label">Routing</div><div class="group">
-      <div class="pref-row">
-        <div><b>Test the model</b><span id="routeTest">${esc(routeTestLine())}</span></div>
-        <button type="button" class="btn sm" data-route-test>Test</button>
-      </div>
+    if (wants('routing')) h += `<div class="section" data-route><div class="label">Decision model<span id="routePill">${routePillHtml()}</span></div><div class="group">
+      <div class="pref-row" id="routeDecision">${routeDecisionHtml()}</div>
+      ${provTilesHtml}
+    </div></div>${keyGroupHtml}<div class="section"><div class="label">Try routing</div><div class="group">
       <div class="pref-row route-probe">
-        <div><b>Try routing</b><span>Dry run · nothing sent: the model ranks your live agents and folders, and nothing goes to one.</span>
-          <input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(probeHint)}" value="${esc(routeProbeText)}" />
+        <div><b>Dry run · nothing sent</b>
+          <span class="route-field"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg><input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(probeHint)}" value="${esc(routeProbeText)}" />${routeProbeText ? '<button type="button" class="route-x" data-route-field-clear aria-label="Clear">×</button>' : ''}</span>
         </div>
         <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
       </div>
       <div id="routeCard" class="route-card"${routeCard ? '' : ' hidden'}>${routeCard}</div>
-      ${provTilesHtml}
     </div></div>`
 
     if (wants('routing') && linuxHubHere()) {
-      h += renderMemorySection() + keptDisclosureHtml('routing', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/memory.json'])
+      h += renderMemorySection() + keptDisclosureHtml('routing', [
+        'settings.json (jevProvider, jevLongContext), applied when reflexd restarts',
+        'keys in your keyring: reflex-route key \u00b7 reflex-route key --remove',
+        'credential command: reflex-route credential \'["op","read",\u2026]\'',
+        'memory in ~/.local/share/reflex/memory.json',
+      ])
     }
     if (wants('guard') && linuxHubHere()) {
       h += renderGateSection()
     }
 
-    // Tailscale, Linux only: how a phone or another browser reaches this
-    // machine over HTTPS (SettingsView-3.5; the Mac's row says Host/Enable).
-    if (linuxHubHere() && wants('phone')) {
-      const ts = tailscaleState
-      const on = ts?.state === 'on'
-      const tsCmd = on ? 'reflex-tailscale --off' : 'reflex-tailscale --on'
-      const tsNote =
-        ts?.message ||
-        'HTTPS is what lets phones and other browsers stream a desktop, read the clipboard and lock the keyboard.'
-      const hostLine = ts && ts.host ? ts.host + (ts.ip ? ' · ' + ts.ip : '') : ''
-      // Only an address a phone could open: reflex-tailscale keeps loopback as
-      // its base when reflexd holds 127.0.0.1, and copying that to a phone is a
-      // link that cannot connect (Pairing-1.2, Pairing-1.3).
-      const remoteBase = !!ts?.base && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(ts.base)
-      h += `<div class="section"><div class="label">Tailscale</div><div class="group">
-        <div class="pref-row"><div><b>Tailscale HTTPS</b><span>${esc(tsNote)}</span></div><div style="font:600 13px var(--mono)">${esc(tailscaleValue(ts))}</div></div>
-        ${hostLine ? `<div class="pref-row"><div><b>This machine</b><span>${esc(hostLine)}${ts.userspace ? ' · tailscaled in userspace mode: no interface, tailnet traffic arrives on localhost' : ''}</span></div></div>` : ''}
-        ${remoteBase ? `<div class="pref-row"><div><b>Address</b><span>${esc(ts.base)}</span></div><button type="button" class="btn sm" data-tailscale="copy">Copy URL</button></div>` : ''}
-        <div class="pref-row"><div><b>${on ? 'Turn off' : 'Enable HTTPS'}</b><span>Serves reflexd over your tailnet on the first free port (443, 8443, 10000) and leaves other services’ ports alone.</span></div><button type="button" class="btn sm${on ? '' : ' primary'}" data-tailscale-action="${on ? 'off' : 'on'}"${!desktopHere() || tailscaleBusy ? ' disabled' : ''}>${tailscaleBusy ? (on ? 'Turning off…' : 'Enabling…') : on ? 'Turn off' : 'Enable HTTPS'}</button></div>
-      </div></div>`
-    }
+    if (linuxHubHere() && wants('phone')) h += renderPhoneSection()
 
-    if (wants('phone')) h += `<div class="section"><div class="label">Connection</div><div class="group">
+    if (wants('phone') && !linuxHubHere()) h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
-      ${renderRemoteRows()}
       <div class="pref-row signout-row">
         <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).</span></div>
         <button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign Out" title="Sign Out">
@@ -6140,53 +6624,14 @@
       </div>
     </div></div>${keptDisclosureHtml('phone', ['~/.local/share/reflex/reflexd.env', '~/.local/share/reflex/tailscale.json'])}`
 
-    // The CLI tools that update themselves, and which of them is behind
-    // (linux/bin/reflex-updates on a daily timer). Only drawn where the server
-    // serves those rows: no Mac has that file, and no Linux path shows there.
-    const hasToolUpdates = Boolean(toolUpdates && toolUpdates.length > 0)
-    if (wants('setup') && linuxHubHere()) {
-      const updatesList = toolUpdates || []
-      const behindCount = updatesList.filter((t) => t.state === 'behind').length
-      const line = (t) =>
-        t.state === 'behind'
-          ? `This is ${esc(t.installed)}; ${esc(t.latest)} is out.`
-          : t.state === 'current'
-            ? `${esc(t.installed)} is the newest release.`
-            : t.installed
-              ? `Installed ${esc(t.installed)}; no newer release to compare yet.`
-              : 'Installed; it did not say which version.'
-      h += `<div class="section" data-tool-updates><div class="label setup-label-row"><span>Tool updates${
-        behindCount ? ` <span class="n">${behindCount}</span>` : ''
-      }</span><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-updates-check${updatesBusy ? ' disabled' : ''}>${updatesBusy ? 'Checking…' : 'Check updates'}</button><button type="button" class="btn sm" data-update-tool="reflex"${updateToolBusy === 'reflex' ? ' disabled' : ''}>${updateToolBusy === 'reflex' ? 'Updating…' : 'Update Reflex'}</button>${
-        behindCount ? `<button type="button" class="btn sm primary" data-update-tool="all"${updateToolBusy === 'all' ? ' disabled' : ''}>${updateToolBusy === 'all' ? 'Updating…' : 'Update all'}</button>` : ''
-      }</div></div><div class="group">`
-      if (updatesList.length) {
-        h += updatesList
-          .map((t) => {
-            const busy = updateToolBusy === t.tool || updateToolBusy === 'all'
-            return `<div class="pref-row">
-              <div><b>${esc(t.tool)}</b><span>${line(t)}</span></div>
-              ${
-                t.state === 'behind'
-                  ? `<button type="button" class="btn sm primary" data-update-tool="${esc(t.tool)}"${busy ? ' disabled' : ''}>${busy ? 'Updating…' : 'Update'}</button>`
-                  : ''
-              }
-            </div>`
-          })
-          .join('')
-      } else {
-        h += `<div class="pref-row"><div><b>Check installed tools</b><span>Check herdr-core, herdr, jev-fabric, and Reflex for newer releases.</span></div></div>`
-      }
-      h += `</div></div>`
-    }
     if (wants('setup')) {
-      h += renderSetupSection(hasToolUpdates)
+      h += renderSetupSection()
     }
 
     // Machines (Linux): the machines hc dials, and the one command that adds
     // another. Adding one is a command here, not a daemon feature (ADR 0002).
     if (linuxHubHere()) {
-      if (wants('machines')) h += renderMachinesSection() + renderApprovalsSection()
+      if (wants('machines')) h += renderMachinesSection()
     } else if (wants('machines')) {
       h += renderMachinesNoteSection()
     }
@@ -6219,6 +6664,12 @@
     if (daemonSettings && daemonSettings.settings && typeof daemonSettings.settings === 'object') return daemonSettings.settings
     if (approvals && approvals.settings && typeof approvals.settings === 'object') return approvals.settings
     return {}
+  }
+
+  function machineAdviceOf(res, host) {
+    const rx = settingsRegistry()
+    if (rx && typeof rx.machineAdvice === 'function') return rx.machineAdvice(res, host)
+    return {ok: Boolean(res && res.ok), text: String((res && res.text) || ''), cmd: ''}
   }
 
   function isUnsupportedActionResult(res) {
@@ -6274,21 +6725,37 @@
     ensureApprovals()
   }
 
+  function savesDown() {
+    return linuxHubHere() && offline
+  }
+
+  function savesOff() {
+    return daemonSettingsBusy || settingsSaveBusy || savesDown()
+  }
+
   async function saveSetting(patch, opts = {}) {
+    if (settingsSaveBusy) return false
+    settingsSaveBusy = true
+    try {
+      return await saveSettingNow(patch, opts)
+    } finally {
+      settingsSaveBusy = false
+      if (activeTab === 'settings') render(true)
+    }
+  }
+
+  async function saveSettingNow(patch, opts) {
     if (!patch || typeof patch !== 'object') return false
     const patchKeys = Object.keys(patch)
     const rowKey = opts.rowKey || (patchKeys.length === 1 ? patchKeys[0] : '')
     if (rowKey) setRowSave(rowKey, 'saving')
     daemonSettingsError = ''
-    daemonSettingsBusy = true
     if (rowKey && activeTab === 'settings') render(true)
     let res = null
     try {
       res = await api('/api/settings', patch)
     } catch (e) {
-      daemonSettingsError = e && e.message === 'token' ? 'Sign in again to change these.' : 'Could not reach reflexd.'
-    } finally {
-      daemonSettingsBusy = false
+      daemonSettingsError = e && e.message === 'token' ? 'Sign in again to change these.' : 'Reflex isn\u2019t answering.'
     }
     if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
       noteHubLocal(res)
@@ -6298,18 +6765,24 @@
       if (typeof res.settings.newKeyword === 'string') newKeyword = res.settings.newKeyword
       if (typeof res.settings.harness === 'string' && res.settings.harness) serverConfig.harness = res.settings.harness
       if (typeof res.settings.defaultMachine === 'string') serverConfig.defaultMachine = res.settings.defaultMachine
+      if (res.restart) {
+        const back = await waitForReflexBack(rowKey)
+        if (!back) {
+          daemonSettingsError = 'Reflex isn\u2019t answering.'
+          if (!rowKey) toast(daemonSettingsError, {bad: true})
+        }
+        return back
+      }
       if (rowKey) setRowSave(rowKey, 'saved')
-      if (!opts.quiet) toast(res.restart ? 'Saved (restart reflexd to apply)' : 'Saved')
+      if (!opts.quiet) toast('Saved')
       if (activeTab === 'settings') render(true)
       return true
     }
-    if (rowKey) setRowSave(rowKey, 'error', () => void saveSetting(patch, opts))
     if (res && res.ok === false) {
       daemonSettingsError = String(res.error || 'reflexd refused that setting.')
-      toast(daemonSettingsError, {bad: true})
-    } else if (daemonSettingsError) {
-      toast(daemonSettingsError, {bad: true})
     }
+    if (rowKey) setRowSave(rowKey, 'error', null, daemonSettingsError || 'Reflex isn\u2019t answering.')
+    if (!rowKey && daemonSettingsError) toast(daemonSettingsError, {bad: true})
     if (activeTab === 'settings') render(true)
     return false
   }
@@ -6321,6 +6794,7 @@
     const rx = approvalsRegistry()
     if (!rx || !Object.prototype.hasOwnProperty.call(rx.APPROVALS, key)) return
     approvalsError = ''
+    setRowSave(key, 'saving')
     let res = null
     try {
       res = await api('/api/settings', {[key]: String(value)})
@@ -6332,9 +6806,11 @@
       const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
       approvals = snap
       daemonSettings = snap
+      setRowSave(key, 'saved')
     } else if (res && res.ok === false) {
       approvalsError = String(res.error || 'reflexd refused that value.')
     }
+    if (!res || res.ok === false) setRowSave(key, 'error', () => void saveApproval(key, value))
     render()
   }
 
@@ -6343,188 +6819,135 @@
     if (!rx) return ''
     ensureApprovals()
     const locked = !approvals || approvals.local === false
-    const row = (key, title, help) =>
-      `<div class="pref-row"><div><b>${esc(title)}</b><span>${esc(help)}</span></div>
-        <div class="pref-ctl">${setSelectHtml(`data-approval="${key}"`, rx.APPROVALS[key] || [], approvalOf(key), {disabled: locked})}${rowSaveHtml(key)}</div>
+    const row = (key, title) =>
+      `<div class="pref-row"><div><b>${esc(title)}</b></div>
+        <div class="pref-ctl">${setSelectHtml(`data-approval="${key}"`, rx.APPROVALS[key] || [], approvalOf(key), {disabled: locked || savesOff()})}${rowSaveHtml(key)}</div>
       </div>`
     const foot = rx.approvalFooter(approvalOf('runApproval'))
     let h = '<div class="section"><div class="label">What agents elsewhere may do</div><div class="group">'
-    h += row(
-      'moveApproval',
-      'Move itself',
-      'reflex move self: Peek shows Move, and Not Now. Moves a running session onto this desktop.',
-    )
-    h += row(
-      'fileApproval',
-      'Take files from this desktop',
-      'reflex home fetch and ls: Peek shows Send or Show, and Not Now. Files go to the same ~ path there.',
-    )
-    h += row(
-      'runApproval',
-      'Run commands on this desktop',
-      'reflex home run: Peek shows the command with Run, and Not Now, and its output and exit code go back. Always allow includes sandboxes Reflex made, so what an agent there read could steer what runs here.',
-    )
-    h += `<div class="pref-row"><div><span${foot.warn ? ' style="color:var(--amber)"' : ''}>${esc(foot.text)}</span></div></div>`
+    h += row('moveApproval', 'Move itself here')
+    h += row('fileApproval', 'Take files from this desktop')
+    h += row('runApproval', 'Run commands on this desktop')
     if (approvals && approvals.local === false) {
       h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
     }
     if (approvalsError) h += `<div class="pref-row"><div><span>${esc(approvalsError)}</span></div></div>`
-    return h + '</div></div>' + keptDisclosureHtml('machines', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/machines.json', '~/.config/herdr/machines.json'])
+    return h + `</div><p class="trust-note"${foot.warn ? ' style="color:var(--amber)"' : ''}>${esc(foot.text)}</p></div>`
   }
 
   function renderMachinesSection() {
     ensureFreshConfigForMachines()
     ensureSettings()
-    const mono = 'font-family:var(--mono)'
+    const rx = approvalsRegistry()
     const MACHINE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
     const pickArg = (...xs) => xs.find((x) => typeof x === 'string' && MACHINE_ARG_RE.test(x)) || ''
-    const machineCopyLabel = (kind) => (kind === 'retry' ? 'Copy Try Again' : 'Copy Remove…')
     const rows = machinesState ? machinesState.rows : []
-    const countWord = (n) => (n === 0 ? 'No agents' : n === 1 ? '1 agent' : `${n} agents`)
     const namesOf = (r) => [r.key, r.id, r.label, String(r.target || '').split('@').pop(), r.target].filter(Boolean)
     const agentsOn = (r) => (state?.agents || []).filter((a) => namesOf(r).includes(machineOf(a))).length
     const here = (state?.agents || []).filter((a) => !machineOf(a)).length
-    const hcNote = (r) => {
-      const st = r.state && r.state !== 'connected' && r.state !== 'disconnected' ? r.state : ''
-      if (st && r.why && r.why !== st) return `${st}: ${r.why}`
-      return r.why || st || (r.state && r.state !== 'connected' ? r.state : '')
-    }
-    const details = (r) => {
-      const note = hcNote(r)
-      let primary
-      let extra = ''
-      if (r.enabled === false) {
-        primary = 'Disabled in herdr'
-      } else if (r.link === 'connected') {
-        primary = `Connected · ${countWord(agentsOn(r))}`
-        if (note) extra = `hc says ${note}`
-      } else if (r.link === 'connecting') {
-        primary = 'Connecting…'
-        if (r.why) extra = `hc says ${r.why}`
-      } else if (r.link === 'down') {
-        if (r.reason) {
-          primary = r.reason
-          if (note && note !== r.reason) extra = `hc says ${note}`
-        } else {
-          primary = note || 'Off: its tunnel is down'
-        }
-      } else {
-        primary = note || 'Not connected'
-      }
-      return [primary, extra, r.version ? `version ${r.version}` : ''].filter(Boolean).join(' · ')
-    }
+    const monitorIcon =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>'
+    const serverIcon =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg>'
+    const dotHtml = (tone) => '<span class="machine-dot ' + esc(tone) + '" aria-hidden="true"></span>'
     const cardOf = (r) => {
       const name = r.label || r.id || r.key
-      const chip = r.key && r.key !== name ? `<span class="machine-chip">${esc(r.key)}</span>` : ''
-      const sess = r.session && r.session !== 'default' ? ` · session ${r.session}` : ''
-      const ssh = r.target ? `ssh ${r.target}${sess}` : 'reached through hc, not ssh'
+      const st = rx && typeof rx.machineStatus === 'function' ? rx.machineStatus(r, agentsOn(r)) : {tone: 'idle', text: 'Away', retry: true, busy: false}
+      const sess = r.session && r.session !== 'default' ? ' · session ' + r.session : ''
+      const sub = [r.target ? 'ssh ' + r.target + sess : 'reached through hc', r.version ? 'hc ' + r.version : ''].filter(Boolean).join(' · ')
       const retryArg = pickArg(r.key, r.id)
       const removeArg = pickArg(r.id, r.key)
-      const busyRetry = machineBusy === `retry:${retryArg}`
-      const busyRm = machineBusy === `remove:${removeArg}`
-      const retry =
-        r.enabled === false || !retryArg
-          ? ''
-          : `<button type="button" class="btn sm" data-machine-retry="${esc(retryArg)}" data-fallback-label="${esc(machineCopyLabel('retry'))}"${busyRetry ? ' disabled' : ''}>${busyRetry ? 'Retrying…' : 'Try Again'}</button>`
-      const remove = removeArg
-        ? `<button type="button" class="btn sm danger" data-machine-remove="${esc(removeArg)}" data-fallback-label="${esc(machineCopyLabel('remove'))}"${busyRm ? ' disabled' : ''}>${busyRm ? 'Removing…' : 'Remove…'}</button>`
+      const busyRetry = machineBusy === 'retry:' + retryArg
+      const menuId = removeArg || retryArg
+      const menuOpen = machineMenuFor && machineMenuFor === menuId
+      const action =
+        st.retry && retryArg && r.enabled !== false
+          ? '<button type="button" class="btn sm" data-machine-retry="' + esc(retryArg) + '" data-fallback-label="Copy Reconnect"' + (busyRetry || st.busy ? ' disabled' : '') + '>' + (busyRetry ? 'Reconnecting…' : 'Reconnect') + '</button>'
+          : st.busy
+            ? '<button type="button" class="btn sm" disabled>Reconnect</button>'
+            : ''
+      const menu = menuId
+        ? '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="' + esc(menuId) + '" aria-label="More for ' + esc(name) + '" aria-haspopup="menu" aria-expanded="' + Boolean(menuOpen) + '">⋯</button>' +
+          (menuOpen
+            ? '<div class="machine-menu" role="menu">' +
+              (retryArg && r.enabled !== false ? '<button type="button" role="menuitem" data-machine-retry="' + esc(retryArg) + '" data-fallback-label="Copy Reconnect">Reconnect</button>' : '') +
+              (removeArg ? '<button type="button" role="menuitem" class="danger" data-machine-remove="' + esc(removeArg) + '" data-fallback-label="Copy Remove…">Remove…</button>' : '') +
+              '</div>'
+            : '') +
+          '</div>'
         : ''
-      return `<div class="machine-card machine-row">
-        <div class="machine-card-head"><b>${esc(name)}</b>${chip}</div>
-        <span class="machine-ssh" style="${mono}">${esc(ssh)}</span>
-        <span class="machine-link ${esc(r.link || 'off')}">${esc(details(r))}</span>
-        <div class="machine-card-foot">${retry}${remove}</div>
-      </div>`
+      const spin = st.busy ? '<span class="machine-spin" aria-hidden="true"></span>' : dotHtml(st.tone)
+      return '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + serverIcon + '</span><div class="machine-id"><b>' + esc(name) + '</b><span class="machine-sub">' + esc(sub) + '</span></div>' + menu + '</div>' +
+        '<div class="machine-card-foot"><span class="machine-status ' + esc(st.tone) + '">' + spin + '<span>' + esc(st.text) + '</span></span>' + action + '</div></div>'
     }
     const fromConfig = (m) => {
       const raw = String(serverConfig.machineStates?.[m] || '') || machineOnlineState(m) || 'not connected'
-      const word = raw === 'connected' || raw === 'online' ? 'Connected' : raw === 'connecting' ? 'Connecting…' : raw === 'disconnected' ? 'Off' : raw
-      return `<div class="machine-card machine-row">
-        <div class="machine-card-head"><b>${esc(m)}</b></div>
-        <span class="machine-ssh" style="${mono}">ssh ${esc(m)}</span>
-        <span class="machine-link">${esc(word)}</span>
-      </div>`
+      const ok = raw === 'connected' || raw === 'online'
+      const word = ok ? 'Connected' : raw === 'connecting' ? 'Connecting…' : raw === 'disconnected' ? 'Away · not reachable over ssh' : raw
+      return '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + serverIcon + '</span><div class="machine-id"><b>' + esc(m) + '</b><span class="machine-sub">ssh ' + esc(m) + '</span></div></div><div class="machine-card-foot"><span class="machine-status ' + (ok ? 'ok' : 'idle') + '">' + dotHtml(ok ? 'ok' : 'idle') + '<span>' + esc(word) + '</span></span></div></div>'
     }
-    const thisDesktopCard = `<div class="machine-card machine-row">
-      <div class="machine-card-head"><b>This desktop</b><span class="machine-chip">hub</span></div>
-      <span class="machine-link connected">Connected · ${esc(countWord(here))}</span>
-    </div>`
+    const hostName = String(setupState?.host || '').trim()
+    const desktopMenuOpen = machineMenuFor === '.'
+    const desktopMenu = '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="." aria-label="More for This desktop" aria-haspopup="menu" aria-expanded="' + desktopMenuOpen + '">⋯</button>' +
+      (desktopMenuOpen ? '<div class="machine-menu" role="menu"><button type="button" role="menuitem" data-set-pane="setup" data-set-row="This desktop">Check setup</button></div>' : '') + '</div>'
+    const thisDesktopCard = '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + monitorIcon + '</span><div class="machine-id"><b>' + esc(hostName || 'This desktop') + '</b><span class="machine-sub">This desktop · Omarchy</span></div>' + desktopMenu + '</div><div class="machine-card-foot"><span class="machine-status ok">' + dotHtml('ok') + '<span>' + esc(here === 0 ? 'No agents' : here === 1 ? '1 agent' : here + ' agents') + '</span></span></div></div>'
+    const emptyNote = '<div class="machine-empty">No other machine yet. Add one below.</div>'
     const fallbackList = knownMachines()
     const cardsHtml = machinesState
-      ? rows.length
-        ? thisDesktopCard + rows.map(cardOf).join('')
-        : thisDesktopCard + `<div class="machine-card"><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div>`
-      : fallbackList.length
-        ? thisDesktopCard + fallbackList.map(fromConfig).join('')
-        : thisDesktopCard + `<div class="machine-card"><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div>`
+      ? thisDesktopCard + rows.map(cardOf).join('')
+      : thisDesktopCard + fallbackList.map(fromConfig).join('')
+    const noOthers = machinesState ? rows.length === 0 : fallbackList.length === 0
     const moveTargets = [...new Set((serverConfig.machines || []).filter(
       (m) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m) && serverConfig.machineStates?.[m] === 'connected',
     ))]
-    const validMoveOpts = ['.', ...moveTargets]
-    const fromVal = validMoveOpts.includes(moveFromMachine) ? moveFromMachine : '.'
-    const toVal = validMoveOpts.includes(moveToMachine) && moveToMachine !== fromVal
-      ? moveToMachine
-      : validMoveOpts.find((m) => m !== fromVal) || ''
+    const awayTargets = rows
+      .map((r) => pickArg(r.key, r.id))
+      .filter((m, i, a) => m && !moveTargets.includes(m) && a.indexOf(m) === i)
+    const fromVal = moveFromMachine === '.' || moveTargets.includes(moveFromMachine) ? moveFromMachine : '.'
+    const toVal = moveTargets.includes(moveToMachine) || (moveToMachine === '.' && fromVal !== '.') ? moveToMachine : ''
     moveFromMachine = fromVal
     moveToMachine = toVal
-    const moveOptionsFrom = [['.', 'This machine'], ...moveTargets.map((m) => [m, m])]
-    const moveOptionsTo = [...moveTargets.map((m) => [m, m]), ['.', 'This machine']]
-    const moveRow = moveTargets.length
-      ? `<div class="pref-row" data-move-settings>
-        <div><b>Move a machine’s sessions</b><span>Every session on one machine moves to another, each with its project and conversation; a busy one goes when its turn ends.</span></div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${setSelectHtml('id="moveFrom" title="Move sessions from"', moveOptionsFrom, fromVal)}
-          ${setSelectHtml('id="moveTo" title="Move sessions to"', moveOptionsTo, toVal)}
-          <button type="button" class="btn sm primary" data-move-run${moveBusy ? ' disabled' : ''}>${moveBusy ? 'Moving…' : 'Move'}</button>
-        </div>
-      </div>`
+    const fromCount = fromVal === '.' ? here : (state?.agents || []).filter((a) => machineOf(a) === fromVal).length
+    const optHtml = (v, label, cur, disabled) => '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + (disabled ? ' disabled' : '') + '>' + esc(label) + '</option>'
+    const fromSel = '<select class="set-select" id="moveFrom" title="Move sessions from">' + optHtml('.', 'This desktop', fromVal) + moveTargets.map((m) => optHtml(m, m, fromVal)).join('') + '</select>'
+    const toSel = '<select class="set-select" id="moveTo" title="Move sessions to">' + optHtml('', 'Choose…', toVal) + moveTargets.filter((m) => m !== fromVal).map((m) => optHtml(m, m, toVal)).join('') + (fromVal !== '.' ? optHtml('.', 'This desktop', toVal) : '') + awayTargets.map((m) => optHtml(m, m + ' (away)', toVal, true)).join('') + '</select>'
+    const moveReady = Boolean(toVal) && toVal !== fromVal && !moveBusy
+    const moveRow = moveTargets.length || awayTargets.length
+      ? '<div class="section" data-move-settings><div class="label">Sessions</div><div class="group"><div class="pref-row move-pref"><div><b>Move every session</b><span>claude, pi, pi-fabric and codex sessions, each with its project and conversation. A busy one moves when its turn ends.</span></div>' +
+        '<div class="move-ctl"><label>From ' + fromSel + '</label><span class="move-arrow" aria-hidden="true">→</span><label>To ' + toSel + '</label><button type="button" class="btn sm primary move-go" data-move-run' + (moveReady ? '' : ' disabled') + '>' + (moveBusy ? 'Moving…' : 'Move ' + fromCount) + '</button></div></div>' +
+        (moveLines.length ? '<div class="move-progress" data-move-progress>' + moveLines.map((l) => '<div>' + esc(l) + '</div>').join('') + '</div>' : '') +
+        '</div></div>'
       : ''
-    const s = currentSettingsObj()
-    const defMach = typeof s.defaultMachine === 'string' ? s.defaultMachine : (serverConfig.defaultMachine || '')
-    const machChoices = ['', ...new Set([...knownMachines(), ...(defMach ? [defMach] : [])])]
-    const defaultRow = `<div class="pref-row">
-      <div><b>Default machine</b><span>Where new sessions start when no @machine is named.</span></div>
-      <div class="pref-ctl">${setSelectHtml('data-setting-select="defaultMachine"', machChoices.map((m) => [m, m || 'This desktop']), defMach, {disabled: daemonSettingsBusy})}${rowSaveHtml('defaultMachine')}</div>
-    </div>`
-    const step1Done = Boolean(String(machineAddHost || '').trim())
-    const step2Done = Boolean(machineTestOut && machineTestOut.ok)
-    const addSteps = `<div class="add-machine-steps">
-      <span class="add-step ${step1Done ? 'done' : 'active'}">1. SSH target</span>
-      <span class="add-step ${step2Done ? 'done' : step1Done ? 'active' : ''}">2. Test</span>
-      <span class="add-step ${step2Done ? 'active' : ''}">3. Add</span>
-    </div>`
+    const host = String(machineAddHost || '').trim()
+    const tested = Boolean(machineTestOut && machineTestOut.ok && machineTestOut.host === host && host)
+    const stepRow = (n, title, body) => '<div class="add-step-row"><span class="add-step-n">' + n + '</span><div><b>' + esc(title) + '</b><span>' + esc(body) + '</span></div></div>'
+    const advice = machineTestOut
+      ? '<div class="machine-advice ' + (machineTestOut.ok ? 'ok' : 'warn') + '" data-machine-advice>' + (machineTestOut.ok ? '✓' : '⚠') + ' ' + esc(machineTestOut.text) +
+        (machineTestOut.cmd ? '<div class="machine-advice-cmd"><code>' + esc(machineTestOut.cmd) + '</code><button type="button" class="btn sm" data-copy-cmd="' + esc(machineTestOut.cmd) + '">Copy</button></div>' : '') + '</div>'
+      : ''
+    const addChev = '<svg class="kept-disc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
+    const addHead = '<button type="button" class="add-disc-btn" data-machine-add-toggle aria-expanded="' + addMachineOpen + '">' + addChev + '<span>Add a machine</span></button>'
+    const addBox = '<div class="section" data-machine-add-box><div class="group add-disc' + (addMachineOpen ? ' open' : '') + '">' + addHead + (addMachineOpen ? '<div class="add-steps-open">' : '') +
+      (addMachineOpen ? stepRow(1, 'Turn on ssh there', 'On Linux, start sshd. On a Mac, Remote Login.') +
+      stepRow(2, 'Let this desktop sign in with a key', "Test tells you if it's missing.") +
+      stepRow(3, 'Add it', 'hc keeps a line to it from then on.') + '</div>' +
+      '<div class="pref-row"><div style="width:100%"><div class="machine-add-form"><input id="machineAddHost" type="text" autocomplete="off" spellcheck="false" placeholder="user@host" value="' + esc(machineAddHost) + '" />' +
+      '<button type="button" class="btn sm" data-machine-test' + (machineBusy === 'test' ? ' disabled' : '') + '>' + (machineBusy === 'test' ? 'Testing…' : 'Test') + '</button>' +
+      '<button type="button" class="btn sm primary teal" data-machine-add' + (machineBusy === 'add' || !tested ? ' disabled' : '') + '>' + (machineBusy === 'add' ? 'Adding…' : 'Add') + '</button></div>' + advice + '</div></div>' : '') + '</div></div>'
     const modalHtml = confirmMachineRemove
-      ? `<div class="omarchy-modal-backdrop" data-machine-remove-backdrop><div class="omarchy-modal compact" data-machine-remove-modal role="dialog" aria-modal="true" aria-label="Remove machine">
-          <div class="omarchy-modal-head"><span>Remove ${esc(confirmMachineRemove)}?</span></div>
-          <div class="omarchy-modal-body"><p class="omarchy-modal-msg">Removes <code>${esc(confirmMachineRemove)}</code> from herdr and closes its tunnel. You can add it again later.</p></div>
-          <div class="omarchy-modal-foot">
-            <button type="button" class="omarchy-btn" data-machine-remove-no>Cancel</button>
-            <button type="button" class="omarchy-btn danger" data-machine-remove-yes="${esc(confirmMachineRemove)}"${machineBusy ? ' disabled' : ''}>Remove</button>
-          </div>
-        </div></div>`
+      ? '<div class="omarchy-modal-backdrop" data-machine-remove-backdrop><div class="omarchy-modal compact" data-machine-remove-modal role="dialog" aria-modal="true" aria-label="Remove machine">' +
+        '<div class="omarchy-modal-head"><span>Remove ' + esc(confirmMachineRemove) + '?</span></div>' +
+        '<div class="omarchy-modal-body"><p class="omarchy-modal-msg">hc forgets the connection. Its agents keep running there, and you can add it again.</p>' +
+        (machineRemoveError ? '<div class="machine-advice warn" role="alert" data-machine-remove-error><b>Couldn’t remove it</b> ' + esc(machineRemoveError) + '</div>' : '') + '</div>' +
+        '<div class="omarchy-modal-foot"><button type="button" class="omarchy-btn" data-machine-remove-no>Cancel</button>' +
+        '<button type="button" class="omarchy-btn danger" data-machine-remove-yes="' + esc(confirmMachineRemove) + '"' + (machineBusy ? ' disabled' : '') + '>Remove</button></div></div></div>'
       : ''
-    return `<div class="section"><div class="label">Machines</div><div class="group">
-      <div class="machine-grid">${cardsHtml}</div>
-      ${defaultRow}
-      ${moveRow}
-      <div class="pref-row" data-machine-add-box>
-        <div style="width:100%">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <div><b>Add a machine</b><span>Enable <code>sshd</code> and install your key (<code>ssh-copy-id &lt;host&gt;</code>), then test and add.</span></div>
-            <button type="button" class="btn sm" data-machine-add-toggle aria-expanded="${addMachineOpen}">${addMachineOpen ? 'Hide' : 'Add a machine…'}</button>
-          </div>
-          ${
-            addMachineOpen || machineAddHost || machineTestOut
-              ? `<div style="margin-top:10px">${addSteps}<div class="machine-add-form">
-                  <input id="machineAddHost" type="text" autocomplete="off" spellcheck="false" placeholder="user@host" value="${esc(machineAddHost)}" />
-                  <button type="button" class="btn sm" data-machine-test${machineBusy === 'test' ? ' disabled' : ''}>${machineBusy === 'test' ? 'Testing…' : 'Test'}</button>
-                  <button type="button" class="btn sm primary" data-machine-add${machineBusy === 'add' ? ' disabled' : ''}>${machineBusy === 'add' ? 'Adding…' : 'Add'}</button>
-                </div>${machineTestOut ? `<div class="route-err" style="${machineTestOut.ok ? 'color:var(--green, #40d187)' : ''};margin-top:6px">${esc(machineTestOut.text)}</div>` : ''}</div>`
-              : ''
-          }
-        </div>
-      </div>
-    </div></div>${modalHtml}`
+    return '<div class="section"><div class="label">Your machines</div><div class="group"><div class="machine-grid">' + cardsHtml + '</div>' + (noOthers ? emptyNote : '') + '</div></div>' +
+      moveRow + renderApprovalsSection() + addBox + keptDisclosureHtml('machines', [
+        'settings.json (moveApproval, fileApproval, runApproval)',
+        'machines are hc’s (hc machine ls)',
+        'reflex machine add · reflex-machines-ui --retry | --remove',
+      ]) + modalHtml
   }
 
   // Machines on a page that is not the serving desktop: the Mac app has the
@@ -6547,223 +6970,283 @@
     ensureSettings()
     const s = currentSettingsObj()
     const railOff = railStatusState && railStatusState.on === false
-    const railPreview = `<div class="rail-preview" aria-hidden="true"><i class="rail-bead blue"></i><i class="rail-bead amber"></i><i class="rail-bead green"></i></div>`
+    const beadAgents = state && Array.isArray(state.agents) ? state.agents : []
+    const beadTone = (a) => {
+      const st = String((a && a.status) || '')
+      return st === 'working' ? 'blue' : st === 'waiting' || st === 'blocked' ? 'amber' : st === 'done' ? 'green' : 'grey'
+    }
+    const railPreview = `<div class="rail-preview" aria-hidden="true">${beadAgents
+      .slice(0, 9)
+      .map((a) => `<i class="rail-bead ${beadTone(a)}"></i>`)
+      .join('')}</div>`
+    const beadCount = `${beadAgents.length} ${beadAgents.length === 1 ? 'bead' : 'beads'}`
+    const phoneOnly = !desktopHere()
     const openInVal =
       typeof s.openIn === 'string' && s.openIn && s.openIn !== 'auto' ? s.openIn : openInPreferred || 'attach'
     const openInMap = new Map()
-    openInMap.set('attach', "Agent's terminal")
+    openInMap.set('attach', 'Its terminal')
     for (const item of openInChoices) {
-      if (item && item.id) openInMap.set(item.id, item.name || item.id)
+      if (item && item.id && item.id !== 'attach') openInMap.set(item.id, item.name || item.id)
     }
     if (!openInMap.has(openInVal)) openInMap.set(openInVal, openInVal)
     const openInOpts = [...openInMap.entries()]
-    const notifyDisabled = daemonSettingsBusy || railOff
+    const notifyDisabled = savesDown() || railOff
+    const offWhy = 'Nothing notifies while the rail is off the bar.'
     const nWaiting = s.notifyWaiting !== false
     const nDone = s.notifyDone !== false
     const nPosts = s.notifyPosts !== false
     const rulesVal = String(feedPrefsRules || '')
     let h = `<div class="section" data-rail-section><div class="label">In the bar</div><div class="group">
       <div class="pref-row">
-        <div><b>${railOff ? 'Not on the bar' : 'Showing on the Omarchy bar'}</b><span>${esc(
+        <div><b>${railOff ? 'Not on the bar' : `On the bar \u00b7 ${beadCount}`}</b><span>${esc(
           railOff
-            ? railStatusState?.reason || 'The reflex.rail plugin is not active in Omarchy right now.'
-            : 'Draws one bead per live agent; reflexd owns the state it shows.',
+            ? 'Put it back and the bar reloads for a moment.'
+            : 'One bead per agent. Blue working, amber waiting, green done, grey idle.',
         )}</span></div>
         <div class="pref-ctl">
-          ${railOff ? `<button type="button" class="btn sm primary" data-rail-enable${railStatusBusy ? ' disabled' : ''}>${railStatusBusy ? 'Restoring…' : 'Put it back'}</button>` : railPreview}
-          <button type="button" class="btn sm" data-rail-refresh${railStatusBusy ? ' disabled' : ''}>${railStatusBusy ? 'Checking…' : 'Check'}</button>
+          ${railOff ? `${phoneOnly ? '<span class="row-save">Only on the desktop itself.</span>' : ''}<button type="button" class="btn sm primary" data-rail-enable${railStatusBusy || phoneOnly || savesDown() ? ' disabled' : ''}>${railStatusBusy ? 'Putting it back…' : 'Put it back'}</button>` : railPreview}
         </div>
       </div>
       <div class="pref-row">
-        <div><b>A bead’s click opens</b><span>Terminal or app used when clicking an agent from the bar.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal, {disabled: daemonSettingsBusy})}<button type="button" class="btn sm" data-open-in-refresh>Refresh</button>${rowSaveHtml('openIn')}</div>
+        <div><b>A bead\u2019s click opens</b><span>A waiting bead always opens Peek. Right-click a bead for the rest.</span></div>
+        <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal, {disabled: savesDown()})}${rowSaveHtml('openIn')}</div>
       </div>
     </div></div>`
-    if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)
-    else h += `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group"><div class="pref-row"><div><b>Shortcut</b><span>Opens the Ask bar anywhere on your desktop.</span></div><span class="keycap-omarchy">SUPER + R</span></div></div></div>`
+    h += renderAskHotkeySection(askBound)
     h += `
     <div class="section" data-rail-notifications><div class="label">Notifications</div><div class="group">
-      <div class="pref-row"><div><b>Waiting</b><span>Desktop notification when an agent needs your input.</span></div>
+      <div class="pref-row"><div><b>When an agent is waiting</b><span>${railOff ? offWhy : 'Its question in a notification. Answer it in Peek.'}</span></div>
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyWaiting"', nWaiting, {disabled: notifyDisabled, label: 'Waiting notifications'})}${rowSaveHtml('notifyWaiting')}</div>
       </div>
-      <div class="pref-row"><div><b>Finished</b><span>Desktop notification when a session completes a task.</span></div>
+      <div class="pref-row"><div><b>When an agent finishes</b><span>${railOff ? offWhy : 'Its last reply. Never for the terminal you\u2019re looking at.'}</span></div>
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyDone"', nDone, {disabled: notifyDisabled, label: 'Finished notifications'})}${rowSaveHtml('notifyDone')}</div>
       </div>
-      <div class="pref-row"><div><b>For You posts</b><span>Desktop notification when an agent posts a new report or summary.</span></div>
+      <div class="pref-row"><div><b>When an agent posts for you</b><span>${railOff ? offWhy : 'A new post in For You.'}</span></div>
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyPosts"', nPosts, {disabled: notifyDisabled, label: 'For You posts notifications'})}${rowSaveHtml('notifyPosts')}</div>
       </div>
     </div></div>
-    <div class="section" data-feed-prefs><div class="label">For You words</div><div class="group" style="padding:14px">
-      <div style="margin-bottom:8px"><b>Steering words</b><span style="display:block;font-size:12.5px;color:var(--ink2)">Topics or instructions used to rank and tailor For You cards.</span></div>
-      <textarea id="feedPrefsRules" class="set-textarea" maxlength="1200" placeholder="e.g. highlight test failures, security reviews, and UI regressions…">${esc(rulesVal)}</textarea>
+    <div class="section" data-feed-prefs><div class="label">For You</div><div class="group" style="padding:14px">
+      <div style="margin-bottom:8px"><b>What For You should show</b><span id="feedPrefsDetail" class="feed-prefs-detail" style="display:block;font-size:12.5px;color:var(--ink2)">${feedPrefsDetailInner()}</span></div>
+      <textarea id="feedPrefsRules" class="set-textarea${feedPrefsFailed() ? ' is-amber' : ''}" maxlength="1200" placeholder="Questions and failing tests first. Skip lint and formatting."${savesDown() ? ' disabled' : ''}>${esc(rulesVal)}</textarea>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
         <span id="feedPrefsCount" style="font:500 11.5px var(--mono);color:var(--ink3)">${rulesVal.length} / 1200</span>
-        <div class="pref-ctl">${rowSaveHtml('feedPrefs')}<button type="button" class="btn sm primary" data-feed-prefs-save${feedPrefsBusy ? ' disabled' : ''}>${feedPrefsBusy ? 'Saving…' : 'Save'}</button></div>
+        <div class="pref-ctl" id="feedPrefsStatus">${feedPrefsStatusInner()}</div>
       </div>
     </div></div>
-    ${keptDisclosureHtml('rail', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/feed-prefs.json', '~/.config/hypr/bindings.lua'])}`
+    ${keptDisclosureHtml('rail', KEPT_RAIL)}`
     return h
   }
 
-  // Board 15g: Projects (default harness tiles, Roots segmented + Add/Pick, Ask-bar folders, New projects, Rebuild)
+  function feedPrefsFailed() {
+    const e = rowSaveState.get('feedPrefs')
+    return Boolean(e && e.state === 'error')
+  }
+
+  function feedPrefsDetailInner() {
+    const e = rowSaveState.get('feedPrefs')
+    if (e && e.state === 'error') {
+      return `<span class="is-amber">Couldn't save: ${esc(e.reason || 'Reflex isn\u2019t answering.')} Your words stay here.</span>`
+    }
+    return 'In your own words. Reflex uses them to pick and rank posts.'
+  }
+
+  function feedPrefsStatusInner() {
+    const e = rowSaveState.get('feedPrefs')
+    if (!e || e.state === 'error') return ''
+    return rowSaveHtml('feedPrefs')
+  }
+
+  function paintFeedPrefs() {
+    const detail = $('feedPrefsDetail')
+    if (detail) detail.innerHTML = feedPrefsDetailInner()
+    const status = $('feedPrefsStatus')
+    if (status) status.innerHTML = feedPrefsStatusInner()
+    const ta = $('feedPrefsRules')
+    if (ta) ta.classList.toggle('is-amber', feedPrefsFailed())
+  }
+
+  let feedPrefsTimer = null
+
+  function scheduleFeedPrefsSave() {
+    if (feedPrefsTimer) clearTimeout(feedPrefsTimer)
+    feedPrefsTimer = setTimeout(() => {
+      feedPrefsTimer = null
+      if (feedPrefsDirty && !savesDown()) void saveFeedPrefs(feedPrefsRules)
+    }, 1000)
+  }
+
+  function flushFeedPrefsSave() {
+    if (feedPrefsTimer) {
+      clearTimeout(feedPrefsTimer)
+      feedPrefsTimer = null
+    }
+    if (feedPrefsDirty && !savesDown()) void saveFeedPrefs(feedPrefsRules)
+  }
+
+  // Board 15g: Projects (Folders: Find folders in, Added from the Ask bar, New folders, Folder index)
   function renderProjectsSection() {
     const linux = linuxHubHere()
     if (linux) ensureSettings()
     const count = indexedFolderCount()
     const countText = repoCountText(count)
-    let h = ''
-    if (linux) {
-      const choices = setupHarnessChoices()
-      const s = currentSettingsObj()
-      const dflt = s.harness || effectiveSetupHarness()
-      h += `<div class="section" data-projects-harness><div class="label">Default agent</div><div class="group">
-        <div class="prof-tiles">${choices
-          .map((spec) => {
-            const on = spec === dflt
-            return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-harness="${esc(spec)}" aria-pressed="${on}">${specHtml(spec)}</button>`
-          })
-          .join('')}</div>
-        <div class="prof-detail">Used when starting a session without naming a /harness.</div>
-      </div></div>`
+    if (!linux) {
+      let m = '<div class="section"><div class="label">Index</div><div class="group">'
+      m += `<div class="pref-row"><div><b>Folders in New Session &amp; Ask bar</b><span>Searches the folders this machine has indexed; any path you type is used as it is.</span></div><div class="setup-scan-act">${
+        countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
+      }<button type="button" class="btn sm" data-reindex>Rebuild</button></div></div>`
+      return m + '</div></div>'
     }
-    h += '<div class="section"><div class="label">Index</div><div class="group">'
-    h += `<div class="pref-row"><div><b>Folders in New Session &amp; Ask bar</b><span>${
-      linux ? 'Searches the folders this desktop has indexed' : 'Searches the folders this machine has indexed'
-    }; any path you type is used as it is.</span></div><div class="setup-scan-act">${
-      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
-    }<button type="button" class="btn sm" data-reindex>Rebuild</button></div></div>`
-    h += '</div></div>'
-    if (!linux) return h
 
     const s = currentSettingsObj()
-    const refreshBtn = `<button type="button" class="prof-refresh" data-roots-refresh>Refresh</button>`
-    const storedRoots = Array.isArray(s.roots) ? s.roots : null
-    const roots = storedRoots && storedRoots.length > 0 ? storedRoots : []
-    const rootsExplicit = roots.length > 0
-    h += `<div class="section" data-roots><div class="label setup-label-row"><span>Roots</span>${
-      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
-    }${refreshBtn}</div><div class="group">
-      <div class="pref-row"><div><b>Scope</b><span>Choose whether to scan home + mounted drives or only the folders listed below.</span></div>
-        <div class="seg"><button type="button" data-roots-auto aria-pressed="${!rootsExplicit}">Everywhere</button><button type="button" data-roots-explicit aria-pressed="${rootsExplicit}">Only these folders</button></div>
+    const roots = Array.isArray(s.roots) ? s.roots : []
+    const rootsExplicit = rootsModeDraft === 'explicit' || (rootsModeDraft !== 'auto' && roots.length > 0)
+    const busy = reindexPhase === 'busy'
+    const countLabel = busy ? 'Indexing…' : countText
+    let h = `<div class="section" data-roots><div class="label setup-label-row"><span>Folders</span>${
+      countLabel ? `<span class="setup-count">${esc(countLabel)}</span>` : ''
+    }</div><div class="group">
+      <div class="pref-row"><div><b>Find folders in</b><span>${
+        rootsExplicit ? 'Only the folders listed below.' : 'Your home and every drive under /mnt and /media.'
+      }</span></div>
+        <div class="seg"><button type="button" data-roots-auto aria-pressed="${!rootsExplicit}"${savesOff() ? ' disabled' : ''}>Everywhere</button><button type="button" data-roots-explicit aria-pressed="${rootsExplicit}"${savesOff() ? ' disabled' : ''}>Only these folders</button></div>
       </div>`
     if (rootsExplicit) {
       for (const r of roots) {
-        h += `<div class="roots-row"><code>${esc(r)}</code><button type="button" class="btn sm" data-root-remove="${esc(r)}">Remove</button></div>`
+        h += `<div class="roots-row"><code>${esc(shortHome(r))}</code><button type="button" class="btn sm" data-root-remove="${esc(r)}"${savesOff() ? ' disabled' : ''}>Remove</button></div>`
       }
-    } else {
-      h += '<div class="pref-row"><div><b>Auto</b><span>Scans your home folder and mounted drives under /mnt, /media and /run/media.</span></div></div>'
+      if (roots.length === 0) {
+        h += '<div class="pref-row" data-roots-empty><div><span>No folders yet, so nothing is found. Add one, or go back to Everywhere.</span></div></div>'
+      }
+      h += `<div class="pref-row roots-add"><div style="width:100%"><div class="roots-add-bar"><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="Add a folder, like ~/code" value="${esc(rootsAddPath)}"${savesOff() ? ' disabled' : ''} />${desktopHere() ? `<button type="button" class="btn sm" data-pick-root-folder${savesOff() ? ' disabled' : ''}>Pick folder</button>` : ''}<button type="button" class="btn sm primary" data-roots-add${savesOff() ? ' disabled' : ''}>Add</button></div>${
+        rootsAddError ? `<span class="row-save is-error" data-roots-error style="display:block;margin-top:6px">${esc(rootsAddError)}</span>` : ''
+      }</div></div>`
     }
-    h += `<div class="pref-row roots-add"><div style="width:100%"><b>Add folder</b><span>Adds a folder to indexed roots and updates reflexd.</span><div class="roots-add-bar"><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" />${desktopHere() ? '<button type="button" class="btn sm" data-pick-root-folder>Pick folder</button>' : ''}<button type="button" class="btn sm primary" data-roots-add>Add</button></div></div></div>`
     h += '</div></div>'
 
     h += `<div class="section" data-extra-folders><div class="label">Added from the Ask bar</div><div class="group">`
     if (extraFolders.length > 0) {
       for (const fp of extraFolders) {
-        h += `<div class="pref-row"><div><b>${esc(leaf(fp) || fp)}</b><span>${esc(fp)}</span></div><button type="button" class="btn sm" data-extra-folder-remove="${esc(fp)}">Remove</button></div>`
+        h += `<div class="pref-row"><div><b>${esc(leaf(fp) || fp)}</b><span>${esc(fp)}</span></div><button type="button" class="btn sm" data-extra-folder-remove="${esc(fp)}"${savesOff() ? ' disabled' : ''}>Remove</button></div>`
       }
     } else {
-      h += `<div class="pref-row"><div><span>No folders added from the Ask bar yet.</span></div></div>`
+      h += `<div class="pref-row"><div><span>None yet. A folder you start in from the Ask bar shows here.</span></div></div>`
     }
     h += '</div></div>'
 
     const newRootVal = typeof s.newRoot === 'string' ? s.newRoot : ''
-    h += `<div class="section" data-new-projects><div class="label">New projects</div><div class="group">
-      <div class="pref-row"><div><b>New project keyword</b><span>Say this in a request to start in a new folder. Otherwise Reflex picks an existing one — or suggests a new folder only when nothing fits, and asks you to name it.</span><input id="newKeyword" type="text" maxlength="64" placeholder="new project" autocomplete="off" spellcheck="false" value="${esc(newKeyword === null ? '' : newKeyword)}" /></div></div>
-      <div class="pref-row"><div><b>New projects folder</b><span>Parent directory where new projects are created (blank uses your home folder).</span><input id="newRoot" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(newRootDraft || newRootVal)}" /></div></div>
+    const newRootChoice = newRootDraft || newRootVal
+    const rootChoices = roots.slice()
+    if (newRootChoice && !rootChoices.includes(newRootChoice)) rootChoices.push(newRootChoice)
+    h += `<div class="section" data-new-projects><div class="label">New folders</div><div class="group">
+      <div class="pref-row"><div><b>New folders go in</b><span>Where /new in the Ask bar makes a folder.</span></div><div class="pref-ctl">${setSelectHtml(
+        'data-setting-select="newRoot"',
+        [['', 'First folder above'], ...rootChoices.map((r) => [r, shortHome(r)])],
+        newRootChoice,
+        {disabled: savesOff(), id: 'newRoot'},
+      )}${rowSaveHtml('newRoot')}</div></div>
     </div></div>`
-    h += keptDisclosureHtml('projects', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/folders.tsv'])
+
+    const doneLine = reindexPhase === 'done' && reindexDoneCount !== null ? `Rebuilt · ${repoCountText(reindexDoneCount)}` : ''
+    const lastTime = reindexDoneAt ? ` Last time ${agoText(reindexDoneAt)}.` : ''
+    h += `<div class="section" data-folder-index><div class="label">Index</div><div class="group">
+      <div class="pref-row"><div><b>Folder index</b><span>Rebuilt by itself every few minutes.${esc(lastTime)}</span></div><div class="setup-scan-act">${
+        busy ? '<span class="setup-count">Rebuilding…</span>' : doneLine ? `<span class="setup-count">${esc(doneLine)}</span>` : ''
+      }<button type="button" class="btn sm" data-reindex${busy || savesDown() ? ' disabled' : ''}>${busy ? 'Rebuilding…' : 'Rebuild'}</button></div></div>
+    </div></div>`
+    h += keptDisclosureHtml('projects', [
+      'settings.json (roots, newRoot, extraFolders)',
+      'reflex-scan reads them and reflexd reindexes (/api/reindex)',
+      'Ask bar folders in ~/.local/share/reflex/folders.txt',
+    ])
     return h
   }
 
-  // Board 15k: Setup (Your setup 4-stat summary, live doctor Checks, folded About disclosure)
-  function renderSetupSection(hasToolUpdates) {
+  // Board 15k: Setup (Your setup four stats, This desktop checks, Updates, About)
+  function renderSetupSection() {
     const linux = linuxHubHere()
-    let h = ''
-    if (linux) {
-      const count = indexedFolderCount()
-      const reposVal = count === null ? '—' : String(count)
-      const reposLabel = count === 1 ? 'folder' : 'folders'
-      const agentsCount = state && Array.isArray(state.agents) ? state.agents.length : null
-      const agentsVal = agentsCount === null ? '—' : String(agentsCount)
-      const agentsLabel = agentsCount === 1 ? 'agent' : 'agents'
-      const harnessVal = effectiveSetupHarness()
-      const providerId = currentSettingsObj().jevProvider || setupState?.provider || 'typesafe'
-      const providerName = SETUP_PROVIDERS[providerId] || setupState?.providerName || providerId
-      const userLabel = setupState?.user || 'This desktop'
-      h += `<div class="section" data-your-setup><div class="label">Your setup</div><div class="group">
-        <div class="pref-row"><div><b>${esc(userLabel)}</b><span>Live snapshot from reflexd and setup.json</span></div></div>
-        <div class="setup-summary-grid">
-          <div class="setup-stat"><b>${esc(reposVal)}</b><span>${esc(reposLabel)}</span></div>
-          <div class="setup-stat"><b>${esc(agentsVal)}</b><span>${esc(agentsLabel)}</span></div>
-          <div class="setup-stat"><b>${esc(harnessVal)}</b><span>starts new</span></div>
-          <div class="setup-stat"><b id="setupLatency">${esc(setupLatencyLabel())}</b><span>${esc(providerName)}</span></div>
-        </div>
-      </div></div>`
-      h += `<div class="section" data-agent-status><div class="label">Agent status</div><div class="group">
-        <div class="pref-row"><div><b>Status reporting</b><span>${esc(setupStatusDetail(setupState?.installed))}</span></div></div>
-      </div></div>`
+    if (!linux) {
+      return '<div class="section"><div class="label setup-label-row">Where the checks are</div><div class="group"><div class="pref-row"><div><b>Where the checks are</b><span>On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.</span></div></div></div></div>'
     }
-    const doctor = '~/.local/share/reflex/bin/reflex-doctor'
-    const title = linux ? 'Check this machine' : 'Where the checks are'
-    const note = linux
-      ? 'One line per thing Reflex needs: hc, your decision key, reflexd and its token, the agents on PATH, the folders it found, the guard hooks and the rail. A missing piece prints the command that fixes it.'
-      : 'On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.'
-    const cmd = linux ? `<code class="route-cmd">${esc(doctor)}</code>` : ''
-    const copy = linux ? `<button type="button" class="btn sm" data-copy-cmd="${esc(doctor)}">Copy</button>` : ''
-    const versions =
-      linux && !hasToolUpdates
-        ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
-        : ''
-    const missing = setupMissingCount()
-    const recheckBtn = linux ? `<button type="button" class="prof-refresh" data-doctor-run${setupChecksBusy ? ' disabled' : ''}>${setupChecksBusy ? 'Checking…' : 'Re-check'}</button>` : ''
-    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}${recheckBtn}`
-    const checks = linux && setupChecks
-      ? setupChecks
-          .map((r) => {
-            const fix = !r.ok && r.fix ? r.fix : ''
-            return `<div class="pref-row">${glyph(r.ok ? 'done' : 'blocked')}<div><b>${esc(r.title)}</b><span>${esc(r.detail)}</span>${
-              fix ? `<code class="route-cmd">${esc(fix)}</code>` : ''
-            }</div>${
-              fix ? `<button type="button" class="btn sm" data-copy-cmd="${esc(fix)}">Copy</button>` : ''
-            }</div>`
-          })
-          .join('')
-      : ''
-    if (checks) {
-      h += `<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
-        ${checks}
-        <div class="pref-row"><div><b>Same checks in a terminal</b><span>Prints these one line each, in this order, with the fix under each problem.</span>${cmd}</div>${copy}</div>
-        ${versions}
-      </div></div>`
-    } else {
-      const shown = linux && setupChecksBusy ? 'Checking…' : title
-      h += `<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
-        <div class="pref-row"><div><b>${esc(shown)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
-        ${versions}
-      </div></div>`
+    const rx = settingsRegistry()
+    const count = indexedFolderCount()
+    const reposVal = count === null ? '—' : count.toLocaleString('en-US')
+    const reposLabel = count === 1 ? 'folder' : 'folders'
+    const agentsCount = state && Array.isArray(state.agents) ? state.agents.length : null
+    const agentsVal = agentsCount === null ? '—' : String(agentsCount)
+    const agentsLabel = agentsCount === 1 ? 'agent' : 'agents'
+    const harnessVal = effectiveSetupHarness()
+    const providerId = currentSettingsObj().jevProvider || setupState?.provider || 'typesafe'
+    const providerName = SETUP_PROVIDERS[providerId] || setupState?.providerName || providerId
+    let h = '<div class="section" data-your-setup><div class="label">Your setup</div><div class="group">' +
+      '<div class="setup-summary-grid">' +
+      '<div class="setup-stat"><b>' + esc(reposVal) + '</b><span>' + esc(reposLabel) + '</span></div>' +
+      '<div class="setup-stat"><b>' + esc(agentsVal) + '</b><span>' + esc(agentsLabel) + '</span></div>' +
+      '<div class="setup-stat"><b>' + esc(harnessVal) + '</b><span>starts new sessions</span></div>' +
+      '<div class="setup-stat"><b id="setupLatency">' + esc(setupLatencyLabel()) + '</b><span>' + esc(providerName) + '</span></div>' +
+      '</div></div></div>'
+
+    const jevRow = (toolUpdates || []).find((t) => t.tool === 'jev-fabric' || t.tool === 'jev')
+    const rows = rx && typeof rx.setupBoardRows === 'function' && setupChecks
+      ? rx.setupBoardRows(setupChecks, {
+          agents: agentsCount,
+          railOff: Boolean(railStatusState && railStatusState.on === false),
+          railKnown: Boolean(railStatusState),
+          jevVersion: jevRow ? jevRow.installed : '',
+          installed: setupState?.installed,
+          statusDetail: setupStatusDetail(setupState?.installed),
+        })
+      : []
+    const openBtn = (r) =>
+      r.action ? '<button type="button" class="btn sm" data-open-pane="' + esc(r.action) + '">Open ' + (r.action === 'routing' ? 'Routing' : 'Rail') + '</button>' : ''
+    const checkRows = rows
+      .map((r) => '<div class="pref-row" data-setup-row="' + esc(r.id) + '">' + glyph(r.ok ? 'done' : 'blocked') + '<div><b>' + esc(r.title) + '</b><span>' + esc(r.detail) + '</span>' + (r.more ? '<span>' + esc(r.more) + '</span>' : '') + '</div>' + openBtn(r) + '</div>')
+      .join('')
+    const checkBtn = '<button type="button" class="prof-refresh" data-doctor-run' + (setupChecksBusy ? ' disabled' : '') + '>' + (setupChecksBusy ? 'Checking…' : 'Check again') + '</button>'
+    h += '<div class="section" data-setup-checks><div class="label setup-label-row"><span>This desktop</span>' + checkBtn + '</div><div class="group">' +
+      (checkRows || '<div class="pref-row"><div><span>' + (setupChecksBusy ? 'Checking…' : 'Checking this desktop…') + '</span></div></div>') + '</div></div>'
+
+    const list = (toolUpdates || []).filter((t) => t.tool !== 'instabox' && t.tool !== 'boat' && t.tool !== 'reflex')
+    const behind = list.filter((t) => t.state === 'behind').length
+    const lineOf = (t) => {
+      const res = updateResults[t.tool]
+      if (updateToolBusy === t.tool || updateToolBusy === 'all') return 'Updating…'
+      if (res && res.kind === 'done') return 'Updated to ' + res.version
+      if (res && res.kind === 'still') return 'It ran, but ' + t.tool + ' is still ' + t.installed + '.'
+      if (t.state === 'behind') return 'This is ' + t.installed + '. ' + t.latest + ' is out.'
+      if (t.state === 'current') return t.installed + ' is the newest.'
+      return t.installed ? 'This is ' + t.installed + '.' : 'Installed.'
     }
-    if (linux) {
-      const build = reflexBuildLabel()
-      const dataFolder = '~/.local/share/reflex'
-      h += `<div class="kept-disc${aboutDiscOpen ? ' open' : ''}" data-about-disclosure>
-        <button type="button" class="kept-disc-btn" data-about-toggle aria-expanded="${aboutDiscOpen}">
-          <svg class="kept-disc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
-          <span>About Reflex${build ? ` · ${esc(build)}` : ''}</span>
-        </button>
-        ${
-          aboutDiscOpen
-            ? `<div class="group" style="border-top:1px solid var(--hair);border-radius:0">
-                ${build ? `<div class="pref-row"><div><b>Version</b><code class="route-cmd">${esc(build)}</code><span>One reflex to every coding agent in herdr-core. Routed by System 1 decision models, with pure core laws proven by gdp-wired.</span></div></div>` : ''}
-                <div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>
-                <div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents’ terminals, on this machine and the machines hc reaches.</span></div></div>
-                <div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div>${desktopHere() ? '<button type="button" class="btn sm" data-open-data>Show in Files</button>' : ''}</div>
-                ${aboutNote ? `<div class="pref-row"><div><span>${esc(aboutNote)}</span></div></div>` : ''}
-              </div>`
-            : ''
-        }
-      </div>`
-      h += keptDisclosureHtml('setup', ['~/.local/share/reflex/setup.json', '~/.local/share/reflex/updates.tsv'])
-    }
+    const when = toolUpdatesAt ? new Date(toolUpdatesAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit', hour12: false}) : ''
+    h += '<div class="section" data-tool-updates><div class="label setup-label-row"><span>Updates' + (behind ? ' <span class="n">' + behind + '</span>' : '') + '</span>' +
+      '<button type="button" class="prof-refresh" data-updates-check' + (updatesBusy ? ' disabled' : '') + '>' + (updatesBusy ? 'Checking…' : 'Check now') + '</button></div><div class="group">' +
+      (list.length
+        ? list.map((t) => {
+            const busy = updateToolBusy === t.tool || updateToolBusy === 'all'
+            const res = updateResults[t.tool]
+            const act = busy ? '' : res && res.kind === 'still'
+              ? '<button type="button" class="btn sm primary" data-update-tool="' + esc(t.tool) + '">Try again</button>'
+              : t.state === 'behind' && !(res && res.kind === 'done')
+                ? '<button type="button" class="btn sm primary" data-update-tool="' + esc(t.tool) + '">Update</button>'
+                : ''
+            return '<div class="pref-row"><div><b>' + esc(t.tool) + '</b><span' + (res && res.kind === 'still' ? ' style="color:var(--amber)"' : '') + '>' + esc(lineOf(t)) + '</span></div>' + act + '</div>'
+          }).join('')
+        : '<div class="pref-row"><div><span>Press Check now to look for newer herdr-core and jev-fabric.</span></div></div>') +
+      '<div class="pref-row"><div><span>Reflex asks each maker once a day.' + (when ? ' Last time ' + esc(when) + '.' : '') + '</span></div></div>' +
+      '</div></div>'
+
+    const build = reflexBuildLabel()
+    h += '<div class="section" data-about><div class="label">About</div><div class="group">' +
+      '<div class="pref-row"><div><b>Reflex</b><span>' + (build ? esc(build) : 'Version dev') + '</span></div></div>' +
+      '<div class="pref-row"><div><span>One reflex to every coding agent in hc.</span></div></div>' +
+      '<div class="pref-row"><div><span>Open from the Omarchy launcher, or the Ask glyph in the bar.</span></div>' +
+      (desktopHere() ? '<button type="button" class="btn sm" data-open-data>Open folder</button>' : '') + '</div>' +
+      (aboutNote ? '<div class="pref-row"><div><span>' + esc(aboutNote) + '</span></div></div>' : '') +
+      '</div></div>'
+    h += keptDisclosureHtml('setup', [
+      'reflex-doctor (the checks) · reflex-updates (once a day)',
+      'data in ~/.local/share/reflex',
+      'version in ~/.local/share/reflex/version',
+    ])
     return h
   }
 
@@ -9504,6 +9987,7 @@
       deferredSettingsRender = false
       renderedSetupKey = setupRenderKey()
       shell.innerHTML = renderSettingsTab()
+      paintRowSave(shell)
     }
   }
 
@@ -9593,7 +10077,7 @@
       // The Permission Guard's knobs and verdicts come from reflexd, not from
       // this page's own storage.
       if (linuxHubHere()) void loadGate()
-      if (linuxHubHere() && routingPaneVisible()) void loadMemory()
+      if (linuxHubHere() && routingPaneVisible()) loadRouteState()
       void refreshRemote()
       remoteTimer = setInterval(() => void refreshRemote(), 15000)
       syncPairPoll()
@@ -9823,12 +10307,12 @@
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file || !openPane) return
-    showTermToast('Uploading image…')
+    showTermToast('Adding image…')
     try {
       const path = await uploadImageFile(file)
       if (path) {
         termCtrl?.sendInput(path + ' ')
-        showTermToast('Attached ' + leaf(path))
+        showTermToast('')
       }
     } catch (err) {
       showTermToast(err.message || 'Upload failed', {bad: true})
@@ -9912,6 +10396,45 @@
     if (!opts.fromPop) syncNavHistory()
   }
 
+  function afterPaneOpen() {
+    gateLoop()
+    syncPairPoll()
+    syncProfilesLoop()
+    rescanThemes()
+    if (linuxHubHere() && gatePaneVisible()) void loadGate()
+    if (linuxHubHere() && routingPaneVisible()) loadRouteState()
+    if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
+    if (linuxHubHere() && settingsNav.pane === 'rail') {
+      void refreshRailStatus(true)
+      void refreshOpenInList()
+      void refreshFeedPrefs()
+    }
+    if (linuxHubHere() && settingsNav.pane === 'setup') {
+      void refreshSetup()
+      void refreshSetupChecks()
+    }
+    if (linuxHubHere() && settingsNav.pane === 'routing' && !routePing) void testRouting()
+    setupChecksLoop()
+    if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
+    if (linuxHubHere() && settingsNav.pane === 'terminal') void refreshFonts()
+    if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
+  }
+
+  // Every pane change is a browser history entry, so the back button walks
+  // Settings the way Back and Forward in the window do (board 15l). The entry
+  // before the first change is stamped with its pane so back can return to it.
+  function setSettingsNav(next) {
+    const prev = settingsNav.pane
+    settingsNav = next
+    if (next.pane === prev) return
+    if (typeof history?.pushState !== 'function' || typeof history.replaceState !== 'function') return
+    const cur = history.state && history.state.reflexEpoch === navEpoch ? history.state : null
+    if (!cur || !cur.settingsPane) {
+      history.replaceState({...(cur || {reflexDepth: historyDepth, reflexEpoch: navEpoch}), settingsPane: prev}, '')
+    }
+    history.pushState({reflexDepth: historyDepth, reflexEpoch: navEpoch, view: 'settings', settingsPane: next.pane}, '')
+  }
+
   window.addEventListener('popstate', (e) => {
     const actualDepth = e.state?.reflexEpoch === navEpoch ? Number(e.state.reflexDepth) || 0 : 0
     historyDepth = actualDepth
@@ -9920,6 +10443,17 @@
       clearTimeout(navBackResetTimer)
       navBackResetTimer = null
       syncNavHistory()
+      return
+    }
+    const histPane = e.state?.reflexEpoch === navEpoch ? e.state.settingsPane : ''
+    if (histPane && activeTab === 'settings' && !openPane) {
+      const rx = settingsRegistry()
+      if (rx && typeof rx.travelTo === 'function' && histPane !== settingsNav.pane) {
+        settingsNav = rx.travelTo(settingsNav, histPane, linuxHubHere())
+        render(true)
+        afterPaneOpen()
+        window.scrollTo?.(0, 0)
+      }
       return
     }
     $('sMenu').hidden = true
@@ -10714,7 +11248,7 @@
     } catch {
       if (seq !== askCandSeq) return null
       askCandLoading = false
-      askCandData = {ok: false, error: linuxHubHere() ? "Couldn't reach your desktop" : "Couldn't reach your Mac", ranked: []}
+      askCandData = {ok: false, error: "Couldn't reach Reflex", ranked: []}
       renderAskCandidates()
       return null
     }
@@ -10773,7 +11307,7 @@
         beginStarting(action.cwd, kind, profile, res && res.id)
         toast(clean ? `Starting ${clean}` : `Starting ${formatHarnessSpec(kind, profile)} in ${leaf(action.cwd)}`)
       } else if (action.type === 'resume' && action.cwd) {
-        await api('/api/resume', {
+        const res = await api('/api/resume', {
           cwd: action.cwd,
           kind: action.kind || '',
           profile: action.profile || '',
@@ -10782,6 +11316,7 @@
           text: action.text || '',
           label: clean || leaf(action.cwd),
         })
+        beginStarting(action.cwd, action.kind || 'claude', action.profile || '', res && res.id, 'resuming…')
         toast(clean ? `Resuming ${clean}` : `Resuming ${leaf(action.cwd)}`)
       } else {
         return false
@@ -10789,7 +11324,7 @@
       void refreshState()
       return true
     } catch {
-      toast(linuxHubHere() ? "Couldn't send to your desktop" : "Couldn't send to your Mac", {bad: true})
+      toast("Couldn't reach Reflex", {bad: true})
       return false
     }
   }
@@ -10991,7 +11526,7 @@
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    toast('Uploading image…', {sticky: true})
+    toast('Adding image…', {sticky: true})
     try {
       const path = await uploadImageFile(file)
       if (path) {
@@ -11000,7 +11535,7 @@
         askSend.disabled = !resolveAskPayload(askText.value).text
         askText.focus?.()
         scheduleAskCandidates()
-        toast('Attached ' + leaf(path))
+        toast('')
       }
     } catch (err) {
       toast(err.message || 'Upload failed', {bad: true})
@@ -11280,6 +11815,7 @@
     }
   })
   document.addEventListener('focusout', (e) => {
+    if (e.target && e.target.id === 'feedPrefsRules') flushFeedPrefsSave()
     syncFeedDraftFocusPlayback(e)
     if (activeTab === 'feed') {
       const draft = e.target?.closest?.('[data-feed-draft]') || null
@@ -11339,6 +11875,17 @@
   })
 
   document.addEventListener('keydown', (e) => {
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && activeTab === 'settings' && !e.target?.closest?.('input, textarea, select')) {
+      const rx = settingsRegistry()
+      const dir = e.key === 'ArrowLeft' ? 'back' : 'forward'
+      if (rx && settingsNav[dir].length) {
+        e.preventDefault()
+        setSettingsNav(rx.travel(settingsNav, dir, linuxHubHere()))
+        render(true)
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
     // Mac InboxView.swift:1755 — in the composer Return sends, Shift+Return
     // starts another line, and ⌘/Ctrl+Return sends and resolves even when the
     // post has media or the comments sheet is open. Option+Return is left alone.
@@ -12031,13 +12578,14 @@
       if (s) {
         $('newSheet').hidden = true
         toast(`Resuming ${s.title || leaf(s.cwd)}${s.machine ? ` on @${s.machine}` : ''}…`)
-        await api('/api/resume', {
+        const res = await api('/api/resume', {
           cwd: s.cwd,
           kind: s.kind,
           profile: s.profile || '',
           session: s.session,
           label: s.title || leaf(s.cwd),
-        }).catch(() => {})
+        }).catch(() => null)
+        if (res) beginStarting(s.cwd, s.kind || 'claude', s.profile || '', res.id, 'resuming…')
         void refreshState()
       }
       return
@@ -12098,6 +12646,21 @@
       void testRouting()
       return
     }
+    if (target.closest('[data-route-open-setup]')) {
+      const rxs = settingsRegistry()
+      if (rxs) {
+        setSettingsNav(rxs.openPane(settingsNav, 'setup', linuxHubHere()))
+        render(true)
+        afterPaneOpen()
+      }
+      return
+    }
+    if (target.closest('[data-route-field-clear]')) {
+      routeProbeText = ''
+      clearRouteProbe()
+      render(true)
+      return
+    }
     const routeRun = target.closest('[data-route-run]')
     if (routeRun) {
       void runRouteProbe()
@@ -12120,10 +12683,7 @@
       }
       navigator.clipboard.writeText(cmd).then(
         () => {
-          routeCopy.textContent = 'Copied'
-          setTimeout(() => {
-            routeCopy.textContent = label
-          }, 1400)
+          toast('Copied. Paste it in a terminal.')
         },
         () => {
           routeCopy.textContent = 'Copy failed'
@@ -12153,24 +12713,24 @@
     const gateMode = target.closest('[data-gate-mode]')
     if (gateMode) {
       const nextMode = gateMode.dataset.gateMode
-      void saveGate({mode: nextMode}).then(() => {
+      void saveGate({mode: nextMode}, 'gateMode').then(() => {
         if (nextMode && nextMode !== 'off' && linuxHubHere() && !hooksStatusData) void refreshHooksStatus()
       })
       return
     }
     const gateAway = target.closest('[data-gate-away]')
     if (gateAway) {
-      void saveGate({away: gateAway.dataset.gateAway})
+      void saveGate({away: gateAway.dataset.gateAway}, 'gateAway')
       return
     }
     const gateUndo = target.closest('[data-gate-undo]')
     if (gateUndo) {
-      void saveGate({undoMs: Number(gateUndo.dataset.gateUndo) || 0})
+      void saveGate({undoMs: Number(gateUndo.dataset.gateUndo) || 0}, 'gateUndo')
       return
     }
     const gateShadow = target.closest('[data-gate-shadow]')
     if (gateShadow) {
-      void saveGate({shadow: gateShadow.dataset.gateShadow === 'on'})
+      void saveGate({shadow: gateShadow.dataset.gateShadow === 'on'}, 'gateShadow')
       return
     }
     const gateFilter = target.closest('[data-gate-filter]')
@@ -12229,41 +12789,8 @@
       void forgetMemory()
       return
     }
-    const memForgetYes = target.closest('[data-memory-forget-yes]')
-    if (memForgetYes) {
-      void forgetMemory()
-      return
-    }
-    const memForgetNo = target.closest('[data-memory-forget-no]')
-    if (memForgetNo) {
-      memoryConfirm = false
-      render(true)
-      return
-    }
 
-    const afterPaneOpen = () => {
-      gateLoop()
-      syncPairPoll()
-      syncProfilesLoop()
-      rescanThemes()
-      if (linuxHubHere() && gatePaneVisible()) void loadGate()
-      if (linuxHubHere() && routingPaneVisible()) void loadMemory()
-      if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
-      if (linuxHubHere() && settingsNav.pane === 'rail') {
-        void refreshRailStatus(true)
-        void refreshOpenInList()
-        void refreshFeedPrefs()
-      }
-      if (linuxHubHere() && settingsNav.pane === 'setup') {
-        void refreshSetup()
-        void refreshSetupChecks()
-      }
-      if (linuxHubHere() && settingsNav.pane === 'routing' && !routePing) void testRouting()
-      setupChecksLoop()
-      if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
-      if (linuxHubHere() && settingsNav.pane === 'terminal') void refreshFonts()
-      if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
-    }
+
 
     const openPaneLink = target.closest('[data-open-settings-pane]')
     if (openPaneLink) {
@@ -12272,7 +12799,7 @@
       const rx = settingsRegistry()
       switchTab('settings')
       if (rx && paneId) {
-        settingsNav = rx.openPane(settingsNav, paneId, linuxHubHere())
+        setSettingsNav(rx.openPane(settingsNav, paneId, linuxHubHere()))
         render(true)
         afterPaneOpen()
       }
@@ -12285,19 +12812,28 @@
     const setPaneBtn = target.closest('[data-set-pane]')
     if (setPaneBtn) {
       const rx = settingsRegistry()
+      machineMenuFor = ''
       if (rx) {
-        settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane, linuxHubHere())
+        setSettingsNav(rx.openPane(settingsNav, setPaneBtn.dataset.setPane, linuxHubHere()))
+        settingsPhonePane = true
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
+        if (setPaneBtn.dataset.setRow) setTimeout(() => flashSettingsRow(setPaneBtn.dataset.setRow), 0)
       }
+      return
+    }
+    if (target.closest('[data-set-list]')) {
+      settingsPhonePane = false
+      render(true)
+      window.scrollTo?.(0, 0)
       return
     }
     const setBackBtn = target.closest('[data-set-back]')
     if (setBackBtn) {
       const rx = settingsRegistry()
       if (rx && settingsNav.back.length) {
-        settingsNav = rx.travel(settingsNav, 'back', linuxHubHere())
+        setSettingsNav(rx.travel(settingsNav, 'back', linuxHubHere()))
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
@@ -12308,7 +12844,7 @@
     if (setFwdBtn) {
       const rx = settingsRegistry()
       if (rx && settingsNav.forward.length) {
-        settingsNav = rx.travel(settingsNav, 'forward', linuxHubHere())
+        setSettingsNav(rx.travel(settingsNav, 'forward', linuxHubHere()))
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
@@ -12335,9 +12871,16 @@
       }
       return
     }
-    if (target.closest('[data-about-toggle]')) {
-      aboutDiscOpen = !aboutDiscOpen
-      render(true)
+    const openPaneBtn = target.closest('[data-open-pane]')
+    if (openPaneBtn) {
+      const rx = settingsRegistry()
+      const id = openPaneBtn.dataset.openPane
+      if (rx && id) {
+        setSettingsNav(rx.openPane(settingsNav, id, linuxHubHere()))
+        render(true)
+        afterPaneOpen()
+        window.scrollTo?.(0, 0)
+      }
       return
     }
     const rowRetryBtn = target.closest('[data-row-retry]')
@@ -12346,12 +12889,8 @@
       if (entry && typeof entry.retryFn === 'function') entry.retryFn()
       return
     }
-    if (target.closest('[data-rail-refresh]')) {
-      void refreshRailStatus(true)
-      return
-    }
     if (target.closest('[data-rail-enable]')) {
-      if (railStatusBusy) return
+      if (railStatusBusy || savesDown()) return
       railStatusBusy = true
       render(true)
       try {
@@ -12368,14 +12907,6 @@
         railStatusBusy = false
         render(true)
       }
-      return
-    }
-    if (target.closest('[data-open-in-refresh]')) {
-      void refreshOpenInList(true)
-      return
-    }
-    if (target.closest('[data-feed-prefs-save]')) {
-      void saveFeedPrefs(feedPrefsRules)
       return
     }
 
@@ -12433,7 +12964,11 @@
     const routeSelBtn = target.closest('[data-route-select]')
     if (routeSelBtn) {
       const prov = routeSelBtn.dataset.routeSelect
-      if (prov) void saveSetting({jevProvider: prov}).then((ok) => ok && void testRouting())
+      if (prov) {
+        const patch = {jevProvider: prov}
+        if (prov !== 'typesafe' && currentSettingsObj().jevLongContext === true) patch.jevLongContext = false
+        void saveSetting(patch, {rowKey: 'jevProvider'}).then((ok) => ok && void testRouting())
+      }
       return
     }
     const routeKeyOpenBtn = target.closest('[data-route-key-open]')
@@ -12448,8 +12983,7 @@
         if (isUnsupportedActionResult(res)) {
           copyCmdFallback(`${ROUTE_BIN} key ${prov}`, prov)
         } else if (res && res.ok) {
-          routeSavedKeys.add(prov)
-          routeRemovedKeys.delete(prov)
+          watchRouteKeys()
           routeKeyNote = res.text || `Opened terminal to save key for ${prov}.`
           toast(routeKeyNote)
         } else {
@@ -12476,8 +13010,7 @@
         if (isUnsupportedActionResult(res)) {
           copyCmdFallback(`${ROUTE_BIN} key --remove ${prov}`, prov)
         } else if (res && res.ok) {
-          routeSavedKeys.delete(prov)
-          routeRemovedKeys.add(prov)
+          void loadRouteKeys()
           routeKeyNote = res.text || `Removed key for ${prov}.`
           toast(routeKeyNote)
           void testRouting()
@@ -12520,7 +13053,9 @@
       stopPairPoll()
       pairStartedAt = 0
       pairExpiresAt = 0
+      pairResult = null
       pairBusy = true
+      pairSheetOpen = true
       pairActionError = ''
       render(true)
       try {
@@ -12539,15 +13074,13 @@
             pairState: 'open',
           }
           syncPairPoll()
-          toast('Pairing link ready')
+          startPairTick()
           void refreshRemote()
         } else {
-          pairActionError = (res && res.text) || 'Could not create pairing code.'
-          toast(pairActionError, {bad: true})
+          pairActionError = pairFailureLine(res && res.text)
         }
       } catch (err) {
-        pairActionError = err && err.message === 'token' ? 'Sign in again.' : 'Could not reach reflexd.'
-        toast(pairActionError, {bad: true})
+        pairActionError = err && err.message === 'token' ? 'Sign in again.' : 'Couldn’t make a code. Reflex isn’t answering.'
       } finally {
         pairBusy = false
         render(true)
@@ -12583,34 +13116,11 @@
       }
       return
     }
-    if (target.closest('[data-rotate-no]')) {
-      confirmRotateToken = false
+    if (target.closest('[data-pair-done]')) {
+      pairSheetOpen = false
+      pairActionError = ''
+      stopPairTick()
       render(true)
-      return
-    }
-    if (target.closest('[data-rotate-yes]')) {
-      if (rotateBusy) return
-      rotateBusy = true
-      confirmRotateToken = false
-      render(true)
-      try {
-        const res = await runAction('rotateToken', [], {tolerant: true})
-        if (res && res.ok) {
-          stopPairPoll()
-          pairStartedAt = 0
-          pairExpiresAt = 0
-          pairResult = null
-          toast('Rotated token and signed out all browsers')
-          void refreshRemote()
-        } else {
-          toast((res && res.text) || 'Could not sign out browsers', {bad: true})
-        }
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Token rotated — sign in again.' : 'Could not rotate token.', {bad: true})
-      } finally {
-        rotateBusy = false
-        render(true)
-      }
       return
     }
     if (target.closest('[data-doctor-run]')) {
@@ -12626,25 +13136,29 @@
       const tool = updToolBtn.dataset.updateTool
       if (!tool || updateToolBusy) return
       updateToolBusy = tool
+      delete updateResults[tool]
       render(true)
       try {
         const res = await runAction('update', [tool], {timeoutMs: 60000, everyMs: 500, tolerant: true})
         if (res && res.ok) {
-          toast(res.text || `Updated ${tool}`)
           await refreshUpdatesViaAction(true)
+          const now = (toolUpdates || []).find((t) => t.tool === tool)
+          if (now && now.state === 'behind') updateResults[tool] = {kind: 'still', version: now.installed}
+          else if (now) updateResults[tool] = {kind: 'done', version: now.installed || now.latest}
         } else {
-          toast((res && res.text) || `Failed to update ${tool}`, {bad: true})
+          const now = (toolUpdates || []).find((t) => t.tool === tool)
+          updateResults[tool] = {kind: 'still', version: now ? now.installed : ''}
         }
       } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : `Failed to update ${tool}`, {bad: true})
+        updateResults[tool] = {kind: 'still', version: ''}
       } finally {
         updateToolBusy = ''
         render(true)
       }
       return
     }
-    if (target.closest('[data-hooks-status]')) {
-      void refreshHooksStatus(true)
+    if (target.closest('[data-hooks-reinstall]')) {
+      void runHooksAction('hooksReinstall', [])
       return
     }
     const hooksInstBtn = target.closest('[data-hooks-install]')
@@ -12661,16 +13175,28 @@
       void runHooksAction('hooksRemove', args)
       return
     }
+    const machMenuBtn = target.closest('[data-machine-menu]')
+    if (machMenuBtn) {
+      const id = machMenuBtn.dataset.machineMenu || ''
+      machineMenuFor = machineMenuFor === id ? '' : id
+      render(true)
+      return
+    }
+    if (machineMenuFor && !target.closest('.machine-menu')) {
+      machineMenuFor = ''
+      render(true)
+    }
     const machRetryBtn = target.closest('[data-machine-retry]')
     if (machRetryBtn) {
       const name = machRetryBtn.dataset.machineRetry
       if (!name || machineBusy) return
+      machineMenuFor = ''
       machineBusy = `retry:${name}`
       render(true)
       try {
         const res = await runAction('machineRetry', [name])
         if (isUnsupportedActionResult(res)) {
-          copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --retry ${name}`, 'Copy Try Again')
+          copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --retry ${name}`, 'Copy Reconnect')
         } else if (res && res.ok) {
           toast(res.text || `Reconnecting ${name}`)
           void refreshMachines()
@@ -12700,11 +13226,14 @@
     const machRmBtn = target.closest('[data-machine-remove]')
     if (machRmBtn) {
       confirmMachineRemove = machRmBtn.dataset.machineRemove || ''
+      machineRemoveError = ''
+      machineMenuFor = ''
       render(true)
       return
     }
     if (target.closest('[data-machine-remove-no]')) {
       confirmMachineRemove = ''
+      machineRemoveError = ''
       render(true)
       return
     }
@@ -12713,21 +13242,23 @@
       const name = machRmYesBtn.dataset.machineRemoveYes
       if (!name || machineBusy) return
       machineBusy = `remove:${name}`
-      confirmMachineRemove = ''
+      machineRemoveError = ''
       render(true)
       try {
         const res = await runAction('machineRemove', [name])
         if (isUnsupportedActionResult(res)) {
+          confirmMachineRemove = ''
           copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --remove ${name}`, 'Copy Remove…')
         } else if (res && res.ok) {
+          confirmMachineRemove = ''
           toast(res.text || `Removed ${name}`)
           void refreshMachines()
           void refreshConfig()
         } else {
-          toast((res && res.text) || `Could not remove ${name}`, {bad: true})
+          machineRemoveError = String((res && res.text) || `hc would not remove ${name}.`).trim()
         }
       } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : `Could not remove ${name}`, {bad: true})
+        machineRemoveError = err && err.message === 'token' ? 'Sign in again.' : 'Reflex isn’t answering.'
       } finally {
         machineBusy = ''
         render(true)
@@ -12742,7 +13273,8 @@
       render(true)
       try {
         const res = await runAction('machineTest', [host], {timeoutMs: 30000})
-        machineTestOut = {ok: Boolean(res && res.ok), text: (res && res.text) || (res && res.ok ? 'SSH reachable.' : 'SSH test failed.')}
+        const adv = machineAdviceOf(res, host)
+        machineTestOut = {...adv, host}
       } catch (err) {
         machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not test machine.'}
       } finally {
@@ -12754,19 +13286,23 @@
     if (target.closest('[data-machine-add]')) {
       const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
       if (!host || machineBusy) return
+      if (!(machineTestOut && machineTestOut.ok && machineTestOut.host === host)) return
       machineBusy = 'add'
       machineTestOut = null
       render(true)
       try {
-        const res = await runAction('machineAdd', [host], {timeoutMs: 30000})
-        if (res && res.ok) {
+        const res = await runAction('machineAdd', [host], {timeoutMs: 120000})
+        if (res && res.timedOut) {
+          machineTestOut = {ok: true, text: `Adding ${host}… its agents show up as beads as soon as hc reaches it.`, host}
+          void refreshMachines()
+        } else if (res && res.ok) {
           machineAddHost = ''
-          machineTestOut = {ok: true, text: res.text || `Added ${host}.`}
+          machineTestOut = {ok: true, text: `Added ${host}. Its agents show up as beads as soon as hc reaches it.`, host: ''}
           toast(`Added ${host}`)
           void refreshMachines()
           void refreshConfig()
         } else {
-          machineTestOut = {ok: false, text: (res && res.text) || `Could not add ${host}.`}
+          machineTestOut = {...machineAdviceOf(res, host), ok: false, host}
           toast(machineTestOut.text, {bad: true})
         }
       } catch (err) {
@@ -12782,22 +13318,24 @@
       const from = document.getElementById('moveFrom')?.value || moveFromMachine || '.'
       const to = document.getElementById('moveTo')?.value || moveToMachine || ''
       const okName = (v) => v === '.' || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
-      if (!okName(from) || !okName(to) || from === to) {
-        toast('Pick two different machines', {bad: true})
-        return
-      }
+      if (!okName(from) || !okName(to) || !to || from === to) return
+      const label = (m) => (m === '.' ? 'this desktop' : m)
       moveBusy = true
+      moveLines = ['Moving sessions from ' + label(from) + ' to ' + label(to) + '…']
       render(true)
       try {
-        const res = await runAction('move', [from, to], {timeoutMs: 30000})
+        const res = await runAction('move', [from, to], {timeoutMs: 120000})
+        const said = String((res && res.text) || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-6)
         if (res && res.ok) {
-          toast(res.text || `Moved sessions from ${from} to ${to}`)
+          moveLines = said.length ? said : ['Moved sessions from ' + label(from) + ' to ' + label(to) + '.']
           void refreshState()
         } else {
-          toast((res && res.text) || 'Move failed', {bad: true})
+          moveLines = said.length ? said : ['Move failed']
+          toast(moveLines.at(-1), {bad: true})
         }
       } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not move sessions.', {bad: true})
+        moveLines = [err && err.message === 'token' ? 'Sign in again.' : 'Could not move sessions.']
+        toast(moveLines[0], {bad: true})
       } finally {
         moveBusy = false
         render(true)
@@ -12837,17 +13375,21 @@
       }
       return
     }
+    if (target.closest('[data-prof-fail-ok]')) {
+      profPickFail = null
+      render(true)
+      return
+    }
     const profLoginBtn = target.closest('[data-prof-login]')
     if (profLoginBtn) {
       const spec = profLoginBtn.dataset.profLogin
-      if (!spec || profActionBusy) return
+      if (!spec || profActionBusy || profSigningIn) return
       profActionBusy = `login:${spec}`
       render(true)
       try {
         const res = await runAction('profileLogin', [spec], {timeoutMs: 120000})
         if (res && res.ok) {
-          toast(res.text || `Opened sign in for ${spec}`)
-          void refreshProfiles(true)
+          watchProfileLogin(spec)
         } else {
           toast((res && res.text) || `Could not sign in ${spec}`, {bad: true})
         }
@@ -12861,21 +13403,14 @@
     }
     const profRmBtn = target.closest('[data-prof-remove]')
     if (profRmBtn) {
-      confirmProfRemove = profRmBtn.dataset.profRemove || ''
-      render(true)
-      return
-    }
-    if (target.closest('[data-prof-remove-no]')) {
-      confirmProfRemove = ''
-      render(true)
-      return
-    }
-    const profRmYes = target.closest('[data-prof-remove-yes]')
-    if (profRmYes) {
-      const spec = profRmYes.dataset.profRemoveYes
+      const spec = profRmBtn.dataset.profRemove
       if (!spec || profActionBusy) return
+      if (!isDangerArmed(`profRemove:${spec}`)) {
+        armDanger(`profRemove:${spec}`)
+        return
+      }
+      clearDangerArm(`profRemove:${spec}`)
       profActionBusy = `remove:${spec}`
-      confirmProfRemove = ''
       render(true)
       try {
         const res = await runAction('profileRemove', [spec], {timeoutMs: 30000})
@@ -12895,6 +13430,9 @@
       return
     }
     if (target.closest('[data-roots-explicit]')) {
+      rootsModeDraft = 'explicit'
+      rootsAddError = ''
+      render(true)
       const inp = $('rootsAddPath')
       inp?.scrollIntoView?.({behavior: 'smooth', block: 'nearest'})
       inp?.focus?.()
@@ -12932,7 +13470,12 @@
       return
     }
     if (target.closest('[data-roots-auto]')) {
-      void saveSetting({roots: []})
+      rootsModeDraft = 'auto'
+      rootsAddError = ''
+      if (currentRootsList().length === 0) render(true)
+      else void saveSetting({roots: 'auto'}).then((ok) => {
+        if (ok) void reindexWhenUp()
+      })
       return
     }
     if (target.closest('[data-roots-refresh]')) {
@@ -13022,6 +13565,7 @@
       fontSize = Math.max(9, Math.min(22, Math.round((fontSize + Number(fsDelta.dataset.fsDelta)) * 2) / 2))
       store.set('reflex.fs', String(fontSize))
       termCtrl?.setFontSize(fontSize)
+      setRowSave('termSize', 'saved')
       if ($('sFontLabel')) $('sFontLabel').textContent = String(fontSize)
       if (!$('kbdSheet').hidden) renderKbdSheet()
       render()
@@ -13082,60 +13626,13 @@
     }
     const reindexBtn = target.closest('[data-reindex]')
     if (reindexBtn) {
-      if (reindexBtn.disabled) return
-      const was = reindexBtn.textContent
-      reindexBtn.disabled = true
-      reindexBtn.textContent = 'Scanning…'
-      api('/api/reindex', {}).then(
-        () => {
-          toast('Folder scan started')
-          if (reindexBtn.isConnected) {
-            reindexBtn.textContent = 'Started'
-            setTimeout(() => {
-              if (reindexBtn.isConnected) {
-                reindexBtn.textContent = was
-                reindexBtn.disabled = false
-              }
-            }, 1600)
-          }
-        },
-        (err) => {
-          toast(`Could not scan folders: ${err?.message || err}`, {bad: true})
-          if (reindexBtn.isConnected) {
-            reindexBtn.textContent = was
-            reindexBtn.disabled = false
-          }
-        },
-      )
+      if (!reindexBtn.disabled) void rebuildFolderIndex()
       return
     }
     const rootsAddBtn = target.closest('[data-roots-add]')
     if (rootsAddBtn) {
       const val = String(rootsAddPath || $('rootsAddPath')?.value || '').trim()
       void addRootPath(val)
-      return
-    }
-    // Settings → Machines → Sessions: the command for the two machines picked,
-    // copied like every other command row.
-    const moveBtn = target.closest('[data-move-command]')
-    if (moveBtn) {
-      const from = document.getElementById('moveFrom')?.value || '.'
-      const to = document.getElementById('moveTo')?.value || ''
-      const okName = (v) => v === '.' || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
-      const say = (label) => {
-        moveBtn.textContent = label
-        setTimeout(() => {
-          if (moveBtn.isConnected) moveBtn.textContent = 'Copy Command'
-        }, 1200)
-      }
-      if (!okName(from) || !okName(to)) return
-      if (from === to) {
-        say('Pick two machines')
-        return
-      }
-      const text = `~/.local/share/reflex/bin/reflex-move --machine ${from} --to ${to}`
-      if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
-      else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
       return
     }
     // About's Data folder row: the one action a browser cannot do itself, so
@@ -13259,6 +13756,7 @@
       feedPrefsDirty = true
       const cnt = $('feedPrefsCount')
       if (cnt) cnt.textContent = `${feedPrefsRules.length} / 1200`
+      scheduleFeedPrefsSave()
     } else if (el.id === 'setSearch') {
       settingsQuery = el.value
       filterSettingsRows()
@@ -13295,12 +13793,12 @@
       return
     }
     if (el.dataset && el.dataset.gateAwaySelect !== undefined) {
-      void saveGate({away: String(el.value || 'off')})
+      void saveGate({away: String(el.value || 'off')}, 'gateAway')
       return
     }
     if (el.dataset && el.dataset.gateUndoSelect !== undefined) {
       const n = Number(el.value)
-      if (Number.isFinite(n)) void saveGate({undoMs: n})
+      if (Number.isFinite(n)) void saveGate({undoMs: n}, 'gateUndo')
     }
   })
   $('shell').addEventListener('keydown', (e) => {
@@ -13351,17 +13849,32 @@
     const pick = e.target
     if (!pick || !pick.dataset || !pick.dataset.profPick) return
     const pair = String(pick.dataset.profPick).split('|')
-    const spec = `${pair[1]}[${pick.value}]`
+    const spec = pick.value ? `${pair[1]}[${pick.value}]` : `${pair[1]}[]`
     const args = pair[0] ? [spec, pair[0]] : [spec]
-    void runAction('profileDefault', args).then((res) => {
-      if (res && res.ok) {
-        toast(res.text || `Set default ${spec}`)
-        void refreshProfiles(true)
-        void refreshConfig()
-      } else {
-        toast((res && res.text) || 'Could not set default profile', {bad: true})
-      }
-    }).catch(() => toast('Could not set default profile', {bad: true}))
+    const place = machinePlaces().find((p) => p.name === pair[0])
+    const before = (place && placeDefaults(place)[pair[1]]) || ''
+    const title = pair[0] || 'this desktop'
+    const failWith = () => {
+      profPickFail = `Couldn\u2019t set ${pick.value ? spec : `${pair[1]} to none`} as ${title}\u2019s default. It is back to ${before ? `${pair[1]}[${before}]` : 'none'}.`
+    }
+    profPickBusy = String(pick.dataset.profPick)
+    profPickFail = null
+    render(true)
+    void runAction('profileDefault', args)
+      .then((res) => {
+        if (res && res.ok) {
+          toast(res.text || `Set default ${spec}`)
+          void refreshProfiles(true)
+          void refreshConfig()
+        } else {
+          failWith()
+        }
+      })
+      .catch(failWith)
+      .finally(() => {
+        profPickBusy = ''
+        render(true)
+      })
   })
 
   $('shell').addEventListener('change', (e) => {
@@ -13369,20 +13882,13 @@
     if (!el) return
     if (el.id === 'moveFrom') {
       moveFromMachine = el.value
-      if (moveToMachine === moveFromMachine) {
-        const toEl = document.getElementById('moveTo')
-        const next = toEl ? [...toEl.options].find((o) => o.value !== moveFromMachine)?.value || '' : ''
-        moveToMachine = next
-        if (toEl && next) toEl.value = next
-      }
+      if (moveToMachine === moveFromMachine) moveToMachine = ''
+      moveLines = []
+      render(true)
     } else if (el.id === 'moveTo') {
       moveToMachine = el.value
-      if (moveFromMachine === moveToMachine) {
-        const fromEl = document.getElementById('moveFrom')
-        const next = fromEl ? [...fromEl.options].find((o) => o.value !== moveToMachine)?.value || '' : ''
-        moveFromMachine = next
-        if (fromEl && next) fromEl.value = next
-      }
+      moveLines = []
+      render(true)
     }
   })
 
@@ -13408,7 +13914,7 @@
       const rx = settingsRegistry()
       switchTab('settings')
       if (rx && h === '#machines') {
-        settingsNav = rx.openPane(settingsNav, 'machines')
+        setSettingsNav(rx.openPane(settingsNav, 'machines'))
         render(true)
       }
     } else if (h.startsWith('#desktop/')) {
@@ -13438,7 +13944,7 @@
         if (linuxHubHere()) void refreshNewKeyword()
         if (linuxHubHere() && settingsNav.pane === 'setup') void refreshSetup()
         if (linuxHubHere() && gatePaneVisible()) void loadGate()
-        if (linuxHubHere() && routingPaneVisible()) void loadMemory()
+        if (linuxHubHere() && routingPaneVisible()) loadRouteState()
       }
     }
   })

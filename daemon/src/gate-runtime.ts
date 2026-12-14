@@ -149,6 +149,16 @@ function parseVerdict(s: string, fallback: GateVerdict = 'ask'): GateVerdict {
   return s === 'approve' || s === 'defer' || s === 'reject_hard' || s === 'ask' ? s : fallback
 }
 
+function pendingUndoJson(p: {pane: string; until: number; leftMs: number; reason: string; command: string}): string {
+  return Js.obj([
+    Js.kv('pane', Js.str(p.pane)),
+    Js.kv('until', Js.nat(Math.max(0, Math.floor(p.until)))),
+    Js.kv('leftMs', Js.nat(Math.max(0, Math.floor(p.leftMs)))),
+    Js.kv('reason', Js.str(p.reason)),
+    Js.kv('command', Js.str(p.command)),
+  ])
+}
+
 function gateEventJson(e: GateEvent): string {
   return Js.obj([
     Js.kv('id', Js.str(e.id)),
@@ -298,6 +308,7 @@ export class GateRuntime {
   private paneHookCtx = new Map<string, PaneHookContext>()
   private pendingSteerText = new Map<string, string>() // pane -> steer prompt waiting for idle
   private pendingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private pendingUndoInfo = new Map<string, {until: number; reason: string; command: string}>()
   private hookInFlight = new Map<string, {count: number; until: number}>()
   private hookSettledUntil = new Map<string, number>()
   private tuiBusyUntil = new Map<string, {promptKey: string; until: number}>()
@@ -395,6 +406,7 @@ export class GateRuntime {
       clearTimeout(timer)
       this.pendingTimers.delete(pane)
     }
+    this.pendingUndoInfo.delete(pane)
     this.pendingSteerText.delete(pane)
     this.hookDecisions.delete(pane)
     this.retryGrants.delete(pane)
@@ -735,7 +747,18 @@ export class GateRuntime {
         ]),
       ),
       Js.kv('recent', Js.arr(this.events.slice(0, MAX_STATUS_RECENT).map(gateEventJson))),
+      Js.kv('pendingUndo', Js.arr(this.pendingUndoRows().map(pendingUndoJson))),
     ])
+  }
+
+  private pendingUndoRows() {
+    const now = Date.now()
+    const rows: {pane: string; until: number; leftMs: number; reason: string; command: string}[] = []
+    for (const [pane, info] of this.pendingUndoInfo) {
+      if (!this.pendingTimers.has(pane)) continue
+      rows.push({pane, until: info.until, leftMs: Math.max(0, info.until - now), reason: info.reason, command: info.command})
+    }
+    return rows
   }
 
   // Local Unix socket (<data>/gate.sock, mode 0600) for fast same-user hooks.
@@ -763,6 +786,7 @@ export class GateRuntime {
   close() {
     for (const timer of this.pendingTimers.values()) clearTimeout(timer)
     this.pendingTimers.clear()
+    this.pendingUndoInfo.clear()
     this.clearAllMaskState()
     if (this.hasLiveAgents && this.logDirty) {
       this.pruneAndCompact(this.host.agents(), true)
@@ -1530,6 +1554,7 @@ export class GateRuntime {
   ) {
     const firePress = () => {
       this.pendingTimers.delete(a.pane)
+      this.pendingUndoInfo.delete(a.pane)
       if (!this.matchesPrompt(a, promptSig)) return
       const until = Date.now() + SETTLED_GRACE_MS
       this.tuiSettled.set(a.pane, {promptKey, until})
@@ -1550,6 +1575,7 @@ export class GateRuntime {
       const old = this.pendingTimers.get(a.pane)
       if (old) clearTimeout(old)
       this.pendingTimers.set(a.pane, setTimeout(firePress, this.cfg.undoMs))
+      this.pendingUndoInfo.set(a.pane, {until: Date.now() + this.cfg.undoMs, reason, command})
     }
   }
 

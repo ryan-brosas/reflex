@@ -62,6 +62,15 @@ case "$*" in
 esac
 STUB
 
+make_stub reflex-daemon <<'STUB'
+[ "$*" = "restart" ] || { echo "bad reflex-daemon: $*" >&2; exit 2; }
+if [ "${TEST_KILL_PPID:-0}" = "1" ]; then
+  kill -TERM "$PPID"
+  exit 1
+fi
+systemctl --user restart reflexd
+STUB
+
 make_stub journalctl <<'STUB'
 [ "$*" = "--user -u reflexd -n 200 --no-pager -o short" ] || { echo "bad journalctl: $*" >&2; exit 2; }
 printf 'Apr 01 line1\nApr 01 line2\n'
@@ -150,7 +159,7 @@ esac
 STUB
 
 make_stub reflex-pair <<'STUB'
-[ "${1:-}" = "--yes" ] && [ "${2:-}" = "--no-wait" ] && [ $# -eq 2 ] || { echo "bad reflex-pair: $*" >&2; exit 2; }
+[ "${1:-}" = "--no-wait" ] && [ $# -eq 1 ] || { echo "bad reflex-pair: $*" >&2; exit 2; }
 printf '\nTake Reflex with you\nhttp://192.168.1.50:8080/?p=paircode999\n\n'
 STUB
 
@@ -225,6 +234,9 @@ case "${1:-}:${2:-}" in
   key:--remove)
     [ $# -eq 3 ] || exit 2
     echo "removed key $3"
+    ;;
+  providers:--json)
+    printf '{"providers":[{"id":"typesafe","active":true,"keySaved":true}],"credentialCommand":false,"jevVersion":"0.11.2"}\n'
     ;;
   *) echo "bad reflex-route: $*" >&2; exit 2 ;;
 esac
@@ -352,7 +364,7 @@ done
 [ ! -e "$REFLEX_DATA/actions/done/00000000000000fe.json" ] || fail "dangling symlink must not produce done entry"
 [ ! -e "$REFLEX_DATA/actions/done/00000000000000fd.json" ] || fail "directory must not produce done entry"
 first_call=$(head -n 1 "$TEST_CALLS")
-[ "$first_call" = "systemctl --user restart reflexd" ] || fail "expected at=100 restart first, got: $first_call"
+[ "$first_call" = "reflex-daemon restart" ] || fail "expected at=100 restart through reflex-daemon first, got: $first_call"
 rm -rf "$REFLEX_DATA/actions/rejected"/*
 
 enqueue 0000000000000003 '{"id":"0000000000000003","action":"foldersList","args":[],"at":10,"local":true}'
@@ -437,6 +449,20 @@ assert_mode_0600 "$REFLEX_DATA/memory.json"
 jq -e '(.sends | length) == 1 and ((.sends[0] | has("id")) | not)' "$REFLEX_DATA/memory.json" >/dev/null || fail "memoryRemove persisted wrong shape"
 grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove accidentally removed /srv/app2"
 ! grep -qxF '/srv/app' "$REFLEX_DATA/folders.txt" || fail "folderRemove did not remove /srv/app"
+
+enqueue 00000000000000f0 "{\"id\":\"00000000000000f0\",\"action\":\"folderCheck\",\"args\":[\"$REFLEX_DATA/\"],\"at\":70,\"local\":true}"
+enqueue 00000000000000f1 '{"id":"00000000000000f1","action":"folderCheck","args":["~"],"at":71,"local":true}'
+enqueue 00000000000000f2 '{"id":"00000000000000f2","action":"folderCheck","args":["/mnt/old-nowhere"],"at":72,"local":true}'
+enqueue bad00000000000f3 '{"id":"bad00000000000f3","action":"folderCheck","args":["~/../etc"],"at":73,"local":true}'
+enqueue bad00000000000f4 '{"id":"bad00000000000f4","action":"folderCheck","args":["rel/dir"],"at":74,"local":true}'
+run_runner
+assert_ok 00000000000000f0 ".data.exists == true and .data.path == \"$REFLEX_DATA\""
+assert_ok 00000000000000f1 '.data.exists == true and (.data.path | startswith("/"))'
+assert_fail 00000000000000f2
+jq -e '.text == "/mnt/old-nowhere isn'"'"'t a folder on this desktop." and .data.exists == false' "$REFLEX_DATA/actions/done/00000000000000f2.json" >/dev/null || fail "folderCheck miss text"
+assert_fail bad00000000000f3
+assert_fail bad00000000000f4
+rm -rf "$REFLEX_DATA/actions/rejected"/*
 
 # About's Show in Files: one reflex-open-in call that opens the data folder in
 # Files, refused off the desktop and refused with an argument.
@@ -723,7 +749,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 38 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 40 actions, refusals, pruning, and unit wiring verified."
 
 # 6. New desktop-only actions & reflex update
 : > "$TEST_CALLS"
@@ -751,3 +777,10 @@ grep -q 'reflex\.rail\.ask' "$HOME/.config/hypr/bindings.lua" || fail "hotkeyIns
 PICK_CANCEL=1 enqueue 0000000000000035 '{"id":"0000000000000035","action":"pickFolder","args":[],"at":35,"local":true}'
 PICK_CANCEL=1 run_runner
 assert_ok 0000000000000035 '.text == "" and .data.path == "" and .data.cancelled == true'
+
+enqueue 0000000000000036 '{"id":"0000000000000036","action":"routeProviders","args":[],"at":36,"local":false}'
+run_runner
+assert_ok 0000000000000036 '.data.providers[0].keySaved == true and .data.jevVersion == "0.11.2"'
+enqueue 0000000000000037 '{"id":"0000000000000037","action":"railEnable","args":[],"at":37,"local":false}'
+run_runner
+assert_fail 0000000000000037

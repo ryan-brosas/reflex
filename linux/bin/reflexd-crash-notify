@@ -22,7 +22,9 @@ port=${port:-47823}
 
 say() {
   if command -v omarchy-notification-send > /dev/null 2>&1; then
-    omarchy-notification-send --app-name Reflex -u critical "$1" "$2" > /dev/null 2>&1 && return 0
+    omarchy-notification-send --app-name Reflex -u critical "$1" "$2" \
+      --action "Open log" omarchy-shell reflex.rail openReflexdLog \
+      --action "Restart" omarchy-shell reflex.rail restartReflexd > /dev/null 2>&1 && return 0
   fi
   if command -v notify-send > /dev/null 2>&1; then
     notify-send -a Reflex -u critical "$1" "$2" > /dev/null 2>&1 && return 0
@@ -51,15 +53,15 @@ if [ -n "$pid" ]; then
   title="Reflex cannot start"
   body="Another reflexd (pid $pid) holds port $port. Stop it: kill $pid, or: systemctl --user stop reflexd"
 elif [ "$active" = failed ]; then
-  # "failed" is only reached once systemd has spent the start limit, and in
-  # that state it refuses a plain start with "start request repeated too
-  # quickly" for the rest of StartLimitIntervalSec (300 s). The way out clears
-  # the failed state first, so the start it names is one that works.
-  title="Reflex stopped"
-  body="reflexd could not be restarted. Start it again: systemctl --user reset-failed reflexd && systemctl --user start reflexd. Log: journalctl --user -u reflexd"
+  # "failed" is only reached once systemd has spent the start limit. The
+  # Restart action runs reflex-daemon restart, which clears the failed state
+  # first, so a plain start is never refused ("start request repeated too
+  # quickly").
+  title="reflexd didn't come back"
+  body="Open its log to see why."
 else
   title="Reflex stopped"
-  body="reflexd stopped; Reflex is starting it again. If it keeps stopping: journalctl --user -u reflexd"
+  body="reflexd stopped; Reflex is starting it again. Open its log to see why."
 fi
 
 # Told once: while systemd retries, at most every ten minutes. Giving up is

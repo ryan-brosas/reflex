@@ -87,11 +87,11 @@ Item {
   // The plate, behind every mark: 16 units on the 12-unit box.
   Rectangle {
     visible: root.plated
-    x: -2 * root.u
-    y: -2 * root.u
-    width: 16 * root.u
+    x: -3 * root.u
+    y: -3 * root.u
+    width: 18 * root.u
     height: width
-    radius: 4 * root.u
+    radius: Style.cornerRadius > 0 ? 4 * root.u : 0
     color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
     antialiasing: true
   }

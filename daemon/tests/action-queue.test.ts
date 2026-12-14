@@ -43,7 +43,7 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 38 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 40 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
@@ -73,6 +73,7 @@ test('all 38 actions accept valid args and write mode 0600 JSON with exact schem
       ['memoryRemove', ['corr:0']],
       ['memoryForget', []],
       ['foldersList', []],
+      ['folderCheck', ['~/code']],
       ['folderRemove', ['/home/u/code']],
       ['openInList', []],
       ['fontsList', []],
@@ -80,6 +81,7 @@ test('all 38 actions accept valid args and write mode 0600 JSON with exact schem
       ['themesList', []],
       ['themeImport', ['Rose Pine', '#101010 #202020 #303030 #404040 #15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5']],
       ['themesFolder', []],
+      ['routeProviders', []],
       ['routeKeyRemove', ['openai']],
       ['routeKeyOpen', ['vercel']],
       ['pickFolder', []],
@@ -170,6 +172,9 @@ test('unknown actions and bad args are refused without writing any queue files',
       {action: 'profileLogin', args: ['claude[bad;id]']},
       {action: 'profileLogin', args: ['claude', 'bad provider']},
       {action: 'memoryRemove', args: ['../secret']},
+      {action: 'folderCheck', args: ['relative/path']},
+      {action: 'folderCheck', args: ['~/../etc']},
+      {action: 'folderCheck', args: ['~user/x']},
       {action: 'folderRemove', args: ['relative/path']},
       {action: 'folderRemove', args: ['/home/u/../etc']},
       {action: 'folderRemove', args: ['/home/u/\nrm']},
@@ -217,6 +222,7 @@ test('desktopOnly actions are refused when !local and allowed when local', () =>
       ['tailscaleOff', undefined],
       ['openData', undefined],
       ['themesFolder', undefined],
+      ['railEnable', undefined],
       ['routeKeyRemove', ['openai']],
       ['routeKeyOpen', ['gemini']],
       ['pickFolder', []],
@@ -486,3 +492,15 @@ test('HTTP /api/action enforces auth, local guard, validation, lifecycle, and ke
       d.close()
     }
   }))
+
+test('ADR 0004 lists every action and every desktopOnly flag of the allowlist', () => {
+  const adr = readFileSync(join(import.meta.dir, '../../linux/docs/adr/0004-allowlisted-daemon-endpoints.md'), 'utf8')
+  const item = adr.split('\n').find((l) => l.startsWith('3. **Action-request queue')) ?? ''
+  const names = Object.keys(ACTIONS) as ActionName[]
+  expect(item).toContain('fixed ' + names.length + '-action allowlist')
+  const listed = (item.match(/\`([a-zA-Z]+)\`/g) ?? []).map((s) => s.slice(1, -1))
+  for (const n of names) expect(listed).toContain(n)
+  const from = item.indexOf('marked \`desktopOnly\`')
+  const desktop = item.slice(from, item.indexOf(')', from))
+  for (const n of names) expect(desktop.includes('\`' + n + '\`')).toBe(ACTIONS[n].desktopOnly)
+})

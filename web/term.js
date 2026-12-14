@@ -26,7 +26,7 @@
   const FALLBACK_URL_RE = /https?:\/\/[^\s<>"'`)\]}]+/g
 
   const TERM_FONT_FAMILY =
-    '"Reflex Mono", "Reflex Symbols", "Reflex Nerd Symbols", "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, monospace'
+    '"JetBrainsMono Nerd Font", "Reflex Mono", "Reflex Symbols", "Reflex Nerd Symbols", "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, monospace'
 
   function buildFontFamily(name) {
     const clean = typeof name === 'string' ? name.replace(/["'\\;{}]/g, '').trim() : ''
@@ -213,9 +213,13 @@
       if (!TermCtor) throw new Error('xterm.js failed to load')
       const activateLink = (event, uri) => {
         if (event && typeof event.button === 'number' && event.button !== 0) return
+        if (!event || !event.ctrlKey) return
         if (this.term?.hasSelection()) return
+        this._hideLinkHint()
         this._openLink(uri)
       }
+      const hoverLink = (event, uri) => this._linkHoverEnter(event, uri)
+      const leaveLink = () => this._linkHoverLeave()
       const term = new TermCtor({
         cursorBlink: true,
         cursorStyle: 'bar',
@@ -235,6 +239,8 @@
         linkHandler: {
           allowNonHttpProtocols: true,
           activate: activateLink,
+          hover: hoverLink,
+          leave: leaveLink,
         },
         theme: hexThemeToXterm(this.getThemeTuple()),
       })
@@ -257,7 +263,7 @@
           const urlRegex = window.ReflexLinks?.WEB_LINK_RE
           this.linksAddon = new window.WebLinksAddon.WebLinksAddon(
             activateLink,
-            urlRegex ? {urlRegex} : undefined,
+            {...(urlRegex ? {urlRegex} : {}), hover: hoverLink, leave: leaveLink},
           )
           term.loadAddon(this.linksAddon)
         } catch {
@@ -266,6 +272,13 @@
       }
 
       term.open(this.mountEl)
+      this._onCtrlKey = (e) => {
+        if (e.key === 'Control') this._setCtrlHeld(e.type === 'keydown')
+      }
+      this._onWindowBlur = () => this._setCtrlHeld(false)
+      window.addEventListener('keydown', this._onCtrlKey)
+      window.addEventListener('keyup', this._onCtrlKey)
+      window.addEventListener('blur', this._onWindowBlur)
 
       // Prefer WebGL for crisp 60fps mobile rendering; degrade gracefully if unavailable
       if (window.WebglAddon) {
@@ -982,19 +995,77 @@
     _openLink(url) {
       const links = window.ReflexLinks
       if (links ? !links.opens(url) : !/^https?:\/\//i.test(String(url))) return false
-      // The page is served over http, so a browser refuses a file:// link rather
-      // than opening it the way the Mac opens one in Finder. Say so instead of
-      // a popup that never appears.
-      if (String(url).slice(0, 5).toLowerCase() === 'file:') {
-        this.onToast('A file link opens on the machine it is on, not here', {bad: true})
-        return false
-      }
       const now = Date.now()
       if (this.lastOpenUrl === url && now - (this.lastOpenAt || 0) < 800) return true
       this.lastOpenUrl = url
       this.lastOpenAt = now
       window.open(url, '_blank', 'noopener,noreferrer')
       return true
+    }
+
+    _linkHoverEnter(event, uri) {
+      const links = window.ReflexLinks
+      if (links ? !links.opens(uri) : !/^https?:\/\//i.test(String(uri))) return
+      this._hover = {x: (event && event.clientX) || 0, y: (event && event.clientY) || 0}
+      this._setCtrlHeld(!!(event && event.ctrlKey))
+    }
+
+    _linkHoverLeave() {
+      this._hover = null
+      this._setCtrlHeld(false)
+    }
+
+    _setCtrlHeld(held) {
+      const on = held && !!this._hover
+      this.mountEl?.classList?.toggle('link-ctrl', on)
+      if (on) {
+        if (!this._hint) this._showLinkHint(this._hover.x, this._hover.y, 'Ctrl+click to open', null)
+      } else if (this._hint && !this._hint.url) {
+        this._hideLinkHint()
+      }
+    }
+
+    _showLinkHint(x, y, label, url) {
+      this._hideLinkHint()
+      const body = document.body
+      if (!body) return
+      const el = document.createElement(url ? 'button' : 'div')
+      el.className = url ? 'link-hint open' : 'link-hint'
+      el.textContent = label
+      const tuple = typeof this.getThemeTuple === 'function' ? this.getThemeTuple() : []
+      const bg = parseHexRgb(tuple[0]) || {r: 26, g: 27, b: 38}
+      const fg = parseHexRgb(tuple[1]) || {r: 192, g: 202, b: 245}
+      el.style.background = `rgba(${bg.r}, ${bg.g}, ${bg.b}, 0.94)`
+      el.style.color = `rgb(${fg.r}, ${fg.g}, ${fg.b})`
+      el.style.border = `1px solid rgba(${fg.r}, ${fg.g}, ${fg.b}, 0.15)`
+      if (url) {
+        el.type = 'button'
+        el.addEventListener('click', (e) => {
+          if (e && e.preventDefault) e.preventDefault()
+          this._hideLinkHint()
+          this._openLink(url)
+        })
+      }
+      body.appendChild(el)
+      const w = el.offsetWidth || 140
+      const h = el.offsetHeight || 26
+      const vw = window.innerWidth || 1024
+      const vh = window.innerHeight || 768
+      const left = Math.max(8, Math.min(x - w / 2, vw - w - 8))
+      const below = y + 14
+      const top = below + h > vh - 8 ? Math.max(8, y - 14 - h) : below
+      el.style.left = `${Math.round(left)}px`
+      el.style.top = `${Math.round(top)}px`
+      this._hint = {el, url}
+      if (url) this._hintTimer = setTimeout(() => this._hideLinkHint(), 5000)
+    }
+
+    _hideLinkHint() {
+      clearTimeout(this._hintTimer)
+      this._hintTimer = null
+      const hint = this._hint
+      this._hint = null
+      if (hint && hint.el && typeof hint.el.remove === 'function') hint.el.remove()
     }
 
     _isEditorCell(col, row) {
@@ -1206,8 +1277,9 @@
         if (!cancelled && g.mode === 'pending') {
           const {col, row} = this._clientToCell(e.clientX, e.clientY)
           const url = this._urlAtCell(col, row)
+          this._hideLinkHint()
           if (url) {
-            this._openLink(url)
+            this._showLinkHint(e.clientX, e.clientY, 'Open link', url)
           } else {
             const inEditor = this._isEditorCell(col, row)
             if (this.term?.modes?.mouseTrackingMode && this.term.modes.mouseTrackingMode !== 'none') {
@@ -1260,6 +1332,10 @@
 
     destroy() {
       this._destroyed = true
+      this._hideLinkHint()
+      window.removeEventListener('keydown', this._onCtrlKey)
+      window.removeEventListener('keyup', this._onCtrlKey)
+      window.removeEventListener('blur', this._onWindowBlur)
       this._echo?.dispose()
       this._echo = null
       if (this._echoEl && typeof this._echoEl.remove === 'function') this._echoEl.remove()

@@ -183,25 +183,25 @@ test('a stored approval outside its own key set reads as ask, never as an allow'
   expect(S.approvalValue({moveApproval: 'macs'}, 'moveApproval')).toBe('ask')
 })
 
-test('the trust footer is the Mac sentence, a warning only when commands run unasked', () => {
+test('the trust footer is the board sentence without boat or instabox, a warning only when commands run unasked', () => {
   expect(S.approvalFooter('always')).toEqual({
-    text: 'Commands from boat and instabox sandboxes run here without asking.',
+    text: 'Commands from any machine run here without asking. What an agent there read could steer what runs here.',
     warn: true,
   })
   expect(S.approvalFooter('ask')).toEqual({
-    text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    text: 'Commands from sandboxes ask, unless you choose Always allow.',
     warn: false,
   })
   expect(S.approvalFooter('macs')).toEqual({
-    text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    text: 'Commands from sandboxes ask, unless you choose Always allow.',
     warn: false,
   })
 })
 
 test('the reflexd line: connecting, stopped, the count, and the two restart phases', () => {
   // Offline, with or without a state: the page has heard the daemon is not there.
-  expect(S.daemonLine({hasState: true, offline: true, agents: 3})).toEqual({line: 'reflexd stopped', tone: 'idle'})
-  expect(S.daemonLine({hasState: false, offline: true})).toEqual({line: 'reflexd stopped', tone: 'idle'})
+  expect(S.daemonLine({hasState: true, offline: true, agents: 3})).toEqual({line: 'reflexd stopped', tone: 'waiting'})
+  expect(S.daemonLine({hasState: false, offline: true})).toEqual({line: 'reflexd stopped', tone: 'waiting'})
   // No state yet and not offline is the page still connecting, not a stopped daemon.
   expect(S.daemonLine({hasState: false, offline: false})).toEqual({line: 'connecting\u2026', tone: 'idle'})
   expect(S.daemonLine({})).toEqual({line: 'connecting\u2026', tone: 'idle'})
@@ -408,4 +408,97 @@ test('LINUX_PANES defines the 10 Board 15a Linux panes with Permission Guard and
   const nav = S.openPane({pane: 'general', back: [], forward: []}, 'guard', true)
   expect(nav).toEqual({pane: 'guard', back: ['general'], forward: []})
   expect(S.travel(nav, 'back', true)).toEqual({pane: 'general', back: [], forward: ['guard']})
+})
+
+test('daemonRow words the General › Reflex row: Running with a count, Stopped with its own reason', () => {
+  expect(S.daemonRow({hasState: true, agents: 12})).toEqual({title: 'Running \u00b7 12 agents', detail: 'Owns what the rail and this app show.', tone: 'done'})
+  expect(S.daemonRow({hasState: true, agents: 1}).title).toBe('Running \u00b7 1 agent')
+  expect(S.daemonRow({hasState: true, offline: true})).toEqual({title: 'Stopped', detail: 'It starts again by itself in a few seconds.', tone: 'waiting'})
+  expect(S.daemonRow({phase: 'failed', error: 'unit failed'}).detail).toBe('unit failed')
+  expect(S.daemonRow({phase: 'restarting'}).title).toBe('Restarting\u2026')
+})
+
+test('machineStatus maps a row to the board status set', () => {
+  expect(S.machineStatus({link: 'connected', state: 'connected'}, 3)).toMatchObject({tone: 'ok', text: '3 agents', retry: false})
+  expect(S.machineStatus({link: 'connected'}, 2)).toMatchObject({tone: 'ok', text: 'herdr tunnel · 2 agents'})
+  expect(S.machineStatus({link: 'connecting'}, 0)).toMatchObject({tone: 'busy', text: 'Connecting…', busy: true})
+  expect(S.machineStatus({link: 'off'}, 0)).toMatchObject({tone: 'idle', text: 'Away · not reachable over ssh', retry: true})
+  expect(S.machineStatus({link: 'down', reason: 'connection timed out'}, 0)).toMatchObject({
+    tone: 'warn',
+    text: "Can't reach it. Is it awake, and on your tailnet?",
+  })
+  expect(S.machineStatus({link: 'down', reason: 'Permission denied (publickey)'}, 0).text).toBe('Sign-in needed there')
+  expect(S.machineStatus({link: 'connected', state: 'error', why: 'hc is too old'}, 0).text).toBe('Its hc needs an update')
+  expect(S.machineStatus({link: 'connected', enabled: false}, 0).text).toBe('Off in hc')
+})
+
+test('machineAdvice turns what reflex-machine-add said into the board advice lines', () => {
+  expect(S.machineAdvice({ok: true, text: 'Tested: signed in'}, 'vps')).toEqual({ok: true, text: 'Signed in, and hc is there. Add it.', cmd: ''})
+  expect(S.machineAdvice({ok: false, text: "That machine doesn't know this one's SSH key yet. Run this once: ssh-copy-id vps"}, 'vps')).toMatchObject({
+    ok: false,
+    cmd: 'ssh-copy-id vps',
+    text: "This desktop's key isn't on it yet. Run the line below once with its password, then Test again.",
+  })
+  expect(S.machineAdvice({ok: false, text: 'Nothing answers SSH on it: sshd is off'}, 'vps').text).toBe(
+    'Nothing answers ssh there. Turn on sshd on that machine.',
+  )
+  expect(S.machineAdvice({ok: false, text: "Can't reach it: is it awake?"}, 'vps').text).toBe(
+    "Can't reach it. Is it awake, and on your network or tailnet?",
+  )
+  expect(S.machineAdvice({ok: false, text: "Signed in, but hc isn't on it. Run this"}, 'vps').text).toBe("Signed in, but hc isn't on it.")
+})
+
+test('setupBoardRows keeps the board rows, drops boat and instabox sandboxes, and points a missing key at Routing', () => {
+  const rows = S.setupBoardRows(
+    [
+      {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH'},
+      {id: 'your-token', title: 'your token', state: 'ok', ok: true, detail: 'reflexd accepts it'},
+      {id: 'decision-key', title: 'decision key', state: 'fail', ok: false, detail: 'none stored'},
+      {id: 'sandboxes', title: 'sandboxes', state: 'ok', ok: true, detail: 'boat'},
+      {id: 'guard-hooks', title: 'guard hooks', state: 'info', ok: true, detail: 'claude, pi'},
+      {id: 'pi-extension', title: 'pi extension', state: 'info', ok: true, detail: 'ok'},
+    ],
+    {agents: 12, railKnown: true, railOff: true, jevVersion: '0.9.0', installed: ['claude', 'pi', 'codex'], statusDetail: 'x'},
+  )
+  expect(rows.map((r) => r.id)).toEqual(['hc', 'reflexd', 'decision-key', 'jev-fabric', 'agents', 'rail', 'guard-hooks', 'pi-extension'])
+  expect(rows[0]).toMatchObject({title: 'hc running', detail: '12 agents'})
+  expect(rows[2]).toMatchObject({detail: 'Not set. Add it in Routing.', action: 'routing', ok: false})
+  expect(rows[5]).toMatchObject({detail: 'Not on the bar. Put it back in Rail.', action: 'rail'})
+  expect(rows[6].detail).toBe('Installed for claude and pi.')
+})
+
+test('rowHits gives up to two row labels, and a row label alone finds its pane', () => {
+  const machines = S.paneById('machines', true)
+  expect(S.rowHits(machines, 'move')).toEqual(['Move every session', 'Move itself here'])
+  expect(S.rowHits(machines, '')).toEqual([])
+  expect(S.filterPanes('folder index', true).map((p) => p.id)).toEqual(['projects'])
+  expect(S.filterPanes('vpn', true)).toEqual([])
+})
+
+test('travelTo follows the browser back and forward one pane at a time, and jumps otherwise', () => {
+  let nav = {pane: 'general', back: [], forward: []}
+  nav = S.openPane(nav, 'machines', true)
+  nav = S.openPane(nav, 'terminal', true)
+  const back = S.travelTo(nav, 'machines', true)
+  expect(back.pane).toBe('machines')
+  expect(back.forward).toEqual(['terminal'])
+  const fwd = S.travelTo(back, 'terminal', true)
+  expect(fwd).toEqual(nav)
+  const jump = S.travelTo(nav, 'rail', true)
+  expect(jump.pane).toBe('rail')
+  expect(S.travelTo(nav, 'nope', true)).toBe(nav)
+})
+
+
+test('providerTooOld gates a provider by its minimum jev-fabric version, and is silent when either side is unknown', () => {
+  const gemini = S.JEV_PROVIDERS.find((p) => p.id === 'gemini')
+  expect(gemini.min).toBe('0.10.0')
+  expect(S.providerTooOld(gemini, '0.9.9')).toBe(true)
+  expect(S.providerTooOld(gemini, '0.10.0')).toBe(false)
+  expect(S.providerTooOld(gemini, '1.0.0')).toBe(false)
+  expect(S.providerTooOld(gemini, '')).toBe(false)
+  expect(S.providerTooOld(S.JEV_PROVIDERS[0], '0.0.1')).toBe(false)
+  expect(S.providerTooOld(null, '0.0.1')).toBe(false)
+  expect(S.versionAtLeast('0.10.0', '0.9.0')).toBe(true)
+  expect(S.versionAtLeast('0.7.0', '0.10.0')).toBe(false)
 })

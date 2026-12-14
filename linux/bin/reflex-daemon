@@ -1,10 +1,10 @@
 #!/bin/sh
-# Reflex's own controls: restart reflexd, open its log, quit Reflex.
+# Reflex's own controls: restart reflexd, open its log.
 #
 # The rail runs these as an argv from a Process inside omarchy-shell, so they
 # work while reflexd is down, which the action queue cannot do: POST /api/action
-# needs the reflexd it would restart. The Mac's ⋯ menu has the same three
-# (Daemon.restart and Daemon.logURL, Daemon.swift:204-213, and NSApp.terminate).
+# needs the reflexd it would restart. The Mac's ⋯ menu has restart and
+# log too (Daemon.restart and Daemon.logURL, Daemon.swift:204-213).
 set -u
 
 unset REFLEX_TOKEN
@@ -64,27 +64,11 @@ open_log() {
   exit 1
 }
 
-# The Mac's quit: stop the daemon and Machines' tunnels. The rail stays on the
-# bar in its down state, and the next login starts both again (WantedBy in the
-# units), as the Mac's login item does. herdr-core keeps the agents running,
-# and the bus, the timers and the rail itself are not Reflex's to stop here.
-quit() {
-  err=$(systemctl --user stop reflexd.service reflex-machines-tunnel.service 2>&1 > /dev/null)
-  code=$?
-  if [ "$code" -ne 0 ]; then
-    msg=$(first_line "$err")
-    [ -n "$msg" ] || msg="systemctl exited $code"
-    say_err "$msg"
-    exit 1
-  fi
-}
-
 case "${1:-}" in
   restart) restart ;;
   log) open_log ;;
-  quit) quit ;;
   *)
-    say_err "usage: reflex-daemon restart|log|quit"
+    say_err "usage: reflex-daemon restart|log"
     exit 2
     ;;
 esac

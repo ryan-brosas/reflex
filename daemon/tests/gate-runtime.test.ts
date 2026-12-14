@@ -1364,3 +1364,67 @@ test('GateRuntime handles agy subagent TUI ctrl+k approval, hook bridging, pane 
     rmSync(dir, {recursive: true, force: true})
   }
 })
+
+test('gate status lists a TUI approval waiting out its undo window and drops it on veto', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rx-gate-undo-'))
+  const banner = [
+    '│ self needs approval for Bash',
+    '│ ──────────────────────────────────────────────────────────',
+    '│',
+    '│ ● Bash(git status)',
+    '│',
+    '│ ctrl+k approve · alt+j manage',
+    '────────────────────────────────────────────────────────────',
+    '>',
+    '────────────────────────────────────────────────────────────',
+    '  ● Agent(self · Codebase Researcher)  needs approval',
+    '  ? for shortcuts',
+  ].join('\n')
+  const liveAgents: Agent[] = [
+    {pane: 'u1', name: 'agy', kind: 'agy', status: 'blocked', cwd: '/repo', title: '', seq: 1, session: 'root-1', screen: banner, parent: '', profile: 'mono'},
+  ]
+  const presses: {pane: string; key: string}[] = []
+  const rt = new GateRuntime(
+    {
+      home: dir,
+      data: dir,
+      agents: () => liveAgents,
+      callJev: okJev({
+        is_permission_prompt: 0.99,
+        harmless_dev_command: 0.96,
+        explicitly_requested_by_user: 0.9,
+        catastrophic_or_unexpected: 0.01,
+        needs_human_judgment: 0.02,
+      }),
+      press: async (pane, key) => {
+        presses.push({pane, key})
+        return true
+      },
+      type: async () => true,
+      prompt: async () => true,
+      postNote: () => {},
+      postReceipt: () => {},
+      hookApproveFallbackMs: 0,
+    },
+    {...DEFAULT_GATE_CONFIG, mode: 'intent', away: 'off', undoMs: 5000},
+  )
+  try {
+    expect(JSON.parse(rt.statusJson()).pendingUndo).toEqual([])
+    rt.onPolled(liveAgents)
+    await new Promise((r) => setTimeout(r, 40))
+    const pending = JSON.parse(rt.statusJson()).pendingUndo
+    expect(pending).toHaveLength(1)
+    expect(pending[0].pane).toBe('u1')
+    expect(pending[0].leftMs).toBeGreaterThan(0)
+    expect(pending[0].leftMs).toBeLessThanOrEqual(5000)
+    expect(pending[0].until).toBeGreaterThan(Date.now())
+    expect(typeof pending[0].reason).toBe('string')
+    expect(presses).toEqual([])
+    rt.noteUserVeto('u1')
+    expect(JSON.parse(rt.statusJson()).pendingUndo).toEqual([])
+  } finally {
+    rt.close()
+    rmSync(dir, {recursive: true, force: true})
+  }
+})
+

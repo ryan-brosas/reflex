@@ -600,11 +600,58 @@ for _f in "$data"/machines/*.sessions; do
     }' "$_f" >> "$remote"
 done
 
+# A session of any harness that a process outside herdr is running or has open
+# is elsewhere: its id is a word of a command line, or its file is an open
+# descriptor. It forks, so two writers never share it. herdr and reflexd read
+# session files themselves, so what they hold open or list says nothing.
+# Lines are "pid<TAB>text".
+procs=${REFLEX_PROC:-/proc}
+openers=$tmp/openers
+skip=$tmp/skip
+: > "$openers"
+: > "$skip"
+for _p in "$procs"/[0-9]*; do
+  [ -d "$_p" ] || continue
+  _pid=${_p##*/}
+  _comm=
+  { read -r _comm < "$_p/comm"; } 2> /dev/null || :
+  case $_comm in
+    reflexd | herdr*)
+      printf '%s\n' "$_pid" >> "$skip"
+      continue
+      ;;
+  esac
+  if [ -r "$_p/cmdline" ]; then
+    tr '\0' '\n' < "$_p/cmdline" 2> /dev/null | awk -v p="$_pid" '{ print p "\t" $0 }' >> "$openers"
+  fi
+done
+find "$procs" -mindepth 3 -maxdepth 3 -path "$procs/[0-9]*/fd/*" -lname '*.jsonl' -printf '%P\t%l\n' 2> /dev/null |
+  awk -F "$tab" -v OFS="$tab" '{ split($1, a, "/"); print a[1], $2 }' >> "$openers"
+
 merged=$tmp/sessions.tsv
-awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" '
+awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" -v openers="$openers" -v skip="$skip" '
   BEGIN {
     while ((getline l < live) > 0) if (l != "") L[l] = 1
     while ((getline l < bg) > 0) { n = split(l, p, "\t"); if (n >= 2 && p[2] != "") B[p[1]] = p[2] }
+    while ((getline l < skip) > 0) K[l] = 1
+    # The words of every command line and open file: a session id counts only
+    # as a whole word (or a whole file name, with or without a leading
+    # timestamp_), never as a piece of one.
+    while ((getline l < openers) > 0) {
+      i = index(l, "\t")
+      if (i == 0 || (substr(l, 1, i - 1) in K)) continue
+      n = split(substr(l, i + 1), w, /[ \/=:,;]/)
+      for (j = 1; j <= n; j++) {
+        if (w[j] == "") continue
+        O[w[j]] = 1
+        if (w[j] ~ /\.jsonl$/) {
+          b = substr(w[j], 1, length(w[j]) - 6)
+          O[b] = 1
+          m = split(b, u, "_")
+          O[u[m]] = 1
+        }
+      }
+    }
   }
   NF >= 7 {
     # The same session twice (listed here and on a machine, or pulled into
@@ -613,6 +660,7 @@ awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" '
     S[$2] = 1
     if ($2 in L) next
     if (substr($3, 1, 1) == "/" && ($2 in B)) $7 = B[$2]
+    else if ($7 == "past" && substr($3, 1, 1) == "/" && length($2) >= 8 && ($2 in O)) $7 = "elsewhere"
     print
   }' "$rows" "$remote" | sort -t "$tab" -k6,6n | head -n "$limit" > "$merged"
 

@@ -148,7 +148,7 @@ function deferred() {
   return {promise, resolve}
 }
 
-async function bootApp({agents = [], inbox = [], receipts = [], stopped = [], stoppedGate = null, folders = [], spawnRes = () => ({ok: true, id: 1})} = {}) {
+async function bootApp({agents = [], inbox = [], receipts = [], stopped = [], stoppedGate = null, folders = [], sessions = [], herdr = true, spawnRes = () => ({ok: true, id: 1})} = {}) {
   const docLs = {}
   const els = new Map()
   const storage = new Map([['reflex.token', 'tok-agents-test']])
@@ -156,7 +156,7 @@ async function bootApp({agents = [], inbox = [], receipts = [], stopped = [], st
   let tid = 0
   let now = 1_700_000_000_000
   let ws = null
-  let stateRef = {ok: true, herdr: true, agents, inbox, pending: [], receipts, feed: {rev: 1, open: 0, urgent: 0}}
+  let stateRef = {ok: true, herdr, agents, inbox, pending: [], receipts, feed: {rev: 1, open: 0, urgent: 0}}
   let stoppedRef = stopped
 
   const doc = {
@@ -227,6 +227,8 @@ async function bootApp({agents = [], inbox = [], receipts = [], stopped = [], st
         json: async () => {
           if (p.startsWith('/api/stopped')) return {ok: true, stopped: stoppedRef}
           if (p.startsWith('/api/spawn')) return spawnRes(body)
+          if (p.startsWith('/api/resume')) return spawnRes(body)
+          if (p.startsWith('/api/sessions')) return {ok: true, sessions}
           if (p.startsWith('/api/folders')) return {ok: true, folders}
           if (p.startsWith('/api/config')) return {ok: true, harness: 'claude[work]', choices: ['claude[work]', 'claude', 'pi'], machines: ['vps']}
           if (p.startsWith('/api/feed')) return {ok: true, rev: 1, open: 0, urgent: 0, forYou: [], all: [], resolved: []}
@@ -364,11 +366,18 @@ async function run() {
     app.pushState({agents: [{pane: 'p101', kind: 'claude', status: 'working', cwd: '/home/me/proj', title: 'proj'}]})
     assert.equal(startingRows().length, 0, 'starting row hands off once new pane appears at cwd')
 
-    // 4b. Failed dispatch receipt removes starting row right away.
+    // 4b. Failed dispatch receipt turns the row amber with the reason, then drops it after 6 s.
     await spawnOne()
     assert.equal(startingRows().length, 1)
-    app.pushState({receipts: [{id: 102, ok: false, label: '→ proj', detail: 'spawn failed'}]})
-    assert.equal(startingRows().length, 0, 'failed receipt drops starting row immediately')
+    app.pushState({receipts: [{id: 102, ok: false, label: '→ proj', detail: 'no machine named t9'}]})
+    assert.equal(startingRows().length, 1, 'failed receipt keeps the row for its end state')
+    assert.equal(startingRows()[0].querySelector('.t2').textContent, "Couldn't start · no machine named t9")
+    assert.ok(startingRows()[0].className.includes('failed'), 'failed row carries the amber class')
+    assert.ok(!chipText().includes('starting'), 'a failed start is not counted as starting')
+    app.advance(5000)
+    assert.equal(startingRows().length, 1, 'failed row still visible before 6 s')
+    app.advance(1100)
+    assert.equal(startingRows().length, 0, 'failed row leaves after 6 s')
 
     // 4c. Ok receipt with missing pane keeps row for 6 s grace, then drops automatically.
     await spawnOne()
@@ -379,6 +388,43 @@ async function run() {
     assert.equal(startingRows().length, 1, 'still visible before 6 s elapses')
     app.advance(1100)
     assert.equal(startingRows().length, 0, 'dropped automatically after 6 s settledAt grace window')
+  }
+
+  // 4d. Resuming a session shows the Starting row with "resuming…".
+  {
+    const app = await bootApp({
+      agents: [],
+      sessions: [{kind: 'claude', session: 's1', cwd: '/home/me/proj', title: 'old work'}],
+      spawnRes: () => ({ok: true, id: 201}),
+    })
+    app.els.get('shell').querySelector('[data-new-session]').click()
+    await app.flush()
+    app.els.get('newSheetTabs').innerHTML = '<button type="button" data-newtab="resume">Resume</button>'
+    app.els.get('newSheetTabs').querySelector('[data-newtab="resume"]').click()
+    await app.flush()
+    app.els.get('newSheetBody').querySelector('[data-resume-idx="0"]').click()
+    await app.flush()
+    const rows = app.els.get('shell').querySelectorAll('.row.starting')
+    assert.equal(rows.length, 1, 'resume adds a Starting row')
+    assert.ok(rows[0].querySelector('.t2').textContent.includes('resuming…'), 'resume row reads resuming…')
+  }
+
+  // 4e. Copy from Board 16: Waiting label, short choice labels, empty and offline words.
+  {
+    const app = await bootApp({
+      agents: [{pane: 'a1', kind: 'claude', status: 'blocked', cwd: '/home/me/x', title: 'a1'}],
+      inbox: [{id: 1, pane: 'a1', kind: 'question', title: 'Run npm test?', body: 'Bash command\n\n  npm test\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don\'t ask again for npm test commands in ~/code/api\n  3. No\n', options: [{key: '1', label: 'Yes'}, {key: '2', label: "Yes, and don't ask again for npm test commands in ~/code/api"}]}],
+    })
+    const text = () => app.els.get('shell').textContent
+    assert.ok(text().includes('Waiting'), 'section label says Waiting')
+    assert.ok(!text().includes('Needs you'), 'no Needs you wording')
+    const opts = app.els.get('shell').querySelectorAll('.opt')
+    assert.equal(opts.length, 2, 'both choices render')
+    assert.ok(opts[1].querySelector('.detail'), 'long choice splits into a short label and a detail line')
+    app.pushState({agents: [{pane: 'a1', kind: 'claude', status: 'idle', cwd: '/home/me/x', title: 'a1'}], inbox: []})
+    assert.ok(text().includes('Nothing is waiting for you'), 'all clear copy')
+    const down = await bootApp({herdr: false})
+    assert.ok(down.els.get('shell').textContent.includes("hc isn't running"), 'hc down chip')
   }
 
   // 5. Top bar flex shrinking guards in web/styles.css.

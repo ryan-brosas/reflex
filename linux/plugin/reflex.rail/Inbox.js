@@ -13,6 +13,7 @@
 
 var TABS = ["forYou", "replies", "notes", "agents"]
 var MAX_ROWS = 40
+var CHIPS_FROM = 8
 var MAX_POSTS = 20
 var MAX_TITLE = 160
 var MAX_BODY = 400
@@ -130,9 +131,10 @@ function kindOf(state, it) {
 
 // Replies: what each finished agent said last, as reflexd's "ready" item
 // carries it (the screen's tail), newest first.
-function replies(state, w) {
+function replies(state, w, texts) {
   var list = itemsOf(state, "ready")
   var words = w || {}
+  var own = texts && typeof texts === "object" ? texts : {}
   return list.map(function (it) {
     var a = it.pane && Rail.validPane(it.pane) ? agentOf(state, it.pane) : null
     var kind = kindOf(state, it)
@@ -147,7 +149,7 @@ function replies(state, w) {
       machine: text(a ? Rail.machineOf(a.pane) : "", 64),
       mark: "done",
       title: "",
-      body: bodyOf(it.body, MAX_BODY),
+      body: typeof own[it.id] === "string" && own[it.id] !== "" ? bodyOf(own[it.id], MAX_BODY) : bodyOf(it.body, MAX_BODY),
       at: typeof it.at === "number" ? it.at : 0,
       ageMs: ageMs(state, it.at)
     }
@@ -465,10 +467,10 @@ function buildAgentRow(a, state, byPane, projects, w, gone) {
   return row
 }
 
-// State filter chips shown when total live agents exceed Rail.MAX_BEADS (EdgeStrip.swift:1285).
+// State filter chips shown when total live agents exceed CHIPS_FROM (EdgeStrip.swift:1285).
 function agentChips(state, stateFilter, w) {
   var list = state && Array.isArray(state.agents) ? state.agents.filter(function (a) { return a && Rail.validPane(a.pane) }) : []
-  if (list.length <= Rail.MAX_BEADS) return []
+  if (list.length <= CHIPS_FROM) return []
   var words = w || {}
   var sf = String(stateFilter || "")
   var stateNames = {
@@ -707,7 +709,7 @@ function rows(args) {
   var tab = String(a.tab || "forYou")
   var state = a.state || null
   var w = a.words || {}
-  if (tab === "replies") return replies(state, w)
+  if (tab === "replies") return replies(state, w, a.replyTexts)
   if (tab === "notes") return notes(state, w)
   if (tab === "agents") return agentRows(state, a.ord, a.filter, w, a.pasts, a)
   return postRows(a.posts, state, w)
@@ -779,9 +781,9 @@ function newestWait(beads) {
 // still reads while every other entry waits. The Mac times its own restart
 // (Daemon.restart), so the three phases here are its three states: restarting,
 // back, and did not come back.
-var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", quit: "\uf011", check: "\uf00c", warn: "\uf071", moon: "\uf186", phone: "\uf10b" }
+var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", check: "\uf00c", warn: "\uf071" }
 
-function daemonMenu(connected, agents, phase, w, overnight) {
+function daemonMenu(connected, agents, phase, w) {
   var words = w || {}
   var up = connected === true
   var n = Math.max(0, Math.min(9999, Math.floor(Number(agents) || 0)))
@@ -790,7 +792,7 @@ function daemonMenu(connected, agents, phase, w, overnight) {
     ? (n === 1
       ? text(words.runningOne || "reflexd running \u00b7 1 agent", MAX_TITLE)
       : text(Rail.fill(words.running || "reflexd running \u00b7 {n} agents", { n: n }), MAX_TITLE))
-    : text(words.stopped || "reflexd stopped", MAX_TITLE)
+    : text(words.stopped || "reflexd is not running", MAX_TITLE)
   var restart = {
     id: "restart",
     glyph: up ? DAEMON_GLYPH.restart : DAEMON_GLYPH.start,
@@ -811,32 +813,13 @@ function daemonMenu(connected, agents, phase, w, overnight) {
     restart.tone = "waiting"
   }
   restart.label = text(restart.label, MAX_TITLE)
-  // Restarting holds the menu open, and the two entries that would race it
-  // fade: Open log and Quit Reflex are one click away once it is back.
+  // Restarting holds the menu open and Open log fades: it is one click away
+  // once reflexd is back.
   var held = ph === "restarting"
   var menuRows = [
     restart,
-    { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "" },
-    { id: "quit", glyph: DAEMON_GLYPH.quit, label: text(words.quit || "Quit Reflex", MAX_TITLE), dim: held, tone: "" }
+    { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "" }
   ]
-  if (overnight && overnight.pair) {
-    menuRows.splice(2, 0, {
-      id: "pair",
-      glyph: DAEMON_GLYPH.phone,
-      label: text(words.pair || "Pair phone", MAX_TITLE),
-      dim: held,
-      tone: ""
-    })
-  }
-  if (overnight && overnight.show) {
-    menuRows.unshift({
-      id: "overnight",
-      glyph: DAEMON_GLYPH.moon,
-      label: text(overnight.on ? (words.overnightOn || "Overnight Mode: On") : (words.overnightAuto || "Overnight Mode: Auto"), MAX_TITLE),
-      dim: false,
-      tone: overnight.on ? "waiting" : ""
-    })
-  }
   return {
     status: { tone: up ? "done" : "waiting", text: status },
     rows: menuRows

@@ -1,24 +1,24 @@
 // Clickable links in the terminal: the link at a row's column, and which links
-// open. The Mac's rules, ported (app/Sources/Reflex/AgentPopout.swift:1132,
-// :1164): an OSC 8 hyperlink's own payload first, else a URL printed on the
+// open. An OSC 8 hyperlink's own payload comes first, else a URL printed on the
 // row; sentence punctuation after one is not part of it, and a closing bracket
-// is only part of it when the link opened one; and only a web, file or mailto
-// link opens, since an OSC 8 payload may name any scheme (:1166).
+// is only part of it when the link opened one. Only a web (http, https) or
+// mailto link opens. A file: link stays plain text, as does any other scheme an
+// OSC 8 payload may name, so a program in the terminal cannot open a local file.
 //
 // Pure, no DOM: linux/tests/term-links.test.mjs loads it in a vm the way
 // index.html does, and web/term.js asks it for the cell a tap lands on.
 ;(function () {
-  // What the Mac opens (AgentPopout.swift:1169). A row's text can only hold the
-  // first three; a payload can hold any, which is why opens() guards both.
-  var SCHEMES = ['http', 'https', 'file', 'mailto']
-  // What a link printed on a row can be made of (AgentPopout.swift:1164).
+  // The schemes that open. A row's text can only hold http and https; a payload
+  // can hold any scheme, which is why opens() guards both.
+  var SCHEMES = ['http', 'https', 'mailto']
+  // What a link printed on a row can be made of.
   // Brackets and parentheses are in it and stripped after, by trim().
-  var URL_RE = /(?:https?|file):\/\/[A-Za-z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+/gi
+  var URL_RE = /https?:\/\/[A-Za-z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+/gi
   // Single-match regex for xterm-addon-web-links (which does not call trim()):
-  // matches http/https/file URLs (case-insensitive), keeps balanced (...) and
+  // matches http/https URLs (case-insensitive), keeps balanced (...) and
   // [...] pairs, and excludes trailing sentence punctuation and unmatched ) / ].
   var WEB_LINK_RE =
-    /(?:https?|file):\/\/(?:[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])*(?:[A-Za-z0-9\-_~\/#@$&*+=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])/i
+    /https?:\/\/(?:[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])*(?:[A-Za-z0-9\-_~\/#@$&*+=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])/i
   var PUNCT = '.,;:!?\'"'
 
   function count(s, ch) {
@@ -27,7 +27,7 @@
     return n
   }
 
-  // A scheme this opens, compared lowercased as the Mac does: "HTTPS://x" opens,
+  // A scheme this opens, compared lowercased: "HTTPS://x" opens,
   // "javascript:alert(1)" and "data:text/html,..." do not.
   function opens(url) {
     var m = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(String(url == null ? '' : url))
@@ -73,9 +73,9 @@
     return ''
   }
 
-  // An OSC 8 cell payload is "id;url" (AgentPopout.swift:1139): the URL is what
-  // follows the first ";" (no punctuation comes off it there), and it opens only
-  // if its scheme is one the Mac opens.
+  // An OSC 8 cell payload is "id;url": the URL is what follows the first ";"
+  // (no punctuation comes off it there), and it opens only if its scheme is one
+  // that opens.
   function payloadUrl(payload) {
     var s = typeof payload === 'string' ? payload : ''
     var semi = s.indexOf(';')

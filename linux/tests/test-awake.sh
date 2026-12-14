@@ -192,7 +192,7 @@ settings
 working 1
 : > "$d/inhibit.log"
 # Through sh, so the test does not depend on this checkout's mode bit.
-export REFLEX_AWAKE_TICK=1 REFLEX_AWAKE_GRACE=3
+export REFLEX_AWAKE_TICK=1 REFLEX_AWAKE_GRACE=12
 sh "$subject" > "$d/loop.out" 2>&1 &
 pid=$!
 wait_for '"holding":true' 40 "$d/data/awake.json" || fail "the running helper never held the lock"
@@ -211,7 +211,7 @@ working 0
 # most) instead of a fixed sleep. Holding and the reason come from one read.
 wait_for '"holding":true.*letting go in a minute' 40 "$d/data/awake.json" ||
   fail "inside the grace period it should hold and say 'letting go in a minute'"
-wait_for '"holding":false' 80 "$d/data/awake.json" || fail "kept holding past the grace period"
+wait_for '"holding":false' 120 "$d/data/awake.json" || fail "kept holding past the grace period"
 
 kill "$pid" 2> /dev/null || true
 wait "$pid" 2> /dev/null || true

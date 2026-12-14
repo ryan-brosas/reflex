@@ -1,9 +1,9 @@
 #!/bin/sh
 # reflex-open-in: open an agent's folder somewhere other than its terminal.
 # The Linux side of app/Sources/Reflex/OpenIn.swift: the session's own
-# terminal (attach), the folder in the file manager (Files), an installed
-# terminal (foot, alacritty, kitty, ghostty, wezterm, xdg-terminal-exec),
-# or an installed GUI editor. On another machine a terminal opens a throw-away
+# terminal (attach), the folder in the file manager (Files), the editor
+# Omarchy opens (omarchy-launch-editor), nvim, an installed GUI editor, or a
+# shell (xdg-terminal-exec). On another machine a terminal opens a throw-away
 # shell there through hc, and an editor that speaks ssh opens it over ssh.
 #
 #   reflex-open-in --list [--machine M]      the places this machine has, JSON
@@ -182,23 +182,35 @@ editors() {
   done
 }
 
-# Installed Linux terminals, for Settings -> General -> Open in.
-terminals() {
-  for c in foot alacritty kitty ghostty wezterm xdg-terminal-exec; do
-    have "$c" && printf '%s\n' "$c"
-  done
+editor_command() {
+  e=
+  if [ -r "$HOME/.local/state/omarchy/defaults/editor" ]; then
+    read -r e < "$HOME/.local/state/omarchy/defaults/editor" || true
+  fi
+  e=${e%% *}
+  if [ -z "$e" ]; then
+    e=${VISUAL:-${EDITOR:-}}
+    e=${e%% *}
+  fi
+  e=${e##*/}
+  case $e in
+    '' | omarchy-launch-editor) e=nvim ;;
+  esac
+  printf '%s\n' "$e"
 }
 
-term_name() {
-  case $1 in
-    foot) printf '%s\n' "Foot" ;;
-    alacritty) printf '%s\n' "Alacritty" ;;
-    kitty) printf '%s\n' "Kitty" ;;
-    ghostty) printf '%s\n' "Ghostty" ;;
-    wezterm) printf '%s\n' "WezTerm" ;;
-    xdg-terminal-exec) printf '%s\n' "System Terminal" ;;
-    *) printf '%s\n' "$1" ;;
-  esac
+# Opening in a terminal needs xdg-terminal-exec; a shell also runs in any
+# installed emulator (open_local_shell falls back to it).
+has_editor() {
+  have omarchy-launch-editor || { have xdg-terminal-exec && have "$(editor_command)"; }
+}
+
+has_terminal() {
+  have xdg-terminal-exec && return 0
+  for c in foot alacritty kitty ghostty wezterm; do
+    have "$c" && return 0
+  done
+  return 1
 }
 
 # The name a place is listed under. App names stay as they are.
@@ -206,6 +218,8 @@ place_name() {
   case $1 in
     attach) printf '%s\n' "Open terminal" ;;
     files) printf '%s\n' "Files" ;;
+    editor) printf '%s\n' "Editor · $(editor_command)" ;;
+    nvim) printf '%s\n' "nvim" ;;
     code) printf '%s\n' "VS Code" ;;
     cursor) printf '%s\n' "Cursor" ;;
     zed) printf '%s\n' "Zed" ;;
@@ -244,30 +258,26 @@ ssh_host() {
 }
 
 # The places for a machine ("" = this one), "place<TAB>name" per line.
-# Another machine gets installed terminals (running a shell through hc), and
-# only the GUI editors that speak ssh when hc reaches it with plain ssh.
+# Another machine gets a shell through hc, and only the GUI editors that
+# speak ssh when hc reaches it with plain ssh.
 places() {
   printf '%s\t%s\n' attach "$(place_name attach)"
   if [ -z "$1" ]; then
     printf '%s\t%s\n' files "$(place_name files)"
-    # shellcheck disable=SC2046 # one word per installed terminal, fixed names
-    for c in $(terminals); do
-      printf '%s\t%s\n' "$c" "$(term_name "$c")"
-    done
+    if has_editor; then printf '%s\t%s\n' editor "$(place_name editor)"; fi
+    if have xdg-terminal-exec && have nvim && [ "$(editor_command)" != nvim ]; then printf '%s\t%s\n' nvim "$(place_name nvim)"; fi
     # shellcheck disable=SC2046 # one word per installed editor, fixed names
     for c in $(editors); do
       printf '%s\t%s\n' "$c" "$(place_name "$c")"
     done
+    if has_terminal; then printf '%s\t%s\n' shell "Shell"; fi
     return 0
   fi
-  # shellcheck disable=SC2046 # one word per installed terminal, fixed names
-  for c in $(terminals); do
-    printf '%s\t%s\n' "$c" "$(term_name "$c")"
-  done
+  printf '%s\t%s\n' shell "Shell (through hc)"
   if [ -n "$(ssh_host "$1")" ]; then
     # shellcheck disable=SC2046 # one word per installed editor, fixed names
     for c in $(editors); do
-      if ssh_place "$c"; then printf '%s\t%s\n' "$c" "$(place_name "$c")"; fi
+      if ssh_place "$c"; then printf '%s\t%s\n' "$c" "$(place_name "$c") · over ssh"; fi
     done
   fi
   return 0
@@ -278,18 +288,22 @@ places() {
 # anyway falls back to the terminal. --shell stays valid as a CLI shortcut.
 place_runs() { # place_runs MACHINE PLACE
   [ "$2" = shell ] && return 0
+  is_terminal_place "$2" && return 0
   places "$1" | cut -f 1 | grep -qFx -- "$2"
 }
 
 # --- the place picked last -------------------------------------------------
 
-read_pref() {
-  p=
+raw_pref() {
   if [ -f "$pref_file" ]; then
-    p=$(jq -r '.preferred // empty' "$pref_file" 2> /dev/null | head -n 1)
+    jq -r '.preferred // empty' "$pref_file" 2> /dev/null | head -n 1
   fi
+}
+
+read_pref() {
+  p=$(raw_pref)
   case ${p:-} in
-    shell | editor) p= ;;
+    foot | alacritty | kitty | ghostty | wezterm | xdg-terminal-exec) p=shell ;;
   esac
   if valid_place "${p:-}"; then
     printf '%s\n' "$p"
@@ -323,7 +337,7 @@ if [ "$list" = 1 ]; then
       [inputs | split("\t") | select(length >= 2) | { id: .[0], name: .[1], kind: (
           if .[0] == "attach" then "herdr"
           elif .[0] == "files" then "files"
-          elif (.[0] == "foot" or .[0] == "alacritty" or .[0] == "kitty" or .[0] == "ghostty" or .[0] == "wezterm" or .[0] == "xdg-terminal-exec") then "terminal"
+          elif .[0] == "shell" then "terminal"
           else "editor" end) }]
       | { preferred: $preferred, default: $preferred, machine: $machine, ssh: $ssh, targets: . }'
   exit 0
@@ -363,7 +377,12 @@ require_cwd() {
 
 open_local_shell() {
   require_cwd
-  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
+  if ! have xdg-terminal-exec; then
+    term=$(pick_remote_terminal "$(raw_pref)") ||
+      die "no terminal installed (foot, alacritty, kitty, ghostty, wezterm, or xdg-terminal-exec)" 1
+    launch_emulator "$term"
+    return 0
+  fi
   # --dir, not --working-directory: xdg-terminal-exec knows only --app-id,
   # --title, --dir and --hold, and quietly *discards* anything else (its own
   # "discarding unknown option"), so a wrong flag opens the window in
@@ -372,6 +391,33 @@ open_local_shell() {
   setsid -f xdg-terminal-exec --app-id=reflex.shell --title="$(folder_name "$cwd")" \
     --dir="$cwd" -- sh -lc 'exec "${SHELL:-/bin/sh}" -l' \
     < /dev/null > /dev/null 2>&1
+}
+
+launch_emulator() { # launch_emulator foot|alacritty|kitty|ghostty|wezterm
+  case $1 in
+    foot | ghostty) setsid -f "$1" --working-directory="$cwd" < /dev/null > /dev/null 2>&1 ;;
+    alacritty) setsid -f alacritty --working-directory "$cwd" < /dev/null > /dev/null 2>&1 ;;
+    kitty) setsid -f kitty --directory "$cwd" < /dev/null > /dev/null 2>&1 ;;
+    wezterm) setsid -f wezterm start --cwd "$cwd" < /dev/null > /dev/null 2>&1 ;;
+  esac
+}
+
+open_editor() {
+  require_cwd
+  if have omarchy-launch-editor; then
+    (cd "$cwd" 2> /dev/null || true; setsid -f omarchy-launch-editor "$cwd" < /dev/null > /dev/null 2>&1)
+    return 0
+  fi
+  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
+  setsid -f xdg-terminal-exec --app-id=reflex.editor --title="$(folder_name "$cwd")" \
+    --dir="$cwd" -- "$(editor_command)" "$cwd" < /dev/null > /dev/null 2>&1
+}
+
+open_nvim() {
+  require_cwd
+  have xdg-terminal-exec || die "xdg-terminal-exec isn't installed" 1
+  setsid -f xdg-terminal-exec --app-id=reflex.editor --title="$(folder_name "$cwd")" \
+    --dir="$cwd" -- nvim "$cwd" < /dev/null > /dev/null 2>&1
 }
 
 open_gui_editor() { # open_gui_editor COMMAND
@@ -390,11 +436,6 @@ pick_remote_terminal() { # pick_remote_terminal [CHOSEN]
   chosen=${1:-}
   if [ -n "$chosen" ] && is_terminal_place "$chosen" && have "$chosen"; then
     printf '%s\n' "$chosen"
-    return 0
-  fi
-  pref=$(read_pref)
-  if is_terminal_place "$pref" && have "$pref"; then
-    printf '%s\n' "$pref"
     return 0
   fi
   if have xdg-terminal-exec; then
@@ -481,7 +522,7 @@ fi
 if [ -n "$machine" ] && ! place_runs "$machine" "$place"; then
   case $place in
     files) why="Files opens folders on this machine, and ${pane:-that folder} is on $machine" ;;
-    editor) why="a terminal editor can't open another machine's folder" ;;
+    editor | nvim) why="a terminal editor can't open another machine's folder" ;;
     *)
       if ssh_place "$place"; then
         why="$place opens a folder over ssh only when hc reaches $machine with plain ssh"
@@ -535,6 +576,16 @@ case $place in
     ;;
   shell)
     if [ -n "$machine" ]; then open_remote_shell ""; else open_local_shell; fi
+    [ "$shell_only" = 1 ] || remember_place shell
+    ;;
+  editor)
+    open_editor
+    remember_place editor
+    ;;
+  nvim)
+    have nvim || die "nvim isn't installed" 1
+    open_nvim
+    remember_place nvim
     ;;
   foot | alacritty | kitty | ghostty | wezterm | xdg-terminal-exec)
     have "$place" || die "$place isn't installed" 1
@@ -543,18 +594,11 @@ case $place in
     else
       require_cwd
       case $place in
-        foot | ghostty) setsid -f "$place" --working-directory="$cwd" < /dev/null > /dev/null 2>&1 ;;
-        alacritty) setsid -f alacritty --working-directory "$cwd" < /dev/null > /dev/null 2>&1 ;;
-        kitty) setsid -f kitty --directory "$cwd" < /dev/null > /dev/null 2>&1 ;;
-        wezterm) setsid -f wezterm start --cwd "$cwd" < /dev/null > /dev/null 2>&1 ;;
         xdg-terminal-exec) open_local_shell ;;
+        *) launch_emulator "$place" ;;
       esac
     fi
-    remember_place "$place"
-    ;;
-  editor)
-    write_pref attach || true
-    die "editor target is no longer supported; pick a terminal or GUI editor" 1
+    remember_place shell
     ;;
   *)
     # An editor that is gone: say so, and put the click back on its terminal

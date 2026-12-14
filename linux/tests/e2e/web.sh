@@ -299,12 +299,12 @@ EOF
   fi
 
   # Verify persisted /api/settings write from browser via daemon API readback.
-  saved_kw=$(api_disp "http://127.0.0.1:$port/api/settings" | jq -r '.settings.newKeyword // empty')
-  if [ "$saved_kw" != "e2e project" ]; then
-    echo "FAIL: /api/settings readback expected newKeyword='e2e project', got '$saved_kw'" >&2
+  saved_kw=$(api_disp "http://127.0.0.1:$port/api/settings" | jq -r '.settings.startCore | tostring')
+  if [ "$saved_kw" != "false" ]; then
+    echo "FAIL: /api/settings readback expected startCore=false, got '$saved_kw'" >&2
     exit 1
   fi
-  echo "ok   /api/settings readback confirmed persisted newKeyword='$saved_kw'"
+  echo "ok   /api/settings readback confirmed persisted startCore=$saved_kw"
   exit 0
 fi
 
