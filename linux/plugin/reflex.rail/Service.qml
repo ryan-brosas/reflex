@@ -1240,7 +1240,10 @@ Item {
     if (action !== "install" && action !== "uninstall") return
     var rows = Rail.gateHooks(hookStatus)
     var list = []
-    for (var i = 0; i < rows.length; i++) list.push({ kind: rows[i].kind, action: action })
+    for (var i = 0; i < rows.length; i++) {
+      if (action === "install" && gateOnPathKnown && !Rail.gateOnPath(gateOnPath, rows[i].kind)) continue
+      list.push({ kind: rows[i].kind, action: action })
+    }
     hookQueue = list
     runHookQueue()
   }
@@ -2271,6 +2274,7 @@ Item {
   property string peekScreen: ""
   property string peekPhase: ""
   property string peekFailure: ""
+  property bool peekClearing: false
   property string peekDetail: ""
   property var peekSent: null
   property var peekShown: null
@@ -2427,7 +2431,8 @@ Item {
   function openPeek(pane, screen, from) {
     var v = Rail.peek(agentState, pane)
     var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
-    if ((!v && !mv) || !connected) return false
+    var gv = v || mv ? null : Rail.peekGate(agentState, pane, gateLog, gateCardWords())
+    if ((!v && !mv && !gv) || !connected) return false
     closeBeadKeys()
     if (inboxScreen !== "") closeInbox()
     if (stoppedOpen) closeStopped()
@@ -2453,11 +2458,34 @@ Item {
       peekPhase = "ask"
       root.readGate()
       root.refreshHooks()
+    } else if (gv) {
+      peekShown = gv
+      peekPhase = "ask"
+      root.readGate()
     } else {
       peekShown = mv
       peekPhase = "move"
     }
     return true
+  }
+
+  function gateCardWords() {
+    return { letRun: strings.t("gate.letRun"), veto: strings.t("gate.veto") }
+  }
+
+  readonly property bool peekUndoing: peekPhase === "ask" && peekPane !== "" && !!Rail.gateUndoFor(gateStatus, peekPane, 0)
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.peekPhase === "ask" && root.peekPane !== "" && root.connected
+    onTriggered: root.readGateStatus()
+  }
+
+  function readGateStatus() {
+    getJson("/api/gate/status", function (status, v) {
+      if (status === 200 && v && typeof v === "object" && !Array.isArray(v)) gateStatus = v
+    })
   }
 
   // Peek on a route item (reflexd asking where a request should go), keyed
@@ -2516,6 +2544,7 @@ Item {
     peekShown = null
     peekSent = null
     peekDispatch = -1
+    peekClearing = false
     busShown = ""
   }
 
@@ -2590,6 +2619,12 @@ Item {
     if (peekPhase !== "ask" || !peekShown) return "closed"
     var o = Rail.choice(peekShown, key)
     if (!o) return "no such choice"
+    if (peekShown.via === "gate") {
+      var gatePane = peekPane
+      closePeek()
+      if (key === "2") vetoGate(gatePane)
+      return "ok"
+    }
     if (peekShown.via === "bus") {
       peekSent = { key: o.key, label: o.label }
       peekDone = Rail.doneAdd(peekDone, peekShown.itemId)
@@ -2752,6 +2787,10 @@ Item {
       return "ok"
     }
     if (key === "del") return dismissPeek()
+    if (key === "u") {
+      if (peekPhase !== "ask" || !peekUndoing) return "nothing to undo"
+      return vetoGate(peekPane) ? "ok" : "refused"
+    }
     if (key === "enter") {
       if (peekShown && peekShown.via === "bus") return "refused"
       if (peekPane === "") return "refused"
@@ -2789,7 +2828,9 @@ Item {
     if (typeof id !== "number" || !(id > 0)) return "refused"
     peekDone = Rail.doneAdd(peekDone, id)
     peekPhase = "sending"
+    peekClearing = true
     post("/api/dismiss", { item: id }, function (status, v) {
+      peekClearing = false
       if (peekPhase !== "sending") return
       if (status === 200 || (v && /^no such item$/.test(String(v.error || "")))) settlePeek(peekPane)
       else failPeek("dismiss", status === 0 ? "down" : (v && v.error) || ("HTTP " + status))

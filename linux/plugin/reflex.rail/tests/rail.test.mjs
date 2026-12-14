@@ -652,10 +652,10 @@ test("dots: one per waiting question, at most five, the one on screen wide", () 
   expect(Rail.dots(1, 0)).toEqual([])
   expect(Rail.dots(0, 0)).toEqual([])
   expect(Rail.dots(3, 1)).toEqual([false, true, false])
-  expect(Rail.dots(9, 2)).toEqual([false, false, true, false, false])
-  // Past the five marks drawn the Mac's capsules fill none of them; a card
-  // with no place in the list (a route pick) highlights the first.
-  expect(Rail.dots(9, 7)).toEqual([false, false, false, false, false])
+  expect(Rail.dots(5, 2)).toEqual([false, false, true, false, false])
+  // Past five the board (17.5) draws "2 of 7" instead of dots; a card with no
+  // place in the list (a route pick) highlights the first.
+  expect(Rail.dots(9, 2)).toEqual([])
   expect(Rail.dots(3, -1)).toEqual([true, false, false])
   expect(Rail.dots(4, Rail.questionIndex([], "t7"))).toEqual([true, false, false, false])
 })
@@ -2960,8 +2960,8 @@ test("QML parity wiring: hover labels, single badge, restored Paper boards, cut 
   expect(peekQml).toContain("yieldHit")
   expect(peekQml).toContain("stoppedColumn")
   expect(peekQml).toContain("gateRule")
-  expect(peekQml).toContain("gateSettings")
-  expect(peekQml).toContain("decVeto")
+  expect(peekQml).not.toContain("gateSettings")
+  expect(peekQml).not.toContain("decVeto")
   expect(peekQml).toContain("PanelSeparator")
   expect(peekQml).toContain("PanelToolTip")
   expect(peekQml).toContain("readonly property bool isLong:")
@@ -3008,4 +3008,81 @@ test("notifyPrefsOf parses settings.json notification booleans safely", () => {
   expect(svcQml).toContain("root.notifyWaiting")
   expect(svcQml).toContain("root.notifyDone")
   expect(svcQml).toContain("root.notifyPosts")
+})
+
+test("dotsLabel: past five questions the row reads '2 of 7'", () => {
+  expect(Rail.dotsLabel(7, 1)).toBe("2 of 7")
+  expect(Rail.dotsLabel(7, 6)).toBe("7 of 7")
+  expect(Rail.dotsLabel(7, -1)).toBe("1 of 7")
+  expect(Rail.dotsLabel(5, 1)).toBe("")
+  expect(Rail.dotsLabel(0, 0)).toBe("")
+})
+
+test("route choices split into glyph, place and likelihood (board 17.7)", () => {
+  const out = plain(Rail.routeOptions([
+    { key: "1", label: "\u2192 pi \u00b7 reflex (62%)", keys: null },
+    { key: "2", label: "new pi in jev-fabric (9%)", keys: null },
+    { key: "3", label: "pi in herdr", keys: null },
+  ]))
+  expect(out).toEqual([
+    { key: "1", label: "pi \u00b7 reflex", keys: null, glyph: "\uf061", pct: "62%" },
+    { key: "2", label: "New pi in jev-fabric", keys: null, glyph: "\uf067", pct: "9%" },
+    { key: "3", label: "pi in herdr", keys: null },
+  ])
+})
+
+test("gateUndoFor and gateUndoLine count down a TUI approval", () => {
+  const status = { pendingUndo: [{ pane: "t7", until: 12000, leftMs: 2000, reason: "harmless check" }] }
+  const u = Rail.gateUndoFor(status, "t7", 10000)
+  expect(plain(u)).toEqual({ pane: "t7", leftMs: 2000, reason: "harmless check" })
+  expect(Rail.gateUndoLine(u)).toBe("Permission Guard approves in 2 s \u00b7 harmless check")
+  expect(Rail.gateUndoLine(Rail.gateUndoFor(status, "t7", 11500))).toBe("Permission Guard approves in 1 s \u00b7 harmless check")
+  expect(Rail.gateUndoFor(status, "t7", 12000)).toBe(null)
+  expect(Rail.gateUndoFor(status, "t8", 10000)).toBe(null)
+  expect(Rail.gateUndoFor({}, "t7", 10000)).toBe(null)
+  expect(Rail.gateUndoLine(null)).toBe("")
+})
+
+test("peekGate: a working agent with a deferred command gets the two-row card", () => {
+  const state = { now: 1000, inbox: [], agents: [{ pane: "t7", kind: "claude", status: "working", cwd: "/home/u/reflex" }] }
+  const log = { events: [{ id: "a", at: 900, pane: "t7", verdict: "defer", rawVerdict: "defer", command: "rm -rf ~/.config", reason: "destructive" }] }
+  const v = plain(Rail.peekGate(state, "t7", log))
+  expect(v.via).toBe("gate")
+  expect(v.question).toBe("rm -rf ~/.config")
+  expect(v.options.map((o) => [o.key, o.label])).toEqual([["1", "Let it run when the turn ends"], ["2", "Veto: never run it"]])
+  expect(Rail.peekGate(state, "t7", { events: [] })).toBe(null)
+  expect(Rail.peekGate({ ...state, agents: [{ ...state.agents[0], status: "idle" }] }, "t7", log)).toBe(null)
+  const shadow = { events: [{ ...log.events[0], shadow: true }] }
+  expect(Rail.peekGate(state, "t7", shadow)).toBe(null)
+})
+
+test("gateTip keeps the guard's last word on a bead", () => {
+  const blocked = Rail.gateEvent({ at: 1000, pane: "t7", verdict: "reject_hard", rawVerdict: "reject_hard", command: "rm -rf ~/.config", away: true })
+  expect(Rail.gateTip(blocked, 1000 + 9 * 60000)).toBe("Blocked while you were away: rm -rf ~/.config \u00b7 9m")
+  const deferred = Rail.gateEvent({ at: 1000, pane: "t7", verdict: "defer", rawVerdict: "defer", command: "git push" })
+  expect(Rail.gateTip(deferred, 1000 + 60000)).toBe("Deferred by Permission Guard: git push \u00b7 1m")
+  expect(Rail.gateTip(Rail.gateEvent({ at: 1, pane: "t7", verdict: "approve" }), 5)).toBe("")
+  expect(Rail.gateTip(null, 5)).toBe("")
+})
+
+test("Peek wiring (boards 13, 17.5-17.7): undo key, 2 of 7, clear tooltips, route anchor, gate card, no Settings controls", () => {
+  const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
+  const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
+  expect(peekQml).toContain("peek.clearRouteTip")
+  expect(peekQml).toContain("countLabel")
+  expect(peekQml).toContain("peek.clearing")
+  expect(peekQml).toContain("gateUndoLine")
+  expect(peekQml).not.toContain("hookRows")
+  expect(peekQml).not.toContain("gateModeRows")
+  expect(svcQml).toContain('key === "u"')
+  expect(svcQml).toContain('via === "gate"')
+  expect(svcQml).toContain("gateOnPathKnown && !Rail.gateOnPath")
+  expect(barQml).toContain("routeAnchor")
+  expect(barQml).toContain("Behavior on peekX")
+  for (const k of ["peek.clearTip", "peek.clearRouteTip", "peek.clearing", "peek.nOfM", "peek.sendThere", "peek.tabWord", "peek.shiftTabWord", "gate.approvesIn", "gate.letRun", "tip.cleared"]) {
+    expect(typeof en[k]).toBe("string")
+  }
+  expect(en["peek.nextQuestionShift"]).toBeUndefined()
 })
