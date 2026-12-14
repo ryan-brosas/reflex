@@ -604,6 +604,7 @@
   const routeRemovedKeys = new Set()
   let newRootDraft = ''
   let rootsModeDraft = ''
+  let settingsPhonePane = false
   let rootsAddError = ''
   let reindexPhase = ''
   let reindexDoneCount = null
@@ -4019,7 +4020,7 @@
       const machChoices = ['', ...new Set([...knownMachines(), ...(defMach ? [defMach] : [])])]
       h += `<div class="section"><div class="label">Start new sessions on</div><div class="group"><div class="pref-row">
         <div><b>Default machine</b><span>Where new sessions start when no @machine is named.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-setting-select="defaultMachine"', machChoices.map((m) => [m, m || 'This desktop']), defMach, {disabled: daemonSettingsBusy})}${rowSaveHtml('defaultMachine')}</div>
+        <div class="pref-ctl">${setSelectHtml('data-setting-select="defaultMachine"', machChoices.map((m) => [m, m || 'This desktop']), defMach, {disabled: savesOff()})}${rowSaveHtml('defaultMachine')}</div>
       </div>${rowSaveErrorHtml('defaultMachine')}</div></div>`
       h += keptDisclosureHtml('profiles', ['settings.json (harness, defaultMachine, choices)', 'profiles under ~/.reflex/profiles (reflex profile ls | login | default | rm)'])
     }
@@ -4735,7 +4736,7 @@
     const r = remoteState
     const ts = tailscaleState
     const locked = !desktopHere()
-    const busy = locked || daemonSettingsBusy
+    const busy = locked || savesOff()
     const s = currentSettingsObj()
     const tsRuns = Boolean(ts && ts.state !== 'off' && ts.state !== 'no-cli')
     const tsOn = ts?.state === 'on'
@@ -5694,6 +5695,13 @@
     return false
   }
 
+  function settingsHandheld() {
+    try {
+      return matchMedia('(pointer: coarse)').matches || matchMedia('(max-width: 759px)').matches
+    } catch {}
+    return false
+  }
+
   // ---------- Settings: a pane window ----------
   // SettingsView.swift (6-145) lays Settings out like System Settings: a
   // searchable sidebar of ten panes and a detail pane, with back and forward.
@@ -5797,6 +5805,8 @@
     const matched = typeof rx.filterPanes === 'function' ? rx.filterPanes(settingsQuery, linux) : panes
     const ids = new Set(matched.map((p) => p.id))
     const q = String(settingsQuery || '').trim()
+    const handheld = settingsHandheld()
+    const chev = '<svg class="set-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>'
     const mark = (label) => {
       const i = label.toLowerCase().indexOf(q.toLowerCase())
       if (i < 0 || !q) return esc(label)
@@ -5813,9 +5823,9 @@
         : ''
       return `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === activeId}"${ids.has(p.id) ? '' : ' hidden'}>
         <span class="set-ico" style="background:${esc(icoBg)};color:${esc(p.tint)}" aria-hidden="true">${paneIconSvg(p.icon || p.id)}</span>
-        <span class="set-row-title">${esc(p.title)}</span>${
+        ${handheld ? `<span class="set-row-text"><span class="set-row-title">${esc(p.title)}</span><span class="set-row-blurb">${esc(p.blurb)}</span></span>` : `<span class="set-row-title">${esc(p.title)}</span>`}${
           missing > 0 ? `<span class="set-badge warn">${missing}</span>` : ''
-        }
+        }${handheld ? chev : ''}
       </button>${hitsHtml}`
     }
     return `${panes.map(row).join('')}
@@ -5838,6 +5848,18 @@
   }
 
   function settingsShell(rx, pane, body) {
+    if (settingsHandheld()) {
+      const icoBgH = `${pane.tint}29`
+      if (!settingsPhonePane) {
+        return `<div class="settings set-handheld" data-settings data-posture="handheld" data-view="list" data-pane="${esc(pane.id)}">${renderSettingsSidebar(rx)}</div>`
+      }
+      const offlineH = linuxHubHere() && offline && pane.id !== 'terminal' ? '<div class="set-offline" data-set-offline style="color:var(--amber)">Reflex isn’t answering. It starts again by itself.</div>' : ''
+      return `<div class="settings set-handheld" data-settings data-posture="handheld" data-view="pane" data-pane="${esc(pane.id)}">
+      <section class="set-pane" role="tabpanel" aria-labelledby="setPaneTitle">
+        <div class="set-head"><button type="button" class="set-up" data-set-list>‹ Settings</button><span class="set-head-ico" style="background:${esc(icoBgH)};color:${esc(pane.tint)}" aria-hidden="true">${paneIconSvg(pane.icon || pane.id)}</span><h2 id="setPaneTitle">${esc(pane.title)}</h2></div>
+        <div class="set-body">${offlineH}${body}</div>
+      </section></div>`
+    }
     const backOff = settingsNav.back.length ? '' : ' disabled'
     const fwdOff = settingsNav.forward.length ? '' : ' disabled'
     const paneTitle = (id) => (rx.paneById(id, linuxHubHere()) || {}).title || ''
@@ -5858,7 +5880,7 @@
             <p class="set-blurb">${esc(pane.blurb)}</p>
           </div>
         </div>
-        <div class="set-body">${body}</div>
+        <div class="set-body">${linuxHubHere() && offline && pane.id !== 'terminal' ? '<div class="set-offline" data-set-offline style="color:var(--amber)">Reflex isn’t answering. It starts again by itself.</div>' : ''}${body}</div>
       </section>
     </div>`
   }
@@ -6011,7 +6033,7 @@
           </div>
         </div>
         <div class="pref-row"><div><b>Start herdr-core automatically</b><span>Start hc when Reflex launches if it is not running yet.</span></div>
-          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="startCore"', startCoreOn, {disabled: daemonSettingsBusy, label: 'Start herdr-core automatically'})}${rowSaveHtml('startCore')}</div>
+          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="startCore"', startCoreOn, {disabled: savesOff(), label: 'Start herdr-core automatically'})}${rowSaveHtml('startCore')}</div>
         </div>
       </div></div>`
       if (daemonLogOpen) {
@@ -6056,10 +6078,10 @@
             [20, '20%'],
             [30, '30%'],
             [50, '50%'],
-          ], awakeBatteryVal, {disabled: daemonSettingsBusy})}${rowSaveHtml('awakeBattery')}</div>
+          ], awakeBatteryVal, {disabled: savesOff()})}${rowSaveHtml('awakeBattery')}</div>
         </div>
         <div class="pref-row"><div><b>Also block idle</b><span>Inhibit screen idle lock in addition to system sleep.</span></div>
-          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="awakeDisplay"', awakeDisplayOn, {disabled: daemonSettingsBusy, label: 'Also block idle'})}${rowSaveHtml('awakeDisplay')}</div>
+          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="awakeDisplay"', awakeDisplayOn, {disabled: savesOff(), label: 'Also block idle'})}${rowSaveHtml('awakeDisplay')}</div>
         </div>
       </div></div>`
       h += keptDisclosureHtml('general', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/reflexd.env', '~/.config/systemd/user/reflexd.service'])
@@ -6148,8 +6170,8 @@
         </div>
         ${
           linux
-            ? `<div class="pref-row"><div><b>Font</b><span>Monospace font family for interactive terminals.</span></div>
-          ${setSelectHtml('data-term-font', [['', 'Default (Reflex Mono)'], ...fonts.map((f) => [f, f])], termFont)}
+            ? `<div class="pref-row"><div><b>Font${desktopHere() ? '' : ' <span class="desktop-only-tag">desktop only</span>'}</b><span>${desktopHere() ? 'Monospace font family for interactive terminals.' : 'Change this on the desktop itself.'}</span></div>
+          ${setSelectHtml('data-term-font', [['', 'Default (Reflex Mono)'], ...fonts.map((f) => [f, f])], termFont, {disabled: !desktopHere()})}
         </div>`
             : ''
         }
@@ -6165,11 +6187,11 @@
       if (isHandheldPosture()) {
         h += `<div class="section" data-phone-keyboard-settings><div class="label">Phone keyboard</div><div class="group">
           <div class="pref-row">
-            <div><b>${linux ? 'Scale remote-sized terminal' : 'Scale Mac-sized terminal'}</b><span>Fit a wider terminal window cleanly without taking its size.</span></div>
-            ${swToggleHtml('data-toggle-scale', scaleObserver, {label: linux ? 'Scale remote-sized terminal' : 'Scale Mac-sized terminal'})}
+            <div><b>${linux ? 'Fit wide terminals' : 'Scale Mac-sized terminal'}</b><span>${linux ? 'Shrinks a wide terminal to fit your screen. Off lets you pan.' : 'Fit a wider terminal window cleanly without taking its size.'}</span></div>
+            ${swToggleHtml('data-toggle-scale', scaleObserver, {label: linux ? 'Fit wide terminals' : 'Scale Mac-sized terminal'})}
           </div>
           <div class="pref-row">
-            <div><b>Code Keyboard height</b><span>Size of keys in the custom programmer keyboard.</span></div>
+            <div><b>Keyboard height</b><span>Size of the keys on the code keyboard.</span></div>
             <div class="seg" style="width:190px">${[
               ['compact', 'S'],
               ['normal', 'M'],
@@ -6179,20 +6201,20 @@
               .join('')}</div>
           </div>
           <div class="pref-row">
-            <div><b>Key callout popup</b><span>Show magnified symbol above finger when swiping corners.</span></div>
-            ${swToggleHtml('data-toggle-preview', kbdPreview, {label: 'Key callout popup'})}
+            <div><b>Key preview</b><span>Shows the key above your thumb as you swipe.</span></div>
+            ${swToggleHtml('data-toggle-preview', kbdPreview, {label: 'Key preview'})}
           </div>
           <div class="pref-row">
-            <div><b>Haptic feedback</b><span>Subtle tap vibration on supported phones.</span></div>
-            ${swToggleHtml('data-toggle-haptics', kbdHaptics, {label: 'Haptic feedback'})}
+            <div><b>Haptics</b><span>A light tap when you press a key.</span></div>
+            ${swToggleHtml('data-toggle-haptics', kbdHaptics, {label: 'Haptics'})}
           </div>
           <div class="pref-row">
-            <div><b>Key repeat</b><span>Hold a key or spacebar arrow to repeat continuously.</span></div>
+            <div><b>Key repeat</b><span>Hold a key or an arrow to repeat it.</span></div>
             ${swToggleHtml('data-toggle-repeat', kbdRepeat, {label: 'Key repeat'})}
           </div>
           <div class="pref-row">
-            <div><b>Dynamic tap zones</b><span>Subtly expand likely next keys and adapt to thumb offset.</span></div>
-            ${swToggleHtml('data-toggle-dynamic-zones', kbdDynamicZones, {label: 'Dynamic tap zones'})}
+            <div><b>Smart tap zones</b><span>Keys you’ll likely hit next grow a little.</span></div>
+            ${swToggleHtml('data-toggle-dynamic-zones', kbdDynamicZones, {label: 'Smart tap zones'})}
           </div>
         </div></div>`
       }
@@ -6242,7 +6264,7 @@
           .join('')}</div>
         <div class="pref-row">
           <div><b>Extended context (262k)</b><span>TypeSafe’s opt-in 262k window for large routing or gate states; slower than the default.</span></div>
-          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="jevLongContext"', longCtxOn, {disabled: daemonSettingsBusy, label: 'Extended context'})}${rowSaveHtml('jevLongContext')}</div>
+          <div class="pref-ctl">${swToggleHtml('data-setting-toggle="jevLongContext"', longCtxOn, {disabled: savesOff(), label: 'Extended context'})}${rowSaveHtml('jevLongContext')}</div>
         </div>
         ${routeKeyNote ? `<div class="pref-row"><div><span>${esc(routeKeyNote)}</span></div></div>` : ''}`
       : '<div class="pref-row"><div><b>Pick a model</b><span>This page cannot change the model. On a Mac, Settings › Routing in the Reflex app has the six models, the key, the credential command and TypeSafe’s extended-context switch; on Linux, ~/.local/share/reflex/bin/reflex-route in a terminal.</span></div></div>'
@@ -6393,6 +6415,10 @@
   function ensureSettings() {
     if (!linuxHubHere()) return
     ensureApprovals()
+  }
+
+  function savesOff() {
+    return daemonSettingsBusy || (linuxHubHere() && offline)
   }
 
   async function saveSetting(patch, opts = {}) {
@@ -6624,7 +6650,7 @@
     }
     if (!openInMap.has(openInVal)) openInMap.set(openInVal, openInVal)
     const openInOpts = [...openInMap.entries()]
-    const notifyDisabled = daemonSettingsBusy || railOff
+    const notifyDisabled = savesOff() || railOff
     const nWaiting = s.notifyWaiting !== false
     const nDone = s.notifyDone !== false
     const nPosts = s.notifyPosts !== false
@@ -6643,7 +6669,7 @@
       </div>
       <div class="pref-row">
         <div><b>A bead’s click opens</b><span>Terminal or app used when clicking an agent from the bar.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal, {disabled: daemonSettingsBusy})}<button type="button" class="btn sm" data-open-in-refresh>Refresh</button>${rowSaveHtml('openIn')}</div>
+        <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal, {disabled: savesOff()})}<button type="button" class="btn sm" data-open-in-refresh>Refresh</button>${rowSaveHtml('openIn')}</div>
       </div>
     </div></div>`
     if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)
@@ -6731,7 +6757,7 @@
         'data-setting-select="newRoot"',
         [['', 'First folder above'], ...rootChoices.map((r) => [r, shortHome(r)])],
         newRootChoice,
-        {disabled: daemonSettingsBusy, id: 'newRoot'},
+        {disabled: savesOff(), id: 'newRoot'},
       )}${rowSaveHtml('newRoot')}</div></div>
     </div></div>`
 
@@ -12370,11 +12396,18 @@
       const rx = settingsRegistry()
       if (rx) {
         settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane, linuxHubHere())
+        settingsPhonePane = true
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
         if (setPaneBtn.dataset.setRow) setTimeout(() => flashSettingsRow(setPaneBtn.dataset.setRow), 0)
       }
+      return
+    }
+    if (target.closest('[data-set-list]')) {
+      settingsPhonePane = false
+      render(true)
+      window.scrollTo?.(0, 0)
       return
     }
     const setBackBtn = target.closest('[data-set-back]')

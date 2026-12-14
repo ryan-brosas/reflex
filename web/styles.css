@@ -8434,3 +8434,19 @@ textarea.reel-reply-input {
 .set-subhit b { color: var(--ink); font-weight: 600; }
 .row-flash { animation: row-flash 1.2s ease-out; }
 @keyframes row-flash { 0%, 70% { background: color-mix(in srgb, var(--blue) 10%, transparent); } 100% { background: transparent; } }
+
+.set-handheld { display: block; padding: 0 12px 72px; }
+.set-handheld .set-side { width: auto; max-height: none; position: static; }
+.set-handheld .set-list { flex-direction: column; max-height: none; overflow: visible; gap: 0; }
+.set-handheld .set-row { width: 100%; min-height: 52px; gap: 12px; padding: 0 8px; align-items: center; white-space: normal; }
+.set-handheld .set-ico { width: 28px; height: 28px; flex: none; }
+.set-handheld .set-row-text { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; }
+.set-handheld .set-row-title { font-size: 15px; font-weight: 600; white-space: nowrap; }
+.set-handheld .set-row-blurb { font-size: 12px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-handheld .set-chev { color: var(--ink3); flex: none; }
+.set-handheld .set-up { border: 0; background: transparent; color: var(--blue); font-size: 15px; padding: 8px 4px; cursor: pointer; }
+.set-handheld .set-pane { padding: 0; }
+.set-handheld .set-head { display: flex; align-items: center; gap: 10px; padding: 8px 0 12px; }
+.set-handheld .set-head h2 { font-size: 17px; margin: 0; }
+.desktop-only-tag { margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--hair); color: var(--ink3); font: 600 10.5px var(--mono); }
+.set-offline { padding: 0 14px 10px; font-size: 12.5px; }
