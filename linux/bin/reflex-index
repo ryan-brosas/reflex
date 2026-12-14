@@ -600,11 +600,21 @@ for _f in "$data"/machines/*.sessions; do
     }' "$_f" >> "$remote"
 done
 
+# A session of any harness that a process outside herdr is running or has open
+# is elsewhere: its id is on a command line, or its file is an open
+# descriptor. It forks, so two writers never share it.
+procs=${REFLEX_PROC:-/proc}
+openers=$tmp/openers
+: > "$openers"
+cat "$procs"/[0-9]*/cmdline 2> /dev/null | tr '\0' '\n' >> "$openers" 2> /dev/null
+find "$procs" -mindepth 3 -maxdepth 3 -path "$procs/[0-9]*/fd/*" -lname '*.jsonl' -printf '%l\n' >> "$openers" 2> /dev/null
+
 merged=$tmp/sessions.tsv
-awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" '
+awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" -v openers="$openers" '
   BEGIN {
     while ((getline l < live) > 0) if (l != "") L[l] = 1
     while ((getline l < bg) > 0) { n = split(l, p, "\t"); if (n >= 2 && p[2] != "") B[p[1]] = p[2] }
+    while ((getline l < openers) > 0) O = O l "\n"
   }
   NF >= 7 {
     # The same session twice (listed here and on a machine, or pulled into
@@ -613,6 +623,7 @@ awk -F "$tab" -v OFS="$tab" -v live="$live" -v bg="$bg" '
     S[$2] = 1
     if ($2 in L) next
     if (substr($3, 1, 1) == "/" && ($2 in B)) $7 = B[$2]
+    else if ($7 == "past" && substr($3, 1, 1) == "/" && length($2) >= 8 && index(O, $2) > 0) $7 = "elsewhere"
     print
   }' "$rows" "$remote" | sort -t "$tab" -k6,6n | head -n "$limit" > "$merged"
 
