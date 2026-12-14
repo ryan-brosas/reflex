@@ -1207,6 +1207,9 @@ function localNamed(list, request) {
 // answer, answerText, local, indexed, machine, keyword }.
 function pickOf(o) {
   if (o.mode !== "ask") return ""
+  // /try only ranks: its list carries no pick (the dry card reads the real one
+  // from a call without the flag).
+  if (o.try) return ""
   // /new: a new folder, whatever TypeSafe would say (here only).
   if (o.newFolder && !o.machine) return "new"
   // Your New project phrase: that folder is the best guess before TypeSafe is
@@ -1238,6 +1241,23 @@ function pickOf(o) {
   if (top.action.type === "prompt" && top.action.pane) return "s:" + top.action.pane
   if (top.action.cwd) return "f:" + top.action.cwd
   return ""
+}
+
+// The banners that stand in for the list (the /try card, /resume reading or
+// empty). o: { try, resume, mode, request, rowCount, hasDry, dryWords, dryWhenReady,
+// busy, connected, pastsReads, pastCount }. noteShown: the list is hidden, so
+// no key may act on its rows.
+function noteState(o) {
+  var busy = !!o.busy
+  var dryStale = !!o.hasDry && o.dryWords !== o.request
+  var dryShown = !!o.hasDry && !busy
+  var dryAsking = !!o.try && !!o.dryWhenReady && !o.hasDry && !busy
+  var resumeReading = !!o.resume && o.mode === "search" && o.rowCount === 0 && !!o.connected && o.pastsReads === 0 && o.pastCount === 0
+  var resumeEmpty = !!o.resume && o.mode === "search" && o.request === "" && o.rowCount === 0 && !resumeReading
+  return {
+    dryStale: dryStale, dryShown: dryShown, dryAsking: dryAsking, resumeReading: resumeReading, resumeEmpty: resumeEmpty,
+    noteShown: dryAsking || dryShown || resumeReading || resumeEmpty
+  }
 }
 
 // Sure enough to send on Enter without a look at the list.
@@ -1526,6 +1546,14 @@ function moveRows(list, machine, words) {
 // A machine token also offers each session it can move there (moveSessions,
 // or the matched sessions), after the live ones.
 function rows(o, words) {
+  if (o.try) {
+    var masked = {}
+    for (var key in o) masked[key] = o[key]
+    masked.answer = null
+    masked.pick = ""
+    masked.unsure = false
+    o = masked
+  }
   var w = words || {}
   var kind = o.kind || "pi"
   var local = Array.isArray(o.folders) ? o.folders : []
@@ -2245,7 +2273,7 @@ if (typeof module !== "undefined") {
     enterLabel: enterLabel, footer: footer, notAnswering: notAnswering, touch: touch, parseRecents: parseRecents, paneOfApp: paneOfApp,
     closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
-    found: found, folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
+    found: found, folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, noteState: noteState, confident: confident,
     DRY_KEY: DRY_KEY, dryOf: dryOf, dryReason: dryReason, verbsOf: verbsOf, resumeFailure: resumeFailure, isWarmingError: isWarmingError, needsRoutingSetup: needsRoutingSetup, pickName: pickName, bareLabel: bareLabel,
     pastsOf: pastsOf, pastMatches: pastMatches, resumeRow: resumeRow, pastMode: pastMode, pastAgo: pastAgo,
     pastById: pastById, pastOfAction: pastOfAction, MAX_PASTS: MAX_PASTS, MAX_RESUME_ROWS: MAX_RESUME_ROWS,

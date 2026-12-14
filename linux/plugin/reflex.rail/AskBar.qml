@@ -147,7 +147,7 @@ Item {
   property var answer: null
   property string answerText: ""
   readonly property bool fresh: answer !== null && request !== "" && answerText === request
-  readonly property string rawPick: tokTry ? "" : truePick
+  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew, keyword: service ? service.newKeyword : "", try: tokTry }) : ""
   readonly property string truePick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew, keyword: service ? service.newKeyword : "" }) : ""
   readonly property bool sure: Ask.confident({ answer: answer, answerText: answerText, request: request }, rawPick)
   // The order when you last chose a row yourself: an answer landing after
@@ -155,7 +155,7 @@ Item {
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
     mode: mode, request: request, sessions: listed, moveSessions: moveListed, pasts: service ? service.pasts : [],
-    resumeOnly: tokResume, folders: localFolders, answer: tokTry ? null : answer, answerText: answerText,
+    resumeOnly: tokResume, folders: localFolders, answer: answer, answerText: answerText, try: tokTry,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
     machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
@@ -192,12 +192,17 @@ Item {
   // would send the words, how long TypeSafe took, and why.
   property var dryData: null
   property string dryWords: ""
-  readonly property bool dryStale: dryData !== null && dryWords !== request
-  readonly property bool dryShown: dryData !== null && !busy
-  readonly property bool dryAsking: tokTry && dryWhenReady && dryData === null && !busy
-  readonly property bool resumeReading: tokResume && mode === "search" && rows.length === 0 && !!service && service.connected && service.pastsReads === 0 && service.pasts.length === 0
-  readonly property bool resumeEmpty: tokResume && mode === "search" && request === "" && rows.length === 0 && !resumeReading
-  readonly property bool noteShown: dryAsking || dryShown || resumeReading || resumeEmpty
+  readonly property var note: Ask.noteState({
+    try: tokTry, resume: tokResume, mode: mode, request: request, rowCount: rows.length, hasDry: dryData !== null,
+    dryWords: dryWords, dryWhenReady: dryWhenReady, busy: busy, connected: !!service && service.connected,
+    pastsReads: service ? service.pastsReads : -1, pastCount: service ? service.pasts.length : -1
+  })
+  readonly property bool dryStale: note.dryStale
+  readonly property bool dryShown: note.dryShown
+  readonly property bool dryAsking: note.dryAsking
+  readonly property bool resumeReading: note.resumeReading
+  readonly property bool resumeEmpty: note.resumeEmpty
+  readonly property bool noteShown: note.noteShown
   function showDry() {
     dryData = dryResult()
     dryWords = request
@@ -650,7 +655,7 @@ Item {
   }
 
   function move(delta) {
-    if (!rows.length) return
+    if (!rows.length || noteShown) return
     choose(Ask.move(ids, selected ? selected.id : "", delta))
   }
 
@@ -1452,6 +1457,7 @@ Item {
 
   // ctrl+1..9: that row, deliberately.
   function pickRow(n) {
+    if (noteShown) return "no such row"
     if (n < 1 || n > rows.length) return "no such row"
     choose(rows[n - 1].id)
     return submit(false)
@@ -1480,7 +1486,7 @@ Item {
   // (the Mac's Sessions.close and Store.close: optimistic, silent rollback).
   function closeSelected() {
     var r = selected
-    if (!r || r.kind !== "session" || !service) return "no session"
+    if (noteShown || !r || r.kind !== "session" || !service) return "no session"
     if (armed === r.pane) {
       var pane = r.pane
       disarm()
