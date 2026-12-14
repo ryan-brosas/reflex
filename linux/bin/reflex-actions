@@ -794,9 +794,10 @@ dispatch_action() {
       write_done_text "$id" true "Loaded folders." "$data"
       ;;
     folderCheck)
+      tilde='~'
       case $arg0 in
-        "~") fc_path=$HOME ;;
-        "~/"*) fc_path=$HOME/${arg0#"~/"} ;;
+        "$tilde") fc_path=$HOME ;;
+        "$tilde"/*) fc_path=$HOME/${arg0#"$tilde"/} ;;
         *) fc_path=$arg0 ;;
       esac
       fc_path=${fc_path%/}
