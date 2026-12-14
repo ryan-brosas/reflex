@@ -8420,3 +8420,12 @@ textarea.reel-reply-input {
 .machine-advice-cmd { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .machine-advice-cmd code { padding: 3px 8px; border-radius: 6px; background: var(--raise); color: var(--ink); font: 12px var(--mono); }
 
+.omarchy-modal.pair-sheet { width: min(420px, calc(100vw - 32px)); }
+.pair-qr-frame { width: 244px; height: 244px; margin: 0 auto 12px; padding: 12px; background: #fff; border-radius: 8px; box-sizing: border-box; }
+.pair-qr-frame img { display: block; width: 220px; height: 220px; }
+.pair-sheet .pair-qr-url { font: 12px var(--mono); word-break: break-all; margin-bottom: 8px; }
+.pair-wait { margin-top: 10px; font-size: 12.5px; color: var(--ink2); }
+.pair-done-line { display: flex; align-items: center; gap: 8px; color: var(--green); }
+.pair-check { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: var(--green); color: #04201d; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; }
+.row-error-line { margin: 0 14px 10px; }
+.prof-save { padding: 0 14px 8px; min-height: 0; }

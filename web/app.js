@@ -620,11 +620,12 @@
   let profilesRefreshing = false
   let pairResult = null
   let pairBusy = false
+  let pairSheetOpen = false
+  let pairTickTimer = null
   let pairActionError = ''
   let pairStartedAt = 0
   let pairExpiresAt = 0
   let pairPollTimer = null
-  let confirmRotateToken = false
   let rotateBusy = false
   let tailscaleBusy = false
   let updatesBusy = false
@@ -4664,87 +4665,133 @@
     if (activeTab === 'settings' && remoteKey(remoteState) !== before) render()
   }
 
-  // The Connection rows that turn the phone and other browsers on: the switch,
-  // the on-this-Wi-Fi warning when there is no Tailscale, the pairing code and
-  // the sign-out that makes every paired browser ask for a code again
-  // (SettingsView.swift:1588, 1703). Empty unless reflex-remote has written its
-  // state (install.sh runs it once, so on Linux it always has), so a Mac never
-  // sees it.
-  function renderRemoteRows() {
-    const r = remoteState
-    if (!r) return ''
-    const locked = !desktopHere()
-    const dis = locked || daemonSettingsBusy ? ' disabled' : ''
-    const s = currentSettingsObj()
-    const lanOn = s.remoteLAN === true
-    const when = r.at ? new Date(r.at * 1000).toLocaleString() : ''
-    let h = `<div class="pref-row">
-        <div><b>${r.on ? 'Your phone and browsers can reach Reflex' : 'Reflex is on this machine only'}</b><span>${
-          r.on
-            ? `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env, so ${esc(r.url || 'this network')} answers.`
-            : `REFLEX_BIND=${esc(r.bind)} in ~/.local/share/reflex/reflexd.env: only this machine reaches it.`
-        }${when ? ` (last changed ${esc(when)})` : ''}</span></div>
-        <div class="pref-ctl">${swToggleHtml('data-setting-toggle="remote"', r.on, {disabled: locked || daemonSettingsBusy, label: 'Remote access'})}${rowSaveHtml('remote')}</div>
-      </div>
-      <div class="pref-row">
-        <div><b>Allow on LAN / Wi-Fi</b><span>Listen on this network interface even without Tailscale (plain HTTP on trusted Wi-Fi only).</span></div>
-        <div class="pref-ctl">${swToggleHtml('data-setting-toggle="remoteLAN"', lanOn, {disabled: locked || daemonSettingsBusy, label: 'Allow on LAN / Wi-Fi'})}${rowSaveHtml('remoteLAN')}</div>
-      </div>`
-    if (daemonSettingsError) {
-      h += `<div class="pref-row"><div><span style="color:var(--amber)">${esc(daemonSettingsError)}</span></div></div>`
-    } else if (locked) {
-      h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
+  function pairFailureLine(text) {
+    const t = String(text || '')
+    if (!t || /reach|tailscale|serve|network|lan\b|bind|wi-?fi/i.test(t)) {
+      return 'Couldn’t make a code. Reflex isn’t reachable from a phone yet. Turn on Let your phone reach Reflex.'
     }
-    if (r.on && !r.tailnet) {
-      h += `<div class="pref-row">
-        <div><b>Allow on this Wi-Fi</b><span>No Tailscale on this machine, so that address is plain HTTP on your network, unencrypted: a phone on the same Wi-Fi can reach Reflex, and so can anyone else on it. Fine on your own network, not on a shared one.</span></div>
-      </div>`
-    } else if (r.on) {
-      h += `<div class="pref-row">
-        <div><b>Over Tailscale</b><span>Tailscale is up, so that address works wherever your tailnet is; on this Wi-Fi it is plain HTTP.</span></div>
-      </div>`
-    }
+    return 'Couldn’t make a code. ' + (t.split('\n').find((l) => l.trim()) || '').trim()
+  }
+
+  function pairCountdownText() {
+    const left = Math.max(0, Math.round((pairExpiresAt - Date.now()) / 1000))
+    return Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' left'
+  }
+
+  function stopPairTick() {
+    if (pairTickTimer) clearInterval(pairTickTimer)
+    pairTickTimer = null
+  }
+
+  function startPairTick() {
+    stopPairTick()
+    pairTickTimer = setInterval(() => {
+      const el = document.querySelector('[data-pair-countdown]')
+      if (!el) {
+        stopPairTick()
+        return
+      }
+      if (Date.now() > pairExpiresAt) {
+        stopPairTick()
+        render(true)
+        return
+      }
+      el.textContent = pairCountdownText()
+    }, 1000)
+  }
+
+  function renderPairSheet(locked) {
+    if (!pairSheetOpen) return ''
+    const status = pairingStatusKind(remoteState)
     const safeSvg =
       pairResult && typeof pairResult.svg === 'string' && /^\s*<svg[\s\S]*<\/svg>\s*$/i.test(pairResult.svg) && !/<script|<foreignObject|javascript:|on[a-z]+\s*=/i.test(pairResult.svg)
         ? pairResult.svg
         : ''
     const pairUrl = pairResult && typeof pairResult.url === 'string' ? pairResult.url : ''
-    const pairStatus = pairingStatusKind(r)
-    h += `<div class="pref-row">
-        <div><b>Pair a phone</b><span>Generates a one-time pairing link and QR code, good for ten minutes.${r.pairing && pairStatus !== 'paired' ? ' A pairing code is live now.' : ''}</span></div>
-        <button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>${pairBusy ? 'Pairing…' : 'Pair'}</button>
-      </div>`
-    if (pairActionError) {
-      h += `<div class="pref-row"><div><span style="color:var(--red)">${esc(pairActionError)}</span></div></div>`
-    }
-    if (pairStatus === 'paired') {
-      h += `<div class="pair-qr-box pair-done" data-pair-result>
-        <b>Your phone is in</b>
-        <span>Add the page to your Home Screen to keep it one tap away.</span>
-      </div>`
-    } else if (pairStatus === 'expired') {
-      h += `<div class="pair-qr-box pair-expired" data-pair-result>
-        <b>This code expired</b>
-        <div><button type="button" class="btn sm primary" data-pair-now${locked || pairBusy ? ' disabled' : ''}>New Code</button></div>
-      </div>`
+    let body = ''
+    if (pairBusy) {
+      body = '<p class="omarchy-modal-msg">Making a code…</p>'
+    } else if (pairActionError) {
+      body = '<p class="omarchy-modal-msg pair-fail" data-pair-failure style="color:var(--amber)">' + esc(pairActionError) + '</p>'
+    } else if (status === 'paired') {
+      body = '<div class="pair-done-line" data-pair-result><span class="pair-check" aria-hidden="true">✓</span><b>Your phone is in</b></div>'
+    } else if (status === 'expired') {
+      body = '<p class="omarchy-modal-msg" data-pair-result>This code ended. Show a new one.</p><div><button type="button" class="btn sm primary" data-pair-now' + (locked ? ' disabled' : '') + '>Show code</button></div>'
     } else if (pairUrl || safeSvg) {
-      h += `<div class="pair-qr-box" data-pair-result>`
-      if (safeSvg) h += `<div class="pair-qr-svg"><img alt="Pairing QR" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeSvg)}"></div>`
-      if (pairUrl) {
-        h += `<div class="pair-qr-url">${esc(pairUrl)}</div><div><button type="button" class="btn sm" data-copy-cmd="${esc(pairUrl)}">Copy link</button></div>`
-      }
-      h += `</div>`
+      body = '<div data-pair-result>' +
+        (safeSvg ? '<div class="pair-qr-frame"><img alt="Pairing QR" width="220" height="220" src="data:image/svg+xml;charset=utf-8,' + encodeURIComponent(safeSvg) + '"></div>' : '') +
+        (pairUrl ? '<div class="pair-qr-url">' + esc(pairUrl) + '</div><div><button type="button" class="btn sm" data-copy-cmd="' + esc(pairUrl) + '">Copy link</button></div>' : '') +
+        '<div class="pair-wait" data-pair-wait>Waiting for your phone… <span data-pair-countdown>' + esc(pairCountdownText()) + '</span></div></div>'
     }
+    return '<div class="omarchy-modal-backdrop" data-pair-backdrop><div class="omarchy-modal pair-sheet" data-pair-sheet role="dialog" aria-modal="true" aria-label="Pair a phone">' +
+      '<div class="omarchy-modal-head"><span>Pair a phone</span></div><div class="omarchy-modal-body">' + body + '</div>' +
+      '<div class="omarchy-modal-foot"><button type="button" class="omarchy-btn" data-pair-done>Done</button></div></div></div>'
+  }
+
+  function renderPhoneSection() {
+    const r = remoteState
+    const ts = tailscaleState
+    const locked = !desktopHere()
+    const busy = locked || daemonSettingsBusy
+    const s = currentSettingsObj()
+    const tsRuns = Boolean(ts && ts.state !== 'off' && ts.state !== 'no-cli')
+    const tsOn = ts?.state === 'on'
+    let detail
+    if (locked) detail = 'Change this on the desktop itself. Turning it off would cut this phone off.'
+    else if (!r || !r.on) detail = 'Only this desktop can reach Reflex.'
+    else if (tsOn || r.tailnet) detail = 'Encrypted over Tailscale. Works anywhere your tailnet does.'
+    else detail = 'Reachable on this Wi-Fi only.'
+    let h = '<div class="section" data-phone-reach><div class="label">Reach</div><div class="group">'
+    if (r) {
+      h += '<div class="pref-row"><div><b>Let your phone reach Reflex</b><span>' + esc(detail) + '</span></div><div class="pref-ctl">' +
+        swToggleHtml('data-setting-toggle="remote"', r.on, {disabled: busy, label: 'Let your phone reach Reflex'}) + rowSaveHtml('remote') + '</div></div>'
+    }
+    if (daemonSettingsError) h += '<div class="pref-row"><div><span style="color:var(--amber)">' + esc(daemonSettingsError) + '</span></div></div>'
+    const hostLine = ts && ts.host ? ts.host + (ts.ip ? ' · ' + ts.ip : '') : ''
+    let tsLine = ''
+    if (tsRuns) tsLine = hostLine
+    else if (ts?.state === 'no-cli') tsLine = 'Not installed. Put Tailscale here and on your phone for a private link that works anywhere.'
+    else if (ts?.state === 'off') tsLine = 'Not running. Start Tailscale, then come back.'
+    if (ts) h += '<div class="pref-row"><div><b>Tailscale</b></div><div class="ts-line" style="font:12px var(--mono);color:var(--ink2)">' + esc(tsLine) + '</div></div>'
+    if (tsRuns) {
+      const fixes = {
+        'no-magicdns': 'Turn on MagicDNS in the Tailscale admin first.',
+        'no-https': 'Turn on HTTPS certificates in the Tailscale admin.',
+        'ports-taken': 'Ports 443, 8443 and 10000 are all taken by other services.',
+      }
+      const remoteBase = !!ts.base && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(ts.base)
+      const fix = fixes[ts.state] || (ts.state === 'serve-unreadable' ? ts.message : '')
+      const act = tsOn
+        ? (remoteBase ? '<button type="button" class="btn sm" data-tailscale="copy">Copy address</button>' : '') +
+          '<button type="button" class="btn sm" data-tailscale-action="off"' + (tailscaleBusy || locked ? ' disabled' : '') + '>' + (tailscaleBusy ? 'Turning off…' : 'Turn off') + '</button>'
+        : '<button type="button" class="btn sm primary" data-tailscale-action="on"' + (tailscaleBusy || locked ? ' disabled' : '') + '>' + (tailscaleBusy ? 'Turning on…' : 'Turn on') + '</button>'
+      h += '<div class="pref-row"><div><b>Tailscale HTTPS</b><span>' + esc(tsOn ? 'Lets phones stream a desktop, use the clipboard and lock the keyboard.' : 'Off') + '</span>' +
+        (fix ? '<span class="ts-fix" style="color:var(--amber)">' + esc(fix) + '</span>' : '') + '</div>' +
+        '<div class="pref-ctl"><span style="font:600 13px var(--mono)">' + esc(tailscaleValue(ts)) + '</span>' + act + '</div></div>'
+    }
+    if (r && r.on && !tsOn && !r.tailnet) {
+      h += '<div class="pref-row"><div><b>Allow on this Wi-Fi</b><span style="color:var(--amber)">Unencrypted. Anyone on this network could read what passes, even the key that types into your agents. Only on networks you trust.</span></div><div class="pref-ctl">' +
+        swToggleHtml('data-setting-toggle="remoteLAN"', s.remoteLAN === true, {disabled: busy, label: 'Allow on this Wi-Fi'}) + rowSaveHtml('remoteLAN') + '</div></div>'
+    }
+    h += '</div></div>'
     const rotateArmed = isDangerArmed('rotateToken')
-    h += `<div class="pref-row">
-        <div><b>Sign out every browser</b><span>Writes a new token and restarts Reflex, so every paired phone and browser needs a pairing code again.</span></div>
-        ${
-          confirmRotateToken
-            ? `<div style="display:flex;gap:6px"><button type="button" class="btn sm danger armed" data-rotate-yes${locked || rotateBusy ? ' disabled' : ''}>${rotateBusy ? 'Signing out…' : 'Confirm'}</button><button type="button" class="btn sm" data-rotate-no>Cancel</button></div>`
-            : `<button type="button" class="btn sm danger${rotateArmed ? ' armed' : ''}" data-rotate-token${locked || rotateBusy ? ' disabled' : ''}>${rotateBusy ? 'Signing out…' : rotateArmed ? 'Confirm Sign out all' : 'Sign out all'}</button>`
-        }
-      </div>`
-    return h
+    h += '<div class="section" data-phone-pair><div class="label">Pair</div><div class="group">' +
+      '<div class="pref-row"><div><b>Pair a phone</b><span>A one-time code that signs one phone or browser in. It ends after 10 minutes.</span></div><button type="button" class="btn sm primary" data-pair-now' + (locked || pairBusy ? ' disabled' : '') + '>' + (pairBusy ? 'Making a code…' : 'Show code') + '</button></div>' +
+      '<div class="pref-row"><div><b>Sign out every phone and browser</b><span>Click again. Every phone and browser needs a new code, this one too.</span></div><button type="button" class="btn sm danger' + (rotateArmed ? ' armed' : '') + '" data-rotate-token' + (locked || rotateBusy ? ' disabled' : '') + '>' + (rotateBusy ? 'Signing out…' : 'Sign out all') + '</button></div>' +
+      '</div></div>'
+    const host = location.hostname
+    const local = host === '127.0.0.1' || host === 'localhost'
+    const conn = location.protocol === 'https:' ? host + ' · encrypted' : local ? 'Connected to ' + host + ' · secure on this desktop' : 'Plain http · turn on Tailscale HTTPS'
+    h += '<div class="section" data-phone-browser><div class="label">This browser</div><div class="group">' +
+      '<div class="pref-row"><div><b>This browser</b><span' + (location.protocol !== 'https:' && !local ? ' style="color:var(--amber)"' : '') + '>' + esc(conn) + '</span></div></div>' +
+      '<div class="pref-row signout-row"><div><b>Sign out this browser</b><span>This browser needs a new code to come back.</span></div><button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign out this browser">Sign out</button></div>' +
+      '</div></div>'
+    h += keptDisclosureHtml('phone', [
+      'settings.json (remote, remoteLAN), applied when reflexd restarts',
+      'reflex-remote · reflex-tailscale --on | --off · reflex-pair',
+      'the token lives in reflexd.env and never in this page',
+    ])
+    return h + renderPairSheet(locked)
   }
 
   // tailscale.json, as linux/bin/reflex-tailscale writes it: a state, this
@@ -6209,31 +6256,10 @@
       h += renderGateSection()
     }
 
-    // Tailscale, Linux only: how a phone or another browser reaches this
-    // machine over HTTPS (SettingsView-3.5; the Mac's row says Host/Enable).
-    if (linuxHubHere() && wants('phone')) {
-      const ts = tailscaleState
-      const on = ts?.state === 'on'
-      const tsCmd = on ? 'reflex-tailscale --off' : 'reflex-tailscale --on'
-      const tsNote =
-        ts?.message ||
-        'HTTPS is what lets phones and other browsers stream a desktop, read the clipboard and lock the keyboard.'
-      const hostLine = ts && ts.host ? ts.host + (ts.ip ? ' · ' + ts.ip : '') : ''
-      // Only an address a phone could open: reflex-tailscale keeps loopback as
-      // its base when reflexd holds 127.0.0.1, and copying that to a phone is a
-      // link that cannot connect (Pairing-1.2, Pairing-1.3).
-      const remoteBase = !!ts?.base && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(ts.base)
-      h += `<div class="section"><div class="label">Tailscale</div><div class="group">
-        <div class="pref-row"><div><b>Tailscale HTTPS</b><span>${esc(tsNote)}</span></div><div style="font:600 13px var(--mono)">${esc(tailscaleValue(ts))}</div></div>
-        ${hostLine ? `<div class="pref-row"><div><b>This machine</b><span>${esc(hostLine)}${ts.userspace ? ' · tailscaled in userspace mode: no interface, tailnet traffic arrives on localhost' : ''}</span></div></div>` : ''}
-        ${remoteBase ? `<div class="pref-row"><div><b>Address</b><span>${esc(ts.base)}</span></div><button type="button" class="btn sm" data-tailscale="copy">Copy URL</button></div>` : ''}
-        <div class="pref-row"><div><b>${on ? 'Turn off' : 'Enable HTTPS'}</b><span>Serves reflexd over your tailnet on the first free port (443, 8443, 10000) and leaves other services’ ports alone.</span></div><button type="button" class="btn sm${on ? '' : ' primary'}" data-tailscale-action="${on ? 'off' : 'on'}"${!desktopHere() || tailscaleBusy ? ' disabled' : ''}>${tailscaleBusy ? (on ? 'Turning off…' : 'Enabling…') : on ? 'Turn off' : 'Enable HTTPS'}</button></div>
-      </div></div>`
-    }
+    if (linuxHubHere() && wants('phone')) h += renderPhoneSection()
 
-    if (wants('phone')) h += `<div class="section"><div class="label">Connection</div><div class="group">
+    if (wants('phone') && !linuxHubHere()) h += `<div class="section"><div class="label">Connection</div><div class="group">
       <div class="pref-row"><div><b>Origin</b><span>${esc(location.origin)} (${location.protocol === 'https:' ? 'HTTPS secure context' : location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'Local secure context' : 'HTTP — enable Tailscale HTTPS'})</span></div></div>
-      ${renderRemoteRows()}
       <div class="pref-row signout-row">
         <div><b>Sign out this browser</b><span>Clears local token; scan a fresh QR code on the computer running Reflex to pair again (${pairWhere()}).</span></div>
         <button type="button" class="btn sm danger signout-btn" data-signout aria-label="Sign Out" title="Sign Out">
@@ -12583,7 +12609,9 @@
       stopPairPoll()
       pairStartedAt = 0
       pairExpiresAt = 0
+      pairResult = null
       pairBusy = true
+      pairSheetOpen = true
       pairActionError = ''
       render(true)
       try {
@@ -12602,15 +12630,13 @@
             pairState: 'open',
           }
           syncPairPoll()
-          toast('Pairing link ready')
+          startPairTick()
           void refreshRemote()
         } else {
-          pairActionError = (res && res.text) || 'Could not create pairing code.'
-          toast(pairActionError, {bad: true})
+          pairActionError = pairFailureLine(res && res.text)
         }
       } catch (err) {
-        pairActionError = err && err.message === 'token' ? 'Sign in again.' : 'Could not reach reflexd.'
-        toast(pairActionError, {bad: true})
+        pairActionError = err && err.message === 'token' ? 'Sign in again.' : 'Couldn’t make a code. Reflex isn’t answering.'
       } finally {
         pairBusy = false
         render(true)
@@ -12646,34 +12672,11 @@
       }
       return
     }
-    if (target.closest('[data-rotate-no]')) {
-      confirmRotateToken = false
+    if (target.closest('[data-pair-done]')) {
+      pairSheetOpen = false
+      pairActionError = ''
+      stopPairTick()
       render(true)
-      return
-    }
-    if (target.closest('[data-rotate-yes]')) {
-      if (rotateBusy) return
-      rotateBusy = true
-      confirmRotateToken = false
-      render(true)
-      try {
-        const res = await runAction('rotateToken', [], {tolerant: true})
-        if (res && res.ok) {
-          stopPairPoll()
-          pairStartedAt = 0
-          pairExpiresAt = 0
-          pairResult = null
-          toast('Rotated token and signed out all browsers')
-          void refreshRemote()
-        } else {
-          toast((res && res.text) || 'Could not sign out browsers', {bad: true})
-        }
-      } catch (err) {
-        toast(err && err.message === 'token' ? 'Token rotated — sign in again.' : 'Could not rotate token.', {bad: true})
-      } finally {
-        rotateBusy = false
-        render(true)
-      }
       return
     }
     if (target.closest('[data-doctor-run]')) {

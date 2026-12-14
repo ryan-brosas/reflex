@@ -1093,12 +1093,15 @@ test('Phone pairing polls remote.json every 1500ms and transitions through paire
   await clickTarget(w, 'data-pair-now')
   expect(w.intervalMs()).toContain(1500)
   expect(w.shell.innerHTML).toContain('https://box.ts.net/?p=9999')
+  expect(w.shell.innerHTML).toContain('data-pair-sheet')
+  expect(w.shell.innerHTML).toMatch(/Waiting for your phone… <span data-pair-countdown>(10:00|9:5\d) left<\/span>/)
+  expect(w.shell.innerHTML).toContain('pair-qr-frame')
 
   // Phone claims the code -> remote.json flips pairing: false / pairState: 'paired'
   w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: false, pairState: 'paired'})
   await w.fireInterval(1500)
   expect(w.shell.innerHTML).toContain('Your phone is in')
-  expect(w.shell.innerHTML).toContain('Add the page to your Home Screen to keep it one tap away.')
+  expect(w.shell.innerHTML).not.toContain('Home Screen')
   expect(w.intervalMs()).not.toContain(1500)
 
   // New Code -> expired
@@ -1106,8 +1109,8 @@ test('Phone pairing polls remote.json every 1500ms and transitions through paire
   expect(w.intervalMs()).toContain(1500)
   w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: true, pairState: 'expired'})
   await w.fireInterval(1500)
-  expect(w.shell.innerHTML).toContain('This code expired')
-  expect(w.shell.innerHTML).toContain('>New Code</button>')
+  expect(w.shell.innerHTML).toContain('This code ended. Show a new one.')
+  expect(w.shell.innerHTML).toContain('>Show code</button>')
   expect(w.intervalMs()).not.toContain(1500)
 })
 
@@ -1633,4 +1636,60 @@ test('Profiles: the harness tiles show Saved, and a refused default machine read
   expect(down.shell.innerHTML).toContain('Couldn’t save: Reflex isn’t answering.')
   expect(down.shell.innerHTML).toContain('color:var(--amber)')
   expect(down.shell.innerHTML).toContain('<option value="" selected>This desktop</option>')
+})
+
+test('Phone: Reach reads the board lines, the pair sheet closes on Done, and a pair refusal says the board sentence', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    remote: {on: true, bind: '0.0.0.0', port: 47823, url: 'http://192.168.1.5:47823', tailnet: false, pairing: false},
+    tailscale: {state: 'off', at: 1},
+    answers: {pair: {ok: false, text: "Your phone can't reach this machine yet. Install Tailscale on both and run reflex-pair --yes"}},
+  })
+  await w.openPane('phone')
+  const html = w.shell.innerHTML
+  expect(html).toContain('Let your phone reach Reflex')
+  expect(html).toContain('Reachable on this Wi-Fi only.')
+  expect(html).toContain('Not running. Start Tailscale, then come back.')
+  expect(html).toContain('Allow on this Wi-Fi')
+  expect(html).toContain('Unencrypted. Anyone on this network could read what passes')
+  expect(html).toContain('Sign out every phone and browser')
+  expect(html).toContain('Click again. Every phone and browser needs a new code, this one too.')
+  expect(html).toContain('This browser needs a new code to come back.')
+  expect(html).not.toContain('REFLEX_BIND')
+  expect(html.indexOf('>Reach<')).toBeLessThan(html.indexOf('>Pair<'))
+  expect(html.indexOf('>Pair<')).toBeLessThan(html.indexOf('>This browser<'))
+
+  await clickTarget(w, 'data-pair-now')
+  expect(w.shell.innerHTML).toContain('Couldn’t make a code. Reflex isn’t reachable from a phone yet. Turn on Let your phone reach Reflex.')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'pair', args: []})
+  await clickTarget(w, 'data-pair-done')
+  expect(w.shell.innerHTML).not.toContain('data-pair-sheet')
+})
+
+test('Phone: Tailscale HTTPS shows its port, Copy address and Turn off, and amber fixes when it cannot start', async () => {
+  const on = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    remote: {on: true, bind: '127.0.0.1', port: 47823, url: '', tailnet: true, pairing: false},
+    tailscale: {state: 'on', at: 1, host: 'omarchy.tail9.ts.net', ip: '100.98.77.120', base: 'https://omarchy.tail9.ts.net', port: 443},
+  })
+  await on.openPane('phone')
+  expect(on.shell.innerHTML).toContain('Encrypted over Tailscale. Works anywhere your tailnet does.')
+  expect(on.shell.innerHTML).toContain('omarchy.tail9.ts.net · 100.98.77.120')
+  expect(on.shell.innerHTML).toContain('On · port 443')
+  expect(on.shell.innerHTML).toContain('>Copy address</button>')
+  expect(on.shell.innerHTML).toContain('>Turn off</button>')
+  expect(on.shell.innerHTML).not.toContain('Allow on this Wi-Fi')
+
+  const bad = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    remote: {on: false, bind: '127.0.0.1', port: 47823, url: '', tailnet: false, pairing: false},
+    tailscale: {state: 'no-magicdns', at: 1, host: 'omarchy.tail9.ts.net', ip: '100.1.1.1', message: 'long cli text'},
+  })
+  await bad.openPane('phone')
+  expect(bad.shell.innerHTML).toContain('Only this desktop can reach Reflex.')
+  expect(bad.shell.innerHTML).toContain('Turn on MagicDNS in the Tailscale admin first.')
+  expect(bad.shell.innerHTML).toContain('>Turn on</button>')
 })

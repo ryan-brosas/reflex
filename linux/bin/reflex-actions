@@ -614,7 +614,7 @@ dispatch_action() {
       ;;
     pair)
       pair_bin=$(find_cmd reflex-pair) || { write_done_text "$id" false "reflex-pair not found."; return 0; }
-      if ! run_capture "$out" "$pair_bin" --yes --no-wait; then
+      if ! run_capture "$out" "$pair_bin" --no-wait; then
         write_done "$id" false "$out"
         return 0
       fi

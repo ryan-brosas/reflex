@@ -150,7 +150,7 @@ esac
 STUB
 
 make_stub reflex-pair <<'STUB'
-[ "${1:-}" = "--yes" ] && [ "${2:-}" = "--no-wait" ] && [ $# -eq 2 ] || { echo "bad reflex-pair: $*" >&2; exit 2; }
+[ "${1:-}" = "--no-wait" ] && [ $# -eq 1 ] || { echo "bad reflex-pair: $*" >&2; exit 2; }
 printf '\nTake Reflex with you\nhttp://192.168.1.50:8080/?p=paircode999\n\n'
 STUB
 
