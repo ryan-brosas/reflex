@@ -147,6 +147,7 @@ async function bootWebApp(opts = {}) {
   // the same 1000 ms, so a restart that never finishes times out in a blink.
   // Other timers (the toast's 5 s) keep their real delay.
   let skew = 0
+  let flapArmed = false
   const PageDate = class extends Date {
     static now() {
       return Date.now.call(Date) + skew
@@ -154,8 +155,8 @@ async function bootWebApp(opts = {}) {
   }
   const pageSetTimeout = opts.fastPoll
     ? (fn, ms, ...rest) => {
-        if (ms !== 1000) return setTimeout(fn, ms, ...rest)
-        skew += 1000
+        if (ms !== 1000 && ms !== 600) return setTimeout(fn, ms, ...rest)
+        skew += ms
         return setTimeout(fn, 1, ...rest)
       }
     : setTimeout
@@ -171,8 +172,19 @@ async function bootWebApp(opts = {}) {
     if (body && JSON.parse(body).action === 'doctor') return jsonRes({ok: true, id: DOCTOR_ID})
     if (u === `/api/action?id=${DOCTOR_ID}`) return jsonRes({ok: true, state: 'done', result: {ok: true, text: '', data: []}})
     if (u.includes('/api/health') && opts.healthDown) throw new Error('connection refused')
+    if (u.includes('/api/health') && flapArmed) {
+      flapArmed = false
+      throw new Error('connection refused')
+    }
     fetches.push(u)
     if (body) posts.push({url: u, body: JSON.parse(body)})
+    if (body && opts.postGate && (u.includes('/api/settings') || u.includes('/api/gate/config'))) await opts.postGate
+    if (body && u.includes('/api/settings') && opts.postSettings) {
+      const out = opts.postSettings(JSON.parse(body))
+      if (opts.healthFlap && out && out.restart) flapArmed = true
+      return jsonRes(out)
+    }
+    if (opts.gateStatus && (u.includes('/api/gate/status') || u.includes('/api/gate/config'))) return jsonRes(opts.gateStatus)
     if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
     if (u.includes('/api/action?id=')) {
       if (hold) await hold
@@ -493,3 +505,112 @@ test('Settings panes push browser history and the back button walks them', async
   expect(entries.filter((x) => x.push)).toHaveLength(2)
 })
 
+
+const SAVED_SETTINGS = {startCore: true, awakeMode: 'off'}
+const clickToggle = async (w, key) => {
+  await w.dispatchDoc('click', {target: {closest: (sel) => (sel === '[data-setting-toggle]' ? {dataset: {settingToggle: key}} : null)}})
+  await w.settle(30)
+}
+
+test('a save that restarts reflexd says Couldn\u2019t save, never Saved, when reflexd does not come back', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: STATE,
+    fastPoll: true,
+    healthDown: true,
+    settings: SAVED_SETTINGS,
+    postSettings: () => ({ok: true, local: true, restart: true, settings: SAVED_SETTINGS}),
+  })
+  await w.openGeneral()
+  await w.settle(60)
+  await clickToggle(w, 'startCore')
+  await w.settle(300)
+  expect(w.posts.filter((p) => p.url.includes('/api/settings')).map((p) => p.body)).toEqual([{startCore: false}])
+  expect(w.shell.innerHTML).toContain('data-row-err="Reflex isn\u2019t answering."')
+  expect(w.shell.innerHTML).not.toContain('is-saved')
+  expect(w.shell.innerHTML).not.toContain('Restarting Reflex')
+})
+
+test('a save that restarts reflexd says Saved once reflexd answers health and settings again', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: STATE,
+    healthFlap: true,
+    settings: SAVED_SETTINGS,
+    postSettings: () => ({ok: true, local: true, restart: true, settings: SAVED_SETTINGS}),
+  })
+  await w.openGeneral()
+  await w.settle(60)
+  await clickToggle(w, 'startCore')
+  await w.settle(2500)
+  expect(w.shell.innerHTML).toContain('is-saved">')
+  expect(w.shell.innerHTML).not.toContain('data-row-err')
+}, 10000)
+
+test('while a save is in flight every settings control is disabled and a second change posts nothing', async () => {
+  let release = () => {}
+  const postGate = new Promise((r) => {
+    release = r
+  })
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: STATE,
+    settings: SAVED_SETTINGS,
+    postGate,
+    postSettings: () => ({ok: true, local: true, settings: SAVED_SETTINGS}),
+  })
+  await w.openGeneral()
+  await w.settle(60)
+  expect(w.shell.innerHTML).not.toMatch(/data-setting-select="awakeMode" disabled/)
+  await clickToggle(w, 'startCore')
+  expect(w.shell.innerHTML).toMatch(/data-setting-select="awakeMode" disabled/)
+  await clickToggle(w, 'startCore')
+  await clickToggle(w, 'awakeDisplay')
+  expect(w.posts.filter((p) => p.url.includes('/api/settings'))).toHaveLength(1)
+  release()
+  await w.settle(60)
+  expect(w.shell.innerHTML).not.toMatch(/data-setting-select="awakeMode" disabled/)
+  await clickToggle(w, 'awakeDisplay')
+  expect(w.posts.filter((p) => p.url.includes('/api/settings'))).toHaveLength(2)
+})
+
+test('Permission Guard selects stay disabled while a gate change is saving, not only when reflexd is down', async () => {
+  let release = () => {}
+  const postGate = new Promise((r) => {
+    release = r
+  })
+  const gateStatus = {mode: 'intent', away: 'auto', awayIdleSec: 600, undoMs: 0, shadow: false, counts: {}}
+  const w = await bootWebApp({hubOs: 'linux', state: STATE, gateStatus, postGate})
+  await w.openGeneral('guard')
+  await w.settle(60)
+  expect(w.shell.innerHTML).toContain('data-gate-away-select')
+  expect(w.shell.innerHTML).not.toMatch(/data-gate-away-select disabled/)
+  await w.dispatchDoc('click', {target: {closest: (sel) => (sel === '[data-gate-mode]' ? {dataset: {gateMode: 'harmless'}} : null)}})
+  await w.settle(30)
+  expect(w.shell.innerHTML).toMatch(/data-gate-away-select disabled/)
+  expect(w.shell.innerHTML).toMatch(/data-gate-undo-select disabled/)
+  expect(w.shell.innerHTML).toMatch(/data-gate-shadow="on"[^>]* disabled/)
+  release()
+  await w.settle(60)
+  expect(w.shell.innerHTML).not.toMatch(/data-gate-away-select disabled/)
+})
+
+test('with reflexd down the For You words field is disabled', async () => {
+  const down = await bootWebApp({hubOs: 'linux', stateDown: true})
+  await down.openGeneral('rail')
+  expect(down.shell.innerHTML).toMatch(/<textarea id="feedPrefsRules"[^>]* disabled>/)
+  const up = await bootWebApp({hubOs: 'linux', state: STATE})
+  await up.openGeneral('rail')
+  expect(up.shell.innerHTML).toContain('id="feedPrefsRules"')
+  expect(up.shell.innerHTML).not.toMatch(/<textarea id="feedPrefsRules"[^>]* disabled>/)
+})
+
+test('with reflexd down the folder index Rebuild button is disabled', async () => {
+  const down = await bootWebApp({hubOs: 'linux', stateDown: true})
+  await down.openGeneral('projects')
+  expect(down.shell.innerHTML).toMatch(/data-reindex disabled/)
+  const up = await bootWebApp({hubOs: 'linux', state: STATE, settings: {}})
+  await up.openGeneral('projects')
+  await up.settle(200)
+  expect(up.shell.innerHTML).not.toMatch(/data-reindex disabled/)
+})

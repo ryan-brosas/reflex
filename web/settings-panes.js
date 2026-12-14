@@ -575,6 +575,19 @@
     {id: 'vercel', name: 'Vercel', subtitle: 'AI Gateway'},
   ]
 
+  function versionAtLeast(have, min) {
+    const a = String(have || '').split('.').map((x) => parseInt(x, 10) || 0)
+    const b = String(min || '').split('.').map((x) => parseInt(x, 10) || 0)
+    for (let i = 0; i < 3; i++) {
+      if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0)
+    }
+    return true
+  }
+
+  function providerTooOld(provider, jevVersion) {
+    return Boolean(provider && provider.min && jevVersion && !versionAtLeast(jevVersion, provider.min))
+  }
+
   const HOOK_HARNESS_LIST = ['claude', 'codex', 'pi', 'opencode', 'agy']
 
   function parseHooksStatus(raw) {
@@ -697,6 +710,8 @@
     HARNESS_ORDER,
     sortHarnesses,
     JEV_PROVIDERS,
+    versionAtLeast,
+    providerTooOld,
     HOOK_HARNESS_LIST,
     parseHooksStatus,
     parseToolUpdatesData,

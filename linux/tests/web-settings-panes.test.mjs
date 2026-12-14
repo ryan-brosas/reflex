@@ -489,3 +489,16 @@ test('travelTo follows the browser back and forward one pane at a time, and jump
   expect(S.travelTo(nav, 'nope', true)).toBe(nav)
 })
 
+
+test('providerTooOld gates a provider by its minimum jev-fabric version, and is silent when either side is unknown', () => {
+  const gemini = S.JEV_PROVIDERS.find((p) => p.id === 'gemini')
+  expect(gemini.min).toBe('0.10.0')
+  expect(S.providerTooOld(gemini, '0.9.9')).toBe(true)
+  expect(S.providerTooOld(gemini, '0.10.0')).toBe(false)
+  expect(S.providerTooOld(gemini, '1.0.0')).toBe(false)
+  expect(S.providerTooOld(gemini, '')).toBe(false)
+  expect(S.providerTooOld(S.JEV_PROVIDERS[0], '0.0.1')).toBe(false)
+  expect(S.providerTooOld(null, '0.0.1')).toBe(false)
+  expect(S.versionAtLeast('0.10.0', '0.9.0')).toBe(true)
+  expect(S.versionAtLeast('0.7.0', '0.10.0')).toBe(false)
+})

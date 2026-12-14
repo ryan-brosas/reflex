@@ -592,6 +592,7 @@
   let approvalsBusy = false
   let daemonSettingsError = ''
   let daemonSettingsBusy = false
+  let settingsSaveBusy = false
   let extraFolders = []
   let extraFoldersLoaded = false
   let daemonLogText = ''
@@ -3497,22 +3498,13 @@
     if (activeTab === 'settings' && awakeText(awakeState) !== before) render()
   }
 
-  function versionAtLeast(have, min) {
-    const a = String(have || '').split('.').map((x) => parseInt(x, 10) || 0)
-    const b = String(min || '').split('.').map((x) => parseInt(x, 10) || 0)
-    for (let i = 0; i < 3; i++) {
-      if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0)
-    }
-    return true
-  }
-
   function routeProviderList() {
     return settingsRegistry()?.JEV_PROVIDERS || []
   }
 
   function routeProviderTooOld(p) {
-    const ver = routeKeys ? routeKeys.jevVersion : ''
-    return Boolean(p && p.min && ver && !versionAtLeast(ver, p.min))
+    const rx = settingsRegistry()
+    return Boolean(rx && rx.providerTooOld(p, routeKeys ? routeKeys.jevVersion : ''))
   }
 
   function routeProviderName() {
@@ -4519,15 +4511,15 @@
           ? ''
           : `<div class="pref-row gate-stack">
         <div><b>When away</b><span>${esc(awayDetail)}</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away, {disabled: down})}${rowSaveHtml('gateAway')}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away, {disabled: gateBusy || down})}${rowSaveHtml('gateAway')}</div>
       </div>
       <div class="pref-row gate-stack">
         <div><b>TUI undo delay</b><span>Wait before pressing one-time Yes on terminal prompts (Codex and unhooked panes). Hooked harnesses answer immediately.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs), {disabled: down})}${rowSaveHtml('gateUndo')}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs), {disabled: gateBusy || down})}${rowSaveHtml('gateUndo')}</div>
       </div>
       <div class="pref-row">
         <div><b>Shadow mode</b><span>Evaluate and log ${esc(routeProviderName())}\u2019s verdicts without approving or denying anything.</span></div>
-        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {label: 'Shadow mode', disabled: down})}${rowSaveHtml('gateShadow')}</div>
+        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {label: 'Shadow mode', disabled: gateBusy || down})}${rowSaveHtml('gateShadow')}</div>
       </div>
       ${(() => {
         const hookNames = settingsRegistry()?.HOOK_HARNESS_LIST || ['claude', 'codex', 'pi', 'opencode', 'agy']
@@ -4540,12 +4532,12 @@
                 const installed = name === 'codex' ? val === 'hook' : val === true
                 const tui = name === 'codex' && val === 'tui'
                 const attr = installed ? `data-hooks-remove="${esc(name)}"` : `data-hooks-install="${esc(name)}"`
-                return `<button type="button" class="gate-hook-chip${installed ? ' on' : ''}" ${attr} aria-pressed="${installed}" title="${esc(installed ? 'Installed. Click to remove.' : 'Not installed. Click to install.')}"${hooksBusy ? ' disabled' : ''}><i class="dot" aria-hidden="true"></i>${esc(name)}${tui ? ' <small>TUI</small>' : ''}</button>`
+                return `<button type="button" class="gate-hook-chip${installed ? ' on' : ''}" ${attr} aria-pressed="${installed}" title="${esc(installed ? 'Installed. Click to remove.' : 'Not installed. Click to install.')}"${hooksBusy || down ? ' disabled' : ''}><i class="dot" aria-hidden="true"></i>${esc(name)}${tui ? ' <small>TUI</small>' : ''}</button>`
               })
               .join('')}</div></div>`
           : ''
         return `<div class="gate-hooks" data-hooks-section>
-          <div class="pref-row"><div><b>Harness hooks</b><span>Click a harness to toggle its hook. Hooks stay strictly inert outside Reflex terminals.</span></div><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-reinstall${hooksBusy ? ' disabled' : ''}>Reinstall All</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy ? ' disabled' : ''}>Remove All</button></div></div>
+          <div class="pref-row"><div><b>Harness hooks</b><span>Click a harness to toggle its hook. Hooks stay strictly inert outside Reflex terminals.</span></div><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-reinstall${hooksBusy || down ? ' disabled' : ''}>Reinstall All</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy || down ? ' disabled' : ''}>Remove All</button></div></div>
           ${chipsHtml}
         </div>`
       })()}
@@ -5855,14 +5847,17 @@
     return true
   }
 
+  // Resolves true only when reflexd answers /api/health again and /api/settings
+  // gives its settings back; a timeout while it is still down is false.
   async function waitForReflexBack(rowKey = '', timeoutMs = 30000) {
     const t0 = Date.now()
     let down = false
+    let up = false
     if (rowKey) setRowSave(rowKey, 'restart')
     if (activeTab === 'settings') render(true)
     for (;;) {
       await new Promise((r) => setTimeout(r, 600))
-      const up = await reflexHealthy()
+      up = await reflexHealthy()
       const waited = Date.now() - t0
       if (!up && !down) {
         down = true
@@ -5875,17 +5870,25 @@
       if (waited > timeoutMs) break
     }
     setReconnecting(false)
-    try {
-      const res = await api('/api/settings')
-      if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
-        const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
-        approvals = snap
-        daemonSettings = snap
-      }
-    } catch {}
-    if (rowKey) setRowSave(rowKey, 'saved')
+    let fresh = false
+    if (up) {
+      try {
+        const res = await api('/api/settings')
+        if (res && res.ok !== false && res.settings && typeof res.settings === 'object') {
+          const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
+          approvals = snap
+          daemonSettings = snap
+          fresh = true
+        }
+      } catch {}
+    }
+    const back = up && fresh
+    if (rowKey) {
+      if (back) setRowSave(rowKey, 'saved')
+      else setRowSave(rowKey, 'error', null, 'Reflex isn\u2019t answering.')
+    }
     if (activeTab === 'settings') render(true)
-    return down || Date.now() - t0 <= timeoutMs
+    return back
   }
 
   function armDanger(key) {
@@ -6530,7 +6533,7 @@
             const old = routeProviderTooOld(p)
             const saved = Boolean(routeKeys && routeKeys.providers.find((x) => x.id === p.id && x.keySaved))
             return `<div class="route-provider${active ? ' active' : ''}${old ? ' gated' : ''}" data-route-provider="${esc(p.id)}">
-              <button type="button" class="route-provider-pick" data-route-select="${esc(p.id)}" aria-pressed="${active}"${old ? ' disabled' : ''}>
+              <button type="button" class="route-provider-pick" data-route-select="${esc(p.id)}" aria-pressed="${active}"${old || savesOff() ? ' disabled' : ''}>
                 <div class="route-provider-head"><b>${esc(p.name)}</b></div>
                 <div class="route-provider-sub">${esc(old ? `Needs jev-fabric ${p.min.replace(/\.0$/, '')}` : p.subtitle)}</div>
               </button>
@@ -6711,10 +6714,21 @@
   }
 
   function savesOff() {
-    return daemonSettingsBusy || savesDown()
+    return daemonSettingsBusy || settingsSaveBusy || savesDown()
   }
 
   async function saveSetting(patch, opts = {}) {
+    if (settingsSaveBusy) return false
+    settingsSaveBusy = true
+    try {
+      return await saveSettingNow(patch, opts)
+    } finally {
+      settingsSaveBusy = false
+      if (activeTab === 'settings') render(true)
+    }
+  }
+
+  async function saveSettingNow(patch, opts) {
     if (!patch || typeof patch !== 'object') return false
     const patchKeys = Object.keys(patch)
     const rowKey = opts.rowKey || (patchKeys.length === 1 ? patchKeys[0] : '')
@@ -6736,8 +6750,12 @@
       if (typeof res.settings.harness === 'string' && res.settings.harness) serverConfig.harness = res.settings.harness
       if (typeof res.settings.defaultMachine === 'string') serverConfig.defaultMachine = res.settings.defaultMachine
       if (res.restart) {
-        await waitForReflexBack(rowKey)
-        return true
+        const back = await waitForReflexBack(rowKey)
+        if (!back) {
+          daemonSettingsError = 'Reflex isn\u2019t answering.'
+          if (!rowKey) toast(daemonSettingsError, {bad: true})
+        }
+        return back
       }
       if (rowKey) setRowSave(rowKey, 'saved')
       if (!opts.quiet) toast('Saved')
@@ -6787,7 +6805,7 @@
     const locked = !approvals || approvals.local === false
     const row = (key, title) =>
       `<div class="pref-row"><div><b>${esc(title)}</b></div>
-        <div class="pref-ctl">${setSelectHtml(`data-approval="${key}"`, rx.APPROVALS[key] || [], approvalOf(key), {disabled: locked})}${rowSaveHtml(key)}</div>
+        <div class="pref-ctl">${setSelectHtml(`data-approval="${key}"`, rx.APPROVALS[key] || [], approvalOf(key), {disabled: locked || savesOff()})}${rowSaveHtml(key)}</div>
       </div>`
     const foot = rx.approvalFooter(approvalOf('runApproval'))
     let h = '<div class="section"><div class="label">What agents elsewhere may do</div><div class="group">'
@@ -6966,7 +6984,7 @@
             : 'One bead per agent. Blue working, amber waiting, green done, grey idle.',
         )}</span></div>
         <div class="pref-ctl">
-          ${railOff ? `${phoneOnly ? '<span class="row-save">Only on the desktop itself.</span>' : ''}<button type="button" class="btn sm primary" data-rail-enable${railStatusBusy || phoneOnly ? ' disabled' : ''}>${railStatusBusy ? 'Putting it back…' : 'Put it back'}</button>` : railPreview}
+          ${railOff ? `${phoneOnly ? '<span class="row-save">Only on the desktop itself.</span>' : ''}<button type="button" class="btn sm primary" data-rail-enable${railStatusBusy || phoneOnly || savesDown() ? ' disabled' : ''}>${railStatusBusy ? 'Putting it back…' : 'Put it back'}</button>` : railPreview}
         </div>
       </div>
       <div class="pref-row">
@@ -6989,7 +7007,7 @@
     </div></div>
     <div class="section" data-feed-prefs><div class="label">For You</div><div class="group" style="padding:14px">
       <div style="margin-bottom:8px"><b>What For You should show</b><span id="feedPrefsDetail" class="feed-prefs-detail" style="display:block;font-size:12.5px;color:var(--ink2)">${feedPrefsDetailInner()}</span></div>
-      <textarea id="feedPrefsRules" class="set-textarea${feedPrefsFailed() ? ' is-amber' : ''}" maxlength="1200" placeholder="Questions and failing tests first. Skip lint and formatting.">${esc(rulesVal)}</textarea>
+      <textarea id="feedPrefsRules" class="set-textarea${feedPrefsFailed() ? ' is-amber' : ''}" maxlength="1200" placeholder="Questions and failing tests first. Skip lint and formatting."${savesDown() ? ' disabled' : ''}>${esc(rulesVal)}</textarea>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
         <span id="feedPrefsCount" style="font:500 11.5px var(--mono);color:var(--ink3)">${rulesVal.length} / 1200</span>
         <div class="pref-ctl" id="feedPrefsStatus">${feedPrefsStatusInner()}</div>
@@ -7033,7 +7051,7 @@
     if (feedPrefsTimer) clearTimeout(feedPrefsTimer)
     feedPrefsTimer = setTimeout(() => {
       feedPrefsTimer = null
-      if (feedPrefsDirty) void saveFeedPrefs(feedPrefsRules)
+      if (feedPrefsDirty && !savesDown()) void saveFeedPrefs(feedPrefsRules)
     }, 1000)
   }
 
@@ -7042,7 +7060,7 @@
       clearTimeout(feedPrefsTimer)
       feedPrefsTimer = null
     }
-    if (feedPrefsDirty) void saveFeedPrefs(feedPrefsRules)
+    if (feedPrefsDirty && !savesDown()) void saveFeedPrefs(feedPrefsRules)
   }
 
   // Board 15g: Projects (Folders: Find folders in, Added from the Ask bar, New folders, Folder index)
@@ -7074,12 +7092,12 @@
       </div>`
     if (rootsExplicit) {
       for (const r of roots) {
-        h += `<div class="roots-row"><code>${esc(shortHome(r))}</code><button type="button" class="btn sm" data-root-remove="${esc(r)}">Remove</button></div>`
+        h += `<div class="roots-row"><code>${esc(shortHome(r))}</code><button type="button" class="btn sm" data-root-remove="${esc(r)}"${savesOff() ? ' disabled' : ''}>Remove</button></div>`
       }
       if (roots.length === 0) {
         h += '<div class="pref-row" data-roots-empty><div><span>No folders yet, so nothing is found. Add one, or go back to Everywhere.</span></div></div>'
       }
-      h += `<div class="pref-row roots-add"><div style="width:100%"><div class="roots-add-bar"><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="Add a folder, like ~/code" value="${esc(rootsAddPath)}" />${desktopHere() ? '<button type="button" class="btn sm" data-pick-root-folder>Pick folder</button>' : ''}<button type="button" class="btn sm primary" data-roots-add>Add</button></div>${
+      h += `<div class="pref-row roots-add"><div style="width:100%"><div class="roots-add-bar"><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="Add a folder, like ~/code" value="${esc(rootsAddPath)}"${savesOff() ? ' disabled' : ''} />${desktopHere() ? `<button type="button" class="btn sm" data-pick-root-folder${savesOff() ? ' disabled' : ''}>Pick folder</button>` : ''}<button type="button" class="btn sm primary" data-roots-add${savesOff() ? ' disabled' : ''}>Add</button></div>${
         rootsAddError ? `<span class="row-save is-error" data-roots-error style="display:block;margin-top:6px">${esc(rootsAddError)}</span>` : ''
       }</div></div>`
     }
@@ -7088,7 +7106,7 @@
     h += `<div class="section" data-extra-folders><div class="label">Added from the Ask bar</div><div class="group">`
     if (extraFolders.length > 0) {
       for (const fp of extraFolders) {
-        h += `<div class="pref-row"><div><b>${esc(leaf(fp) || fp)}</b><span>${esc(fp)}</span></div><button type="button" class="btn sm" data-extra-folder-remove="${esc(fp)}">Remove</button></div>`
+        h += `<div class="pref-row"><div><b>${esc(leaf(fp) || fp)}</b><span>${esc(fp)}</span></div><button type="button" class="btn sm" data-extra-folder-remove="${esc(fp)}"${savesOff() ? ' disabled' : ''}>Remove</button></div>`
       }
     } else {
       h += `<div class="pref-row"><div><span>None yet. A folder you start in from the Ask bar shows here.</span></div></div>`
@@ -7113,7 +7131,7 @@
     h += `<div class="section" data-folder-index><div class="label">Index</div><div class="group">
       <div class="pref-row"><div><b>Folder index</b><span>Rebuilt by itself every few minutes.${esc(lastTime)}</span></div><div class="setup-scan-act">${
         busy ? '<span class="setup-count">Rebuilding…</span>' : doneLine ? `<span class="setup-count">${esc(doneLine)}</span>` : ''
-      }<button type="button" class="btn sm" data-reindex${busy ? ' disabled' : ''}>${busy ? 'Rebuilding…' : 'Rebuild'}</button></div></div>
+      }<button type="button" class="btn sm" data-reindex${busy || savesDown() ? ' disabled' : ''}>${busy ? 'Rebuilding…' : 'Rebuild'}</button></div></div>
     </div></div>`
     h += keptDisclosureHtml('projects', [
       'settings.json (roots, newRoot, extraFolders)',
@@ -12611,8 +12629,9 @@
     if (target.closest('[data-route-open-setup]')) {
       const rxs = settingsRegistry()
       if (rxs) {
-        setSettingsNav(rxs.openPane(settingsNav, 'setup'))
+        setSettingsNav(rxs.openPane(settingsNav, 'setup', linuxHubHere()))
         render(true)
+        afterPaneOpen()
       }
       return
     }
@@ -12850,7 +12869,7 @@
       return
     }
     if (target.closest('[data-rail-enable]')) {
-      if (railStatusBusy) return
+      if (railStatusBusy || savesDown()) return
       railStatusBusy = true
       render(true)
       try {

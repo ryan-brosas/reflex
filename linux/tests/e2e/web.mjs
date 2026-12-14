@@ -124,8 +124,17 @@ try {
     await page.click('[data-set-pane="machines"]')
     await page.waitForSelector('[data-settings][data-pane="machines"]', {timeout: 10000})
     if (EXPECTED_MACHINE) {
+      // Board 15h (SB-08): a connected machine whose hc state is "connected"
+      // shows its agent count (machineStatus in web/settings-panes.js); one
+      // with no hc state shows "herdr tunnel · N agents". The seeded demo-box
+      // carries state "connected", and the word "connected" is not drawn.
       await page.waitForFunction(
-        (m) => document.body.innerText.includes(m) && /connected/i.test(document.body.innerText),
+        (m) =>
+          [...document.querySelectorAll('.machine-card')].some(
+            (c) =>
+              c.innerText.includes(m) &&
+              [...c.querySelectorAll('.machine-status.ok')].some((s) => /^(No agents|1 agent|\d+ agents)$/.test(s.innerText.trim())),
+          ),
         EXPECTED_MACHINE,
         {timeout: 10000},
       )
@@ -133,29 +142,33 @@ try {
     }
     await page.screenshot({path: `${OUT}/web-settings-machines.png`})
 
-    // Exercise /api/settings write & readback via Settings -> Projects (#newKeyword)
-    await page.click('[data-set-pane="projects"]')
-    await page.waitForSelector('#newKeyword', {timeout: 10000})
+    // Exercise /api/settings write & readback via Settings -> General (Start hc
+    // again when it stops). Board 15g took the New project phrase off Projects.
+    await page.click('[data-set-pane="general"]')
+    await page.waitForSelector('[data-setting-toggle="startCore"]:not([disabled])', {timeout: 10000})
     const writeDone = page.waitForResponse(
       (res) => res.url().includes('/api/settings') && res.request().method() === 'POST' && res.status() === 200,
       {timeout: 10000},
     )
-    await page.fill('#newKeyword', 'e2e project')
-    await page.press('#newKeyword', 'Enter')
+    await page.click('[data-setting-toggle="startCore"]')
     const writeRes = await writeDone
     const writeJson = await writeRes.json()
-    if (writeJson?.ok && writeJson?.settings?.newKeyword === 'e2e project') {
-      ok('Settings > Projects saved newKeyword via POST /api/settings')
+    if (writeJson?.ok && writeJson?.settings?.startCore === false) {
+      ok('Settings > General saved startCore=false via POST /api/settings')
     } else {
       bad(`POST /api/settings returned unexpected payload: ${JSON.stringify(writeJson)}`)
     }
 
-    // Reload page and confirm GET /api/settings hydrates the saved value into #newKeyword
+    // Reload page and confirm GET /api/settings hydrates the saved value into the switch
     await page.reload({waitUntil: 'domcontentloaded'})
     await switchTab('settings')
-    await page.click('[data-set-pane="projects"]')
-    await page.waitForFunction(() => document.getElementById('newKeyword')?.value === 'e2e project', null, {timeout: 10000})
-    ok('Settings > Projects read back persisted newKeyword after reload')
+    await page.click('[data-set-pane="general"]')
+    await page.waitForFunction(
+      () => document.querySelector('[data-setting-toggle="startCore"]')?.getAttribute('aria-checked') === 'false',
+      null,
+      {timeout: 10000},
+    )
+    ok('Settings > General read back persisted startCore=false after reload')
   } else {
     // Live mode with fake agent + guard-owned pane
     await switchTab('agents')
