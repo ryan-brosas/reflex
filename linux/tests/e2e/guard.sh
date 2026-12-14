@@ -129,7 +129,7 @@ g_act() {
     askKeyOn | askEnterOn | askEnterOpenOn) g_row_ok "$ga_t" || { g_refuse "$ga_v on '$ga_t'"; return 1; } ;;
     *) g_owns "$ga_t" || { g_refuse "$ga_v on '$ga_t': the run did not create it"; return 1; } ;;
   esac
-  case $ga_v in open | peek | peekHere | askFor) g_here "$ga_v" || return 1 ;; esac
+  case $ga_v in open | peek | peekHere | askFor | peekKeyOn | stoppedKeyOn | askKeyOn | askEnterOn | askEnterOpenOn) g_here "$ga_v" || return 1 ;; esac
   ga_o="" ga_e=0
   case $ga_v in
     peek | peekKeyOn | stoppedKeyOn | inboxKeyOn | askKeyOn) ga_o=$(omarchy-shell reflex.rail "$ga_v" "$ga_t" "${1:-}" 2> /dev/null) || ga_e=1 ;;

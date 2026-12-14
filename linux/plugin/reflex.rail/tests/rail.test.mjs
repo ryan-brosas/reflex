@@ -3008,6 +3008,7 @@ test("notifyPrefsOf parses settings.json notification booleans safely", () => {
   expect(svcQml).toContain("root.notifyWaiting")
   expect(svcQml).toContain("root.notifyDone")
   expect(svcQml).toContain("root.notifyPosts")
+})
 
 // keyTarget: the row a key acts on, one function for all four lists
 // ----------------------------------------------------------------
@@ -3206,7 +3207,7 @@ test("the inbox key handler acts on the row keyTarget names", () => {
   agree("inbox", (s) => ({ open: true, menu: s.menu, connected: s.connected, tab: s.tab, cursor: s.cursor, rows: s.rows, question: s.question }), (s, k) => {
     const c = handlers(serviceSrc, ["inboxKey", "inboxAnswer", "inboxOpenRow", "inboxRemoveRow", "clearItem"], {
       inboxScreen: "main", daemonMenuOpen: s.menu, connected: s.connected, inboxTab: s.tab, inboxCursor: s.cursor, inboxRows: s.rows, inboxQuestionShown: s.question,
-      inboxFailure: "", inboxCleared: 0, inboxAnswered: 0, answered: 0, token: "", press: { running: false },
+      inboxFilter: "", inboxFailure: "", inboxCleared: 0, inboxAnswered: 0, answered: 0, token: "", press: { running: false },
       daemonMenuKey(key) { if (key === "enter") c.acted.push("!daemon"); return "menu" },
       closeInbox() {}, inboxWeb() { return "web" }, inboxForward() { return "ok" }, inboxBack() { return "ok" }, inboxMove() { return "ok" },
       open(pane) { c.acted.push(pane); return true },

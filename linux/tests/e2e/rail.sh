@@ -288,6 +288,7 @@ if [ -n "$opened" ]; then
     bad "a note for the pane whose terminal has the keys stayed in the inbox"
   fi
 
+  [ -n "$was" ] && g_focus_window "$was"
   g_close_windows "$agent"
   i=0
   until [ "$(wins)" = 0 ] || [ "$i" -ge 20 ]; do sleep 0.25; i=$((i + 1)); done
@@ -297,7 +298,6 @@ if [ -n "$opened" ]; then
   else
     bad "after close: $(wins) windows, $agent $(g_hcr get "$agent" --json 2> /dev/null | jq -r .state)"
   fi
-  [ -n "$was" ] && g_focus_window "$was"
 fi
 refused=0
 for hostile in '-x' 't1;id' '../t1' 'a/b/c'; do
@@ -473,8 +473,8 @@ if peek_on; then
     bad "the question answered in its terminal stayed listed"
     screen_tail
   fi
-  [ -n "$opened" ] && g_close_windows "$agent"
   [ -n "$was" ] && g_focus_window "$was"
+  [ -n "$opened" ] && g_close_windows "$agent"
 else
   bad "third question did not open"
 fi
@@ -869,6 +869,7 @@ if dump; then
       bad "focus loss left Find open: $(dump && jq -c .railKeys "$w/dump" 2> /dev/null)"
       g_ui beadsRelease > /dev/null
     fi
+    [ -n "$was" ] && g_focus_window "$was"
     g_close_windows "$agent"
   else
     bad "find did not take keyboard focus before the focus-loss check"

@@ -81,6 +81,11 @@ state() { g_get /api/state "$w/state"; }
 # Addresses of the windows showing a pane (reflex-attach names them reflex.<pane>).
 wins_of() { g_hypr clients | jq -r --arg c "reflex.$1" '.[] | select(.class == $c) | .address'; }
 active() { g_hypr activewindow | jq -r '.address // empty'; }
+# Focus leaves the run's terminal before it closes, so Hyprland has no fallback to pick.
+close_own() {
+  [ -n "${was:-}" ] && g_focus_window "$was"
+  g_close_windows "$1"
+}
 
 # until <seconds> <jq test on the dump>
 until_ask() {
@@ -542,13 +547,14 @@ until { state && jq -e --arg p "$agent2" 'any(.agents[]; .pane == $p and .status
 g_ui ask > /dev/null 2>&1
 until_ask 3 '.ask.revealed' > /dev/null
 g_ui askType "and then tell me when $word2 is idle" > /dev/null
+was=$(active)
 r=$(g_act askEnterOpenOn "s:$agent2" 2> /dev/null)
 i=0
 until [ -n "$(wins_of "$agent2")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
 if [ "$r" = sending ] && [ -n "$(wins_of "$agent2")" ] && until_ask 3 '.ask.open == false'; then
   ok "ctrl+enter: sent, and $agent2's terminal opened"
 else bad "ctrl+enter said '$r', windows '$(wins_of "$agent2" | tr '\n' ' ')'"; fi
-g_close_windows "$agent2"
+close_own "$agent2"
 dump
 jq -e --argjson a "$((asked0 + 2))" '.ask.asked <= $a' "$w/dump" > /dev/null && ok "TypeSafe calls this section: $(($(jq '.ask.asked' "$w/dump") - asked0)) (each is paid)" || bad "too many TypeSafe calls: $(($(jq '.ask.asked' "$w/dump") - asked0))"
 
@@ -665,79 +671,85 @@ fi
 parent=$(jq -r .newParent "$w/dump")
 nreq="e2e scratch $$ reflex, reply ok and stop"
 newdir="$parent/e2e-scratch-$$-x"
-g_ui askType "/new " > /dev/null
-g_ui askType "$nreq" > /dev/null
 if [ -e "$newdir" ]; then
-  bad "$newdir is there already"
+  bad "$newdir is there already: the run did not make it, so it starts nothing there and removes nothing"
   newdir=""
-elif until_ask 2 --arg p "$parent" --arg n "e2e-scratch-$$" '
-  .ask.tokens.newFolder and .ask.mode == "ask" and ([.ask.rows[] | [.id, .header, .pick]]) == [["new", "Other", false]]
-  and .ask.rows[0].path == $p + "/" + $n and .ask.footer.enter == "Name the new folder"
-  and .ask.placeholder == "What\u2019s the new project for?"'; then
-  ok "/new: the new folder alone, \"e2e-scratch-$$\" in $parent"
-else bad "/new rows"; fi
-sleep 1.2
-dump
-jq -e --argjson a "$asked7" '.ask.asked == $a' "$w/dump" > /dev/null && ok "/new asked TypeSafe nothing after 1.2 s" || bad "/new asked TypeSafe"
-r=$(enter_on new)
-if [ "$r" = naming ] && until_ask 2 --arg n "e2e-scratch-$$" '.ask.naming and .ask.newName == $n and .ask.nameFocused and .ask.footer.enter == "Create folder and start" and .ask.footer.hints[0].key == "esc"'; then
-  ok "Enter: the name in place, focused, \"Create folder and start\""
-else bad "Enter on the new folder said '$r'"; fi
-g_ui askType " x" > /dev/null
-until_ask 2 --arg n "e2e-scratch-$$-x" '.ask.newName == $n' && ok "typing into the name: \" x\" became \"-x\"" || bad "name: $(jq -r .ask.newName "$w/dump")"
-shot ask-naming.png
-r=$(g_nav ask esc 2> /dev/null)
-until_ask 2 '.ask.naming == false and .ask.tokens.newFolder and .ask.chars > 0 and .ask.focused' && ok "esc leaves the name, keeps the request" || bad "esc while naming said '$r'"
-enter_on new > /dev/null
-g_ui askType "-x" > /dev/null
-state
-jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
-r=$(enter_on new)
-label="new folder · $dflt in e2e-scratch-$$-x"
-if [ "$r" = starting ] && until_ask 5 --arg l "Starting $label" '.ask.phase == "sent" and .ask.phaseLabel == $l'; then
-  ok "Enter again: $(jq -r .ask.phaseLabel "$w/dump")"
-else bad "Enter to make it said '$r'"; fi
-i=0
-until [ -d "$newdir" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
-[ -d "$newdir" ] && ok "reflexd made $newdir" || bad "no $newdir"
-i=0
-while [ "$i" -lt 80 ]; do
-  if state; then
-    agent3=$(jq -r --arg d "$newdir" '[.agents[] | select(.cwd == $d) | .pane][0] // empty' "$w/state")
-    [ -n "$agent3" ] && break
-  fi
-  sleep 0.25
-  i=$((i + 1))
-done
-g_own "$agent3"
-if [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before"; then
-  ok "$dflt started there: $agent3 ($(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .kind' "$w/state"))"
-else bad "no agent in $newdir"; fi
-if [ -n "$agent3" ]; then
+  skip "/new start (7)" "$parent/e2e-scratch-$$-x exists already"
+  until_ask 2 '.ask.open == false' > /dev/null || g_ui askClose > /dev/null
+else
+  g_ui askType "/new " > /dev/null
+  g_ui askType "$nreq" > /dev/null
+  if until_ask 2 --arg p "$parent" --arg n "e2e-scratch-$$" '
+    .ask.tokens.newFolder and .ask.mode == "ask" and ([.ask.rows[] | [.id, .header, .pick]]) == [["new", "Other", false]]
+    and .ask.rows[0].path == $p + "/" + $n and .ask.footer.enter == "Name the new folder"
+    and .ask.placeholder == "What\u2019s the new project for?"'; then
+    ok "/new: the new folder alone, \"e2e-scratch-$$\" in $parent"
+  else bad "/new rows"; fi
+  sleep 1.2
+  dump
+  jq -e --argjson a "$asked7" '.ask.asked == $a' "$w/dump" > /dev/null && ok "/new asked TypeSafe nothing after 1.2 s" || bad "/new asked TypeSafe"
+  r=$(enter_on new)
+  if [ "$r" = naming ] && until_ask 2 --arg n "e2e-scratch-$$" '.ask.naming and .ask.newName == $n and .ask.nameFocused and .ask.footer.enter == "Create folder and start" and .ask.footer.hints[0].key == "esc"'; then
+    ok "Enter: the name in place, focused, \"Create folder and start\""
+  else bad "Enter on the new folder said '$r'"; fi
+  g_ui askType " x" > /dev/null
+  until_ask 2 --arg n "e2e-scratch-$$-x" '.ask.newName == $n' && ok "typing into the name: \" x\" became \"-x\"" || bad "name: $(jq -r .ask.newName "$w/dump")"
+  shot ask-naming.png
+  r=$(g_nav ask esc 2> /dev/null)
+  until_ask 2 '.ask.naming == false and .ask.tokens.newFolder and .ask.chars > 0 and .ask.focused' && ok "esc leaves the name, keeps the request" || bad "esc while naming said '$r'"
+  enter_on new > /dev/null
+  g_ui askType "-x" > /dev/null
+  state
+  jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
+  r=$(enter_on new)
+  label="new folder · $dflt in e2e-scratch-$$-x"
+  if [ "$r" = starting ] && until_ask 5 --arg l "Starting $label" '.ask.phase == "sent" and .ask.phaseLabel == $l'; then
+    ok "Enter again: $(jq -r .ask.phaseLabel "$w/dump")"
+  else bad "Enter to make it said '$r'"; fi
   i=0
-  until g_hcr read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" || [ "$i" -ge 60 ]; do sleep 0.25; i=$((i + 1)); done
-  g_hcr read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" && ok "the request is on $agent3's screen" || bad "request not on $agent3's screen"
-  [ -z "$(wins_of "$agent3")" ] && ok "Enter (not ctrl+enter): no terminal opened" || bad "a terminal opened for $agent3"
-  g_act kill "$agent3" > /dev/null 2>&1
-  g_act rm "$agent3" > /dev/null 2>&1
-  agent3=""
+  until [ -d "$newdir" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
+  [ -d "$newdir" ] && ok "reflexd made $newdir" || bad "no $newdir"
+  i=0
+  while [ "$i" -lt 80 ]; do
+    if state; then
+      agent3=$(jq -r --arg d "$newdir" --rawfile b "$w/before" '($b | split("\n")) as $o | [.agents[] | select($d != "" and .cwd == $d and (.pane as $p | $o | index($p) | not)) | .pane][0] // empty' "$w/state")
+      [ -n "$agent3" ] && break
+    fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+  g_own "$agent3"
+  if [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before"; then
+    ok "$dflt started there: $agent3 ($(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .kind' "$w/state"))"
+  else bad "no agent in $newdir"; fi
+  if [ -n "$agent3" ]; then
+    i=0
+    until g_hcr read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" || [ "$i" -ge 60 ]; do sleep 0.25; i=$((i + 1)); done
+    g_hcr read "$agent3" 2> /dev/null | tr -s ' \n' ' ' | grep -qF "e2e scratch $$ reflex" && ok "the request is on $agent3's screen" || bad "request not on $agent3's screen"
+    [ -z "$(wins_of "$agent3")" ] && ok "Enter (not ctrl+enter): no terminal opened" || bad "a terminal opened for $agent3"
+    g_act kill "$agent3" > /dev/null 2>&1
+    g_act rm "$agent3" > /dev/null 2>&1
+    agent3=""
+  fi
+  until_ask 2 '.ask.open == false' > /dev/null
+  dump
+  jq -e --argjson a "$asked7" '.ask.asked == $a' "$w/dump" > /dev/null && ok "tokens and the new folder: no TypeSafe call" || bad "section 7 asked TypeSafe $(($(jq '.ask.asked' "$w/dump") - asked7)) times"
+  # The bar asks reflexd to index 4 s after a new folder; once it has gone,
+  # index again so it is forgotten.
+  sleep 4.5
+  rm_newdir
+  g_reindex
+  [ ! -e "$parent/e2e-scratch-$$-x" ] && ok "cleaned up: agent closed, folder removed, reindexed" || bad "$parent/e2e-scratch-$$-x is still there"
 fi
-until_ask 2 '.ask.open == false' > /dev/null
-dump
-jq -e --argjson a "$asked7" '.ask.asked == $a' "$w/dump" > /dev/null && ok "tokens and the new folder: no TypeSafe call" || bad "section 7 asked TypeSafe $(($(jq '.ask.asked' "$w/dump") - asked7)) times"
-# The bar asks reflexd to index 4 s after a new folder; once it has gone,
-# index again so it is forgotten.
-sleep 4.5
-rm_newdir
-g_reindex
-[ ! -e "$parent/e2e-scratch-$$-x" ] && ok "cleaned up: agent closed, folder removed, reindexed" || bad "$parent/e2e-scratch-$$-x is still there"
 
 # 7b. A start that stops to ask you something before it takes your request
 #     (claude's "Do you trust this folder?") opens its terminal, as on the
 #     Mac, though Enter was plain; until its agent shows, the rail draws it
 #     as a starting bead. Claude is never trusted here, so it never reads the
 #     request. Skipped without claude on PATH.
-if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null; then
+if [ -z "$newdir" ] && [ -e "$parent/e2e-scratch-$$-x" ]; then
+  skip "claude trust-prompt start (7b)" "$parent/e2e-scratch-$$-x exists already"
+elif dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null; then
   newdir="$parent/e2e-scratch-$$-x"
   opens=$(jq .startOpens "$w/dump")
   until_ask 2 '.ask.open' > /dev/null || g_ui ask > /dev/null
@@ -758,6 +770,7 @@ if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null
   fi
   state
   jq -r '[.agents[].pane] | .[]' "$w/state" > "$w/before"
+  was=$(active)
   r=$(enter_on new)
   if [ "$r" = starting ] && until_ask 10 --arg f "e2e-scratch-$$-x" 'any(.beads[]; .starting and .kind == "claude" and .folder == $f and .mark == "working")'; then
     ok "claude starting in e2e-scratch-$$-x: a starting bead, first on the rail ($(jq -c '[.beads[0] | .key, .mark]' "$w/dump"))"
@@ -765,7 +778,7 @@ if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null
   i=0
   while [ "$i" -lt 120 ]; do
     if state; then
-      agent3=$(jq -r --arg d "$newdir" '[.agents[] | select(.cwd == $d) | .pane][0] // empty' "$w/state")
+      agent3=$(jq -r --arg d "$newdir" --rawfile b "$w/before" '($b | split("\n")) as $o | [.agents[] | select($d != "" and .cwd == $d and (.pane as $p | $o | index($p) | not)) | .pane][0] // empty' "$w/state")
       [ -n "$agent3" ] && ! grep -qx "$agent3" "$w/before" && break
     fi
     sleep 0.25
@@ -782,7 +795,7 @@ if dump && jq -e 'any(.harnesses[]; startswith("claude"))' "$w/dump" > /dev/null
   else
     bad "claude start: agent '$agent3', $(jq -c '{startOpens, starting}' "$w/dump"), windows $(wins_of "$agent3" | wc -l), status $(jq -r --arg p "$agent3" '.agents[] | select(.pane == $p) | .status' "$w/state" 2> /dev/null)"
   fi
-  g_close_windows "$agent3"
+  close_own "$agent3"
   if [ -n "$agent3" ]; then
     g_act kill "$agent3" > /dev/null 2>&1
     g_act rm "$agent3" > /dev/null 2>&1
@@ -836,11 +849,12 @@ if [ "${E2E_DOWN:-1}" = 1 ]; then
   else bad "offline: rows or footer $(jq -c '.ask | [.offline, (.rows | length), .footer]' "$w/dump")"; fi
   g_ui askType "$word4" > /dev/null
   until_ask 2 --arg p "s:$agent4" '[.ask.rows[].id] == [$p] and .ask.footer.enter == "Open terminal"' > /dev/null
+  was=$(active)
   r=$(g_act askEnterOn "s:$agent4" 2> /dev/null)
   i=0
   until [ -n "$(wins_of "$agent4")" ] || [ "$i" -ge 40 ]; do sleep 0.25; i=$((i + 1)); done
   [ "$r" = opened ] && [ -n "$(wins_of "$agent4")" ] && ok "reflexd down: Enter opened $agent4's terminal (the core, not reflexd)" || bad "offline Enter said '$r', no window"
-  g_close_windows "$agent4"
+  close_own "$agent4"
 
   # A request while it is down: no call; Enter shakes and keeps it; nothing
   # reaches the agent.

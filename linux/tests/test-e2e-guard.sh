@@ -193,6 +193,11 @@ with 'echo DP-2 > "$STUB_FOCUS"; STUB_CLIENTS="$t/clients.foreign"; export STUB_
 check "a g_stay that was refused leaves the next opening refused, not opened on monitor 2" test "$(wc -l < "$t/w/refused" | tr -d ' ')" = 2
 check "and nothing was opened" nope logged "reflex.rail \(ask\|open\) "
 with 'echo DP-2 > "$STUB_FOCUS"; g_stay; g_ui ask; g_act open t1'; check "once g_stay is back on monitor 1 they go through" logged "reflex.rail open t1"
+with 'echo DP-2 > "$STUB_FOCUS"; g_act peekKeyOn t1 enter; g_act stoppedKeyOn t1 1; g_act askKeyOn s:t1 enter; g_act askEnterOn s:t1; g_act askEnterOpenOn s:t1'
+check "with the focus on monitor 2 peekKeyOn, stoppedKeyOn, askKeyOn, askEnterOn and askEnterOpenOn are refused" test "$(wc -l < "$t/w/refused" | tr -d ' ')" = 5
+check "and none reaches the plugin" nope logged "reflex.rail \(peekKeyOn\|stoppedKeyOn\|askKeyOn\|askEnterOn\|askEnterOpenOn\) "
+with 'g_act peekKeyOn t1 enter; g_act askKeyOn s:t1 enter; g_act askEnterOn s:t1; g_act askEnterOpenOn s:t1'
+check "the same keys go through with the focus on monitor 1" logged "reflex.rail askEnterOpenOn s:t1"
 with 'g_ui ask; g_ui askType x; echo DP-2 > "$STUB_FOCUS"; g_ui askType y; g_nav ask esc'
 check "a bar already open is typed into and closed wherever the focus went" test "$(grep -c 'askType\|askKey' "$STUB_LOG")" = 3
 with 'g_close_windows f1'; check "g_close_windows refuses a foreign pane" refused
@@ -204,6 +209,56 @@ check "g_hostile passes no pane-shaped id" nope logged "reflex.rail open t1$\|op
 with 'g_reflexd bogus; g_reflexd mask'; check "g_reflexd refuses all but its verbs" refused
 with 'p=$(g_spawn fake x "$t/w"); g_own "$p"'; check "g_spawn records the pane it made as the run's own" grep -qx t9 "$t/w/own"
 with 'g_spawn exec x; g_spawn "sh -c id" x'; check "g_spawn refuses an unlisted kind" refused
+
+# ---- 2b. a scratch folder that is already there: step 7 and 7b start nothing, press nothing, remove nothing
+ask=$e2e/ask.sh
+cat > "$t/f.sed" << 'EOF'
+s/.*--rawfile b "\$w\/before" '\(.*\)' "\$w\/state").*/\1/p
+EOF
+sed -n -f "$t/f.sed" "$ask" > "$t/filters"
+check "both agent lookups in ask.sh drop the panes listed before the start and need a folder" test "$(wc -l < "$t/filters" | tr -d ' ')" = 2
+printf '%s\n' '{"agents":[{"pane":"u1","cwd":""},{"pane":"t5","cwd":"/x"},{"pane":"b7","cwd":"/x"}]}' > "$t/st.json"
+printf 'b7\n' > "$t/before"
+lookup() { jq -r --arg d "$1" --rawfile b "$t/before" "$2" "$t/st.json"; }
+while IFS= read -r flt; do
+  check "a lookup with no folder picks no agent (reflexd gives a pane with no cwd the folder \"\")" test -z "$(lookup "" "$flt")"
+  check "a pane listed before the start is not picked" test "$(lookup /x "$flt")" = t5
+  : > "$t/before"
+  check "a pane is picked when it was not listed" test "$(lookup /x "$flt")" = t5
+  printf 'b7\n' > "$t/before"
+done < "$t/filters"
+sed -n '/^newdir="\$parent\/e2e-scratch/,/^else$/p' "$ask" > "$t/blk7"
+printf ':\nfi\n' >> "$t/blk7"
+sed -n '/^if \[ -z "\$newdir" \] && \[ -e/,/^elif dump/p' "$ask" | sed '$d' > "$t/blk7b"
+printf 'fi\n' >> "$t/blk7b"
+sed -n '/^rm_newdir() {/,/^}/p' "$ask" > "$t/rmnew"
+check "the blocks were found in ask.sh" test -s "$t/blk7" -a -s "$t/blk7b" -a -s "$t/rmnew"
+mkdir -p "$t/parent"
+cat > "$t/scratch.sh" << 'EOF'
+bad() { echo "BAD $1"; }
+skip() { echo "SKIP $1"; }
+until_ask() { :; }
+g_ui() { echo "PRESS g_ui $*"; }
+g_nav() { echo "PRESS g_nav $*"; }
+g_act() { echo "PRESS g_act $*"; }
+enter_on() { echo "PRESS enter_on $*"; }
+parent=$1
+newdir=""
+mkdir -p "$parent/e2e-scratch-$$-x"
+. "$2"
+echo "newdir=[$newdir]"
+. "$3"
+. "$4"
+rm_newdir
+[ -d "$parent/e2e-scratch-$$-x" ] && echo KEPT
+EOF
+sh "$t/scratch.sh" "$t/parent" "$t/blk7" "$t/blk7b" "$t/rmnew" > "$t/out" 2>&1
+check "step 7 with the folder already there fails by name" grep -q '^BAD .* is there already' "$t/out"
+check "and is skipped by name" grep -qx 'SKIP /new start (7)' "$t/out"
+check "step 7b is skipped by name" grep -qx 'SKIP claude trust-prompt start (7b)' "$t/out"
+check "neither presses a key, types or moves a row" nope grep -q '^PRESS' "$t/out"
+check "newdir stays empty, so nothing is removed" grep -qx 'newdir=\[\]' "$t/out"
+check "and the folder the run did not make is still there" grep -qx KEPT "$t/out"
 
 # ---- 3. no generic helper, no pass-through
 fns=$(sed -n 's/^\(g_[a-z_]*\)() {.*/\1/p' "$e2e/guard.sh" | sort | tr '\n' ' ')
