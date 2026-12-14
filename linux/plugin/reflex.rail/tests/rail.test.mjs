@@ -2513,6 +2513,9 @@ test("move: queue stepping, file adoption, exit handling, active check, and move
     .toEqual({ outcome: "failed", pane: "newS-1", machine: "vps", why: "didn't come up" })
   expect(plain(Rail.moveExitPlan(1, "", "reflex-move: recovered-pane=none\nreflex-move: t1 did not come back\n", "t1", "vps", {})))
     .toEqual({ outcome: "failed", pane: "", machine: "vps", why: "reflex-move: t1 did not come back" })
+  // MI-09: reflex-move names the pane it came up as, so the moved notification's [Open terminal] opens it.
+  expect(plain(Rail.moveExitPlan(0, "moved\n", "reflex-move: moved-pane=vps/newS-1\n", "t1", "vps", {})))
+    .toEqual({ outcome: "moved", pane: "vps/newS-1", machine: "vps", why: "" })
   expect(plain(Rail.moveExitPlan(143, "cancelled\n", "", "t1", "vps", {})))
     .toEqual({ outcome: "noop", pane: "t1", machine: "vps", why: "" })
 
@@ -2588,9 +2591,50 @@ test("move: queue stepping, file adoption, exit handling, active check, and move
   expect(serviceQml).toContain('"--waiting"')
   expect(serviceQml).toContain('r.state === "gone"')
   expect(serviceQml).toContain('strings.t("notice.movedBody")')
+  expect(serviceQml).toContain('var movedNotice = {')
+  expect(serviceQml).toContain('ipc: "open" }]')
   expect(i18nEn["menu.moveNone"]).not.toMatch(/boat|instabox/i)
   expect(i18nEn["notice.moved"]).toContain("{agent}")
   expect(i18nEn["notice.movedBody"]).toContain("{from}")
+})
+
+test("review round 1: waiting order, cross-fade, preferred place, rail QML wiring", () => {
+  const read = (f) => fs.readFileSync(new URL("../" + f, import.meta.url), "utf8")
+  const ask = (id, pane, at) => ({ id, kind: "ask", pane, at, title: "t", body: "b" })
+  // PK-09: questions follow the rail's waiting order when it is given, the inbox's otherwise.
+  const inbox = [ask(1, "a", 3), ask(2, "b", 2), ask(3, "c", 1)]
+  const panes = (qs) => qs.map((q) => q.pane)
+  expect(panes(Rail.questions(inbox))).toEqual(["a", "b", "c"])
+  expect(panes(Rail.questions(inbox, ["c", "a", "b"]))).toEqual(["c", "a", "b"])
+  expect(panes(Rail.questions(inbox, ["b", "zz"]))).toEqual(["b", "a", "c"])
+  expect(Rail.stepQuestion(inbox, "c", 1, ["c", "a", "b"])).toBe("a")
+  expect(Rail.questionIndex(inbox, "b", ["c", "a", "b"])).toBe(2)
+  expect(Rail.pinNext(inbox, "c", ["c", "a", "b"])).toBe("a")
+  // PK-09: 120 ms content fade only between two questions.
+  expect(Rail.crossFades("a#1", "b#2")).toBe(true)
+  expect(Rail.crossFades("", "b#2")).toBe(false)
+  expect(Rail.crossFades("a#1", "")).toBe(false)
+  expect(Rail.crossFades("a#1", "a#1")).toBe(false)
+  const peekQml = read("Peek.qml")
+  expect(peekQml).toContain("Rail.crossFades(keys.shownKey, panel.codeKey)")
+  expect(peekQml).toContain("Style.duration(120)")
+  // Tooltip place: never a raw id such as "files" for a machine without Files.
+  const remote = { preferred: "files", default: "attach", targets: [{ id: "attach", kind: "herdr", name: "Open terminal" }, { id: "shell", kind: "terminal", name: "Shell (through hc)" }] }
+  expect(plain(Rail.preferredPlace(remote, "files"))).toEqual({ id: "attach", kind: "herdr", name: "Open terminal" })
+  expect(plain(Rail.preferredPlace({ preferred: "shell", targets: remote.targets }, "files")).name).toBe("Shell (through hc)")
+  expect(Rail.preferredPlace(null, "files")).toBe(null)
+  expect(Rail.preferredPlace({ targets: [] }, "files")).toBe(null)
+  expect(read("BarWidget.qml")).toContain("Rail.preferredPlace(list, rail.openInPreferred)")
+  // RC-06: a bead that leaves fades 160 ms before its cell goes.
+  const bar = read("BarWidget.qml")
+  expect(bar).toContain("id: leaveTimer")
+  expect(bar).toContain("interval: Style.duration(160)")
+  expect(bar).toContain("opacity: cell.leaving ? 0")
+  // MI-14: "web ↗" is drawn while reflexd is down (boards 11, 17.8), and says why it cannot open.
+  const inboxQml = read("Inbox.qml")
+  expect(inboxQml).not.toMatch(/id: web\n\s+visible:/)
+  expect(inboxQml).toContain("if (panel.down) panel.webWhy = true")
+  expect(JSON.parse(read("i18n/en.json"))["inbox.webDown"]).toMatch(/reflexd/)
 })
 
 // SettingsView-1.4 / Hotkey-1.1/1.2: the Ask bar's chord, as install.sh

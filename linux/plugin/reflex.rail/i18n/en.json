@@ -254,6 +254,7 @@
   "inbox.nothing": "Nothing waits for you",
   "inbox.nothingDetail": "Replies and notes are a tab away. SUPER+R to ask.",
   "inbox.downDetail": "Questions, replies and notes come back with it.",
+  "inbox.webDown": "web opens through reflexd, which is not running. Start it below, then try again.",
   "inbox.answer": "answer",
   "inbox.notSent": "Couldn't answer \u00b7 {error}",
   "inbox.nextQuestion": "next question",

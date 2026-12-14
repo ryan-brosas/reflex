@@ -211,6 +211,7 @@ JSON
 run t1 --to vps /w/extra
 [ "$code" = 0 ] || fail "an idle move exited $code"
 [ "$(cat "$d/out")" = moved ] || fail "an idle move said: $(cat "$d/out")"
+grep -q '^reflex-move: moved-pane=vps/new' "$d/err" || fail "a finished move did not name the pane it came up as (the notification's Open terminal): $(cat "$d/err")"
 grep -q '^reflex sync vps /w/proj --from \.$' "$LOG" || fail "the project is not synced"
 grep -q '^reflex bring vps /w/extra --from \.$' "$LOG" || fail "what the work needs is not brought"
 grep -q '^reflex creds vps$' "$LOG" || fail "your logins do not go to a machine Reflex made"

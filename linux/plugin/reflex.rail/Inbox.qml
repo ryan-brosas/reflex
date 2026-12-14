@@ -26,6 +26,8 @@ KeyboardPanel {
   readonly property color teal: Qt.lighter(Rail.colour("machine"), 1)
 
   readonly property bool down: !rail || !rail.connected
+  property bool webWhy: false
+  onDownChanged: if (!down) webWhy = false
   readonly property string tab: rail ? rail.inboxTab : "forYou"
   readonly property var counts: rail ? rail.inboxCounts : null
   // The question the card shows, the object itself: reflexd's inboxQuestion
@@ -240,7 +242,6 @@ KeyboardPanel {
 
           Text {
             id: web
-            visible: !panel.down
             textFormat: Text.PlainText
             text: panel.t("inbox.web") + " \u2197"
             color: webHit.containsMouse ? panel.foreground : panel.secondary
@@ -253,7 +254,13 @@ KeyboardPanel {
               anchors.margins: -6
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: if (panel.rail) panel.rail.inboxWeb()
+              // The grant reflex-web opens with comes from reflexd, so while it
+              // is down the click says so (under the start rows) instead of
+              // doing nothing; the link stays where boards 11 and 17.8 draw it.
+              onClicked: {
+                if (panel.down) panel.webWhy = true
+                else if (panel.rail) panel.rail.inboxWeb()
+              }
             }
           }
 
@@ -369,6 +376,17 @@ KeyboardPanel {
           wrapMode: Text.Wrap
           text: panel.t("inbox.downDetail")
           color: panel.secondary
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Text {
+          visible: panel.webWhy
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: panel.t("inbox.webDown")
+          color: panel.amber
           font.family: panel.fontFamily
           font.pixelSize: Style.font.bodySmall
         }

@@ -267,7 +267,7 @@ places() {
   if [ -n "$(ssh_host "$1")" ]; then
     # shellcheck disable=SC2046 # one word per installed editor, fixed names
     for c in $(editors); do
-      if ssh_place "$c"; then printf '%s\t%s\n' "$c" "$(place_name "$c")"; fi
+      if ssh_place "$c"; then printf '%s\t%s\n' "$c" "$(place_name "$c") · over ssh"; fi
     done
   fi
   return 0
