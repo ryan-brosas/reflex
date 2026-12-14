@@ -276,6 +276,14 @@ printf 'sk-live\n' > "$STORE.dev.reflex.jev.gemini"
 run providers
 [ "$(grep -c 'key saved' "$d/out")" = 1 ] || fail "saved-key mark: $(cat "$d/out")"
 grep -q '^  gemini .*key saved' "$d/out" || fail "the saved-key mark is not on gemini: $(cat "$d/out")"
+printf 'sk-live\n' > "$STORE.dev.reflex.jev.gemini"
+run providers --json
+jq -e '.providers | length == 6' "$d/out" > /dev/null || fail "providers --json rows: $(cat "$d/out")"
+jq -e '(.providers[] | select(.id == "gemini") | .keySaved) == true and ([.providers[] | select(.keySaved)] | length) == 1' "$d/out" > /dev/null ||
+  fail "providers --json key mark: $(cat "$d/out")"
+jq -e '([.providers[] | select(.active)] | length) == 1 and .credentialCommand == false' "$d/out" > /dev/null ||
+  fail "providers --json active or command: $(cat "$d/out")"
+! grep -q 'sk-live' "$d/out" || fail "providers --json leaked a key"
 rm -f "$STORE.dev.reflex.jev.gemini"
 
 # An unknown command prints the usage and fails.

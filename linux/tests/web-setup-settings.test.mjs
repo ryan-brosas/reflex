@@ -462,7 +462,7 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
 
   await openPane('routing')
   expect(shell.innerHTML).toContain('data-route-provider="gemini"')
-  expect(shell.innerHTML).toContain('Active')
+  expect(shell.innerHTML).toMatch(/data-route-select="gemini" aria-pressed="true"/)
 
   await openPane('setup')
   const setupHtml = shell.innerHTML
@@ -1153,7 +1153,7 @@ test('General pane wires live settings controls and Reflex daemon section withou
   await w.openPane('general')
   const html = w.shell.innerHTML
   expect(html).toContain('data-setting-toggle="startCore"')
-  expect(html).toContain('data-setting-set="awakeMode"')
+  expect(html).toContain('data-setting-select="awakeMode"')
   expect(html).toContain('data-setting-num="awakeBattery"')
   expect(html).toContain('data-setting-toggle="awakeDisplay"')
   expect(html).toContain('data-general-daemon')
@@ -1191,6 +1191,14 @@ test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove +
     answers: {
       routeKeyOpen: {ok: true, text: 'Opened terminal for gemini'},
       routeKeyRemove: {ok: true, text: 'Removed key for gemini'},
+      routeProviders: {
+        ok: true,
+        data: {
+          providers: ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel'].map((id) => ({id, active: id === 'typesafe', keySaved: id === 'gemini'})),
+          credentialCommand: false,
+          jevVersion: '0.11.2',
+        },
+      },
     },
   })
   await w.openPane('routing')
@@ -1198,7 +1206,7 @@ test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove +
   for (const id of ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel']) {
     expect(html).toContain(`data-route-provider="${id}"`)
   }
-  expect(html).toContain('Active')
+  expect(html).toContain('data-route-select="typesafe" aria-pressed="true"')
   expect(html).toContain('data-setting-toggle="jevLongContext"')
 
   const sel = makeEl('')
@@ -1218,7 +1226,8 @@ test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove +
   keyRm.dataset = {routeKeyRemove: 'gemini'}
   await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-route-key-remove]' ? keyRm : null)}})
   await new Promise((r) => setTimeout(r, 20))
-  expect(w.actionPosts.at(-1)).toEqual({action: 'routeKeyRemove', args: ['gemini']})
+  expect(w.actionPosts.filter((a) => a.action === 'routeKeyRemove').at(-1)).toEqual({action: 'routeKeyRemove', args: ['gemini']})
+  expect(w.actionPosts.at(-1)).toEqual({action: 'routeProviders', args: []})
 
   // Unsupported action falls back to clipboard Copy
   const fb = await bootWebApp({
@@ -1383,10 +1392,10 @@ test('Profiles pane renders account cards with Make default, Sign in, Remove, gr
   const rmBtn = makeEl('')
   rmBtn.dataset = {profRemove: 'claude[work]'}
   await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-remove]' ? rmBtn : null)}})
-  expect(w.shell.innerHTML).toContain('data-prof-remove-yes="claude[work]"')
-  const rmYesBtn = makeEl('')
-  rmYesBtn.dataset = {profRemoveYes: 'claude[work]'}
-  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-remove-yes]' ? rmYesBtn : null)}})
+  expect(w.shell.innerHTML).toContain('Click again to remove it: its login and sessions here are deleted.')
+  expect(w.actionPosts.some((a) => a.action === 'profileRemove')).toBe(false)
+  expect(w.shell.innerHTML).toContain('Finish the sign-in in the terminal that opened')
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-remove]' ? rmBtn : null)}})
   await new Promise((r) => setTimeout(r, 20))
   expect(w.actionPosts.at(-1)).toEqual({action: 'profileRemove', args: ['claude[work]']})
 })
@@ -1468,15 +1477,13 @@ test('Phone, Rail, and Setup (with folded About) panes wire live actions, inline
   expect(w.actionPosts.some((p) => p.action === 'railStatus')).toBe(true)
   expect(w.actionPosts.some((p) => p.action === 'openInList')).toBe(true)
   expect(w.shell.innerHTML).toContain('Not on the bar')
-  expect(w.shell.innerHTML).toContain('Rail installed (disabled).')
+  expect(w.shell.innerHTML).toContain('Put it back and the bar reloads for a moment.')
   expect(w.shell.innerHTML).toContain('data-rail-enable')
   expect(w.shell.innerHTML).toContain('data-setting-select="openIn"')
-  expect(w.shell.innerHTML).toContain('Agent&#39;s terminal')
+  expect(w.shell.innerHTML).toContain('Its terminal')
   expect(w.shell.innerHTML).toContain('Files')
   expect(w.shell.innerHTML).toContain('Ghostty')
   expect(w.shell.innerHTML).toContain('data-setting-toggle="notifyWaiting"')
-  await clickTarget(w, 'data-open-in-refresh')
-  expect(w.actionPosts.filter((p) => p.action === 'openInList').length).toBeGreaterThanOrEqual(2)
   const nwEl = makeEl('')
   nwEl.dataset = {settingToggle: 'notifyWaiting'}
   await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-setting-toggle]' ? nwEl : null)}})
@@ -1491,7 +1498,8 @@ test('Phone, Rail, and Setup (with folded About) panes wire live actions, inline
   await clickTarget(w, 'data-rail-enable')
   expect(w.actionPosts.some((p) => p.action === 'railEnable')).toBe(true)
   await w.shell.dispatch('input', {target: {id: 'feedPrefsRules', value: 'prioritize builds'}})
-  await clickTarget(w, 'data-feed-prefs-save')
+  await w.dispatchDoc('focusout', {target: {id: 'feedPrefsRules'}})
+  await new Promise((r) => setTimeout(r, 20))
   expect(w.settingsPosts.some((p) => p.__feedPrefs && p.__feedPrefs.rules === 'prioritize builds')).toBe(true)
 
   await w.openPane('setup')
@@ -1544,4 +1552,73 @@ test('Mac hub skips Linux-only fontsList, profiles polling, and desktop labels, 
   await linux.tickAwake()
   await linux.fireInterval(15000)
   expect(linux.fetches.length).toBe(fetchesAfterSignout)
+})
+
+test('General pane draws the board 15a words: Running row, hc restart switch, Keep awake pickers, no Start with login', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, settings: {startCore: true, awakeMode: 'always', awakeBattery: 20, awakeDisplay: false}})
+  await w.openPane('general')
+  const html = w.shell.innerHTML
+  expect(html).toContain('Running \u00b7 3 agents')
+  expect(html).toContain('Owns what the rail and this app show.')
+  expect(html).toContain('Start hc again when it stops')
+  expect(html).not.toContain('Start with login')
+  expect(html).toContain('Keep this desktop awake')
+  expect(html).toContain('As long as Reflex runs.')
+  expect(html).toContain('On battery, let it sleep')
+  expect(html).toContain('Keep the screen on too')
+  expect(html).toContain('System follows your Omarchy theme.')
+  expect(html).toMatch(/data-awake-foot>(Awake|Not holding|Let go|Keep awake)/)
+  expect(html).toContain('Where this is kept')
+})
+
+test('a refused save leaves the control as it was and carries the daemon reason for the row detail', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, settings: {startCore: true}, settingsPostError: 'nope'})
+  await w.openPane('general')
+  const tog = makeEl('')
+  tog.dataset = {settingToggle: 'startCore'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-setting-toggle]' ? tog : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.shell.innerHTML).toContain('data-row-err="nope"')
+  expect(w.shell.innerHTML).not.toContain('Retry')
+  expect(w.shell.innerHTML).toMatch(/data-setting-toggle="startCore"/)
+  expect(w.shell.innerHTML).toContain('aria-checked="true" data-setting-toggle="startCore"')
+})
+
+test('Routing gates Gemini and OpenAI below jev-fabric 0.10, flags Update needed, and limits Extended context to TypeSafe', async () => {
+  const answers = {
+    routeProviders: {
+      ok: true,
+      data: {
+        providers: ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel'].map((id) => ({id, active: id === 'gemini', keySaved: id === 'openrouter'})),
+        credentialCommand: true,
+        jevVersion: '0.9.0',
+      },
+    },
+  }
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP, settings: {jevProvider: 'gemini', jevLongContext: false}, answers})
+  await w.openPane('routing')
+  const html = w.shell.innerHTML
+  expect(html).toContain('Needs jev-fabric 0.10')
+  expect(html).toMatch(/data-route-select="gemini" aria-pressed="true" disabled/)
+  expect(html).toContain('Update needed')
+  expect(html).toContain('jev-fabric is too old for Gemini Decision.')
+  expect(html).toContain('data-route-open-setup')
+  expect(html).toContain('TypeSafe only.')
+  expect(html).toMatch(/data-setting-toggle="jevLongContext" disabled/)
+  expect(html).toContain('route-pill cmd')
+  expect(html).toContain('Key saved')
+})
+
+test('Rail pane names the live bead count and the Paper notification copy', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP})
+  await w.openPane('rail')
+  const html = w.shell.innerHTML
+  expect(html).toContain('On the bar \u00b7 3 beads')
+  expect(html).toContain('One bead per agent. Blue working, amber waiting, green done, grey idle.')
+  expect(html).toContain('A waiting bead always opens Peek. Right-click a bead for the rest.')
+  expect(html).toContain('When an agent is waiting')
+  expect(html).toContain('Its last reply. Never for the terminal you\u2019re looking at.')
+  expect(html).toContain('What For You should show')
+  expect(html).not.toContain('data-feed-prefs-save')
+  expect(html).toContain('SUPER')
 })

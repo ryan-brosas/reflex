@@ -26,7 +26,7 @@
   const FALLBACK_URL_RE = /https?:\/\/[^\s<>"'`)\]}]+/g
 
   const TERM_FONT_FAMILY =
-    '"Reflex Mono", "Reflex Symbols", "Reflex Nerd Symbols", "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, monospace'
+    '"JetBrainsMono Nerd Font", "Reflex Mono", "Reflex Symbols", "Reflex Nerd Symbols", "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, monospace'
 
   function buildFontFamily(name) {
     const clean = typeof name === 'string' ? name.replace(/["'\\;{}]/g, '').trim() : ''

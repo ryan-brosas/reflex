@@ -268,6 +268,36 @@ list() {
   done
 }
 
+jev_version() {
+  jevcmd=$(setting REFLEX_JEV)
+  jevcmd=${jevcmd:-jev-fabric}
+  command -v "$jevcmd" > /dev/null 2>&1 || return 0
+  ver=$("$jevcmd" -- --version 2> /dev/null |
+    sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+  [ -n "$ver" ] || ver=$("$jevcmd" --version 2> /dev/null |
+    sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+  printf '%s' "$ver"
+}
+
+providers_json() {
+  rows=''
+  for p in $providers; do
+    if have_key "$p"; then k=true; else k=false; fi
+    if [ "$p" = "$provider" ]; then a=true; else a=false; fi
+    rows=$rows$(printf '{"id":"%s","active":%s,"keySaved":%s}\n' "$p" "$a" "$k")
+  done
+  commandline=$(credential_setting)
+  custom=false
+  if [ -n "$commandline" ]; then
+    case $commandline in
+      '["secret-tool","lookup","service",'*) ;;
+      *) custom=true ;;
+    esac
+  fi
+  printf '%s\n' "$rows" | jq -s --arg ver "$(jev_version)" --argjson custom "$custom" \
+    '{providers: ., credentialCommand: $custom, jevVersion: $ver}'
+}
+
 use() {
   id=${1:-}
   if ! valid "$id"; then
@@ -416,7 +446,7 @@ dry() {
 case "${1:-}" in
   '') state ;;
   state) state ;;
-  providers|list) list ;;
+  providers|list) if [ "${2:-}" = --json ]; then providers_json; else list; fi ;;
   use) use "${2:-}" ;;
   long-context|longctx) long_context "${2:-}" ;;
   credential|command) credential "${2:-}" ;;

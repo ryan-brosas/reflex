@@ -267,8 +267,10 @@ grep -qF "registerLinkProvider" web/xterm-addon-web-links-0.13.0.js ||
 # Linux install marker, so the Mac app's copy of web/ never shows it.
 grep -qF "fetch('ask-key', {cache: 'no-store'})" web/app.js || fail "web Settings does not read ask-key"
 grep -qF 'function renderAskHotkeySection(' web/app.js || fail "no Ask hotkey card"
-grep -qF 'if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)' web/app.js ||
-  fail "the Ask hotkey card is not gated on the Linux install"
+grep -qF 'h += renderAskHotkeySection(askBound)' web/app.js ||
+  fail "the Rail pane does not draw the Ask bar card"
+grep -qF "On a Mac the rail is the tab at the right edge of the screen" web/app.js ||
+  fail "the Ask bar card is not behind the Linux-only rail pane"
 grep -qF 'ipc = "reflex.rail.ask"' web/app.js || fail "the card does not print the bind line"
 
 echo "ok: reflex-web"
