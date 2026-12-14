@@ -125,14 +125,14 @@ function machineQuery(text) {
 function tokensOf(o) {
   return {
     machine: String(o && o.machine || ""), harness: String(o && o.harness || ""),
-    newFolder: !!(o && o.newFolder), resume: !!(o && o.resume)
+    newFolder: !!(o && o.newFolder), resume: !!(o && o.resume), try: !!(o && o.try)
   }
 }
 
 // The token set last, as it shows, or "".
 function lastToken(t) {
   var k = tokensOf(t)
-  return k.resume ? "/resume" : k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? (k.machine === "." ? "@here" : "@" + k.machine) : ""
+  return k.try ? "/try" : k.resume ? "/resume" : k.newFolder ? "/new" : k.harness ? "/" + k.harness : k.machine ? (k.machine === "." ? "@here" : "@" + k.machine) : ""
 }
 
 // Backspace on an empty field: the last token off (/resume, then /new,
@@ -140,7 +140,8 @@ function lastToken(t) {
 // resumeOnly off first, after the images (CommandBar.swift:483).
 function dropToken(t) {
   var k = tokensOf(t)
-  if (k.resume) k.resume = false
+  if (k.try) k.try = false
+  else if (k.resume) k.resume = false
   else if (k.newFolder) k.newFolder = false
   else if (k.harness) k.harness = ""
   else if (k.machine) k.machine = ""
@@ -154,6 +155,7 @@ function dropToken(t) {
 function removeToken(t, which) {
   var k = tokensOf(t)
   if (which === "newFolder" && k.newFolder) k.newFolder = false
+  else if (which === "try" && k.try) k.try = false
   else if (which === "resume" && k.resume) k.resume = false
   else if ((which === "harness" || which === "machine") && k[which]) k[which] = ""
   else return null
@@ -171,7 +173,7 @@ function modeOf(text, tokens, images) {
   // /resume: the words filter earlier sessions, and nothing else comes up
   // (CommandModel.mode, CommandBar.swift:338).
   if (k.resume) return "search"
-  if (k.newFolder || k.harness || numberOf(images) > 0) return "ask"
+  if (k.try || k.newFolder || k.harness || numberOf(images) > 0) return "ask"
   return looksLikeProse(text) ? "ask" : "search"
 }
 
@@ -476,6 +478,7 @@ function commands(o) {
     out.push({ token: "/new", apply: { newFolder: true } })
     out.push({ token: "/folder", apply: { folder: true } })
   }
+  out.push({ token: "/try", apply: { try: true } })
   return out
 }
 
@@ -494,6 +497,7 @@ function commandRow(c, o, w) {
     : a.newFolder ? (w["ask.cmdNew"] || "")
     : a.folder ? (w["ask.cmdFolder"] || "")
     : a.resume ? (w["ask.cmdResume"] || "")
+    : a.try ? (w["ask.cmdTry"] || "")
     : Rail.fill(w["ask.cmdMachine"], { machine: mLabel }) + (away ? " \u00b7 " + (w["ask.away"] || "away") : "")
   return {
     id: "c:" + c.token, kind: "command", icon: a.machine ? "machine" : "command", apply: a, title: c.token, detail: detail,
@@ -532,6 +536,7 @@ function tokenOf(text, o) {
     if (cs[i].apply.harness) k.harness = cs[i].apply.harness
     if (cs[i].apply.newFolder) k.newFolder = true
     if (cs[i].apply.resume) k.resume = true
+    if (cs[i].apply.try) k.try = true
     return { tokens: k, rest: "" }
   }
   if (k.machine && k.machine !== ".") {
@@ -579,6 +584,7 @@ function placeholder(tokens, w, images) {
   var k = tokensOf(tokens)
   if (numberOf(images) > 1) return w["ask.placeholderImages"] || ""
   if (numberOf(images) === 1) return w["ask.placeholderImage"] || ""
+  if (k.try) return w["ask.placeholderTry"] || ""
   if (k.newFolder) return w["ask.placeholderNew"] || ""
   if (k.resume) return w["ask.placeholderResume"] || ""
   if (k.harness) {
@@ -1156,7 +1162,8 @@ function resumeRow(p, w, bp, machines) {
     : ""
   var machine = machineOfPath(p.cwd) || ""
   var st = machine !== "" ? machineState(machines, machine) : ""
-  var away = st !== "" && st !== "connected" ? Rail.fill(w["ask.pastDown"], { machine: machine }) : ""
+  var gone = st !== "" && st !== "connected"
+  var away = gone ? Rail.fill(w["ask.pastDown"], { machine: machine }) : ""
   return {
     id: "r:" + p.id,
     kind: "resume",
@@ -1173,6 +1180,8 @@ function resumeRow(p, w, bp, machines) {
     mark: "",
     bp: typeof bp === "number" ? bp : null,
     pick: false,
+    dim: gone,
+    away: gone,
     label: p.spec + " \u00b7 " + p.folder + (machine ? " on " + machine : ""),
     header: ""
   }
@@ -1285,6 +1294,11 @@ function dryOf(o, words) {
       verdict: newVerdict,
       target: newTarget,
       ms: null,
+      msLabel: noMs + " ms",
+      failed: false,
+      unsure: true,
+      reason: "",
+      rows: [],
       status: Rail.fill(w["ask.dryHead"] || "{verdict} \u2192 {target}", { verdict: newVerdict, target: newTarget }),
       meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: noMs }),
       line: Rail.fill(w["ask.dryLine"] || "{verdict} \u2192 {target} \u00b7 {ms} \u00b7 dry run, nothing sent", { verdict: newVerdict, target: newTarget, ms: noMs })
@@ -1298,6 +1312,11 @@ function dryOf(o, words) {
       verdict: "",
       target: "",
       ms: null,
+      msLabel: noMs + " ms",
+      failed: true,
+      unsure: false,
+      reason: "",
+      rows: [],
       status: w["ask.dryNoRank"] || "No ranking",
       meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: noMs }),
       line: Rail.fill(w["ask.dryFailed"] || "No ranking \u00b7 {ms} \u00b7 dry run, nothing sent", { ms: noMs })
@@ -1315,10 +1334,48 @@ function dryOf(o, words) {
     verdict: verdict,
     target: target,
     ms: ms,
+    msLabel: msText,
+    failed: false,
+    unsure: !go,
+    reason: dryReason(o),
+    rows: dryRows(r, go, o),
     status: Rail.fill(w["ask.dryHead"] || "{verdict} \u2192 {target}", { verdict: verdict, target: target }),
     meta: Rail.fill(w["ask.dryMeta"] || "{ms} \u00b7 dry run, nothing sent", { ms: msText }),
     line: Rail.fill(w["ask.dryLine"] || "{verdict} \u2192 {target} \u00b7 {ms} \u00b7 dry run, nothing sent", { verdict: verdict, target: target, ms: msText })
   }
+}
+
+var MAX_DRY_ROWS = 4
+
+function dryRows(r, go, o) {
+  var ranked = r && Array.isArray(r.ranked) ? r.ranked : []
+  var out = []
+  for (var i = 0; i < ranked.length && out.length < MAX_DRY_ROWS; i++) {
+    var x = ranked[i]
+    if (!x || typeof x.bp !== "number" || !isFinite(x.bp)) continue
+    var a = x.action || {}
+    var icon = a.type === "resume" ? "past" : a.type === "spawn" ? "new" : "live"
+    var id = a.type === "resume" && a.session ? "r:" + a.session : a.type === "spawn" && a.cwd ? "f:" + a.cwd : a.pane ? "s:" + a.pane : ""
+    var text = bareLabel(x.label)
+    if (text === "" && id !== "") text = pickName(o, id)
+    var bp = Math.max(0, Math.min(10000, x.bp))
+    out.push({ icon: icon, label: Rail.clip(text, 80), bp: bp, pct: Math.round(bp / 100), first: out.length === 0, violet: out.length === 0 && go })
+  }
+  return out
+}
+
+function verbsOf(mode) {
+  if (mode === "fork") return { going: "ask.forking", gone: "ask.forked" }
+  if (mode === "attach") return { going: "ask.attaching", gone: "ask.attached" }
+  return { going: "ask.resuming", gone: "ask.resumed" }
+}
+
+function resumeFailure(agent, detail, words) {
+  var w = words || {}
+  var d = String(detail === undefined || detail === null ? "" : detail).replace(/\s+/g, " ").trim()
+  var gone = d === "" || /no (such |saved )?(session|conversation)|session[^.]*(not found|missing|gone|does not exist|doesn't exist)|not found|no longer|could not find|couldn't find/i.test(d)
+  var why = gone ? Rail.fill(w["ask.resumeGone"] || "{kind} no longer has that session.", { kind: splitSpec(String(agent || "it")).kind }) : Rail.clip(d, 120)
+  return Rail.fill(w["ask.resumeFailed"] || "Couldn\u2019t bring it back: {why}", { why: why })
 }
 
 // TypeSafe's reason line for a dry run (CommandBar / RoutingPane).
@@ -1605,7 +1662,7 @@ function headers(list, mode, pickOnTop, unsure, w) {
 // The words are worth a TypeSafe call (and reflexd is there to make it).
 function wantsAnswer(mode, request, tokens, offline) {
   // /new: the pick is yours already; a ranking would be money for nothing.
-  if (offline || (tokens && tokens.newFolder)) return false
+  if (offline || (tokens && (tokens.newFolder || tokens.try))) return false
   return mode === "ask" && String(request || "").length >= MIN_ASK
 }
 
@@ -1650,7 +1707,9 @@ function enterPlan(o) {
   var r = o.selected
   // Copying images to a machine counts as on its way: Enter again would start
   // the copy over while its process is running (board 9, state 4).
-  if (o.phase === "copying" || o.phase === "sending" || o.phase === "sent" || !r) return { act: "none" }
+  if (o.phase === "copying" || o.phase === "sending" || o.phase === "sent") return { act: "none" }
+  if (o.try && o.mode === "ask") return { act: "try" }
+  if (!r) return { act: "none" }
   var kind = o.kind || "pi"
   if (o.mode === "commands" || o.mode === "machines") {
     return r.kind === "command" ? { act: "apply", apply: r.apply } : { act: "none" }
@@ -1663,6 +1722,7 @@ function enterPlan(o) {
   if (r.kind === "chooseFolder") return { act: "choose" }
   // An away machine cannot start a new session: shake and keep the request.
   if (o.away && (r.kind === "folder" || r.kind === "newFolder")) return { act: "away" }
+  if (r.kind === "resume" && r.away) return { act: "away", machine: r.chip }
   // With an image and no words, Enter sends the image: there is something to
   // do with it (board 9, state 1).
   if (o.mode === "search" || (!o.request && !o.images)) {
@@ -1808,6 +1868,12 @@ function footer(o, words) {
   // words: a command, or the folder picker (CommandBar.swift:1643).
   var enterable = o.text || numberOf(o.images) > 0 || (o.selected && (o.selected.kind === "chooseFolder" || o.selected.kind === "command"))
   if (typing && enterable && o.selected && !o.armed && !o.problem && !o.imagesBlocked && !awayBlocked && (!o.offline || opens)) out.enter = enterLabel(o.mode, o.selected, w, o.kind, o.naming)
+  var openWhat = function () {
+    var s = o.selected
+    if (!s || s.kind !== "resume") return w["ask.open"] || ""
+    var how = s.mode === "attach" ? w["ask.attach"] : s.mode === "fork" ? w["ask.fork"] : w["ask.resume"]
+    return String(how || "").toLowerCase()
+  }
   var hasDry = typeof o.dry === "string" ? o.dry !== "" : !!(o.dry && (o.dry.status || o.dry.line))
   if (o.armed) warn(Rail.fill(w["ask.closeAgain"], { key: CLOSE_KEY, label: o.armed }))
   // An image the machine can't take: the send stops, and the footer says why
@@ -1829,7 +1895,16 @@ function footer(o, words) {
   } else if (o.naming && typing) out.hints.push({ key: "esc", what: w["ask.keepLooking"] || "" })
   // Board 9, state 6: a draft back with ctrl+z, words and images both.
   else if (o.restored && o.text) out.status = w["ask.requestBack"] || ""
-  else if (o.mode === "commands") {
+  else if (o.try && o.mode === "ask") {
+    if (o.thinking || hasDry) {
+      out.status = w["ask.dryFooter"] || ""
+      out.enter = hasDry ? (w["ask.routeAgain"] || "") : ""
+    } else {
+      out.hints.push({ key: "enter", what: w["ask.tryRoute"] || "" })
+      out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: "/try" }) })
+      out.enter = typing && (o.text || numberOf(o.images) > 0) ? (w["ask.tryEnter"] || "") : ""
+    }
+  } else if (o.mode === "commands") {
     out.hints.push({ key: "\u2191\u2193", what: w["ask.choose"] || "" })
     out.hints.push({ key: "@", what: w["ask.machinesHint"] || "" })
   } else if (o.mode === "machines") {
@@ -1883,14 +1958,14 @@ function footer(o, words) {
         out.hints.push({ key: "ctrl+enter", what: w["ask.sendOpen"] || "" })
         out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: "/" + tokenLabel(o.lastToken.slice(1)) }) })
       } else {
-        if (o.count > 0) out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+        if (o.count > 0) out.hints.push({ key: "enter", what: openWhat() })
         if (o.mode === "search" && o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
         out.hints.push({ key: "backspace", what: Rail.fill(w["ask.drop"], { token: o.lastToken }) })
         if (defaultOnly) out.hints.push({ key: "", what: Rail.fill(w["ask.defaultHint"], { machine: o.defaultMachine }) })
         else out.hints.push({ key: "/", what: w["ask.commandsHint"] || "" })
       }
     } else if (o.mode === "search") {
-      out.hints.push({ key: "enter", what: w["ask.open"] || "" })
+      out.hints.push({ key: "enter", what: openWhat() })
       if (o.selected && o.selected.kind === "session") out.hints.push({ key: CLOSE_KEY, what: w["ask.close"] || "" })
       if (o.selected && o.selected.kind === "resume") out.hints.push({ key: "ctrl+enter", what: w["ask.forkInstead"] || "" })
       out.hints.push({ key: "", what: w["ask.typeRequest"] || "" })
@@ -2171,7 +2246,7 @@ if (typeof module !== "undefined") {
     closeHold: closeHold, stillListed: stillListed, without: without,
     machineOfPath: machineOfPath, validPath: validPath, leaf: leaf, plain: plain, folders: folders,
     found: found, folderMatches: folderMatches, bpOf: bpOf, localNamed: localNamed, pickOf: pickOf, confident: confident,
-    DRY_KEY: DRY_KEY, dryOf: dryOf, dryReason: dryReason, isWarmingError: isWarmingError, needsRoutingSetup: needsRoutingSetup, pickName: pickName, bareLabel: bareLabel,
+    DRY_KEY: DRY_KEY, dryOf: dryOf, dryReason: dryReason, verbsOf: verbsOf, resumeFailure: resumeFailure, isWarmingError: isWarmingError, needsRoutingSetup: needsRoutingSetup, pickName: pickName, bareLabel: bareLabel,
     pastsOf: pastsOf, pastMatches: pastMatches, resumeRow: resumeRow, pastMode: pastMode, pastAgo: pastAgo,
     pastById: pastById, pastOfAction: pastOfAction, MAX_PASTS: MAX_PASTS, MAX_RESUME_ROWS: MAX_RESUME_ROWS,
     MAX_ASK_RESUME: MAX_ASK_RESUME,

@@ -11,6 +11,8 @@ subject=$PWD/linux/bin/reflex-image
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/bin" "$d/run" "$d/tmp" "$d/clip"
+mkdir -p "$d/data"
+export REFLEX_DATA="$d/data"
 export XDG_RUNTIME_DIR="$d/run" TMPDIR="$d/tmp" CLIP_DIR="$d/clip" LOG="$d/log" D="$d"
 export PATH="$d/bin:$PATH"
 : > "$LOG"
@@ -49,6 +51,11 @@ echo "hc $*" >> "$LOG"
 cat > "$D/hc-stdin"
 [ -n "${STUB_HC_FAIL:-}" ] && exit 1
 printf '/tmp/Reflex/image-1a2b3c4d.png\n'
+EOF
+cat > "$d/bin/ssh" <<'EOF'
+#!/bin/sh
+echo "ssh $*" >> "$LOG"
+cat > "$D/ssh-stdin"
 EOF
 chmod +x "$d/bin"/*
 
@@ -202,5 +209,27 @@ out=$(STUB_HC_FAIL=1 "$subject" --on vps "$d/src/a.png" 2> "$d/err") || status=$
 [ "$status" = 5 ] || fail "a failed copy exited $status, not 5"
 [ -z "$out" ] || fail "a failed copy gave $out"
 grep -q 'could not copy' "$d/err" || fail "no word about the failed copy: $(cat "$d/err")"
+
+# hc failing but the machine has an ssh target: the same copy goes over ssh.
+printf '{"rows":[{"id":"1","key":"vps","label":"vps","target":"me@vps.example"}]}' > "$d/data/machines.json"
+cat > "$d/bin/ssh" <<'EOF'
+#!/bin/sh
+echo "ssh $*" >> "$LOG"
+cat > "$D/ssh-stdin"
+printf '/tmp/Reflex/image-1a2b3c4d.png\n'
+EOF
+reset
+status=0
+out=$(STUB_HC_FAIL=1 "$subject" --on vps "$d/src/a.png" 2> "$d/err") || status=$?
+[ "$status" = 0 ] || fail "ssh fallback exited $status: $(cat "$d/err")"
+[ "$out" = "/tmp/Reflex/image-1a2b3c4d.png" ] || fail "ssh fallback gave $out"
+grep -q '^ssh -o BatchMode=yes -o ConnectTimeout=10 -- me@vps.example ' "$LOG" || fail "no ssh call: $(cat "$LOG")"
+[ "$(cat "$d/ssh-stdin")" = PNGDATA ] || fail "the file did not go over ssh"
+printf '{"rows":[{"key":"vps","label":"vps","target":"-oProxyCommand=x"}]}' > "$d/data/machines.json"
+reset
+status=0
+out=$(STUB_HC_FAIL=1 "$subject" --on vps "$d/src/a.png" 2> "$d/err") || status=$?
+[ "$status" = 5 ] || fail "an option-looking target exited $status, not 5"
+! grep -q '^ssh ' "$LOG" || fail "ssh ran with a bad target"
 
 echo "ok: reflex-image"

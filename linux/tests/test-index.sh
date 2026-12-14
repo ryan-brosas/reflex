@@ -23,6 +23,8 @@ export REFLEX_DATA="$d/data"
 export LOG="$d/log"
 export STATE="$d/state.json"
 export BG="$d/bg.json"
+export REFLEX_PROC="$d/proc"
+mkdir -p "$d/proc"
 mkdir -p "$d/bin" "$REFLEX_DATA" "$HOME"
 export PATH="$d/bin:$PATH"
 : > "$LOG"
@@ -440,5 +442,19 @@ fi
 HOME="$d3/home" REFLEX_DATA="$d3/data" REFLEX_NOW=$((c_epoch + 10800)) PATH="$d/bin:$PATH" sh "$subject" || fail "cache run 2 failed"
 [ "$(awk -F '\t' '$2 == "cache1" { print $6 }' "$d3/data/sessions.tsv")" = 3 ] || fail "cached row did not recompute age_hours"
 rm -rf "$d3"
+
+# A session of any harness that a process outside herdr is running is elsewhere
+# (it forks); one nobody has open stays past.
+d4=$(mktemp -d)
+mkdir -p "$d4/data" "$d4/home/.claude/projects/p" "$d4/proc/4242"
+for id in openelsewhere0001 closedsession0002; do
+  printf '{"type":"user","cwd":"/w/app","message":{"role":"user","content":"Session %s"}}\n' "$id" \
+    > "$d4/home/.claude/projects/p/$id.jsonl"
+done
+printf 'pi\0--session\0openelsewhere0001\0' > "$d4/proc/4242/cmdline"
+HOME="$d4/home" REFLEX_DATA="$d4/data" REFLEX_PROC="$d4/proc" PATH="$d/bin:$PATH" sh "$subject" || fail "elsewhere run failed"
+[ "$(awk -F '\t' '$2 == "openelsewhere0001" { print $7 }' "$d4/data/sessions.tsv")" = elsewhere ] || fail "an open session was not marked elsewhere: $(cat "$d4/data/sessions.tsv")"
+[ "$(awk -F '\t' '$2 == "closedsession0002" { print $7 }' "$d4/data/sessions.tsv")" = past ] || fail "a closed session left past: $(cat "$d4/data/sessions.tsv")"
+rm -rf "$d4"
 
 echo "ok: index"

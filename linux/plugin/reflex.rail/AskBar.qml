@@ -80,7 +80,9 @@ Item {
       "move.here",
       "ask.placeholderResume", "ask.cmdResume", "ask.resumeGroup", "ask.resume", "ask.fork", "ask.forkInstead", "ask.attach",
       "ask.resumeSend", "ask.pastRunning", "ask.pastBackground", "ask.pastElsewhere", "ask.pastDown",
-      "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resumingLabel", "ask.forkingLabel", "ask.attachingLabel",
+      "ask.minAgo", "ask.hAgo", "ask.dAgo", "ask.resuming", "ask.resumed", "ask.forking", "ask.forked", "ask.attaching", "ask.attached", "ask.startingVerb",
+      "ask.sending", "ask.sent", "ask.resumeAway", "ask.resumeFailed", "ask.resumeGone", "ask.cmdTry", "ask.placeholderTry", "ask.tryRoute", "ask.tryEnter",
+      "ask.dryFooter", "ask.routeAgain",
       "ask.tryRouting", "ask.dryRoute", "ask.dryAsk", "ask.dryNew", "ask.dryNone", "ask.dryNoMs",
       "ask.dryHead", "ask.dryNoRank", "ask.dryMeta", "ask.dryLine", "ask.dryFailed", "ask.dryRequest",
       "ask.setupRouting"]
@@ -98,7 +100,8 @@ Item {
   property bool tokNew: false
   // /resume: the words search earlier sessions, and nothing else comes up.
   property bool tokResume: false
-  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume })
+  property bool tokTry: false
+  readonly property var tokens: ({ machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume, try: tokTry })
   // Settings → Machines' default target, the @ token a fresh bar starts with
   // (CommandBar.defaultMachine, CommandBar.swift:119, set on reset at :215).
   readonly property string defaultMachine: service ? service.defaultMachine : ""
@@ -144,14 +147,15 @@ Item {
   property var answer: null
   property string answerText: ""
   readonly property bool fresh: answer !== null && request !== "" && answerText === request
-  readonly property string rawPick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew, keyword: service ? service.newKeyword : "" }) : ""
+  readonly property string rawPick: tokTry ? "" : truePick
+  readonly property string truePick: opened ? Ask.pickOf({ mode: mode, request: request, answer: answer, answerText: answerText, local: localFolders, indexed: !indexing, machine: tokMachine, newFolder: tokNew, keyword: service ? service.newKeyword : "" }) : ""
   readonly property bool sure: Ask.confident({ answer: answer, answerText: answerText, request: request }, rawPick)
   // The order when you last chose a row yourself: an answer landing after
   // that adds its weights but moves nothing under you, until you type.
   property var held: null
   readonly property var rows: naming && frozen ? frozen : opened ? Ask.rows({
     mode: mode, request: request, sessions: listed, moveSessions: moveListed, pasts: service ? service.pasts : [],
-    resumeOnly: tokResume, folders: localFolders, answer: answer, answerText: answerText,
+    resumeOnly: tokResume, folders: localFolders, answer: tokTry ? null : answer, answerText: answerText,
     kind: kind, home: home, pick: rawPick, unsure: rawPick !== "" && !sure, held: held,
     harnesses: service ? service.harnesses : [], harness: service ? service.harness : "pi", manual: tokHarness !== "",
     machines: service ? service.machineList : [], machine: tokMachine, hasHere: hasRemoteMove, newFolder: tokNew, parent: newParent,
@@ -187,6 +191,22 @@ Item {
   // A dry run's line (RoutingPane's Try routing, on DRY_KEY): where Enter
   // would send the words, how long TypeSafe took, and why.
   property var dryData: null
+  property string dryWords: ""
+  readonly property bool dryStale: dryData !== null && dryWords !== request
+  readonly property bool dryShown: dryData !== null && !busy
+  readonly property bool dryAsking: tokTry && dryWhenReady && dryData === null && !busy
+  readonly property bool resumeReading: tokResume && mode === "search" && rows.length === 0 && !!service && service.connected && service.pastsReads === 0 && service.pasts.length === 0
+  readonly property bool resumeEmpty: tokResume && mode === "search" && request === "" && rows.length === 0 && !resumeReading
+  readonly property bool noteShown: dryAsking || dryShown || resumeReading || resumeEmpty
+  function showDry() {
+    dryData = dryResult()
+    dryWords = request
+  }
+  function dismissDry() {
+    dryData = null
+    dryWhenReady = false
+    field.forceActiveFocus()
+  }
   readonly property string dry: dryData ? dryData.line : ""
   readonly property string dryReason: dryData ? Ask.dryReason({
     mode: mode, request: request, answer: answer, answerText: answerText
@@ -256,6 +276,9 @@ Item {
   // and changes nothing here.
   property string phase: "typing"
   property string phaseLabel: ""
+  property string phaseVerb: ""
+  property string phaseDoneVerb: ""
+  property var pendingResume: null
   property string failure: ""
   property bool addedNote: false
   property int ticket: 0
@@ -269,7 +292,7 @@ Item {
     phase: phase, failure: failure, mode: mode, text: request, count: rows.length, found: Ask.found(rows), selected: selected,
     armed: armed !== "" ? armedLabel : "", problem: problem, multiline: field.lineCount > 1, thinking: thinking,
     indexing: indexing, answer: fresh ? answer : null, unsure: unsure, kind: kind, naming: naming,
-    lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
+    try: tokTry, lastToken: Ask.lastToken(tokens), defaultMachine: defaultMachine, away: machineAway ? tokMachine : "",
     machinesReading: !!(service && service.machinesReading),
     offline: offline, images: images.length, imagesBlocked: imageProblem,
     dry: dryData, restored: restoredNow, lost: service && service.unsent ? Ask.summary(service.unsent) : ""
@@ -343,6 +366,8 @@ Item {
     tokHarness = k.harness
     tokNew = k.newFolder
     tokResume = !!k.resume
+    tokTry = !!k.try
+    if (!tokTry) dryData = null
     field.text = rest
     field.cursorPosition = field.length
     userPicked = false
@@ -547,6 +572,7 @@ Item {
     tokHarness = ""
     tokNew = false
     tokResume = false
+    tokTry = false
     images = []
     imageProblem = ""
     restoredNow = false
@@ -614,6 +640,8 @@ Item {
   // directly (keeping the draft for ctrl+z, CommandBar.swift:1229-1233).
   function clearOrClose() {
     if (naming) stopNaming()
+    else if (tokTry && dryData !== null) dismissDry()
+    else if (tokTry && field.text !== "") field.text = ""
     else if (phase === "failed") {
       phase = "typing"
       failure = ""
@@ -635,7 +663,7 @@ Item {
     dryRetryTimer.stop()
     queued = false
     thinking = false
-    dryData = null
+    if (!tokTry) dryData = null
     dryWhenReady = false
     dryRetries = 0
     generation++
@@ -707,7 +735,7 @@ Item {
   // The dry run's result, for the words as they are and the answer they have.
   function dryResult() {
     return Ask.dryOf({
-      mode: mode, request: request, pick: rawPick, rows: rows,
+      mode: mode, request: request, pick: truePick, rows: rows,
       answer: answer, answerText: answerText, newFolder: tokNew, machine: tokMachine
     }, words)
   }
@@ -745,7 +773,7 @@ Item {
     if (tokNew && !tokMachine) {
       dryWhenReady = false
       askPause.stop()
-      dryData = dryResult()
+      showDry()
       return dry !== "" ? "dry" : "nothing"
     }
     if (!fresh) {
@@ -756,7 +784,7 @@ Item {
       return dryWhenReady ? "asking" : (dry !== "" ? "dry" : "nothing")
     }
     dryWhenReady = false
-    dryData = dryResult()
+    showDry()
     return dry !== "" ? "dry" : "nothing"
   }
 
@@ -787,7 +815,7 @@ Item {
       else nudge()
     } else if (dryWhenReady) {
       dryWhenReady = false
-      dryData = dryResult()
+      showDry()
     }
   }
 
@@ -807,7 +835,9 @@ Item {
       nudge()
       return "offline"
     }
+    if (plan.act === "try") return dryRoute()
     if (plan.act === "away") {
+      if (plan.machine) problem = Rail.fill(t("ask.resumeAway"), { machine: plan.machine })
       nudge()
       return "away"
     }
@@ -816,7 +846,7 @@ Item {
         chooseFolder()
         return "choosing"
       }
-      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
+      var k = { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume, try: tokTry }
       if (plan.apply.machine) {
         k.machine = plan.apply.machine
         k.newFolder = false
@@ -824,6 +854,7 @@ Item {
       if (plan.apply.harness) k.harness = plan.apply.harness
       if (plan.apply.newFolder) k.newFolder = true
       if (plan.apply.resume) k.resume = true
+      if (plan.apply.try) k.try = true
       applyTokens(k, "")
       // /resume's list is read again as it is applied (CommandBar.swift:457).
       if (plan.apply.resume && service) service.refreshPasts()
@@ -1063,6 +1094,8 @@ Item {
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
+    phaseVerb = ""
+    phaseDoneVerb = ""
     failure = ""
     addedNote = false
     service.touch(pane)
@@ -1092,6 +1125,8 @@ Item {
     var tk = ++ticket
     phase = "sending"
     phaseLabel = label
+    phaseVerb = t("ask.startingVerb")
+    phaseDoneVerb = t("ask.started")
     failure = ""
     addedNote = addedNew
     // kind is the token's spec when there is one; manual says so, and a
@@ -1105,7 +1140,7 @@ Item {
       }
       if (isNew) root.service.reindexSoon()
       if (!root.opened) root.clearRequest()
-      root.done(addedNew ? Ask.startedLabel(k, path) : Rail.fill(root.t("ask.starting"), { label: label }))
+      root.done(addedNew ? Ask.startedLabel(k, path) : label)
     })
   }
 
@@ -1122,6 +1157,9 @@ Item {
     var tk = ++ticket
     phase = "sending"
     phaseLabel = plan.label
+    var verbs = Ask.verbsOf(plan.mode)
+    phaseVerb = t(verbs.going)
+    phaseDoneVerb = t(verbs.gone)
     failure = ""
     addedNote = false
     service.resume({
@@ -1129,10 +1167,11 @@ Item {
       text: text, label: plan.label, profile: plan.profile || "", background: plan.past === "background"
     }, !!openAfter, function (id, error) {
       if (tk !== root.ticket) return
-      if (id < 0) return root.fail(Rail.fill(root.t("ask.noReply"), { error: error }))
-      if (!root.opened) root.clearRequest()
-      var key = plan.mode === "fork" ? "ask.forkingLabel" : plan.mode === "attach" ? "ask.attachingLabel" : "ask.resumingLabel"
-      root.done(Rail.fill(root.t(key), { label: plan.label }))
+      if (id < 0) return root.fail(Ask.resumeFailure(plan.agent, error, root.words))
+      root.pendingId = id
+      root.pendingResume = plan
+      receiptWait.restart()
+      root.checkReceipt()
     })
   }
 
@@ -1154,7 +1193,7 @@ Item {
     choosePlan = {
       words: wordsNow, restore: restoreNow, images: Ask.imagePaths(images), kind: kind,
       pick: wordsNow !== "" ? rawPick : "", answerText: wordsNow !== "" ? answerText : "",
-      tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume }
+      tokens: { machine: tokMachine, harness: tokHarness, newFolder: tokNew, resume: tokResume, try: tokTry }
     }
     choosing = true
     problem = ""
@@ -1250,6 +1289,7 @@ Item {
         tokHarness = tk.harness
         tokNew = tk.newFolder
         tokResume = !!tk.resume
+        tokTry = !!tk.try
         images = Ask.imagePaths(plan.images)
         field.text = String(plan.restore || plan.words || "")
       }
@@ -1285,6 +1325,7 @@ Item {
     for (var i = 0; i < rs.length; i++) {
       if (!rs[i] || rs[i].id !== pendingId) continue
       if (rs[i].ok) delivered()
+      else if (pendingResume) fail(Ask.resumeFailure(pendingResume.agent, String(rs[i].detail || ""), words))
       else fail(String(rs[i].detail || ""))
       return
     }
@@ -1292,6 +1333,14 @@ Item {
 
   function delivered() {
     receiptWait.stop()
+    if (pendingResume) {
+      var resumed = pendingResume
+      pendingResume = null
+      pendingId = -1
+      if (!opened) clearRequest()
+      done(resumed.label)
+      return
+    }
     var pane = pendingPane
     pendingId = -1
     service.bump(pane)
@@ -1309,6 +1358,7 @@ Item {
   function fail(message) {
     receiptWait.stop()
     pendingId = -1
+    pendingResume = null
     phase = "failed"
     failure = Rail.clip(Rail.redact(message, service ? service.token : ""), 200)
     nudge()
@@ -1491,6 +1541,7 @@ Item {
     if (name === Ask.DRY_KEY) return dryRoute()
     // Send, then open the terminal (in a lookup Enter already opens it); on
     // an earlier session in a lookup, a fork instead (CommandBar.forkSelected).
+    if (name === "ctrl+enter" && tokTry) return "nothing"
     if (name === "ctrl+enter") return mode === "search" ? submit(true, true) : submit(true)
     if (name === "up" || name === "backtab" || name === "ctrl+p") { move(-1); return "ok" }
     if (name === "down" || name === "tab" || name === "ctrl+n") { move(1); return "ok" }
@@ -1889,9 +1940,9 @@ Item {
               id: tokenRow
               x: chipRow.visible ? chipRow.width + 6 : 0
               anchors.verticalCenter: parent.verticalCenter
-              height: 20
+              height: 24
               spacing: 6
-              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew || root.tokResume
+              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew || root.tokResume || root.tokTry
 
               Repeater {
                 model: {
@@ -1904,6 +1955,7 @@ Item {
                   if (root.tokHarness !== "") out.push({ text: "/" + Ask.tokenLabel(root.tokHarness), tone: root.violet, which: "harness" })
                   if (root.tokNew) out.push({ text: "/new", tone: Rail.colour("done"), which: "newFolder" })
                   if (root.tokResume) out.push({ text: "/resume", tone: Rail.colour("working"), which: "resume" })
+                  if (root.tokTry) out.push({ text: "/try", tone: root.foreground, which: "try" })
                   return out
                 }
 
@@ -1911,22 +1963,43 @@ Item {
                 Rectangle {
                   id: pill
                   required property var modelData
-                  width: tokenText.implicitWidth + removeText.implicitWidth + 20
-                  height: 20
+                  width: tokenText.implicitWidth + removeText.implicitWidth + 22
+                  height: 24
                   radius: Style.cornerRadius > 0 ? 4 : 0
                   opacity: modelData.dim ? 0.5 : 1
-                  color: root.fade(modelData.tone, pillHover.containsMouse ? 0.34 : 0.24)
+                  color: root.fade(modelData.tone, pillHover.containsMouse ? 0.28 : 0.18)
+                  border.width: modelData.which === "try" ? 0 : 1
+                  border.color: root.fade(modelData.tone, 0.4)
+
+                  Shape {
+                    anchors.fill: parent
+                    visible: pill.modelData.which === "try"
+                    preferredRendererType: Shape.CurveRenderer
+                    ShapePath {
+                      strokeColor: root.fade(pill.modelData.tone, 0.4)
+                      strokeWidth: 1
+                      strokeStyle: ShapePath.DashLine
+                      dashPattern: [3, 2]
+                      fillColor: "transparent"
+                      startX: 0.5
+                      startY: 0.5
+                      PathLine { x: pill.width - 0.5; y: 0.5 }
+                      PathLine { x: pill.width - 0.5; y: pill.height - 0.5 }
+                      PathLine { x: 0.5; y: pill.height - 0.5 }
+                      PathLine { x: 0.5; y: 0.5 }
+                    }
+                  }
 
                   Text {
                     id: tokenText
                     anchors.left: parent.left
-                    anchors.leftMargin: 8
+                    anchors.leftMargin: 9
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: pill.modelData.text
                     color: pill.modelData.tone
                     font.family: root.fontFamily
-                    font.pixelSize: 12
+                    font.pixelSize: 13
                     font.bold: true
                   }
 
@@ -1940,7 +2013,7 @@ Item {
                     opacity: pillHover.containsMouse ? 1 : 0
                     color: pill.modelData.tone
                     font.family: root.fontFamily
-                    font.pixelSize: 12
+                    font.pixelSize: 13
                     font.bold: true
                   }
 
@@ -2000,7 +2073,7 @@ Item {
               root.arrowAt = ""
               root.disarm()
               root.problem = ""
-              root.dryData = null
+              if (!root.tokTry || text === "") root.dryData = null
               root.dryWhenReady = false
               root.imageProblem = ""
               root.restoredNow = false
@@ -2187,7 +2260,7 @@ Item {
       BorderSurface {
         id: listSurface
         width: parent.width
-        height: contentTopInset + list.height + phaseRow.height + footer.height + contentBottomInset
+        height: contentTopInset + list.height + topNote.height + phaseRow.height + footer.height + contentBottomInset
         radius: Style.cornerRadius
         color: root.background
         borderSpec: root.borderSpec
@@ -2202,7 +2275,7 @@ Item {
           x: listSurface.contentLeftInset
           y: listSurface.contentTopInset
           width: listSurface.width - listSurface.contentLeftInset - listSurface.contentRightInset
-          height: count > 0 && !root.busy ? Math.min(contentHeight + topMargin + bottomMargin, 340) : 0
+          height: count > 0 && !root.busy && !root.noteShown ? Math.min(contentHeight + topMargin + bottomMargin, 340) : 0
           visible: height > 0
           topMargin: 6
           bottomMargin: 6
@@ -2342,17 +2415,12 @@ Item {
                   }
                 }
 
-                // An earlier session: a clock with an arrow back, as the Mac's
-                // clock.arrow.circlepath, and a moon for a running one.
-                Text {
+                DryGlyph {
                   anchors.centerIn: parent
                   visible: entry.modelData.kind === "resume"
-                  textFormat: Text.PlainText
-                  // nf-fa-moon-o / nf-fa-history
-                  text: entry.modelData.icon === "background" ? "\uf186" : "\uf1da"
-                  color: Rail.colour("working")
-                  font.family: root.fontFamily
-                  font.pixelSize: 14
+                  kind: entry.modelData.icon === "background" ? "moon" : "past"
+                  tone: Rail.colour("working")
+                  glyph: 14
                 }
 
                 // A new folder: a folder with a plus, green (board 7).
@@ -2719,13 +2787,354 @@ Item {
           }
         }
 
+        Item {
+          id: topNote
+          x: listSurface.contentLeftInset
+          y: list.y + list.height
+          width: list.width
+          height: !root.noteShown || root.busy ? 0 : root.dryShown ? dryCard.height + 12 : 46
+          visible: height > 0
+          clip: true
+
+          Row {
+            x: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 10
+            visible: root.dryAsking
+
+            DryGlyph {
+              anchors.verticalCenter: parent.verticalCenter
+              kind: "sparkle"
+              tone: root.violet
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.t(root.indexing ? "ask.dryReading" : "ask.dryAsking")
+              color: root.secondary
+              font.family: root.fontFamily
+              font.pixelSize: 13
+            }
+          }
+
+          Row {
+            x: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 10
+            visible: root.resumeReading
+
+            Shape {
+              width: 14
+              height: 14
+              anchors.verticalCenter: parent.verticalCenter
+              preferredRendererType: Shape.CurveRenderer
+
+              ShapePath {
+                strokeColor: root.fade(root.foreground, 0.16)
+                strokeWidth: 1.5
+                fillColor: "transparent"
+                PathAngleArc { centerX: 7; centerY: 7; radiusX: 5; radiusY: 5; startAngle: 0; sweepAngle: 360 }
+              }
+              ShapePath {
+                strokeColor: root.secondary
+                strokeWidth: 1.5
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                PathAngleArc { centerX: 7; centerY: 7; radiusX: 5; radiusY: 5; startAngle: -90; sweepAngle: 105 }
+              }
+
+              RotationAnimator on rotation {
+                from: 0
+                to: 360
+                duration: Style.duration(900)
+                loops: Animation.Infinite
+                running: root.resumeReading && root.opened && !Style.reduceMotion
+              }
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.t("ask.resumeReading")
+              color: root.muted
+              font.family: root.fontFamily
+              font.pixelSize: 13
+            }
+          }
+
+          Text {
+            x: 16
+            width: parent.width - 32
+            height: 46
+            visible: root.resumeEmpty
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            text: root.t("ask.resumeEmpty")
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: 13
+          }
+
+          Item {
+            id: dryCard
+            x: 6
+            y: 6
+            width: parent.width - 12
+            height: visible ? cardColumn.height + 28 : 0
+            visible: root.dryShown
+            opacity: root.dryStale ? 0.5 : 1
+
+            Column {
+              id: cardColumn
+              x: 14
+              y: 14
+              width: dryCard.width - 28
+              spacing: 10
+
+              Item {
+                width: parent.width
+                height: 22
+                visible: root.dryData !== null && !root.dryData.failed
+
+                Rectangle {
+                  id: verdictPill
+                  readonly property color tone: root.dryData && root.dryData.unsure ? root.amber : Rail.colour("done")
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: verdictRow.width + 12
+                  height: 20
+                  color: root.fade(tone, 0.14)
+
+                  Row {
+                    id: verdictRow
+                    x: 5
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+
+                    DryGlyph {
+                      anchors.verticalCenter: parent.verticalCenter
+                      kind: root.dryData && root.dryData.unsure ? "help" : "route"
+                      tone: verdictPill.tone
+                      box: 16
+                    }
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: root.dryData ? root.dryData.verdict : ""
+                      color: verdictPill.tone
+                      font.family: root.fontFamily
+                      font.pixelSize: 10.5
+                      font.bold: true
+                    }
+                  }
+                }
+
+                Row {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: 4
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: root.dryData ? root.dryData.msLabel : ""
+                    color: root.secondary
+                    font.family: root.fontFamily
+                    font.pixelSize: 10.5
+                  }
+
+                  DismissButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    tone: root.secondary
+                    surface: root.background
+                    line: root.fade(root.foreground, 0.2)
+                    text: root.foreground
+                    family: root.fontFamily
+                    tip: root.t("ask.dryDismiss")
+                    onDismissed: root.dismissDry()
+                  }
+                }
+              }
+
+              Column {
+                width: parent.width
+                spacing: 3
+                visible: root.dryData !== null && !root.dryData.failed
+
+                Row {
+                  spacing: 0
+
+                  Text {
+                    visible: root.dryData !== null && root.dryData.unsure
+                    textFormat: Text.PlainText
+                    text: root.t("ask.dryBestGuess")
+                    color: root.amber
+                    font.family: root.fontFamily
+                    font.pixelSize: 13
+                    font.bold: true
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    width: Math.min(implicitWidth, cardColumn.width)
+                    text: root.dryData ? root.dryData.target : ""
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: 13
+                    font.bold: true
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  visible: text !== ""
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
+                  text: root.dryData ? root.dryData.reason : ""
+                  color: root.secondary
+                  font.family: root.fontFamily
+                  font.pixelSize: 11.5
+                }
+              }
+
+              Column {
+                width: parent.width
+                visible: root.dryData !== null && !root.dryData.failed
+
+                Repeater {
+                  model: root.dryData && root.dryData.rows ? root.dryData.rows : []
+
+                  Row {
+                    id: weight
+                    required property var modelData
+                    width: cardColumn.width
+                    height: 22
+                    spacing: 10
+
+                    DryGlyph {
+                      anchors.verticalCenter: parent.verticalCenter
+                      kind: weight.modelData.icon
+                      tone: root.secondary
+                    }
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: Math.max(0, weight.width - 14 - 120 - 36 - 30)
+                      textFormat: Text.PlainText
+                      elide: Text.ElideMiddle
+                      text: weight.modelData.label
+                      color: weight.modelData.first ? root.foreground : root.secondary
+                      font.family: root.fontFamily
+                      font.pixelSize: 11.5
+                      font.bold: weight.modelData.first
+                    }
+
+                    Rectangle {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: 120
+                      height: 4
+                      color: root.fade(root.foreground, 0.08)
+
+                      Rectangle {
+                        width: parent.width * weight.modelData.bp / 10000
+                        height: 4
+                        color: weight.modelData.violet ? root.violet : root.fade(root.secondary, 0.45)
+                      }
+                    }
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: 36
+                      horizontalAlignment: Text.AlignRight
+                      textFormat: Text.PlainText
+                      text: weight.modelData.pct + "%"
+                      color: weight.modelData.first ? root.foreground : root.secondary
+                      font.family: root.fontFamily
+                      font.pixelSize: 10.5
+                      font.bold: true
+                    }
+                  }
+                }
+              }
+
+              Column {
+                width: parent.width
+                spacing: 6
+                visible: root.dryData !== null && root.dryData.failed
+
+                Row {
+                  width: parent.width
+                  spacing: 8
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 16
+                    verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
+                    text: "\uf071"
+                    color: root.amber
+                    font.family: root.fontFamily
+                    font.pixelSize: 14
+                  }
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 14 - 8 * 3 - failMs.implicitWidth - 22 - 4
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: root.t("ask.dryFailMsg")
+                    color: root.amber
+                    font.family: root.fontFamily
+                    font.pixelSize: 12
+                  }
+
+                  Text {
+                    id: failMs
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: root.dryData ? root.dryData.msLabel : ""
+                    color: root.secondary
+                    font.family: root.fontFamily
+                    font.pixelSize: 10.5
+                  }
+
+                  DismissButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    tone: root.secondary
+                    surface: root.background
+                    line: root.fade(root.foreground, 0.2)
+                    text: root.foreground
+                    family: root.fontFamily
+                    tip: root.t("ask.dryDismiss")
+                    onDismissed: root.dismissDry()
+                  }
+                }
+
+                Text {
+                  x: 22
+                  textFormat: Text.PlainText
+                  text: root.t("ask.dryFailFix")
+                  color: root.muted
+                  font.family: root.fontFamily
+                  font.pixelSize: 12
+                }
+              }
+            }
+          }
+        }
+
         // Sending / Sent, and where it is going (board 6, states 8-9; board 18.3,
         // states 4-5 when a new folder joins your projects).
         Item {
           id: phaseRow
           readonly property bool showAdded: root.phase === "sent" && root.addedNote
           x: listSurface.contentLeftInset
-          y: list.y + list.height
+          y: topNote.y + topNote.height
           width: list.width
           height: root.busy ? (showAdded ? 74 : 46) : 0
           visible: height > 0
@@ -2777,7 +3186,7 @@ Item {
               Text {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: root.phase === "sent" ? (root.addedNote ? root.t("ask.started") : root.t("ask.sent")) : root.phase === "copying" ? root.copyLine : root.t("ask.sending")
+                text: root.phase === "sent" ? (root.phaseDoneVerb !== "" ? root.phaseDoneVerb : root.addedNote ? root.t("ask.started") : root.t("ask.sent")) : root.phase === "copying" ? root.copyLine : (root.phaseVerb !== "" ? root.phaseVerb : root.t("ask.sending"))
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: 13
@@ -2856,7 +3265,7 @@ Item {
 
           PanelSeparator {
             width: parent.width
-            visible: list.height + phaseRow.height > 0
+            visible: list.height + topNote.height + phaseRow.height > 0
             foreground: root.foreground
           }
 
@@ -2926,7 +3335,7 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                text: root.dry !== "" && root.dryReason !== "" ? root.foot.status + " \u00b7 " + root.dryReason : root.foot.status
+                text: root.dry !== "" && root.dryReason !== "" && !root.tokTry ? root.foot.status + " \u00b7 " + root.dryReason : root.foot.status
                 color: root.foot.tone === "urgent" ? root.amber : root.secondary
                 font.family: root.fontFamily
                 font.pixelSize: 12
@@ -3088,6 +3497,117 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: 11
         }
+      }
+    }
+  }
+
+  component DryGlyph: Item {
+    property string kind: "live"
+    property color tone: "white"
+    property real box: 14
+    property real glyph: 12
+    width: box
+    height: box
+
+    Item {
+      anchors.centerIn: parent
+      width: 24
+      height: 24
+      scale: glyph / 24
+
+      Shape {
+        anchors.fill: parent
+        visible: kind === "sparkle"
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          strokeWidth: -1
+          fillColor: tone
+          PathSvg { path: "M12 2.5C12.8 8.2 15.8 11.2 21.5 12C15.8 12.8 12.8 15.8 12 21.5C11.2 15.8 8.2 12.8 2.5 12C8.2 11.2 11.2 8.2 12 2.5Z" }
+        }
+      }
+
+      Shape {
+        anchors.fill: parent
+        visible: kind !== "sparkle"
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          strokeColor: tone
+          strokeWidth: 38.4 / glyph
+          fillColor: "transparent"
+          capStyle: ShapePath.RoundCap
+          joinStyle: ShapePath.RoundJoin
+          PathSvg {
+            path: kind === "moon" ? "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" : kind === "route" ? "m15 10 5 5-5 5" : kind === "help" ? "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" : kind === "new" ? "M5 12h14"
+              : kind === "past" ? "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" : kind === "x" ? "M18 6 6 18" : "M5 12h14"
+          }
+        }
+        ShapePath {
+          strokeColor: tone
+          strokeWidth: 38.4 / glyph
+          fillColor: "transparent"
+          capStyle: ShapePath.RoundCap
+          joinStyle: ShapePath.RoundJoin
+          PathSvg {
+            path: kind === "moon" ? "M12 3h.01" : kind === "route" ? "M4 4v7a4 4 0 0 0 4 4h12" : kind === "help" ? "M12 17h.01" : kind === "new" ? "M12 5v14"
+              : kind === "past" ? "M3 3v5h5" : kind === "x" ? "m6 6 12 12" : "m12 5 7 7-7 7"
+          }
+        }
+        ShapePath {
+          strokeColor: kind === "help" ? tone : "transparent"
+          strokeWidth: 38.4 / glyph
+          fillColor: "transparent"
+          PathAngleArc { centerX: 12; centerY: 12; radiusX: 10; radiusY: 10; startAngle: 0; sweepAngle: kind === "help" ? 360 : 0 }
+        }
+      }
+    }
+  }
+
+  component DismissButton: Item {
+    property color tone: "white"
+    property color surface: "black"
+    property color line: "white"
+    property color text: "white"
+    property string family: ""
+    property string tip: ""
+    signal dismissed()
+    width: 22
+    height: 22
+
+    DryGlyph {
+      anchors.centerIn: parent
+      kind: "x"
+      tone: parent.tone
+      box: 12
+    }
+
+    MouseArea {
+      id: dismissHit
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: parent.dismissed()
+    }
+
+    Rectangle {
+      visible: dismissHit.containsMouse
+      anchors.right: parent.right
+      anchors.top: parent.bottom
+      anchors.topMargin: 4
+      width: dismissText.implicitWidth + 16
+      height: 22
+      color: parent.surface
+      border.width: 1
+      border.color: parent.line
+      z: 4
+
+      Text {
+        id: dismissText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: parent.parent.tip
+        color: parent.parent.text
+        font.family: parent.parent.family
+        font.pixelSize: 11
       }
     }
   }

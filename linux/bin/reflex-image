@@ -215,6 +215,23 @@ clip_text() {
   printf '%s' "$body"
 }
 
+# ssh_target MACHINE: the ssh target reflex-machines-ui published for it, or nothing.
+ssh_target() {
+  data=${REFLEX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/reflex}
+  [ -r "$data/machines.json" ] || return 1
+  command -v jq > /dev/null 2>&1 || return 1
+  target=$(jq -r --arg m "$1" '[.rows[]? | select(.label == $m or .id == $m or .key == $m) | .target] | map(select(. != null and . != "")) | first // empty' "$data/machines.json" 2> /dev/null) || return 1
+  printf '%s\n' "$target" | grep -Eqx '[A-Za-z0-9_][A-Za-z0-9._@:-]{0,254}' || return 1
+  printf '%s\n' "$target"
+}
+
+# upload_ssh FILE MACHINE REMOTE: the same copy over ssh, when hc cannot.
+upload_ssh() {
+  command -v ssh > /dev/null 2>&1 || return 1
+  target=$(ssh_target "$2") || return 1
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$target" "$3" < "$1"
+}
+
 # upload FILE MACHINE: the file there, in /tmp/Reflex (the Mac's
 # Attachments.copy), and its path there. The name goes inside that machine's
 # shell, so only [A-Za-z0-9._-] pass.
@@ -225,9 +242,12 @@ upload() {
     return 5
   fi
   # $d and $f here are that machine's, not this one's.
-  if ! there=$(hc exec --on "$2" --timeout 120 -i sh -c "d=/tmp/Reflex; mkdir -p \"\$d\" || exit 1; f=\"\$d/$base\"; cat > \"\$f\" || exit 1; printf \"%s\n\" \"\$f\"" < "$1"); then
-    say "could not copy it to $2"
-    return 5
+  remote="d=/tmp/Reflex; mkdir -p \"\$d\" || exit 1; f=\"\$d/$base\"; cat > \"\$f\" || exit 1; printf \"%s\n\" \"\$f\""
+  if ! there=$(hc exec --on "$2" --timeout 120 -i sh -c "$remote" < "$1"); then
+    if ! there=$(upload_ssh "$1" "$2" "$remote"); then
+      say "could not copy it to $2"
+      return 5
+    fi
   fi
   [ -n "$there" ] || return 5
   printf '%s\n' "$there"
