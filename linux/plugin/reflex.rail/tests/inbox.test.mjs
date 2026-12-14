@@ -259,6 +259,12 @@ const daemonWords = {
   log: "Open log"
 }
 
+test("Replies read the agent's own session reply when there is one, the screen tail when not", () => {
+  const state = { now: 10, agents: [], inbox: [{ id: 4, kind: "ready", pane: "t1", at: 1, body: "screen tail" }, { id: 5, kind: "ready", pane: "t2", at: 2, body: "other tail" }] }
+  const rows = plain(Inbox.rows({ tab: "replies", state, words: {}, replyTexts: { 4: "Done.\nTests pass." } }))
+  expect(Object.fromEntries(rows.map((r) => [r.itemId, r.body]))).toEqual({ 4: "Done.\nTests pass.", 5: "other tail" })
+})
+
 test("the ⋯ menu: a running reflexd, its two rows, and the count", () => {
   const m = plain(Inbox.daemonMenu(true, 12, "", daemonWords))
   expect(m.status).toEqual({ tone: "done", text: "reflexd running \u00b7 12 agents" })

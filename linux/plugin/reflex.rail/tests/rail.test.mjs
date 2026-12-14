@@ -191,6 +191,13 @@ test("identity: Peek carries the profile it runs in", () => {
     .toMatchObject({ listed: false, folder: "", head: "custom \u00b7 box" })
 })
 
+test("replyKind and replyLines: the harnesses with a session file, and two lines of what they said", () => {
+  expect(["claude", "pi", "pi-fabric"].every(Rail.replyKind)).toBe(true)
+  expect(["codex", "hermes", ""].some(Rail.replyKind)).toBe(false)
+  expect(Rail.replyLines("\n  First   line \n\nSecond\nThird", 2)).toBe("First line\nSecond")
+  expect(Rail.replyLines(null, 2)).toBe("")
+})
+
 test("openFailure: the toasts of boards 8 and 17.3", () => {
   const f = (o) => plain(Rail.openFailure(o, {}))
   expect(f({ place: "Zed", folder: "reflex", why: "zed isn't installed any more" })).toEqual({ title: "Couldn't open reflex in Zed", body: "zed isn't installed any more" })

@@ -2877,6 +2877,7 @@ Item {
   readonly property var inboxRows: InboxModel.rows({
     tab: inboxTab,
     state: agentState,
+    replyTexts: sessionReplies,
     posts: feedPosts,
     filter: inboxFilter,
     stateFilter: inboxStateFilter,
@@ -3100,6 +3101,7 @@ Item {
     if (InboxModel.TABS.indexOf(t) < 0) return false
     inboxTab = t
     inboxStateFilter = ""
+    if (t === "replies") loadReplies()
     if (t === "agents") updateInboxSteady()
     else inboxSteady = null
     // All agents opens with its first row picked, so Enter works at once.
@@ -3418,6 +3420,51 @@ Item {
     noticeCounts = next
   }
 
+  property var sessionReplies: ({})
+  property var replyAsked: ({})
+
+  function replyKindOf(pane) {
+    var list = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].pane === pane) return String(list[i].kind || "")
+    return ""
+  }
+
+  function fetchReply(item, done) {
+    if (!item || typeof item.id !== "number" || !Rail.validPane(item.pane) || !Rail.replyKind(replyKindOf(item.pane))) {
+      done("")
+      return
+    }
+    if (typeof sessionReplies[item.id] === "string") {
+      done(sessionReplies[item.id])
+      return
+    }
+    getJson("/api/session-reply?pane=" + encodeURIComponent(item.pane), function (status, v) {
+      var reply = status === 200 && v && typeof v.reply === "string" ? v.reply.trim() : ""
+      if (reply !== "") {
+        var next = {}
+        for (var k in sessionReplies) next[k] = sessionReplies[k]
+        next[item.id] = reply
+        sessionReplies = next
+      }
+      done(reply)
+    })
+  }
+
+  function loadReplies() {
+    var list = agentState && Array.isArray(agentState.inbox) ? agentState.inbox : []
+    var asked = 0
+    for (var i = 0; i < list.length && asked < 10; i++) {
+      var it = list[i]
+      if (!it || it.kind !== "ready" || replyAsked[it.id] === true) continue
+      var nextAsked = {}
+      for (var k in replyAsked) nextAsked[k] = replyAsked[k]
+      nextAsked[it.id] = true
+      replyAsked = nextAsked
+      asked++
+      fetchReply(it, function () {})
+    }
+  }
+
   function arriveItems(s) {
     var r = Rail.itemArrivals(s, itemSeen, !itemsSettled, frontPane)
     itemSeen = r.known
@@ -3429,11 +3476,21 @@ Item {
       var made = Rail.itemNotice(s, r.fresh[i], words)
       if (!made) continue
       if (made.kind === "finished" && !root.notifyDone) continue
-      notices = notices.concat([noticeArgv(made)])
       counted(made.kind)
       sent++
+      if (made.kind === "finished" && Rail.replyKind(replyKindOf(made.pane))) {
+        (function (m, item) {
+          fetchReply(item, function (reply) {
+            if (reply !== "") m.body = Rail.argText(Rail.replyLines(reply, 2))
+            notices = notices.concat([noticeArgv(m)])
+            sendNotice()
+          })
+        })(made, r.fresh[i])
+        continue
+      }
+      notices = notices.concat([noticeArgv(made)])
+      sendNotice()
     }
-    if (sent > 0) sendNotice()
     return sent
   }
 

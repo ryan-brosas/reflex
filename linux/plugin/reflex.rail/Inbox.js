@@ -131,9 +131,10 @@ function kindOf(state, it) {
 
 // Replies: what each finished agent said last, as reflexd's "ready" item
 // carries it (the screen's tail), newest first.
-function replies(state, w) {
+function replies(state, w, texts) {
   var list = itemsOf(state, "ready")
   var words = w || {}
+  var own = texts && typeof texts === "object" ? texts : {}
   return list.map(function (it) {
     var a = it.pane && Rail.validPane(it.pane) ? agentOf(state, it.pane) : null
     var kind = kindOf(state, it)
@@ -148,7 +149,7 @@ function replies(state, w) {
       machine: text(a ? Rail.machineOf(a.pane) : "", 64),
       mark: "done",
       title: "",
-      body: bodyOf(it.body, MAX_BODY),
+      body: typeof own[it.id] === "string" && own[it.id] !== "" ? bodyOf(own[it.id], MAX_BODY) : bodyOf(it.body, MAX_BODY),
       at: typeof it.at === "number" ? it.at : 0,
       ageMs: ageMs(state, it.at)
     }
@@ -708,7 +709,7 @@ function rows(args) {
   var tab = String(a.tab || "forYou")
   var state = a.state || null
   var w = a.words || {}
-  if (tab === "replies") return replies(state, w)
+  if (tab === "replies") return replies(state, w, a.replyTexts)
   if (tab === "notes") return notes(state, w)
   if (tab === "agents") return agentRows(state, a.ord, a.filter, w, a.pasts, a)
   return postRows(a.posts, state, w)

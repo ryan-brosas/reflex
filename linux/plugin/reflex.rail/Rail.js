@@ -2031,6 +2031,21 @@ function said(body, max) {
   return clip(ls.join(" "), max || 300)
 }
 
+// The harnesses whose own session file reflexd can read a last reply from
+// (GET /api/session-reply, ADR 0004 §5).
+function replyKind(kind) {
+  return kind === "claude" || kind === "pi" || kind === "pi-fabric"
+}
+
+// The first n lines of a reply, blank lines dropped, each cut to a line.
+function replyLines(text, n) {
+  var ls = String(text === undefined || text === null ? "" : text)
+    .split("\n")
+    .map(function (l) { return l.replace(/\s+/g, " ").trim() })
+    .filter(function (l) { return l !== "" })
+  return ls.slice(0, n || 2).map(function (l) { return clip(l, 160) }).join("\n")
+}
+
 // The items that arrived since the last state, and the ones now known.
 // known: {id: true} for the items already announced or already there. quiet:
 // the one state after the link came up (shell start, reconnect, reflexd
@@ -3786,7 +3801,7 @@ if (typeof module !== "undefined") {
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
     subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody,
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
-    postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,
+    postArrivals: postArrivals, postNotice: postNotice, said: said, replyKind: replyKind, replyLines: replyLines, MAX_POSTS: MAX_POSTS,
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     askBound: askBound, askChordOf: askChordOf, askTip: askTip,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf,
