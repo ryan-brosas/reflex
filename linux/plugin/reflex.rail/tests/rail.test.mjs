@@ -3561,3 +3561,19 @@ test("the Ask bar's keyOn and enterOn refuse a row that a pause still running wo
   expect(call(c, 'keyOn("s:t1", "ctrl+1")')).toBe("refused: !wait")
   expect(sent).toEqual([])
 })
+
+// The shell drops the whole plugin, rail and all, on one QML type error that
+// qmlformat does not see: a fraction where an int goes, or a Timer where a
+// KeyboardPanel takes only items (its default property is contentHolder.children).
+test("every QML file loads in the shell: whole-pixel font sizes, and only items at the top of a KeyboardPanel", () => {
+  const dir = new URL("../", import.meta.url)
+  const bad = []
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith(".qml"))) {
+    const src = fs.readFileSync(new URL(name, dir), "utf8")
+    src.split("\n").forEach((l, i) => { if (/pixelSize\s*:\s*-?\d*\.\d+\s*$/.test(l)) bad.push(name + ":" + (i + 1) + " " + l.trim()) })
+    if (/^KeyboardPanel \{/m.test(src)) {
+      for (const m of src.matchAll(/^  (Timer|Connections|QtObject|Process|Binding|FileView) \{/gm)) bad.push(name + ": " + m[1] + " at the top of a KeyboardPanel")
+    }
+  }
+  expect(bad).toEqual([])
+})
