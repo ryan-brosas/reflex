@@ -646,7 +646,8 @@
   let profActionBusy = ''
   let confirmProfRemove = ''
   let addMachineOpen = false
-  let aboutDiscOpen = false
+  let updateResults = {}
+  let toolUpdatesAt = 0
   const armedDanger = new Map() // key -> {until, timer}
   const keptOpenSet = new Set()
   const rowSaveState = new Map() // key -> {state, retryFn, timer}
@@ -1384,6 +1385,8 @@
     try {
       const r = await fetch('/updates.tsv', {cache: 'no-store'})
       toolUpdates = r.ok ? parseToolUpdates(await r.text()) : []
+      const lm = r.ok ? Date.parse(r.headers && r.headers.get ? r.headers.get('last-modified') || '' : '') : NaN
+      if (Number.isFinite(lm)) toolUpdatesAt = lm
     } catch {
       toolUpdates = []
     }
@@ -5386,6 +5389,7 @@
       if (res && res.ok) {
         const parsed = rx && typeof rx.parseToolUpdatesData === 'function' ? rx.parseToolUpdatesData(res.data) : null
         if (parsed) toolUpdates = parsed
+        toolUpdatesAt = Date.now()
         if (!quiet) toast(res.text || 'Checked for updates')
       } else if (!quiet && res && res.text) {
         toast(res.text, {bad: true})
@@ -5551,10 +5555,10 @@
       quiet.push(kind)
     }
     quiet.sort()
-    if (!quiet.length) return 'Claude Code, pi and pi-fabric report working, done and questions themselves.'
+    if (!quiet.length) return 'claude, pi and pi-fabric say when they’re working, waiting or done.'
     const few = quiet.length === 1
-    return `Claude Code, pi and pi-fabric report working, done and questions themselves; ${quiet.join(', ')} ${
-      few ? "doesn't" : "don't"
+    return `claude, pi and pi-fabric say when they’re working, waiting or done. ${quiet.join(', ')} ${
+      few ? 'doesn’t' : 'don’t'
     } yet, so ${few ? 'it shows' : 'they show'} without a status.`
   }
 
@@ -6269,47 +6273,8 @@
       </div>
     </div></div>${keptDisclosureHtml('phone', ['~/.local/share/reflex/reflexd.env', '~/.local/share/reflex/tailscale.json'])}`
 
-    // The CLI tools that update themselves, and which of them is behind
-    // (linux/bin/reflex-updates on a daily timer). Only drawn where the server
-    // serves those rows: no Mac has that file, and no Linux path shows there.
-    const hasToolUpdates = Boolean(toolUpdates && toolUpdates.length > 0)
-    if (wants('setup') && linuxHubHere()) {
-      const updatesList = toolUpdates || []
-      const behindCount = updatesList.filter((t) => t.state === 'behind').length
-      const line = (t) =>
-        t.state === 'behind'
-          ? `This is ${esc(t.installed)}; ${esc(t.latest)} is out.`
-          : t.state === 'current'
-            ? `${esc(t.installed)} is the newest release.`
-            : t.installed
-              ? `Installed ${esc(t.installed)}; no newer release to compare yet.`
-              : 'Installed; it did not say which version.'
-      h += `<div class="section" data-tool-updates><div class="label setup-label-row"><span>Tool updates${
-        behindCount ? ` <span class="n">${behindCount}</span>` : ''
-      }</span><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-updates-check${updatesBusy ? ' disabled' : ''}>${updatesBusy ? 'Checking…' : 'Check updates'}</button><button type="button" class="btn sm" data-update-tool="reflex"${updateToolBusy === 'reflex' ? ' disabled' : ''}>${updateToolBusy === 'reflex' ? 'Updating…' : 'Update Reflex'}</button>${
-        behindCount ? `<button type="button" class="btn sm primary" data-update-tool="all"${updateToolBusy === 'all' ? ' disabled' : ''}>${updateToolBusy === 'all' ? 'Updating…' : 'Update all'}</button>` : ''
-      }</div></div><div class="group">`
-      if (updatesList.length) {
-        h += updatesList
-          .map((t) => {
-            const busy = updateToolBusy === t.tool || updateToolBusy === 'all'
-            return `<div class="pref-row">
-              <div><b>${esc(t.tool)}</b><span>${line(t)}</span></div>
-              ${
-                t.state === 'behind'
-                  ? `<button type="button" class="btn sm primary" data-update-tool="${esc(t.tool)}"${busy ? ' disabled' : ''}>${busy ? 'Updating…' : 'Update'}</button>`
-                  : ''
-              }
-            </div>`
-          })
-          .join('')
-      } else {
-        h += `<div class="pref-row"><div><b>Check installed tools</b><span>Check herdr-core, herdr, jev-fabric, and Reflex for newer releases.</span></div></div>`
-      }
-      h += `</div></div>`
-    }
     if (wants('setup')) {
-      h += renderSetupSection(hasToolUpdates)
+      h += renderSetupSection()
     }
 
     // Machines (Linux): the machines hc dials, and the one command that adds
@@ -6764,95 +6729,92 @@
     return h
   }
 
-  // Board 15k: Setup (Your setup 4-stat summary, live doctor Checks, folded About disclosure)
-  function renderSetupSection(hasToolUpdates) {
+  // Board 15k: Setup (Your setup four stats, This desktop checks, Updates, About)
+  function renderSetupSection() {
     const linux = linuxHubHere()
-    let h = ''
-    if (linux) {
-      const count = indexedFolderCount()
-      const reposVal = count === null ? '—' : String(count)
-      const reposLabel = count === 1 ? 'folder' : 'folders'
-      const agentsCount = state && Array.isArray(state.agents) ? state.agents.length : null
-      const agentsVal = agentsCount === null ? '—' : String(agentsCount)
-      const agentsLabel = agentsCount === 1 ? 'agent' : 'agents'
-      const harnessVal = effectiveSetupHarness()
-      const providerId = currentSettingsObj().jevProvider || setupState?.provider || 'typesafe'
-      const providerName = SETUP_PROVIDERS[providerId] || setupState?.providerName || providerId
-      const userLabel = setupState?.user || 'This desktop'
-      h += `<div class="section" data-your-setup><div class="label">Your setup</div><div class="group">
-        <div class="pref-row"><div><b>${esc(userLabel)}</b><span>Live snapshot from reflexd and setup.json</span></div></div>
-        <div class="setup-summary-grid">
-          <div class="setup-stat"><b>${esc(reposVal)}</b><span>${esc(reposLabel)}</span></div>
-          <div class="setup-stat"><b>${esc(agentsVal)}</b><span>${esc(agentsLabel)}</span></div>
-          <div class="setup-stat"><b>${esc(harnessVal)}</b><span>starts new</span></div>
-          <div class="setup-stat"><b id="setupLatency">${esc(setupLatencyLabel())}</b><span>${esc(providerName)}</span></div>
-        </div>
-      </div></div>`
-      h += `<div class="section" data-agent-status><div class="label">Agent status</div><div class="group">
-        <div class="pref-row"><div><b>Status reporting</b><span>${esc(setupStatusDetail(setupState?.installed))}</span></div></div>
-      </div></div>`
+    if (!linux) {
+      return '<div class="section"><div class="label setup-label-row">Where the checks are</div><div class="group"><div class="pref-row"><div><b>Where the checks are</b><span>On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.</span></div></div></div></div>'
     }
-    const doctor = '~/.local/share/reflex/bin/reflex-doctor'
-    const title = linux ? 'Check this machine' : 'Where the checks are'
-    const note = linux
-      ? 'One line per thing Reflex needs: hc, your decision key, reflexd and its token, the agents on PATH, the folders it found, the guard hooks and the rail. A missing piece prints the command that fixes it.'
-      : 'On a Mac, Setup in the Reflex app runs the same checks live; this page cannot read them.'
-    const cmd = linux ? `<code class="route-cmd">${esc(doctor)}</code>` : ''
-    const copy = linux ? `<button type="button" class="btn sm" data-copy-cmd="${esc(doctor)}">Copy</button>` : ''
-    const versions =
-      linux && !hasToolUpdates
-        ? '<div class="pref-row"><div><b>Tool versions</b><span>herdr-core, herdr and jev-fabric update themselves; the versions row appears here once reflex-updates has written them.</span></div></div>'
-        : ''
-    const missing = setupMissingCount()
-    const recheckBtn = linux ? `<button type="button" class="prof-refresh" data-doctor-run${setupChecksBusy ? ' disabled' : ''}>${setupChecksBusy ? 'Checking…' : 'Re-check'}</button>` : ''
-    const label = `Checks${linux && missing > 0 ? ` <span class="n">${missing}</span>` : ''}${recheckBtn}`
-    const checks = linux && setupChecks
-      ? setupChecks
-          .map((r) => {
-            const fix = !r.ok && r.fix ? r.fix : ''
-            return `<div class="pref-row">${glyph(r.ok ? 'done' : 'blocked')}<div><b>${esc(r.title)}</b><span>${esc(r.detail)}</span>${
-              fix ? `<code class="route-cmd">${esc(fix)}</code>` : ''
-            }</div>${
-              fix ? `<button type="button" class="btn sm" data-copy-cmd="${esc(fix)}">Copy</button>` : ''
-            }</div>`
-          })
-          .join('')
-      : ''
-    if (checks) {
-      h += `<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
-        ${checks}
-        <div class="pref-row"><div><b>Same checks in a terminal</b><span>Prints these one line each, in this order, with the fix under each problem.</span>${cmd}</div>${copy}</div>
-        ${versions}
-      </div></div>`
-    } else {
-      const shown = linux && setupChecksBusy ? 'Checking…' : title
-      h += `<div class="section"><div class="label setup-label-row">${label}</div><div class="group">
-        <div class="pref-row"><div><b>${esc(shown)}</b><span>${esc(note)}</span>${cmd}</div>${copy}</div>
-        ${versions}
-      </div></div>`
+    const rx = settingsRegistry()
+    const count = indexedFolderCount()
+    const reposVal = count === null ? '—' : count.toLocaleString('en-US')
+    const reposLabel = count === 1 ? 'folder' : 'folders'
+    const agentsCount = state && Array.isArray(state.agents) ? state.agents.length : null
+    const agentsVal = agentsCount === null ? '—' : String(agentsCount)
+    const agentsLabel = agentsCount === 1 ? 'agent' : 'agents'
+    const harnessVal = effectiveSetupHarness()
+    const providerId = currentSettingsObj().jevProvider || setupState?.provider || 'typesafe'
+    const providerName = SETUP_PROVIDERS[providerId] || setupState?.providerName || providerId
+    let h = '<div class="section" data-your-setup><div class="label">Your setup</div><div class="group">' +
+      '<div class="setup-summary-grid">' +
+      '<div class="setup-stat"><b>' + esc(reposVal) + '</b><span>' + esc(reposLabel) + '</span></div>' +
+      '<div class="setup-stat"><b>' + esc(agentsVal) + '</b><span>' + esc(agentsLabel) + '</span></div>' +
+      '<div class="setup-stat"><b>' + esc(harnessVal) + '</b><span>starts new sessions</span></div>' +
+      '<div class="setup-stat"><b id="setupLatency">' + esc(setupLatencyLabel()) + '</b><span>' + esc(providerName) + '</span></div>' +
+      '</div></div></div>'
+
+    const jevRow = (toolUpdates || []).find((t) => t.tool === 'jev-fabric' || t.tool === 'jev')
+    const rows = rx && typeof rx.setupBoardRows === 'function' && setupChecks
+      ? rx.setupBoardRows(setupChecks, {
+          agents: agentsCount,
+          railOff: Boolean(railStatusState && railStatusState.on === false),
+          railKnown: Boolean(railStatusState),
+          jevVersion: jevRow ? jevRow.installed : '',
+          installed: setupState?.installed,
+          statusDetail: setupStatusDetail(setupState?.installed),
+        })
+      : []
+    const openBtn = (r) =>
+      r.action ? '<button type="button" class="btn sm" data-open-pane="' + esc(r.action) + '">Open ' + (r.action === 'routing' ? 'Routing' : 'Rail') + '</button>' : ''
+    const checkRows = rows
+      .map((r) => '<div class="pref-row" data-setup-row="' + esc(r.id) + '">' + glyph(r.ok ? 'done' : 'blocked') + '<div><b>' + esc(r.title) + '</b><span>' + esc(r.detail) + '</span>' + (r.more ? '<span>' + esc(r.more) + '</span>' : '') + '</div>' + openBtn(r) + '</div>')
+      .join('')
+    const checkBtn = '<button type="button" class="prof-refresh" data-doctor-run' + (setupChecksBusy ? ' disabled' : '') + '>' + (setupChecksBusy ? 'Checking…' : 'Check again') + '</button>'
+    h += '<div class="section" data-setup-checks><div class="label setup-label-row"><span>This desktop</span>' + checkBtn + '</div><div class="group">' +
+      (checkRows || '<div class="pref-row"><div><span>' + (setupChecksBusy ? 'Checking…' : 'Checking this desktop…') + '</span></div></div>') + '</div></div>'
+
+    const list = (toolUpdates || []).filter((t) => t.tool !== 'instabox' && t.tool !== 'boat' && t.tool !== 'reflex')
+    const behind = list.filter((t) => t.state === 'behind').length
+    const lineOf = (t) => {
+      const res = updateResults[t.tool]
+      if (updateToolBusy === t.tool || updateToolBusy === 'all') return 'Updating…'
+      if (res && res.kind === 'done') return 'Updated to ' + res.version
+      if (res && res.kind === 'still') return 'It ran, but ' + t.tool + ' is still ' + t.installed + '.'
+      if (t.state === 'behind') return 'This is ' + t.installed + '. ' + t.latest + ' is out.'
+      if (t.state === 'current') return t.installed + ' is the newest.'
+      return t.installed ? 'This is ' + t.installed + '.' : 'Installed.'
     }
-    if (linux) {
-      const build = reflexBuildLabel()
-      const dataFolder = '~/.local/share/reflex'
-      h += `<div class="kept-disc${aboutDiscOpen ? ' open' : ''}" data-about-disclosure>
-        <button type="button" class="kept-disc-btn" data-about-toggle aria-expanded="${aboutDiscOpen}">
-          <svg class="kept-disc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
-          <span>About Reflex${build ? ` · ${esc(build)}` : ''}</span>
-        </button>
-        ${
-          aboutDiscOpen
-            ? `<div class="group" style="border-top:1px solid var(--hair);border-radius:0">
-                ${build ? `<div class="pref-row"><div><b>Version</b><code class="route-cmd">${esc(build)}</code><span>One reflex to every coding agent in herdr-core. Routed by System 1 decision models, with pure core laws proven by gdp-wired.</span></div></div>` : ''}
-                <div class="pref-row"><div><b>reflexd</b><span>Owns the state this page and the rail read; the browser never starts or stops it.</span></div></div>
-                <div class="pref-row"><div><b>hc</b><span>herdr-core runs the agents’ terminals, on this machine and the machines hc reaches.</span></div></div>
-                <div class="pref-row"><div><b>Data folder</b><span>${esc(dataFolder)}: settings, memory, indexes and the token reflexd reads.</span></div>${desktopHere() ? '<button type="button" class="btn sm" data-open-data>Show in Files</button>' : ''}</div>
-                ${aboutNote ? `<div class="pref-row"><div><span>${esc(aboutNote)}</span></div></div>` : ''}
-              </div>`
-            : ''
-        }
-      </div>`
-      h += keptDisclosureHtml('setup', ['~/.local/share/reflex/setup.json', '~/.local/share/reflex/updates.tsv'])
-    }
+    const when = toolUpdatesAt ? new Date(toolUpdatesAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit', hour12: false}) : ''
+    h += '<div class="section" data-tool-updates><div class="label setup-label-row"><span>Updates' + (behind ? ' <span class="n">' + behind + '</span>' : '') + '</span>' +
+      '<button type="button" class="prof-refresh" data-updates-check' + (updatesBusy ? ' disabled' : '') + '>' + (updatesBusy ? 'Checking…' : 'Check now') + '</button></div><div class="group">' +
+      (list.length
+        ? list.map((t) => {
+            const busy = updateToolBusy === t.tool || updateToolBusy === 'all'
+            const res = updateResults[t.tool]
+            const act = busy ? '' : res && res.kind === 'still'
+              ? '<button type="button" class="btn sm primary" data-update-tool="' + esc(t.tool) + '">Try again</button>'
+              : t.state === 'behind' && !(res && res.kind === 'done')
+                ? '<button type="button" class="btn sm primary" data-update-tool="' + esc(t.tool) + '">Update</button>'
+                : ''
+            return '<div class="pref-row"><div><b>' + esc(t.tool) + '</b><span' + (res && res.kind === 'still' ? ' style="color:var(--amber)"' : '') + '>' + esc(lineOf(t)) + '</span></div>' + act + '</div>'
+          }).join('')
+        : '<div class="pref-row"><div><span>Press Check now to look for newer herdr-core and jev-fabric.</span></div></div>') +
+      '<div class="pref-row"><div><span>Reflex asks each maker once a day.' + (when ? ' Last time ' + esc(when) + '.' : '') + '</span></div></div>' +
+      '</div></div>'
+
+    const build = reflexBuildLabel()
+    h += '<div class="section" data-about><div class="label">About</div><div class="group">' +
+      '<div class="pref-row"><div><b>Reflex</b><span>' + (build ? esc(build) : 'Version dev') + '</span></div></div>' +
+      '<div class="pref-row"><div><span>One reflex to every coding agent in hc.</span></div></div>' +
+      '<div class="pref-row"><div><span>Open from the Omarchy launcher, or the Ask glyph in the bar.</span></div>' +
+      (desktopHere() ? '<button type="button" class="btn sm" data-open-data>Open folder</button>' : '') + '</div>' +
+      (aboutNote ? '<div class="pref-row"><div><span>' + esc(aboutNote) + '</span></div></div>' : '') +
+      '</div></div>'
+    h += keptDisclosureHtml('setup', [
+      'reflex-doctor (the checks) · reflex-updates (once a day)',
+      'data in ~/.local/share/reflex',
+      'version in ~/.local/share/reflex/version',
+    ])
     return h
   }
 
@@ -12424,9 +12386,16 @@
       }
       return
     }
-    if (target.closest('[data-about-toggle]')) {
-      aboutDiscOpen = !aboutDiscOpen
-      render(true)
+    const openPaneBtn = target.closest('[data-open-pane]')
+    if (openPaneBtn) {
+      const rx = settingsRegistry()
+      const id = openPaneBtn.dataset.openPane
+      if (rx && id) {
+        settingsNav = rx.openPane(settingsNav, id, linuxHubHere())
+        render(true)
+        afterPaneOpen()
+        window.scrollTo?.(0, 0)
+      }
       return
     }
     const rowRetryBtn = target.closest('[data-row-retry]')
@@ -12692,17 +12661,21 @@
       const tool = updToolBtn.dataset.updateTool
       if (!tool || updateToolBusy) return
       updateToolBusy = tool
+      delete updateResults[tool]
       render(true)
       try {
         const res = await runAction('update', [tool], {timeoutMs: 60000, everyMs: 500, tolerant: true})
         if (res && res.ok) {
-          toast(res.text || `Updated ${tool}`)
           await refreshUpdatesViaAction(true)
+          const now = (toolUpdates || []).find((t) => t.tool === tool)
+          if (now && now.state === 'behind') updateResults[tool] = {kind: 'still', version: now.installed}
+          else if (now) updateResults[tool] = {kind: 'done', version: now.installed || now.latest}
         } else {
-          toast((res && res.text) || `Failed to update ${tool}`, {bad: true})
+          const now = (toolUpdates || []).find((t) => t.tool === tool)
+          updateResults[tool] = {kind: 'still', version: now ? now.installed : ''}
         }
       } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : `Failed to update ${tool}`, {bad: true})
+        updateResults[tool] = {kind: 'still', version: ''}
       } finally {
         updateToolBusy = ''
         render(true)

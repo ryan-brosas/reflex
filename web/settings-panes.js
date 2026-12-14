@@ -545,6 +545,65 @@
     return any ? out : null
   }
 
+  function setupBoardRows(checks, ctx) {
+    const c = ctx && typeof ctx === 'object' ? ctx : {}
+    const by = {}
+    for (const r of Array.isArray(checks) ? checks : []) if (r && typeof r.id === 'string') by[r.id] = r
+    const rows = []
+    const plural = (n) => (n === 1 ? '1 agent' : n + ' agents')
+    if (by.hc) {
+      const ok = by.hc.ok === true
+      rows.push({
+        id: 'hc',
+        title: ok ? 'hc running' : 'hc not running',
+        detail: ok && Number.isFinite(c.agents) ? plural(c.agents) : by.hc.detail,
+        ok,
+        action: '',
+      })
+    }
+    const tok = by['your-token']
+    if (tok) {
+      const ok = tok.ok === true
+      rows.push({id: 'reflexd', title: ok ? 'Reflex answering' : 'Reflex not answering', detail: ok ? 'With your token.' : tok.detail, ok, action: ''})
+    }
+    const key = by['decision-key']
+    if (key) {
+      const ok = key.ok === true
+      rows.push({
+        id: 'decision-key',
+        title: 'Decision key',
+        detail: ok ? 'Saved in your keyring.' : 'Not set. Add it in Routing.',
+        ok,
+        action: ok ? '' : 'routing',
+      })
+    }
+    if (c.jevVersion) rows.push({id: 'jev-fabric', title: 'jev-fabric', detail: c.jevVersion + '.', ok: true, action: ''})
+    const kinds = Array.isArray(c.installed) ? [...new Set(c.installed.map((x) => String(x || '').split('[')[0].trim()).filter(Boolean))] : []
+    if (kinds.length) {
+      rows.push({id: 'agents', title: 'Agents on this desktop', detail: kinds.join(', '), more: c.statusDetail || '', ok: true, action: ''})
+    }
+    if (c.railKnown) {
+      rows.push({
+        id: 'rail',
+        title: 'Rail',
+        detail: c.railOff ? 'Not on the bar. Put it back in Rail.' : 'On the bar.',
+        ok: !c.railOff,
+        action: c.railOff ? 'rail' : '',
+      })
+    }
+    const hooks = by['guard-hooks']
+    if (hooks) {
+      const off = /^off\b/.test(hooks.detail)
+      rows.push({id: 'guard-hooks', title: 'Guard hooks', detail: off ? 'Not installed.' : 'Installed for ' + hooks.detail.replace(/, ([^,]*)$/, ' and $1') + '.', ok: !off, action: ''})
+    }
+    const pi = by['pi-extension']
+    if (pi) {
+      const ok = pi.ok === true
+      rows.push({id: 'pi-extension', title: 'pi extension', detail: ok ? 'Installed.' : 'Not installed.', ok, action: ''})
+    }
+    return rows
+  }
+
   function parseToolUpdatesData(raw) {
     if (!Array.isArray(raw)) return null
     const rows = []
@@ -577,6 +636,7 @@
     approvalFooter,
     machineStatus,
     machineAdvice,
+    setupBoardRows,
     aboutVersion,
     daemonLine,
     queueAction,

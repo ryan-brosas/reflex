@@ -475,7 +475,7 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
   expect(setupHtml).not.toMatch(/\bMac\b|needs you/i)
 })
 
-test('Linux Setup pane renders Your setup card from /api/data/setup.json alongside live doctor checks and Re-check', async () => {
+test('Linux Setup pane renders Your setup card from /api/data/setup.json alongside live doctor checks and Check again', async () => {
   const {shell, fetches, actionPosts, dispatchDoc, openPane} = await bootWebApp({
     hubOs: 'linux',
     state: SAMPLE_STATE,
@@ -486,8 +486,8 @@ test('Linux Setup pane renders Your setup card from /api/data/setup.json alongsi
         text: '2 issues',
         data: [
           {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH', fix: ''},
-          {id: 'key', title: 'Decision key', state: 'warn', ok: false, detail: 'missing', fix: 'reflex-decision-key set'},
-          {id: 'rail', title: 'Rail plugin', state: 'fail', ok: false, detail: 'not loaded', fix: 'omarchy plugin enable reflex.rail'},
+          {id: 'decision-key', title: 'decision key', state: 'fail', ok: false, detail: 'none stored', fix: 'reflex-decision-key set'},
+          {id: 'pi-extension', title: 'pi extension', state: 'warn', ok: false, detail: 'not installed', fix: 'pi install'},
         ],
       },
     },
@@ -498,10 +498,15 @@ test('Linux Setup pane renders Your setup card from /api/data/setup.json alongsi
   expect(html).toContain('Your setup')
   expect(fetches.some((u) => u === '/api/data/setup.json')).toBe(true)
   expect(html).toContain('<span class="set-badge warn">2</span>')
-  expect(html).toContain('Checks <span class="n">2</span>')
-  expect(html).toContain('Decision key')
-  expect(html).toContain('data-copy-cmd="reflex-decision-key set"')
-  expect(html).toContain('omarchy plugin enable reflex.rail')
+  expect(html).toContain('This desktop')
+  expect(html).toContain('>Check again<')
+  expect(html).toContain('hc running')
+  expect(html).toContain('Not set. Add it in Routing.')
+  expect(html).toContain('data-open-pane="routing"')
+  expect(html).toContain('>Open Routing<')
+  expect(html).toContain('starts new sessions')
+  expect(html).not.toContain('data-copy-cmd="reflex-decision-key set"')
+  expect(html).not.toContain('Your setup</b>')
 
   const before = actionsOf(actionPosts, 'doctor')
   const btn = makeEl('doctorRunBtn')
@@ -816,13 +821,13 @@ test('About inside Setup names the installed build and opens the data folder; a 
   const hub = {os: 'linux', version: '0.1.203', build: '1234', commit: '52d957a'}
   const linux = await bootWebApp({hub, setup: SAMPLE_SETUP, state: SAMPLE_STATE})
   await linux.openPane('setup')
-  await clickTarget(linux, 'data-about-toggle')
   const html = linux.shell.innerHTML
   expect(linux.docEl.dataset.hubOs).toBe('linux')
   expect(linux.docEl.dataset.reflexBuild).toBe('Version 0.1.203 (1234 · 52d957a)')
   expect(html).toContain('Version 0.1.203 (1234 · 52d957a)')
-  expect(html).toContain('One reflex to every coding agent in herdr-core.')
-  expect(html).toContain('<b>Data folder</b>')
+  expect(html).toContain('One reflex to every coding agent in hc.')
+  expect(html).toContain('Open from the Omarchy launcher, or the Ask glyph in the bar.')
+  expect(html).not.toContain('<b>Data folder</b>')
   expect(html).toContain('data-open-data')
 
   const openDataBtn = makeEl('openDataBtn')
@@ -833,7 +838,6 @@ test('About inside Setup names the installed build and opens the data folder; a 
 
   const plain = await bootWebApp({hub: {os: 'linux'}, setup: SAMPLE_SETUP, state: SAMPLE_STATE})
   await plain.openPane('setup')
-  await clickTarget(plain, 'data-about-toggle')
   expect(plain.shell.innerHTML).toContain('Version dev (– · dev)')
   expect(plain.shell.innerHTML).toContain('data-open-data')
 
@@ -1126,7 +1130,6 @@ test('Show in Files and Show themes folder share one gate: the desktop the hub r
   const draws = async (opts) => {
     const w = await bootWebApp({hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, ...opts})
     await w.openPane('setup')
-    await clickTarget(w, 'data-about-toggle')
     const files = w.shell.innerHTML.includes('data-open-data')
     await w.openPane('terminal')
     const folder = w.shell.innerHTML.includes('data-term-folder')
@@ -1155,7 +1158,6 @@ test('Show in Files says so when the page is no longer signed in, as the other a
     unauthorized: ['openData'],
   })
   await w.openPane('setup')
-  await clickTarget(w, 'data-about-toggle')
   expect(w.shell.innerHTML).toContain('data-open-data')
   await clickTarget(w, 'data-open-data')
   expect(w.actionPosts.at(-1)).toEqual({action: 'openData', args: []})
@@ -1529,12 +1531,16 @@ test('Phone, Rail, and Setup (with folded About) panes wire live actions, inline
   expect(w.shell.innerHTML).not.toContain('data-hooks-section')
   expect(w.shell.innerHTML).toContain('data-your-setup')
   expect(w.shell.innerHTML).toContain('data-doctor-run')
-  expect(w.shell.innerHTML).toContain('data-about-disclosure')
+  expect(w.shell.innerHTML).toContain('data-about')
+  expect(w.shell.innerHTML).toContain('One reflex to every coding agent in hc.')
+  expect(w.shell.innerHTML).toContain('Open from the Omarchy launcher, or the Ask glyph in the bar.')
   await clickTarget(w, 'data-updates-check')
   expect(w.actionPosts.at(-1)).toEqual({action: 'updatesCheck', args: []})
   expect(w.shell.innerHTML).toContain('data-update-tool="herdr-core"')
-  expect(w.shell.innerHTML).toContain('data-update-tool="reflex"')
-  expect(w.shell.innerHTML).toContain('data-update-tool="all"')
+  expect(w.shell.innerHTML).not.toContain('data-update-tool="reflex"')
+  expect(w.shell.innerHTML).not.toContain('data-update-tool="all"')
+  expect(w.shell.innerHTML).toContain('This is 0.1.0. 0.2.0 is out.')
+  expect(w.shell.innerHTML).toContain('Reflex asks each maker once a day.')
 
   const updReflex = makeEl('')
   updReflex.dataset = {updateTool: 'reflex'}
@@ -1692,4 +1698,39 @@ test('Phone: Tailscale HTTPS shows its port, Copy address and Turn off, and ambe
   expect(bad.shell.innerHTML).toContain('Only this desktop can reach Reflex.')
   expect(bad.shell.innerHTML).toContain('Turn on MagicDNS in the Tailscale admin first.')
   expect(bad.shell.innerHTML).toContain('>Turn on</button>')
+})
+
+test('Setup: Updates shows inline results, no Reflex button, no boat or instabox, and the About group is open', async () => {
+  let bumped = false
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    setup: SAMPLE_SETUP,
+    answers: {
+      updatesCheck: () => ({
+        ok: true,
+        text: 'Checked',
+        data: [
+          {tool: 'herdr-core', installed: '0.9.2', latest: '0.9.2', state: 'current'},
+          {tool: 'jev-fabric', installed: '0.9.0', latest: '0.10.0', state: bumped ? 'behind' : 'behind'},
+          {tool: 'boat', installed: '1.0.0', latest: '1.1.0', state: 'behind'},
+        ],
+      }),
+      update: {ok: true, text: 'Updated'},
+    },
+  })
+  await w.openPane('setup')
+  await clickTarget(w, 'data-updates-check')
+  const html = w.shell.innerHTML
+  expect(html).toContain('0.9.2 is the newest.')
+  expect(html).toContain('This is 0.9.0. 0.10.0 is out.')
+  expect(html).not.toContain('>boat<')
+  expect(html).toContain('>Check now<')
+  expect(html).not.toContain('Update Reflex')
+  const btn = makeEl('')
+  btn.dataset = {updateTool: 'jev-fabric'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-update-tool]' ? btn : null)}})
+  await new Promise((r) => setTimeout(r, 40))
+  expect(w.shell.innerHTML).toContain('It ran, but jev-fabric is still 0.9.0.')
+  expect(w.shell.innerHTML).toContain('>Try again<')
 })

@@ -439,3 +439,22 @@ test('machineAdvice turns what reflex-machine-add said into the board advice lin
   )
   expect(S.machineAdvice({ok: false, text: "Signed in, but hc isn't on it. Run this"}, 'vps').text).toBe("Signed in, but hc isn't on it.")
 })
+
+test('setupBoardRows keeps the board rows, drops boat and instabox sandboxes, and points a missing key at Routing', () => {
+  const rows = S.setupBoardRows(
+    [
+      {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH'},
+      {id: 'your-token', title: 'your token', state: 'ok', ok: true, detail: 'reflexd accepts it'},
+      {id: 'decision-key', title: 'decision key', state: 'fail', ok: false, detail: 'none stored'},
+      {id: 'sandboxes', title: 'sandboxes', state: 'ok', ok: true, detail: 'boat'},
+      {id: 'guard-hooks', title: 'guard hooks', state: 'info', ok: true, detail: 'claude, pi'},
+      {id: 'pi-extension', title: 'pi extension', state: 'info', ok: true, detail: 'ok'},
+    ],
+    {agents: 12, railKnown: true, railOff: true, jevVersion: '0.9.0', installed: ['claude', 'pi', 'codex'], statusDetail: 'x'},
+  )
+  expect(rows.map((r) => r.id)).toEqual(['hc', 'reflexd', 'decision-key', 'jev-fabric', 'agents', 'rail', 'guard-hooks', 'pi-extension'])
+  expect(rows[0]).toMatchObject({title: 'hc running', detail: '12 agents'})
+  expect(rows[2]).toMatchObject({detail: 'Not set. Add it in Routing.', action: 'routing', ok: false})
+  expect(rows[5]).toMatchObject({detail: 'Not on the bar. Put it back in Rail.', action: 'rail'})
+  expect(rows[6].detail).toBe('Installed for claude and pi.')
+})
