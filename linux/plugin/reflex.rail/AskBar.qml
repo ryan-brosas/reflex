@@ -2966,7 +2966,7 @@ Item {
                       text: root.dryData ? root.dryData.verdict : ""
                       color: verdictPill.tone
                       font.family: root.fontFamily
-                      font.pixelSize: 10.5
+                      font.pixelSize: 11
                       font.bold: true
                     }
                   }
@@ -2983,7 +2983,7 @@ Item {
                     text: root.dryData ? root.dryData.msLabel : ""
                     color: root.secondary
                     font.family: root.fontFamily
-                    font.pixelSize: 10.5
+                    font.pixelSize: 11
                   }
 
                   DismissButton {
@@ -3039,7 +3039,7 @@ Item {
                   text: root.dryData ? root.dryData.reason : ""
                   color: root.secondary
                   font.family: root.fontFamily
-                  font.pixelSize: 11.5
+                  font.pixelSize: 12
                 }
               }
 
@@ -3071,7 +3071,7 @@ Item {
                       text: weight.modelData.label
                       color: weight.modelData.first ? root.foreground : root.secondary
                       font.family: root.fontFamily
-                      font.pixelSize: 11.5
+                      font.pixelSize: 12
                       font.bold: weight.modelData.first
                     }
 
@@ -3096,7 +3096,7 @@ Item {
                       text: weight.modelData.pct + "%"
                       color: weight.modelData.first ? root.foreground : root.secondary
                       font.family: root.fontFamily
-                      font.pixelSize: 10.5
+                      font.pixelSize: 11
                       font.bold: true
                     }
                   }
@@ -3141,7 +3141,7 @@ Item {
                     text: root.dryData ? root.dryData.msLabel : ""
                     color: root.secondary
                     font.family: root.fontFamily
-                    font.pixelSize: 10.5
+                    font.pixelSize: 11
                   }
 
                   DismissButton {

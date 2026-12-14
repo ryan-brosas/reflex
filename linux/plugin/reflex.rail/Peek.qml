@@ -83,7 +83,7 @@ KeyboardPanel {
   // when it will press, and u takes it back.
   property real undoNow: Date.now()
   readonly property var undo: gatePane !== "" && phase === "ask" ? Rail.gateUndoFor(gateStatus, gatePane, undoNow) : null
-  Timer {
+  property Timer undoClock: Timer {
     interval: 250
     repeat: true
     running: panel.phase === "ask" && panel.gatePane !== ""
