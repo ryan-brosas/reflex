@@ -13,6 +13,7 @@
 
 var TABS = ["forYou", "replies", "notes", "agents"]
 var MAX_ROWS = 40
+var CHIPS_FROM = 8
 var MAX_POSTS = 20
 var MAX_TITLE = 160
 var MAX_BODY = 400
@@ -465,10 +466,10 @@ function buildAgentRow(a, state, byPane, projects, w, gone) {
   return row
 }
 
-// State filter chips shown when total live agents exceed Rail.MAX_BEADS (EdgeStrip.swift:1285).
+// State filter chips shown when total live agents exceed CHIPS_FROM (EdgeStrip.swift:1285).
 function agentChips(state, stateFilter, w) {
   var list = state && Array.isArray(state.agents) ? state.agents.filter(function (a) { return a && Rail.validPane(a.pane) }) : []
-  if (list.length <= Rail.MAX_BEADS) return []
+  if (list.length <= CHIPS_FROM) return []
   var words = w || {}
   var sf = String(stateFilter || "")
   var stateNames = {

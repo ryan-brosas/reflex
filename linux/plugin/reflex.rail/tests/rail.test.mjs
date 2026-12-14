@@ -157,7 +157,7 @@ test("identity: a pane an agent started sits under it and says so", () => {
   expect(nested[1].startedBy).toBe("pi \u00b7 herdr")
   expect(nested[1].group).toBe("t3")
   expect(nested[2].group).toBeUndefined()
-  // Past MAX_BEADS (dotLimit 8), all live beads fold into state rows.
+  // Past MAX_BEADS (12), done and idle fold into chips; a child whose starter folded stays a plain bead.
   const many = [
     agent("t1", "idle", { title: "idle starter" }),
     agent("t2", "working"),
@@ -167,8 +167,11 @@ test("identity: a pane an agent started sits under it and says so", () => {
   for (let i = 5; i <= 14; i++) many.push(agent("t" + i, i % 2 ? "idle" : "done"))
   const folded = plain(Rail.view({ agents: many, inbox: [] }, Rail.order([], many), true)).beads
   expect(folded.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark + ":d" + b.depth)).toEqual([
-    "waiting:1", "working:2", "done:5", "idle:6",
+    "t3:waiting:d0", "t4:working:d1", "t2:working:d0", "done:5", "idle:6",
   ])
+  expect(folded[0].startedBy).toBe("")
+  expect(folded[0].depth).toBe(0)
+  expect(folded[1].group).toBe("t3")
 })
 
 test("identity: Peek carries the profile it runs in", () => {
@@ -188,25 +191,18 @@ test("identity: Peek carries the profile it runs in", () => {
     .toMatchObject({ listed: false, folder: "", head: "custom \u00b7 box" })
 })
 
-test("view: past 8 (EdgeStrip dotLimit), all agents fold into a row per state", () => {
-  expect(Rail.MAX_BEADS).toBe(8)
+test("view: past 12 (board 17.1), done and idle fold into a chip per state", () => {
+  expect(Rail.MAX_BEADS).toBe(12)
   const agents = []
   for (let i = 1; i <= 15; i++) agents.push(agent("t" + i, i <= 3 ? "working" : i === 4 ? "blocked" : i % 2 ? "idle" : "done"))
-  const eight = agents.slice(0, 8)
-  const w = plain(Rail.view({ agents: eight }, Rail.order([], eight), true))
-  expect(w.beads.length).toBe(8)
+  const twelve = agents.slice(0, 12)
+  const w = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true))
+  expect(w.beads.length).toBe(12)
   expect(w.beads.every((b) => !b.state)).toBe(true)
   expect(w.more).toBe(0)
-  // 9 agents fold into one row per state (waiting, working, done, idle).
-  const nine = agents.slice(0, 9)
-  const v9 = plain(Rail.view({ agents: nine, inbox: [] }, Rail.order([], nine), true))
-  expect(v9.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
-    "waiting:1", "working:3", "done:2", "idle:3",
-  ])
-  // 12 and 15 agents also fold into one row per state.
   const v = plain(Rail.view({ agents, inbox: [] }, Rail.order([], agents), true))
   expect(v.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
-    "waiting:1", "working:3", "done:5", "idle:6",
+    "t4:waiting", "t1:working", "t2:working", "t3:working", "done:5", "idle:6",
   ])
   expect(v.more).toBe(0)
 })
@@ -271,11 +267,11 @@ test("starting sessions draw first, as working beads with no pane; past the cap 
   const words = { working: "working", starting: "starting" }
   expect(Rail.tooltip(v.beads[0], words, 0)).toBe("claude \u00b7 fresh \u00b7 starting")
   expect(Rail.tooltip(v.beads[1], {}, 0)).toBe("pi \u00b7 app \u00b7 vps \u00b7 starting")
-  // Past MAX_BEADS (8), starts count toward the working state row alongside agents.
+  // Past MAX_BEADS (12), idle folds and the starts keep their beads.
   const twelve = Array.from({ length: 12 }, (_, i) => agent("t" + (i + 1), "idle"))
   const capped = plain(Rail.view({ agents: twelve }, Rail.order([], twelve), true, null, starting))
   expect(capped.beads.map((b) => b.state ? b.mark + ":" + b.count : (b.key || b.pane) + ":" + b.mark))
-    .toEqual(["working:2", "idle:12"])
+    .toEqual(["start:5:working", "start:6:working", "idle:12"])
   // Down: no starts drawn, as no agents are.
   expect(plain(Rail.view({ agents: [] }, [], false, null, starting)).beads).toEqual([])
 })
@@ -2122,15 +2118,15 @@ test("filter: the rail's view dims non-matches instead of removing them and trac
     cwd: i === 1 || i >= 10 ? "/p/alpha" : "/p/beta",
   }))
   const foldedAll = plain(Rail.view({ agents: many }, Rail.order([], many), true))
-  expect(foldedAll.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["working:2", "idle:12"])
+  expect(foldedAll.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual(["t13", "t14", "idle:12"])
   expect(foldedAll.found).toEqual({ n: 14, of: 14 })
   const narrowed = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "alpha"))
   expect(narrowed.beads.map((b) => b.state ? b.mark + ":" + b.matches + "/" + b.count + ":" + !!b.dim : b.pane + ":" + !!b.dim))
-    .toEqual(["working:2/2:false", "idle:4/12:false"])
+    .toEqual(["t13:false", "t14:false", "idle:4/12:false"])
   expect(narrowed.found).toEqual({ n: 6, of: 14 })
   const workingOnly = plain(Rail.view({ agents: many }, Rail.order([], many), true, null, null, null, null, null, null, "working"))
   expect(workingOnly.beads.map((b) => b.state ? b.matches + ":" + !!b.dim : b.pane + ":" + !!b.dim))
-    .toEqual(["2:false", "0:true"])
+    .toEqual(["t13:false", "t14:false", "0:true"])
   expect(workingOnly.found).toEqual({ n: 2, of: 14 })
   const lost = Rail.stoppedRows([
     { pane: "t8", kind: "claude", cwd: "/p/reflex", why: "signaled" },
@@ -2654,7 +2650,7 @@ test("freeze: keeps snapshot order, drops gone beads, and adds new keys before t
   expect(noRing.map((b) => Rail.beadKey(b))).toEqual(["t1", "state:done", "t4", "start:1", "stopped"])
 })
 
-test("folding: EdgeStrip dotLimit 8 folds all 9-12+ live beads into state rows", () => {
+test("folding: past 12, idle and done fold first, then working, then waiting", () => {
   // 8 agents -> individual beads
   const eight = [
     agent("w1", "blocked"),
@@ -2670,14 +2666,18 @@ test("folding: EdgeStrip dotLimit 8 folds all 9-12+ live beads into state rows",
   expect(v0.beads.every((b) => !b.state)).toBe(true)
   expect(v0.beads.length).toBe(8)
 
-  // 9 agents -> folded into waiting/working/done/idle state rows
-  const nine = eight.concat([agent("i5", "idle")])
-  const v9 = plain(Rail.view({ agents: nine, inbox: [] }, Rail.order([], nine), true))
-  expect(v9.beads.map((b) => b.mark + ":" + b.count)).toEqual([
-    "waiting:1", "working:2", "done:1", "idle:5",
+  const twelve = eight.concat([agent("i5", "idle"), agent("i6", "idle"), agent("i7", "idle"), agent("i8", "idle")])
+  const v12 = plain(Rail.view({ agents: twelve, inbox: [] }, Rail.order([], twelve), true))
+  expect(v12.beads.length).toBe(12)
+  expect(v12.beads.every((b) => !b.state)).toBe(true)
+
+  const thirteen = twelve.concat([agent("i9", "idle")])
+  const v13 = plain(Rail.view({ agents: thirteen, inbox: [] }, Rail.order([], thirteen), true))
+  expect(v13.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane)).toEqual([
+    "w1", "r1", "r2", "done:1", "idle:9",
   ])
 
-  // 14 agents (2 waiting, 4 working, 3 done, 5 idle) -> folded state rows
+  // 14 agents (2 waiting, 4 working, 3 done, 5 idle): 6 beads, then chips 3 and 5
   const fourteen = []
   for (let i = 1; i <= 2; i++) fourteen.push(agent("w" + i, "blocked"))
   for (let i = 1; i <= 4; i++) fourteen.push(agent("r" + i, "working"))
@@ -2685,8 +2685,13 @@ test("folding: EdgeStrip dotLimit 8 folds all 9-12+ live beads into state rows",
   for (let i = 1; i <= 5; i++) fourteen.push(agent("i" + i, "idle"))
   const v1 = plain(Rail.view({ agents: fourteen, inbox: [] }, Rail.order([], fourteen), true))
   expect(v1.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane + ":" + b.mark)).toEqual([
-    "waiting:2", "working:4", "done:3", "idle:5",
+    "w1:waiting", "w2:waiting", "r1:working", "r2:working", "r3:working", "r4:working", "done:3", "idle:5",
   ])
+
+  // 7 waiting + 6 working: working folds only once both pass 12
+  const heavy = Array.from({ length: 7 }, (_, i) => agent("w" + (i + 1), "blocked")).concat(Array.from({ length: 6 }, (_, i) => agent("r" + (i + 1), "working")))
+  const vh = plain(Rail.view({ agents: heavy, inbox: [] }, Rail.order([], heavy), true))
+  expect(vh.beads.map((b) => b.state ? b.mark + ":" + b.count : b.pane.charAt(0))).toEqual(["w", "w", "w", "w", "w", "w", "w", "working:6"])
 
   // 14 waiting + mixed + start -> start bead counted into working chip
   const waits = Array.from({ length: 14 }, (_, i) => agent("w" + (i + 1), "blocked"))
@@ -2894,7 +2899,7 @@ test("badgeTip builds Mac single-badge tooltip and badgeSplit is removed", () =>
   expect(Rail.badgeTip(0, 0, 0, words)).toBe("")
 })
 
-test("active claude --bg sessions draw as working beads in the rail and fold at MAX_BEADS", () => {
+test("active claude --bg sessions draw as working beads in the rail and idle folds past MAX_BEADS", () => {
   const pasts = [
     { id: "bg1", agent: "claude", profile: "work", spec: "claude[work]", folder: "app", cwd: "/p/app", machine: "", title: "Background build", state: "running" },
     { id: "bg2", agent: "claude", profile: "", spec: "claude", folder: "old", cwd: "/p/old", machine: "", title: "Stopped bg", state: "background" },
@@ -2905,10 +2910,9 @@ test("active claude --bg sessions draw as working beads in the rail and fold at 
     ["t1", "idle", false, ""],
     ["bg:bg1", "working", true, "bg1"],
   ])
-  // When live + bg exceeds 8, bg beads fold into working count.
-  const eight = Array.from({ length: 8 }, (_, i) => agent("t" + (i + 1), "idle"))
-  const v9 = plain(Rail.view({ agents: eight, inbox: [] }, Rail.order([], eight), true, null, null, null, null, null, null, "", null, pasts))
-  expect(v9.beads.map((b) => b.mark + ":" + b.count)).toEqual(["working:1", "idle:8"])
+  const twelve = Array.from({ length: 12 }, (_, i) => agent("t" + (i + 1), "idle"))
+  const v13 = plain(Rail.view({ agents: twelve, inbox: [] }, Rail.order([], twelve), true, null, null, null, null, null, null, "", null, pasts))
+  expect(v13.beads.map((b) => (b.key || b.pane) + ":" + b.mark + ":" + (b.count || 0))).toEqual(["bg:bg1:working:0", "state:idle:idle:12"])
 })
 
 test("optimistic close hides bead immediately and restores only when API fails", () => {

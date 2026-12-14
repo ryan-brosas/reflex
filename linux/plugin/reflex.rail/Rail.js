@@ -5,7 +5,7 @@
 // calls these; BarWidget.qml only draws the result.
 
 // EdgeStrip.swift dotLimit = 8: past 8 live items, fold into one row per state.
-var MAX_BEADS = 8
+var MAX_BEADS = 12
 var MAX_MESSAGE = 16 * 1024 * 1024
 var DEFAULT_PORT = 47823
 
@@ -809,12 +809,13 @@ function paneGone(v) {
   return SHELLS.indexOf(name) >= 0
 }
 
-// The rail as drawn. Past MAX_BEADS working and waiting keep a bead each (a
-// waiting bead is where a click answers the question), and done and idle fold
-// into one row per state with its count: the row says how many and opens the
-// whole list, so the bar cannot grow and no agent slips off the count (the
-// Mac's Rail.dots). Inside a state the panes switched to last come first
-// (recents, Service.qml's).
+// The rail as drawn. Up to MAX_BEADS agents get a bead each. Past that, done
+// and idle fold first into one chip per state with its count; working folds
+// only when waiting and working alone pass MAX_BEADS, and waiting folds last
+// (a waiting bead is where a click answers the question). A chip says how
+// many and opens the whole list, so the bar cannot grow and no agent slips off
+// the count (board 17.1). Inside a state the panes switched to last come
+// first (recents, Service.qml's).
 //
 // held: the beads last drawn before reflexd went away ({beads, more}), kept
 // by Service.qml for up to 15 s. While nothing live replaces them, they
@@ -1040,15 +1041,34 @@ function live(state, ord, connected, starting, stopped, recents, machines, query
   if (hasQuery) {
     for (var bm = 0; bm < liveBeads.length; bm++) liveBeads[bm].dim = !matches(liveBeads[bm], q)
   }
-  // Ranked and nested across all beads; past MAX_BEADS (EdgeStrip dotLimit 8),
-  // fold all live beads + starting + active background sessions into one row
-  // per state (waiting, working, done, idle).
   var bgBeads = bgBeadsOf(bg, away, q, hasQuery)
   var ordered = ranked(liveBeads, o, recents)
-  if (starts.length + ordered.length + bgBeads.length > MAX_BEADS) {
-    out.beads = stateRows(starts.concat(ordered).concat(bgBeads), q)
-  } else {
+  var folded = foldedMarks(starts.concat(ordered).concat(bgBeads))
+  if (folded === null) {
     out.beads = starts.concat(nestBeads(ordered, byPane)).concat(bgBeads)
+  } else {
+    var chipped = []
+    var kept = []
+    var shownByPane = Object.create(null)
+    for (var ko = 0; ko < ordered.length; ko++) {
+      if (folded[ordered[ko].mark] === true) {
+        chipped.push(ordered[ko])
+      } else {
+        kept.push(ordered[ko])
+        shownByPane[ordered[ko].pane] = byPane[ordered[ko].pane]
+      }
+    }
+    var keptStarts = []
+    for (var ks = 0; ks < starts.length; ks++) {
+      if (folded[starts[ks].mark] === true) chipped.push(starts[ks])
+      else keptStarts.push(starts[ks])
+    }
+    var keptBg = []
+    for (var kb = 0; kb < bgBeads.length; kb++) {
+      if (folded[bgBeads[kb].mark] === true) chipped.push(bgBeads[kb])
+      else keptBg.push(bgBeads[kb])
+    }
+    out.beads = keptStarts.concat(nestBeads(kept, shownByPane)).concat(keptBg).concat(stateRows(chipped, q))
   }
   // The lost agents are one folded ring after the live beads, and the live
   // beads never move for it: non-matches set `dim` and narrow `matches`.
@@ -1127,6 +1147,23 @@ function nestBeads(beads, byPane) {
     out.push(b)
   }
   return out
+}
+
+// The marks that fold into a chip, or null while everyone keeps a bead.
+function foldedMarks(beads) {
+  if (beads.length <= MAX_BEADS) return null
+  var waiting = 0
+  var working = 0
+  var folded = Object.create(null)
+  for (var i = 0; i < beads.length; i++) {
+    var m = beads[i].mark
+    if (m === "waiting") waiting++
+    else if (m === "working") working++
+    else folded[m] = true
+  }
+  if (waiting + working > MAX_BEADS) folded.working = true
+  if (waiting > MAX_BEADS) folded.waiting = true
+  return folded
 }
 
 // One row per state with its count (and match count when Find has a query),

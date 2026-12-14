@@ -7,9 +7,9 @@ import qs.Ui
 import "Rail.js" as Rail
 import "Inbox.js" as InboxModel
 
-// The rail: one bead per agent up to MAX_BEADS (past that, working and waiting
-// keep a bead each while done and idle fold into one row per state with its
-// count), then Ask. Every monitor's bar
+// The rail: one bead per agent up to MAX_BEADS (past that, done and idle fold
+// first into one chip per state with its count, working only when waiting and
+// working pass MAX_BEADS, waiting last), then Ask. Every monitor's bar
 // builds its own copy; they all draw what the one service holds, and tell it
 // how many beads they drew (the e2e test reads that).
 // preview, when set, is drawn instead of the service's view: the board
