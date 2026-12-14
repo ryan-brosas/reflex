@@ -5,8 +5,9 @@
 #
 # One absolute path per line goes in $REFLEX_DATA/folders.txt (the file
 # REFLEX_FOLDERS_FILE names), without duplicates, written whole and then
-# renamed into place so a scan never reads half of it. A folder inside
-# REFLEX_ROOTS is already found by the scan, so it is not added; "auto" means
+# renamed into place so a scan never reads half of it. A git repository
+# inside REFLEX_ROOTS is already found by the scan, so it is not added; any
+# other folder is, even under a root, because the scan lists only repositories. "auto" means
 # $HOME and the mounts under /mnt, /media and /run/media/$USER, as
 # reflex-scan finds them. Reads REFLEX_ROOTS from the environment, else from
 # the last line in $REFLEX_DATA/reflexd.env.
@@ -93,6 +94,7 @@ for root do
   [ -n "$root" ] || continue
   case $path in
     "$root"|"$root"/*)
+      [ -e "$path/.git" ] || continue
       covered=1
       break
       ;;

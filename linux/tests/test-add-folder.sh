@@ -10,7 +10,7 @@ subject=$PWD/linux/bin/reflex-add-folder
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 
-mkdir -p "$d/home/projects/app" "$d/home/other" "$d/outside/new" "$d/outside/with space" "$d/data"
+mkdir -p "$d/home/projects/app/.git" "$d/home/projects/notes" "$d/home/other" "$d/outside/new" "$d/outside/with space" "$d/data"
 printf '# settings\nREFLEX_ROOTS=%s\n' "$d/home/projects" > "$d/data/reflexd.env"
 
 fail() {
@@ -26,6 +26,13 @@ lines() { wc -l < "$d/data/folders.txt" | tr -d ' '; }
 out=$(run "$d/home/projects/app")
 [ -z "$out" ] || fail "covered folder printed '$out'"
 [ ! -e "$d/data/folders.txt" ] || fail "covered folder was written"
+
+# 1b. A plain folder under a root is not a repository, so the scan would not
+# list it: it is remembered.
+out=$(run "$d/home/projects/notes")
+[ "$out" = "$d/home/projects/notes" ] || fail "plain folder under a root printed '$out'"
+grep -qxF "$d/home/projects/notes" "$d/data/folders.txt" || fail "plain folder under a root not remembered"
+rm -f "$d/data/folders.txt"
 
 # 2. Outside the roots: printed, and remembered once, with trailing slashes
 # gone.
@@ -51,9 +58,9 @@ out=$(env HOME="$d/home" REFLEX_DATA="$d/data" REFLEX_ROOTS="'$d/outside'" "$sub
 [ -z "$out" ] || fail "quoted environment root did not cover it: '$out'"
 
 # 6. auto: $HOME is a root, so a folder in it is covered; one outside is not.
-mkdir -p "$d/auto" "$d/home2"
+mkdir -p "$d/auto" "$d/home2/app/.git"
 printf 'REFLEX_ROOTS=auto\n' > "$d/auto/reflexd.env"
-out=$(env -u REFLEX_ROOTS HOME="$d/home2" REFLEX_DATA="$d/auto" "$subject" "$d/home2")
+out=$(env -u REFLEX_ROOTS HOME="$d/home2" REFLEX_DATA="$d/auto" "$subject" "$d/home2/app")
 [ -z "$out" ] || fail "auto root did not cover home: '$out'"
 out=$(env -u REFLEX_ROOTS HOME="$d/home2" REFLEX_DATA="$d/auto" "$subject" "$d/outside/new")
 [ "$out" = "$d/outside/new" ] || fail "auto did not add outside: '$out'"
