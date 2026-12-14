@@ -650,7 +650,7 @@
   let profSignTimer = null
   let profPickBusy = ''
   let profPickFail = null
-  let addMachineOpen = false
+  let addMachineOpen = true
   let updateResults = {}
   let toolUpdatesAt = 0
   const armedDanger = new Map() // key -> {until, timer}
@@ -5931,16 +5931,15 @@
   ]
 
   function appearanceSectionHtml() {
-    return `<div class="section"><div class="label">Appearance</div><div class="group">
-      <div class="pref-row"><div><b>Appearance</b><span>System follows your Omarchy theme. Only this app changes. Your terminals keep Omarchy\u2019s colours.</span></div>
-        <div class="pref-ctl"><div class="seg">${[
+    return `<div class="section"><div class="label">Appearance</div><div class="group appearance-card">
+        <div class="seg appearance-seg" role="group" aria-label="Appearance">${[
           ['system', 'System'],
           ['light', 'Light'],
           ['dark', 'Dark'],
         ]
           .map(([v, l]) => `<button type="button" data-set-appearance="${v}" aria-pressed="${appearance === v}">${l}</button>`)
-          .join('')}</div></div>
-      </div>
+          .join('')}</div>
+        <p class="appearance-note">System follows your Omarchy theme. Only this app changes. Your terminals keep Omarchy\u2019s colours.</p>
     </div></div>`
   }
 
@@ -6004,7 +6003,7 @@
       : null
     const line = d ? d.line : !state ? (offline ? 'reflexd stopped' : 'connecting…') : offline ? 'reflexd stopped' : n === 1 ? '1 agent' : `${n} agents`
     const tone = d ? d.tone : state && !offline ? 'done' : 'idle'
-    return `<div class="set-ident">${glyph(tone)}<span><b>Reflex</b><span class="set-ident-line">${esc(line)}</span></span></div>`
+    return `<div class="set-ident"><img class="set-ident-mark" src="/favicon.png" alt="" width="28" height="28"><span><b>Reflex</b><span class="set-ident-line">${glyph(tone)}<span>${esc(line)}</span></span></span></div>`
   }
 
   // With reflexd down the page has nothing to call: it is served by the reflexd
@@ -6070,7 +6069,7 @@
     toast('reflexd is back')
   }
 
-  function settingsListHtml(rx) {
+  function settingsListHtml(rx, part) {
     const linux = linuxHubHere()
     const panes = typeof rx.panesForHub === 'function' ? rx.panesForHub(linux) : rx.PANES
     const activePane = (typeof rx.paneById === 'function' ? rx.paneById(settingsNav.pane, linux) : null) || panes[0]
@@ -6086,6 +6085,7 @@
       return esc(label.slice(0, i)) + '<b>' + esc(label.slice(i, i + q.length)) + '</b>' + esc(label.slice(i + q.length))
     }
     const row = (p) => {
+      if ((part === 'setup') !== (p.id === 'setup')) return ''
       const missing = p.id === 'setup' ? setupMissingCount() : 0
       const icoBg = `${p.tint}29`
       const hits = q && ids.has(p.id) && typeof rx.rowHits === 'function' ? rx.rowHits(p, q) : []
@@ -6101,8 +6101,16 @@
         }${handheld ? chev : ''}
       </button>${hitsHtml}`
     }
+    if (part === 'setup') return panes.map(row).join('')
     return `${panes.map(row).join('')}
         <div class="set-none" id="setNoMatch"${ids.size ? ' hidden' : ''}><span data-set-none-text>No settings match “${esc(settingsQuery)}”</span><div class="set-search-hint">Try awake, key, phone or theme.</div></div>`
+  }
+
+  function settingsSetupShown(rx) {
+    const linux = linuxHubHere()
+    const matched = typeof rx.filterPanes === 'function' ? rx.filterPanes(settingsQuery, linux) : []
+    const panes = typeof rx.panesForHub === 'function' ? rx.panesForHub(linux) : rx.PANES
+    return panes.some((p) => p.id === 'setup') && matched.some((p) => p.id === 'setup')
   }
 
   function renderSettingsSidebar(rx) {
@@ -6115,7 +6123,10 @@
       </label>
       ${settingsIdentityHtml()}
       <nav class="set-list" id="setList" role="tablist" aria-label="Settings panes">
-        ${settingsListHtml(rx)}
+        ${settingsListHtml(rx, 'main')}
+      </nav>
+      <nav class="set-list set-list-setup" id="setListSetup" role="tablist" aria-label="Setup"${settingsSetupShown(rx) ? '' : ' hidden'}>
+        ${settingsListHtml(rx, 'setup')}
       </nav>
     </aside>`
   }
@@ -6183,7 +6194,12 @@
     const shell = $('shell')
     const list = shell && shell.querySelector ? shell.querySelector('#setList') : null
     if (!rx || !list) return
-    list.innerHTML = settingsListHtml(rx)
+    list.innerHTML = settingsListHtml(rx, 'main')
+    const setupList = shell.querySelector('#setListSetup')
+    if (setupList) {
+      setupList.innerHTML = settingsListHtml(rx, 'setup')
+      setupList.hidden = !settingsSetupShown(rx)
+    }
     const clr = shell.querySelector('[data-set-search-clear]')
     if (clr) clr.hidden = !String(settingsQuery || '').trim()
   }
@@ -6357,7 +6373,7 @@
         <div class="pref-row"><div><b>Keep the screen on too</b><span>Holds the screen from idling while Reflex holds the desktop awake, through Omarchy's idle toggle, and puts it back when Reflex lets go.</span></div>
           <div class="pref-ctl">${swToggleHtml('data-setting-toggle="awakeDisplay"', awakeDisplayOn, {disabled: savesDown(), label: 'Keep the screen on too'})}${rowSaveHtml('awakeDisplay')}</div>
         </div>
-      </div><div class="awake-foot" data-awake-foot>${esc(awakeText(awakeState))}</div></div>`
+      </div><div class="awake-foot"><svg class="awake-foot-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/></svg><span data-awake-foot>${esc(awakeText(awakeState))}</span></div></div>`
       h += keptDisclosureHtml('general', KEPT_GENERAL)
     } else if (wants('general')) {
       h += appearanceSectionHtml()
@@ -6812,12 +6828,11 @@
     h += row('moveApproval', 'Move itself here')
     h += row('fileApproval', 'Take files from this desktop')
     h += row('runApproval', 'Run commands on this desktop')
-    h += `<div class="pref-row"><div><span${foot.warn ? ' style="color:var(--amber)"' : ''}>${esc(foot.text)}</span></div></div>`
     if (approvals && approvals.local === false) {
       h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
     }
     if (approvalsError) h += `<div class="pref-row"><div><span>${esc(approvalsError)}</span></div></div>`
-    return h + '</div></div>'
+    return h + `</div><p class="trust-note"${foot.warn ? ' style="color:var(--amber)"' : ''}>${esc(foot.text)}</p></div>`
   }
 
   function renderMachinesSection() {
@@ -6872,7 +6887,10 @@
       return '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + serverIcon + '</span><div class="machine-id"><b>' + esc(m) + '</b><span class="machine-sub">ssh ' + esc(m) + '</span></div></div><div class="machine-card-foot"><span class="machine-status ' + (ok ? 'ok' : 'idle') + '">' + dotHtml(ok ? 'ok' : 'idle') + '<span>' + esc(word) + '</span></span></div></div>'
     }
     const hostName = String(setupState?.host || '').trim()
-    const thisDesktopCard = '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + monitorIcon + '</span><div class="machine-id"><b>' + esc(hostName || 'This desktop') + '</b><span class="machine-sub">This desktop · Omarchy</span></div></div><div class="machine-card-foot"><span class="machine-status ok">' + dotHtml('ok') + '<span>' + esc(here === 0 ? 'No agents' : here === 1 ? '1 agent' : here + ' agents') + '</span></span></div></div>'
+    const desktopMenuOpen = machineMenuFor === '.'
+    const desktopMenu = '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="." aria-label="More for This desktop" aria-haspopup="menu" aria-expanded="' + desktopMenuOpen + '">⋯</button>' +
+      (desktopMenuOpen ? '<div class="machine-menu" role="menu"><button type="button" role="menuitem" data-set-pane="setup" data-set-row="This desktop">Check setup</button></div>' : '') + '</div>'
+    const thisDesktopCard = '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + monitorIcon + '</span><div class="machine-id"><b>' + esc(hostName || 'This desktop') + '</b><span class="machine-sub">This desktop · Omarchy</span></div>' + desktopMenu + '</div><div class="machine-card-foot"><span class="machine-status ok">' + dotHtml('ok') + '<span>' + esc(here === 0 ? 'No agents' : here === 1 ? '1 agent' : here + ' agents') + '</span></span></div></div>'
     const emptyNote = '<div class="machine-empty">No other machine yet. Add one below.</div>'
     const fallbackList = knownMachines()
     const cardsHtml = machinesState
@@ -6895,8 +6913,8 @@
     const toSel = '<select class="set-select" id="moveTo" title="Move sessions to">' + optHtml('', 'Choose…', toVal) + moveTargets.filter((m) => m !== fromVal).map((m) => optHtml(m, m, toVal)).join('') + (fromVal !== '.' ? optHtml('.', 'This desktop', toVal) : '') + awayTargets.map((m) => optHtml(m, m + ' (away)', toVal, true)).join('') + '</select>'
     const moveReady = Boolean(toVal) && toVal !== fromVal && !moveBusy
     const moveRow = moveTargets.length || awayTargets.length
-      ? '<div class="section" data-move-settings><div class="label">Sessions</div><div class="group"><div class="pref-row"><div><b>Move every session</b><span>claude, pi, pi-fabric and codex sessions, each with its project and conversation. A busy one moves when its turn ends.</span></div>' +
-        '<div class="move-ctl"><label>From ' + fromSel + '</label><label>To ' + toSel + '</label><button type="button" class="btn sm primary" data-move-run' + (moveReady ? '' : ' disabled') + '>' + (moveBusy ? 'Moving…' : 'Move ' + fromCount) + '</button></div></div>' +
+      ? '<div class="section" data-move-settings><div class="label">Sessions</div><div class="group"><div class="pref-row move-pref"><div><b>Move every session</b><span>claude, pi, pi-fabric and codex sessions, each with its project and conversation. A busy one moves when its turn ends.</span></div>' +
+        '<div class="move-ctl"><label>From ' + fromSel + '</label><span class="move-arrow" aria-hidden="true">→</span><label>To ' + toSel + '</label><button type="button" class="btn sm primary move-go" data-move-run' + (moveReady ? '' : ' disabled') + '>' + (moveBusy ? 'Moving…' : 'Move ' + fromCount) + '</button></div></div>' +
         (moveLines.length ? '<div class="move-progress" data-move-progress>' + moveLines.map((l) => '<div>' + esc(l) + '</div>').join('') + '</div>' : '') +
         '</div></div>'
       : ''
@@ -6907,13 +6925,15 @@
       ? '<div class="machine-advice ' + (machineTestOut.ok ? 'ok' : 'warn') + '" data-machine-advice>' + (machineTestOut.ok ? '✓' : '⚠') + ' ' + esc(machineTestOut.text) +
         (machineTestOut.cmd ? '<div class="machine-advice-cmd"><code>' + esc(machineTestOut.cmd) + '</code><button type="button" class="btn sm" data-copy-cmd="' + esc(machineTestOut.cmd) + '">Copy</button></div>' : '') + '</div>'
       : ''
-    const addBox = '<div class="section" data-machine-add-box><div class="label">Add a machine</div><div class="group"><div class="add-steps-open">' +
-      stepRow(1, 'Turn on ssh there', 'On Linux, start sshd. On a Mac, Remote Login.') +
+    const addChev = '<svg class="kept-disc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
+    const addHead = '<button type="button" class="add-disc-btn" data-machine-add-toggle aria-expanded="' + addMachineOpen + '">' + addChev + '<span>Add a machine</span></button>'
+    const addBox = '<div class="section" data-machine-add-box><div class="group add-disc' + (addMachineOpen ? ' open' : '') + '">' + addHead + (addMachineOpen ? '<div class="add-steps-open">' : '') +
+      (addMachineOpen ? stepRow(1, 'Turn on ssh there', 'On Linux, start sshd. On a Mac, Remote Login.') +
       stepRow(2, 'Let this desktop sign in with a key', "Test tells you if it's missing.") +
       stepRow(3, 'Add it', 'hc keeps a line to it from then on.') + '</div>' +
       '<div class="pref-row"><div style="width:100%"><div class="machine-add-form"><input id="machineAddHost" type="text" autocomplete="off" spellcheck="false" placeholder="user@host" value="' + esc(machineAddHost) + '" />' +
       '<button type="button" class="btn sm" data-machine-test' + (machineBusy === 'test' ? ' disabled' : '') + '>' + (machineBusy === 'test' ? 'Testing…' : 'Test') + '</button>' +
-      '<button type="button" class="btn sm primary teal" data-machine-add' + (machineBusy === 'add' || !tested ? ' disabled' : '') + '>' + (machineBusy === 'add' ? 'Adding…' : 'Add') + '</button></div>' + advice + '</div></div></div></div>'
+      '<button type="button" class="btn sm primary teal" data-machine-add' + (machineBusy === 'add' || !tested ? ' disabled' : '') + '>' + (machineBusy === 'add' ? 'Adding…' : 'Add') + '</button></div>' + advice + '</div></div>' : '') + '</div></div>'
     const modalHtml = confirmMachineRemove
       ? '<div class="omarchy-modal-backdrop" data-machine-remove-backdrop><div class="omarchy-modal compact" data-machine-remove-modal role="dialog" aria-modal="true" aria-label="Remove machine">' +
         '<div class="omarchy-modal-head"><span>Remove ' + esc(confirmMachineRemove) + '?</span></div>' +
@@ -12792,6 +12812,7 @@
     const setPaneBtn = target.closest('[data-set-pane]')
     if (setPaneBtn) {
       const rx = settingsRegistry()
+      machineMenuFor = ''
       if (rx) {
         setSettingsNav(rx.openPane(settingsNav, setPaneBtn.dataset.setPane, linuxHubHere()))
         settingsPhonePane = true

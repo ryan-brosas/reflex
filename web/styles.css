@@ -8704,3 +8704,25 @@ textarea.reel-reply-input {
 .set-handheld .set-head h2 { font-size: 17px; margin: 0; }
 .desktop-only-tag { margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--hair); color: var(--ink3); font: 600 10.5px var(--mono); }
 .set-offline { padding: 0 14px 10px; font-size: 12.5px; }
+/* Round 3: Settings General and Machines, boards 15a and 15h. */
+.set-ident-mark { width: 28px; height: 28px; border-radius: 7px; flex: none; object-fit: cover; }
+.set-ident-line { display: flex; align-items: center; gap: 2px; }
+.set-ident-line .g { width: 12px; height: 15px; }
+.set-list-setup { margin-top: 2px; }
+.set-list-setup[hidden] { display: none; }
+.appearance-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+.appearance-seg { width: 100%; }
+.appearance-seg button { width: 100%; }
+.appearance-note { margin: 0; font-size: 12.5px; color: var(--ink2); }
+.awake-foot { display: flex; align-items: center; gap: 6px; }
+.awake-foot-ico { flex: none; }
+.set-select[data-approval] { width: 230px; min-width: 230px; max-width: 100%; }
+.trust-note { margin: 10px 4px 0; font-size: 12.5px; color: var(--ink2); }
+.pref-row.move-pref { flex-direction: column; align-items: stretch; gap: 10px; }
+.move-pref .move-ctl { flex-wrap: nowrap; width: 100%; }
+.move-pref .move-ctl .set-select { width: 180px; min-width: 0; }
+.move-arrow { color: var(--ink3); font-size: 13px; }
+.move-pref .move-go { margin-left: auto; }
+.add-disc-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 13.5px; font-weight: 600; color: var(--ink); text-align: left; cursor: pointer; }
+.add-disc.open .kept-disc-chev { transform: rotate(90deg); }
+.add-disc .add-steps-open { padding-top: 0; }

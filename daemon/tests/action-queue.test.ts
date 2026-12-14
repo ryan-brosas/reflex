@@ -43,7 +43,7 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 39 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 40 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
@@ -492,3 +492,15 @@ test('HTTP /api/action enforces auth, local guard, validation, lifecycle, and ke
       d.close()
     }
   }))
+
+test('ADR 0004 lists every action and every desktopOnly flag of the allowlist', () => {
+  const adr = readFileSync(join(import.meta.dir, '../../linux/docs/adr/0004-allowlisted-daemon-endpoints.md'), 'utf8')
+  const item = adr.split('\n').find((l) => l.startsWith('3. **Action-request queue')) ?? ''
+  const names = Object.keys(ACTIONS) as ActionName[]
+  expect(item).toContain('fixed ' + names.length + '-action allowlist')
+  const listed = (item.match(/\`([a-zA-Z]+)\`/g) ?? []).map((s) => s.slice(1, -1))
+  for (const n of names) expect(listed).toContain(n)
+  const from = item.indexOf('marked \`desktopOnly\`')
+  const desktop = item.slice(from, item.indexOf(')', from))
+  for (const n of names) expect(desktop.includes('\`' + n + '\`')).toBe(ACTIONS[n].desktopOnly)
+})

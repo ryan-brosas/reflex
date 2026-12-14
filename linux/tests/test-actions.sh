@@ -749,7 +749,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 39 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 40 actions, refusals, pruning, and unit wiring verified."
 
 # 6. New desktop-only actions & reflex update
 : > "$TEST_CALLS"
