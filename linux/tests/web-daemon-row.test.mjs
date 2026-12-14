@@ -83,7 +83,17 @@ async function bootWebApp(opts = {}) {
     protocol: 'http:',
     hostname: '127.0.0.1',
   }
-  const win = {location, innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {}}
+  const winListeners = new Map()
+  const win = {
+    location,
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, [])
+      winListeners.get(type).push(fn)
+    },
+    removeEventListener() {},
+  }
   const docListeners = new Map()
   const document = {
     documentElement: docEl,
@@ -160,6 +170,7 @@ async function bootWebApp(opts = {}) {
     // traffic these tests count.
     if (body && JSON.parse(body).action === 'doctor') return jsonRes({ok: true, id: DOCTOR_ID})
     if (u === `/api/action?id=${DOCTOR_ID}`) return jsonRes({ok: true, state: 'done', result: {ok: true, text: '', data: []}})
+    if (u.includes('/api/health') && opts.healthDown) throw new Error('connection refused')
     fetches.push(u)
     if (body) posts.push({url: u, body: JSON.parse(body)})
     if (u.endsWith('linux-hub.json')) return opts.hubOs ? jsonRes({os: opts.hubOs}) : jsonRes({}, false, 404)
@@ -170,6 +181,7 @@ async function bootWebApp(opts = {}) {
     }
     if (u.includes('/api/action')) return jsonRes({ok: true, id: '0123456789abcdef'})
     if (u.includes('/api/session')) return jsonRes({ok: true})
+    if (u.includes('/api/settings') && opts.settings) return jsonRes({ok: true, local: true, settings: opts.settings})
     if (u.includes('/api/state')) {
       // The first answer never comes: the page is still connecting.
       if (opts.stateNever) return new Promise(() => {})
@@ -183,7 +195,7 @@ async function bootWebApp(opts = {}) {
     self: win,
     document,
     location,
-    history: {replaceState() {}, pushState() {}, state: null},
+    history: opts.history || {replaceState() {}, pushState() {}, state: null},
     navigator: {
       userAgent: 'Mozilla/5.0',
       platform: '',
@@ -234,6 +246,10 @@ async function bootWebApp(opts = {}) {
     await dispatchDoc('click', {target: {closest: (sel) => (sel === '[data-daemon]' ? {dataset: {daemon: what}} : null)}})
     await new Promise((r) => setTimeout(r, 30))
   }
+  const popstate = async (state) => {
+    for (const fn of winListeners.get('popstate') || []) await fn({state})
+    await new Promise((r) => setTimeout(r, 20))
+  }
   const settle = (ms = 40) => new Promise((r) => setTimeout(r, ms))
   const holdPolls = () => {
     let release = () => {}
@@ -245,7 +261,7 @@ async function bootWebApp(opts = {}) {
       release()
     }
   }
-  return {shell, fetches, posts, clipboard, docEl, getEl, dispatchDoc, openGeneral, clickDaemon, settle, holdPolls, setActionAnswers: (xs) => {
+  return {popstate, shell, fetches, posts, clipboard, docEl, getEl, dispatchDoc, openGeneral, clickDaemon, settle, holdPolls, setActionAnswers: (xs) => {
     actionAnswers.length = 0
     actionAnswers.push(...xs)
   }}
@@ -409,3 +425,71 @@ test('with reflexd down, saving controls are disabled with the board sentence an
   expect(html).toContain('class="g waiting"')
   expect(html).toMatch(/data-setting-toggle="[A-Za-z]+"[^>]* disabled/)
 })
+
+test('a restart whose reflexd never answers /api/health gives up and shows the failed row', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: STATE, fastPoll: true, healthDown: true})
+  await w.openGeneral()
+  w.setActionAnswers([DONE(true, '')])
+  await w.clickDaemon('restart')
+  await w.settle(300)
+  expect(w.shell.innerHTML).toContain('reflexd didn&#39;t come back')
+  expect(w.shell.innerHTML).not.toContain('Restarting reflexd')
+  expect(w.shell.innerHTML).not.toMatch(/data-daemon="restart" disabled/)
+  expect(w.getEl('toast').innerHTML).toContain('didn&#39;t come back')
+})
+
+test('Permission Guard dims its controls and says why while reflexd is offline', async () => {
+  const down = await bootWebApp({hubOs: 'linux', stateDown: true})
+  await down.openGeneral('guard')
+  const html = down.shell.innerHTML
+  expect(html).toContain('reflexd is not answering yet.')
+  expect(html).toContain('The mode you chose is kept and pushed again when reflexd is back')
+  expect(html).toContain('gate-pill offline')
+  expect(html).toMatch(/data-gate-mode="off" aria-pressed="(true|false)" disabled/)
+  expect(html).toMatch(/data-gate-mode="intent" aria-pressed="(true|false)" disabled/)
+  const up = await bootWebApp({hubOs: 'linux', state: STATE})
+  await up.openGeneral('guard')
+  expect(up.shell.innerHTML).not.toContain('not answering yet')
+  expect(up.shell.innerHTML).not.toMatch(/data-gate-mode="[a-z]+" aria-pressed="(true|false)" disabled/)
+})
+
+test('the folder, harness and machine tiles are disabled with reflexd down, like the selects', async () => {
+  const down = await bootWebApp({hubOs: 'linux', stateDown: true})
+  await down.openGeneral('projects')
+  expect(down.shell.innerHTML).toMatch(/data-roots-auto aria-pressed="(true|false)" disabled/)
+  await down.openGeneral('general')
+  expect(down.shell.innerHTML).toMatch(/data-setting-select="awakeMode" disabled/)
+  const up = await bootWebApp({hubOs: 'linux', state: STATE, settings: {}})
+  await up.openGeneral('projects')
+  await up.settle(200)
+  expect(up.shell.innerHTML).toContain('data-roots-auto')
+  expect(up.shell.innerHTML).not.toMatch(/data-roots-auto aria-pressed="(true|false)" disabled/)
+})
+
+test('Settings panes push browser history and the back button walks them', async () => {
+  const entries = []
+  const history = {
+    state: null,
+    pushState(s) {
+      entries.push({push: s})
+      history.state = s
+    },
+    replaceState(s) {
+      entries.push({replace: s})
+      history.state = s
+    },
+  }
+  const w = await bootWebApp({hubOs: 'linux', state: STATE, history})
+  await w.openGeneral('general')
+  await w.openGeneral('machines')
+  await w.openGeneral('terminal')
+  const pushed = entries.filter((x) => x.push).map((x) => x.push.settingsPane)
+  expect(pushed).toEqual(['machines', 'terminal'])
+  expect(entries.find((x) => x.replace).replace.settingsPane).toBe('general')
+  expect(w.shell.innerHTML).toContain('data-set-back')
+
+  await w.popstate({...entries.find((x) => x.push).push})
+  expect(w.shell.innerHTML).toContain('data-set-pane="machines" role="tab" aria-selected="true"')
+  expect(entries.filter((x) => x.push)).toHaveLength(2)
+})
+

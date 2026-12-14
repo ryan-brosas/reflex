@@ -1005,6 +1005,8 @@ button:disabled {
 }
 
 .q .ask-badge {
+  display: block;
+  width: fit-content;
   align-self: flex-start;
   margin: 2px 0 6px;
   padding: 2px 8px;
@@ -3099,8 +3101,31 @@ button:disabled {
   color: var(--green);
 }
 
-.gate-pill.shadow {
+.gate-pill.shadow,
+.gate-pill.offline {
   color: var(--amber);
+}
+
+.gate-warn,
+.gate-down-note {
+  font-size: 12.5px;
+  line-height: 17px;
+}
+
+.group span.gate-warn {
+  color: var(--amber);
+}
+
+.gate-down-note {
+  padding: 0 14px 10px;
+  color: var(--ink3);
+}
+
+.gate-down .gate-modes {
+  opacity: 0.45;
+}
+.gate-down .gate-mode:disabled {
+  opacity: 1;
 }
 
 /* The three mode cards (GateModeCard): a title and its own line under it. */
@@ -7780,6 +7805,8 @@ textarea.reel-reply-input {
 
 .set-subhit {
   display: flex;
+  border: 0;
+  background: transparent;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
