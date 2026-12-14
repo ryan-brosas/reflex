@@ -68,6 +68,37 @@ case $roots in
   \'*\') roots=${roots#\'}; roots=${roots%\'} ;;
 esac
 
+# Whether reflex-scan (scripts/reflex-scan.sh) reaches a repository at $1, a
+# path below its root: it prunes hidden folders and build/vendor folders and
+# finds a .git only up to REFLEX_SCAN_DEPTH levels down (5 under auto, else 6).
+if [ -n "${REFLEX_SCAN_DEPTH:-}" ]; then
+  depth=$REFLEX_SCAN_DEPTH
+elif [ "$roots" = auto ]; then
+  depth=5
+else
+  depth=6
+fi
+scan_reaches() {
+  rel=${1#/}
+  n=0
+  old_ifs=$IFS
+  IFS=/
+  set -f
+  for part in $rel; do
+    case $part in
+      node_modules | .build | vendor | target | dist | build | .venv | Pods | DerivedData | archive | archived | .?*)
+        IFS=$old_ifs
+        set +f
+        return 1
+        ;;
+    esac
+    n=$((n + 1))
+  done
+  IFS=$old_ifs
+  set +f
+  [ "$n" -lt "$depth" ]
+}
+
 covered=0
 if [ "$roots" = auto ]; then
   # The places reflex-scan discovers: home and the mount points under the
@@ -95,6 +126,7 @@ for root do
   case $path in
     "$root"|"$root"/*)
       [ -e "$path/.git" ] || continue
+      scan_reaches "${path#"$root"}" || continue
       covered=1
       break
       ;;

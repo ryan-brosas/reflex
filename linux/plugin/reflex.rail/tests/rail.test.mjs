@@ -225,6 +225,32 @@ test("view: past 12 (board 17.1), done and idle fold into a chip per state", () 
   expect(v.more).toBe(0)
 })
 
+test("view: never more than 12 marks drawn, however the states split", () => {
+  const drawn = (n, statuses) => {
+    const list = []
+    for (let i = 1; i <= n; i++) list.push(agent("t" + i, statuses[i % statuses.length]))
+    return plain(Rail.view({ agents: list, inbox: [] }, Rail.order([], list), true)).beads.length
+  }
+  const mixes = [["blocked"], ["working"], ["blocked", "working"], ["blocked", "working", "done", "idle"], ["working", "done"], ["blocked", "idle"]]
+  for (const mix of mixes) for (let n = 1; n <= 40; n++) expect(drawn(n, mix)).toBeLessThanOrEqual(Rail.MAX_BEADS)
+  // Exactly 12 waiting/working beads plus one done: the done chip would be a 13th mark.
+  const list = []
+  for (let i = 1; i <= 12; i++) list.push(agent("t" + i, i <= 6 ? "blocked" : "working"))
+  list.push(agent("t13", "done"))
+  const v = plain(Rail.view({ agents: list, inbox: [] }, Rail.order([], list), true)).beads
+  expect(v.length).toBeLessThanOrEqual(12)
+  expect(v.map((b) => b.mark + (b.state ? ":" + b.count : ""))).toEqual([...Array(6).fill("waiting"), "working:6", "done:1"])
+})
+
+test("the guard card is built from the unfiltered active log, not the open card's pane", () => {
+  const svc = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+  expect(svc).toContain("Rail.peekGate(agentState, pane, gateActive, gateCardWords())")
+  const at = svc.indexOf("function readGate()")
+  const body = svc.slice(at, svc.indexOf("function vetoGate", at))
+  expect(body).toContain("gateActive = v")
+  expect(body).toContain('q + "&pane="')
+})
+
 test("a state row's tooltip has two lines with count, mark, and hint", () => {
   const rows = plain(Rail.stateRows([{ mark: "waiting" }, { mark: "waiting" }, { mark: "idle" }]))
   expect(rows.map((r) => [r.mark, r.count, r.state])).toEqual([["waiting", 2, true], ["idle", 1, true]])
@@ -2418,7 +2444,7 @@ test("move: where an agent can go", () => {
   // On another machine: this machine first, then the rest.
   const from = Rail.movePlaces(machines, "vps", {})
   expect(from.map((p) => p.name)).toEqual([".", "far", "lane-x"])
-  expect(from[0].label).toBe("This desktop")
+  expect(from[0].label).toBe("")
   expect(Rail.movePlaces(machines, "vps", { "move.here": "hier" })[0].label).toBe("hier")
   expect(plain(Rail.movePlaces(null, "", {}))).toEqual([])
   expect(plain(Rail.movePlaces([null, { name: "" }, { name: 7 }], "", {}))).toEqual([])
@@ -2619,12 +2645,14 @@ test("review round 1: waiting order, cross-fade, preferred place, rail QML wirin
   expect(peekQml).toContain("Rail.crossFades(keys.shownKey, panel.codeKey)")
   expect(peekQml).toContain("Style.duration(120)")
   // Tooltip place: never a raw id such as "files" for a machine without Files.
-  const remote = { preferred: "files", default: "attach", targets: [{ id: "attach", kind: "herdr", name: "Open terminal" }, { id: "shell", kind: "terminal", name: "Shell (through hc)" }] }
-  expect(plain(Rail.preferredPlace(remote, "files"))).toEqual({ id: "attach", kind: "herdr", name: "Open terminal" })
-  expect(plain(Rail.preferredPlace({ preferred: "shell", targets: remote.targets }, "files")).name).toBe("Shell (through hc)")
-  expect(Rail.preferredPlace(null, "files")).toBe(null)
-  expect(Rail.preferredPlace({ targets: [] }, "files")).toBe(null)
-  expect(read("BarWidget.qml")).toContain("Rail.preferredPlace(list, rail.openInPreferred)")
+  const remote = { preferred: "attach", targets: [{ id: "attach", kind: "herdr", name: "Open terminal" }, { id: "shell", kind: "terminal", name: "Shell (through hc)" }] }
+  expect(plain(Rail.preferredPlace(remote))).toEqual({ id: "attach", kind: "herdr", name: "Open terminal" })
+  expect(plain(Rail.preferredPlace({ preferred: "shell", targets: remote.targets })).name).toBe("Shell (through hc)")
+  // A preferred place this machine lacks (no Files) falls to the terminal, never a raw id.
+  expect(plain(Rail.preferredPlace({ preferred: "files", targets: remote.targets })).id).toBe("attach")
+  expect(Rail.preferredPlace(null)).toBe(null)
+  expect(Rail.preferredPlace({ targets: [] })).toBe(null)
+  expect(read("BarWidget.qml")).toContain("Rail.preferredPlace(list)")
   // RC-06: a bead that leaves fades 160 ms before its cell goes.
   const bar = read("BarWidget.qml")
   expect(bar).toContain("id: leaveTimer")

@@ -536,7 +536,7 @@ BarWidget {
   function preferredPlaceNameFor(bead) {
     if (!rail || !bead) return ""
     var list = rail.openLists ? rail.openLists[bead.machine || ""] : null
-    var place = Rail.preferredPlace(list, rail.openInPreferred)
+    var place = Rail.preferredPlace(list)
     return place && place.kind !== "herdr" ? placeLabel(place) : ""
   }
 

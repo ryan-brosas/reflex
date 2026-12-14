@@ -1197,14 +1197,24 @@ function foldedMarks(beads) {
   var waiting = 0
   var working = 0
   var folded = Object.create(null)
+  var chips = 0
   for (var i = 0; i < beads.length; i++) {
     var m = beads[i].mark
     if (m === "waiting") waiting++
     else if (m === "working") working++
-    else folded[m] = true
+    else if (folded[m] !== true) {
+      folded[m] = true
+      chips++
+    }
   }
-  if (waiting + working > MAX_BEADS) folded.working = true
-  if (waiting > MAX_BEADS) folded.waiting = true
+  // A chip is drawn in place of its beads, so what is drawn is the beads
+  // that stay plus one chip per folded state; never more than MAX_BEADS.
+  if (waiting + working + chips > MAX_BEADS) {
+    folded.working = true
+    chips++
+    working = 0
+  }
+  if (waiting + working + chips > MAX_BEADS) folded.waiting = true
   return folded
 }
 
@@ -3129,13 +3139,12 @@ function redact(text, token) {
 var OPEN_IN_DEFAULT = "attach"
 
 // The place a bead's plain click runs, from one machine's listing: the place
-// kept (list.preferred, else the one picked last here), else what the helper
-// says this machine runs by default, else the terminal. null when the listing
-// holds none of them (not read yet), so a caller never shows a raw id such as
-// "files" for a machine that has no Files.
-function preferredPlace(list, kept) {
+// it names as preferred (Rail.openList always sets one), else the terminal.
+// null when the listing holds neither (not read yet), so a caller never shows
+// a raw id such as "files" for a machine that has no Files.
+function preferredPlace(list) {
   var targets = list && Array.isArray(list.targets) ? list.targets : []
-  var ids = [list && list.preferred ? list.preferred : kept, list ? list.default : "", OPEN_IN_DEFAULT]
+  var ids = [list && list.preferred ? list.preferred : "", OPEN_IN_DEFAULT]
   for (var i = 0; i < ids.length; i++) {
     for (var j = 0; j < targets.length; j++) if (targets[j] && ids[i] && targets[j].id === ids[i]) return targets[j]
   }
@@ -3422,7 +3431,7 @@ function movePlaces(machines, on, words) {
   var w = words || {}
   var here = String(on === undefined || on === null ? "" : on)
   var out = []
-  if (here !== "") out.push({ name: ".", label: w["move.here"] || "This desktop", away: false })
+  if (here !== "") out.push({ name: ".", label: String(w["move.here"] || ""), away: false })
   var list = Array.isArray(machines) ? machines : []
   for (var i = 0; i < list.length && out.length < 17; i++) {
     var m = list[i]

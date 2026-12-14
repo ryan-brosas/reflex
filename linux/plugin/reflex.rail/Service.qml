@@ -994,6 +994,9 @@ Item {
   property int idleSec: 0
   property var gateStatus: null
   property var gateLog: null
+  // Every pane's active decisions, so a click on any deferred bead can build
+  // its guard card; gateLog is narrowed to the open card's pane.
+  property var gateActive: null
   property var hookStatus: null
   property var hookBusy: ({})
   property var hookQueue: []
@@ -1056,8 +1059,13 @@ Item {
       root.noteGateStatus(v)
     })
     var q = "/api/gate/log?limit=20&active=1"
-    if (peekPane !== "" && Rail.validPane(peekPane)) q += "&pane=" + encodeURIComponent(peekPane)
+    var paned = peekPane !== "" && Rail.validPane(peekPane)
     getJson(q, function (status, v) {
+      if (status !== 200 || !v || !Array.isArray(v.events)) return
+      gateActive = v
+      if (!paned) gateLog = v
+    })
+    if (paned) getJson(q + "&pane=" + encodeURIComponent(peekPane), function (status, v) {
       if (status === 200 && v && Array.isArray(v.events)) gateLog = v
     })
   }
@@ -2435,7 +2443,7 @@ Item {
   function openPeek(pane, screen, from) {
     var v = Rail.peek(agentState, pane, machineList)
     var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
-    var gv = v || mv ? null : Rail.peekGate(agentState, pane, gateLog, gateCardWords())
+    var gv = v || mv ? null : Rail.peekGate(agentState, pane, gateActive, gateCardWords())
     if ((!v && !mv && !gv) || !connected) return false
     closeBeadKeys()
     if (inboxScreen !== "") closeInbox()
