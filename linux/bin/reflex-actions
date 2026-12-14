@@ -281,6 +281,9 @@ validate_action() {
         ($a | length == 1) and ($a[0] | test("^(send|corr|correction|s|c):[0-9]{1,6}(:[0-9]{1,16})?$"))
       elif $act == "folderRemove" then
         ($a | length == 1) and ($a[0] | path_ok)
+      elif $act == "folderCheck" then
+        ($a | length == 1)
+        and ($a[0] | if . == "~" then true elif startswith("~/") then (.[1:] | path_ok) else path_ok end)
       elif $act == "themeImport" then
         ($a | length == 2)
         and ($a[0] | test("^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}$"))
@@ -787,6 +790,22 @@ dispatch_action() {
         printf '[]\n' > "$data"
       fi
       write_done_text "$id" true "Loaded folders." "$data"
+      ;;
+    folderCheck)
+      case $arg0 in
+        "~") fc_path=$HOME ;;
+        "~/"*) fc_path=$HOME/${arg0#"~/"} ;;
+        *) fc_path=$arg0 ;;
+      esac
+      fc_path=${fc_path%/}
+      [ -n "$fc_path" ] || fc_path=/
+      if [ -d "$fc_path" ]; then
+        jq -n --arg path "$fc_path" '{path: $path, exists: true}' > "$data"
+        write_done_text "$id" true "$fc_path" "$data"
+      else
+        jq -n --arg path "$fc_path" '{path: $path, exists: false}' > "$data"
+        write_done_text "$id" false "$fc_path isn't a folder on this desktop." "$data"
+      fi
       ;;
     folderRemove)
       folders_file="$REFLEX_DATA/folders.txt"

@@ -603,6 +603,11 @@
   const routeSavedKeys = new Set()
   const routeRemovedKeys = new Set()
   let newRootDraft = ''
+  let rootsModeDraft = ''
+  let rootsAddError = ''
+  let reindexPhase = ''
+  let reindexDoneCount = null
+  let reindexDoneAt = 0
   let machineAddHost = ''
   let machineTestOut = null
   let machineBusy = ''
@@ -5223,18 +5228,46 @@
   }
 
   async function addRootPath(raw) {
-    const t = String(raw || '').trim()
-    if (!isValidRootInput(t)) {
-      toast('Enter an absolute path starting with / (no colons, quotes, or backslashes)', {bad: true})
+    const typed = String(raw || '').trim()
+    rootsAddError = ''
+    if (!isValidRootInput(typed)) {
+      rootsAddError = `Couldn't save: ${typed || 'that'} isn't a folder on this desktop.`
+      if (activeTab === 'settings') render(true)
       return false
+    }
+    let t = typed
+    try {
+      const chk = await runAction('folderCheck', [typed])
+      if (chk && chk.ok === false && chk.data && chk.data.exists === false) {
+        rootsAddError = `Couldn't save: ${chk.text || `${typed} isn't a folder on this desktop.`}`
+        if (activeTab === 'settings') render(true)
+        return false
+      }
+      const resolved = String((chk && chk.data && chk.data.path) || '').trim()
+      if (chk && chk.ok && resolved) t = resolved
+      else if (typed.startsWith('~')) {
+        rootsAddError = "Couldn't save: Reflex isn't answering."
+        if (activeTab === 'settings') render(true)
+        return false
+      }
+    } catch {
+      if (typed.startsWith('~')) {
+        rootsAddError = "Couldn't save: Reflex isn't answering."
+        if (activeTab === 'settings') render(true)
+        return false
+      }
     }
     const existing = currentRootsList()
     const next = existing.includes(t) ? existing : [...existing, t]
     const ok = await saveSetting({roots: next}, {quiet: true})
     if (ok) {
       rootsAddPath = ''
+      rootsModeDraft = 'explicit'
       toast(`Added ${t}`)
-      void api('/api/reindex', {}).catch(() => {})
+      void reindexWhenUp()
+      if (activeTab === 'settings') render(true)
+    } else {
+      rootsAddError = "Couldn't save: Reflex isn't answering."
       if (activeTab === 'settings') render(true)
     }
     return ok
@@ -5244,10 +5277,11 @@
     const target = String(p || '').trim()
     if (!target) return
     const remaining = currentRootsList().filter((r) => r !== target)
-    const ok = await saveSetting({roots: remaining}, {quiet: true})
+    const ok = await saveSetting({roots: remaining.length > 0 ? remaining : 'auto'}, {quiet: true})
     if (ok) {
+      if (remaining.length === 0) rootsModeDraft = 'explicit'
       toast(`Removed ${target}`)
-      void api('/api/reindex', {}).catch(() => {})
+      void reindexWhenUp()
       if (activeTab === 'settings') render(true)
     }
   }
@@ -5361,8 +5395,67 @@
 
   function repoCountText(n) {
     if (n === null) return ''
+    if (linuxHubHere()) {
+      if (n === 0) return 'Indexing…'
+      return n === 1 ? '1 folder' : `${n.toLocaleString('en-US')} folders`
+    }
     if (n === 0) return 'indexing…'
     return n === 1 ? '1 repository' : `${n} repositories`
+  }
+
+  function agoText(at) {
+    const sec = Math.max(0, Math.round((Date.now() - at) / 1000))
+    if (sec < 60) return 'just now'
+    const min = Math.round(sec / 60)
+    if (min < 60) return `${min} min ago`
+    return `${Math.round(min / 60)} h ago`
+  }
+
+  function shortHome(p) {
+    const home = String(setupState?.home || '')
+    if (home && (p === home || p.startsWith(home + '/'))) return '~' + p.slice(home.length)
+    const m = /^\/home\/[^/]+(\/.*)?$/.exec(p)
+    return m ? '~' + (m[1] || '') : p
+  }
+
+  async function rebuildFolderIndex() {
+    if (reindexPhase === 'busy') return
+    const before = indexedFolderCount()
+    reindexPhase = 'busy'
+    if (activeTab === 'settings') render(true)
+    try {
+      await api('/api/reindex', {})
+    } catch (err) {
+      reindexPhase = ''
+      toast(`Could not scan folders: ${err?.message || err}`, {bad: true})
+      if (activeTab === 'settings') render(true)
+      return
+    }
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 500))
+      const now = indexedFolderCount()
+      if (i >= 1 && now !== null && now > 0 && (now !== before || i >= 5)) break
+    }
+    reindexDoneCount = indexedFolderCount()
+    reindexDoneAt = Date.now()
+    reindexPhase = 'done'
+    if (activeTab === 'settings') render(true)
+    setTimeout(() => {
+      if (reindexPhase === 'done') {
+        reindexPhase = ''
+        if (activeTab === 'settings') render(true)
+      }
+    }, 4000)
+  }
+
+  async function reindexWhenUp() {
+    for (let i = 0; i < 8; i++) {
+      try {
+        await api('/api/reindex', {})
+        return
+      } catch {}
+      await new Promise((r) => setTimeout(r, 1000))
+    }
   }
 
   function effectiveSetupHarness() {
@@ -6605,55 +6698,44 @@
     return h
   }
 
-  // Board 15g: Projects (default harness tiles, Roots segmented + Add/Pick, Ask-bar folders, New projects, Rebuild)
+  // Board 15g: Projects (Folders: Find folders in, Added from the Ask bar, New folders, Folder index)
   function renderProjectsSection() {
     const linux = linuxHubHere()
     if (linux) ensureSettings()
     const count = indexedFolderCount()
     const countText = repoCountText(count)
-    let h = ''
-    if (linux) {
-      const choices = setupHarnessChoices()
-      const s = currentSettingsObj()
-      const dflt = s.harness || effectiveSetupHarness()
-      h += `<div class="section" data-projects-harness><div class="label">Default agent</div><div class="group">
-        <div class="prof-tiles">${choices
-          .map((spec) => {
-            const on = spec === dflt
-            return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-harness="${esc(spec)}" aria-pressed="${on}">${specHtml(spec)}</button>`
-          })
-          .join('')}</div>
-        <div class="prof-detail">Used when starting a session without naming a /harness.</div>
-      </div></div>`
+    if (!linux) {
+      let m = '<div class="section"><div class="label">Index</div><div class="group">'
+      m += `<div class="pref-row"><div><b>Folders in New Session &amp; Ask bar</b><span>Searches the folders this machine has indexed; any path you type is used as it is.</span></div><div class="setup-scan-act">${
+        countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
+      }<button type="button" class="btn sm" data-reindex>Rebuild</button></div></div>`
+      return m + '</div></div>'
     }
-    h += '<div class="section"><div class="label">Index</div><div class="group">'
-    h += `<div class="pref-row"><div><b>Folders in New Session &amp; Ask bar</b><span>${
-      linux ? 'Searches the folders this desktop has indexed' : 'Searches the folders this machine has indexed'
-    }; any path you type is used as it is.</span></div><div class="setup-scan-act">${
-      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
-    }<button type="button" class="btn sm" data-reindex>Rebuild</button></div></div>`
-    h += '</div></div>'
-    if (!linux) return h
 
     const s = currentSettingsObj()
-    const refreshBtn = `<button type="button" class="prof-refresh" data-roots-refresh>Refresh</button>`
-    const storedRoots = Array.isArray(s.roots) ? s.roots : null
-    const roots = storedRoots && storedRoots.length > 0 ? storedRoots : []
-    const rootsExplicit = roots.length > 0
-    h += `<div class="section" data-roots><div class="label setup-label-row"><span>Roots</span>${
-      countText ? `<span class="setup-count">${esc(countText)}</span>` : ''
-    }${refreshBtn}</div><div class="group">
-      <div class="pref-row"><div><b>Scope</b><span>Choose whether to scan home + mounted drives or only the folders listed below.</span></div>
+    const roots = Array.isArray(s.roots) ? s.roots : []
+    const rootsExplicit = rootsModeDraft === 'explicit' || (rootsModeDraft !== 'auto' && roots.length > 0)
+    const busy = reindexPhase === 'busy'
+    const countLabel = busy ? 'Indexing…' : countText
+    let h = `<div class="section" data-roots><div class="label setup-label-row"><span>Folders</span>${
+      countLabel ? `<span class="setup-count">${esc(countLabel)}</span>` : ''
+    }</div><div class="group">
+      <div class="pref-row"><div><b>Find folders in</b><span>${
+        rootsExplicit ? 'Only the folders listed below.' : 'Your home and every drive under /mnt and /media.'
+      }</span></div>
         <div class="seg"><button type="button" data-roots-auto aria-pressed="${!rootsExplicit}">Everywhere</button><button type="button" data-roots-explicit aria-pressed="${rootsExplicit}">Only these folders</button></div>
       </div>`
     if (rootsExplicit) {
       for (const r of roots) {
-        h += `<div class="roots-row"><code>${esc(r)}</code><button type="button" class="btn sm" data-root-remove="${esc(r)}">Remove</button></div>`
+        h += `<div class="roots-row"><code>${esc(shortHome(r))}</code><button type="button" class="btn sm" data-root-remove="${esc(r)}">Remove</button></div>`
       }
-    } else {
-      h += '<div class="pref-row"><div><b>Auto</b><span>Scans your home folder and mounted drives under /mnt, /media and /run/media.</span></div></div>'
+      if (roots.length === 0) {
+        h += '<div class="pref-row" data-roots-empty><div><span>No folders yet, so nothing is found. Add one, or go back to Everywhere.</span></div></div>'
+      }
+      h += `<div class="pref-row roots-add"><div style="width:100%"><div class="roots-add-bar"><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="Add a folder, like ~/code" value="${esc(rootsAddPath)}" />${desktopHere() ? '<button type="button" class="btn sm" data-pick-root-folder>Pick folder</button>' : ''}<button type="button" class="btn sm primary" data-roots-add>Add</button></div>${
+        rootsAddError ? `<span class="row-save is-error" data-roots-error style="display:block;margin-top:6px">${esc(rootsAddError)}</span>` : ''
+      }</div></div>`
     }
-    h += `<div class="pref-row roots-add"><div style="width:100%"><b>Add folder</b><span>Adds a folder to indexed roots and updates reflexd.</span><div class="roots-add-bar"><input id="rootsAddPath" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(rootsAddPath)}" />${desktopHere() ? '<button type="button" class="btn sm" data-pick-root-folder>Pick folder</button>' : ''}<button type="button" class="btn sm primary" data-roots-add>Add</button></div></div></div>`
     h += '</div></div>'
 
     h += `<div class="section" data-extra-folders><div class="label">Added from the Ask bar</div><div class="group">`
@@ -6662,16 +6744,35 @@
         h += `<div class="pref-row"><div><b>${esc(leaf(fp) || fp)}</b><span>${esc(fp)}</span></div><button type="button" class="btn sm" data-extra-folder-remove="${esc(fp)}">Remove</button></div>`
       }
     } else {
-      h += `<div class="pref-row"><div><span>No folders added from the Ask bar yet.</span></div></div>`
+      h += `<div class="pref-row"><div><span>None yet. A folder you start in from the Ask bar shows here.</span></div></div>`
     }
     h += '</div></div>'
 
     const newRootVal = typeof s.newRoot === 'string' ? s.newRoot : ''
-    h += `<div class="section" data-new-projects><div class="label">New projects</div><div class="group">
-      <div class="pref-row"><div><b>New project keyword</b><span>Say this in a request to start in a new folder. Otherwise Reflex picks an existing one — or suggests a new folder only when nothing fits, and asks you to name it.</span><input id="newKeyword" type="text" maxlength="64" placeholder="new project" autocomplete="off" spellcheck="false" value="${esc(newKeyword === null ? '' : newKeyword)}" /></div></div>
-      <div class="pref-row"><div><b>New projects folder</b><span>Parent directory where new projects are created (blank uses your home folder).</span><input id="newRoot" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/projects" value="${esc(newRootDraft || newRootVal)}" /></div></div>
+    const newRootChoice = newRootDraft || newRootVal
+    const rootChoices = roots.slice()
+    if (newRootChoice && !rootChoices.includes(newRootChoice)) rootChoices.push(newRootChoice)
+    h += `<div class="section" data-new-projects><div class="label">New folders</div><div class="group">
+      <div class="pref-row"><div><b>New folders go in</b><span>Where /new in the Ask bar makes a folder.</span></div><div class="pref-ctl">${setSelectHtml(
+        'data-setting-select="newRoot"',
+        [['', 'First folder above'], ...rootChoices.map((r) => [r, shortHome(r)])],
+        newRootChoice,
+        {disabled: daemonSettingsBusy, id: 'newRoot'},
+      )}${rowSaveHtml('newRoot')}</div></div>
     </div></div>`
-    h += keptDisclosureHtml('projects', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/folders.tsv'])
+
+    const doneLine = reindexPhase === 'done' && reindexDoneCount !== null ? `Rebuilt · ${repoCountText(reindexDoneCount)}` : ''
+    const lastTime = reindexDoneAt ? ` Last time ${agoText(reindexDoneAt)}.` : ''
+    h += `<div class="section" data-folder-index><div class="label">Index</div><div class="group">
+      <div class="pref-row"><div><b>Folder index</b><span>Rebuilt by itself every few minutes.${esc(lastTime)}</span></div><div class="setup-scan-act">${
+        busy ? '<span class="setup-count">Rebuilding…</span>' : doneLine ? `<span class="setup-count">${esc(doneLine)}</span>` : ''
+      }<button type="button" class="btn sm" data-reindex${busy ? ' disabled' : ''}>${busy ? 'Rebuilding…' : 'Rebuild'}</button></div></div>
+    </div></div>`
+    h += keptDisclosureHtml('projects', [
+      'settings.json (roots, newRoot, extraFolders)',
+      'reflex-scan reads them and reflexd reindexes (/api/reindex)',
+      'Ask bar folders in ~/.local/share/reflex/folders.txt',
+    ])
     return h
   }
 
@@ -12895,6 +12996,9 @@
       return
     }
     if (target.closest('[data-roots-explicit]')) {
+      rootsModeDraft = 'explicit'
+      rootsAddError = ''
+      render(true)
       const inp = $('rootsAddPath')
       inp?.scrollIntoView?.({behavior: 'smooth', block: 'nearest'})
       inp?.focus?.()
@@ -12932,7 +13036,10 @@
       return
     }
     if (target.closest('[data-roots-auto]')) {
-      void saveSetting({roots: []})
+      rootsModeDraft = 'auto'
+      rootsAddError = ''
+      if (currentRootsList().length === 0) render(true)
+      else void saveSetting({roots: 'auto'})
       return
     }
     if (target.closest('[data-roots-refresh]')) {
@@ -13082,31 +13189,7 @@
     }
     const reindexBtn = target.closest('[data-reindex]')
     if (reindexBtn) {
-      if (reindexBtn.disabled) return
-      const was = reindexBtn.textContent
-      reindexBtn.disabled = true
-      reindexBtn.textContent = 'Scanning…'
-      api('/api/reindex', {}).then(
-        () => {
-          toast('Folder scan started')
-          if (reindexBtn.isConnected) {
-            reindexBtn.textContent = 'Started'
-            setTimeout(() => {
-              if (reindexBtn.isConnected) {
-                reindexBtn.textContent = was
-                reindexBtn.disabled = false
-              }
-            }, 1600)
-          }
-        },
-        (err) => {
-          toast(`Could not scan folders: ${err?.message || err}`, {bad: true})
-          if (reindexBtn.isConnected) {
-            reindexBtn.textContent = was
-            reindexBtn.disabled = false
-          }
-        },
-      )
+      if (!reindexBtn.disabled) void rebuildFolderIndex()
       return
     }
     const rootsAddBtn = target.closest('[data-roots-add]')

@@ -417,6 +417,7 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
     answers: {
       foldersList: {ok: true, data: ['/tmp/ask-proj']},
       folderRemove: {ok: true, text: 'Removed'},
+      folderCheck: (post) => ({ok: true, text: post.args[0], data: {path: post.args[0], exists: true}}),
     },
   })
   expect(docEl.dataset.hubOs).toBe('linux')
@@ -427,7 +428,9 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
   await new Promise((r) => setTimeout(r, 25))
   const projHtml = shell.innerHTML
   expect(projHtml).toContain('Rebuild')
-  expect(projHtml).toContain('42 repositories')
+  expect(projHtml).toContain('42 folders')
+  expect(projHtml).toContain('Find folders in')
+  expect(projHtml).toContain('Folder index')
   expect(projHtml).toContain('data-roots')
   expect(projHtml).toContain('/home/ada/src')
   expect(projHtml).toContain('/mnt/hdd2/projects')
@@ -672,7 +675,7 @@ test('Permission Guard pane renders dedicated guard controls, Harness hooks, and
   expect(iosViewer.shell.innerHTML).toContain('Permission Guard')
 })
 
-test('Profile choices from /api/config drive Projects default harness tiles', async () => {
+test('Profile choices from /api/config drive the Profiles harness tiles, and Projects no longer carries them', async () => {
   const profileChoices = ['claude[personal]', 'claude[work]', 'codex[team]', 'pi', 'pi-fabric', 'opencode']
   const {shell, settingsPosts, openPane, dispatchDoc} = await bootWebApp({
     hubOs: 'linux',
@@ -682,9 +685,13 @@ test('Profile choices from /api/config drive Projects default harness tiles', as
       choices: profileChoices,
     },
     settings: {harness: 'claude[work]'},
+    profiles: {},
   })
 
   await openPane('projects')
+  expect(shell.innerHTML).not.toContain('data-prof-harness')
+  expect(shell.innerHTML).not.toContain('data-projects-harness')
+  await openPane('profiles')
   const html = shell.innerHTML
   expect(html).toContain('data-prof-harness="claude[work]" aria-pressed="true"')
   expect(html).toContain('data-prof-harness="claude[personal]"')
@@ -838,33 +845,47 @@ test('About inside Setup names the installed build and opens the data folder; a 
   expect(mac.shell.innerHTML).toContain('On a Mac, Reflex → About')
 })
 
-test('Linux hub Settings › Projects shows the New project keyword and saves an edit to /api/settings', async () => {
-  const {shell, fetches, openPane, settingsPosts, tickAwake} = await bootWebApp({
+test('Projects: Only these folders keeps its list and field with no roots, a bad folder gives an inline error, and New folders go in is a picker', async () => {
+  const folderCheck = (post) =>
+    post.args[0] === '/mnt/old'
+      ? {ok: false, text: "/mnt/old isn't a folder on this desktop.", data: {path: '/mnt/old', exists: false}}
+      : {ok: true, text: '/home/ada/code', data: {path: '/home/ada/code', exists: true}}
+  const w = await bootWebApp({
     hubOs: 'linux',
     setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi'},
-    settings: {newKeyword: 'start fresh'},
+    settings: {newRoot: ''},
+    answers: {folderCheck},
   })
+  await w.openPane('projects')
+  await w.tickAwake()
+  let html = w.shell.innerHTML
+  expect(html).toContain('Your home and every drive under /mnt and /media.')
+  expect(html).not.toContain('id="rootsAddPath"')
+  expect(html).not.toContain('newKeyword')
+  expect(html).toContain('<option value="" selected>First folder above</option>')
+  expect(html).toContain('None yet. A folder you start in from the Ask bar shows here.')
 
-  expect(fetches.some((u) => u.endsWith('/api/settings'))).toBe(true)
+  await clickTarget(w, 'data-roots-explicit')
+  html = w.shell.innerHTML
+  expect(html).toContain('No folders yet, so nothing is found. Add one, or go back to Everywhere.')
+  expect(html).toContain('placeholder="Add a folder, like ~/code"')
+  expect(w.settingsPosts).toEqual([])
 
-  await openPane('projects')
-  await tickAwake()
-  const html = shell.innerHTML
-  expect(html).toContain('data-new-projects')
-  expect(html).toContain('New project keyword')
-  expect(html).toContain('id="newKeyword" type="text" maxlength="64" placeholder="new project"')
-  expect(html).toContain('value="start fresh"')
-  expect(html).toContain('Say this in a request to start in a new folder.')
-  expect(settingsPosts).toEqual([])
+  await w.shell.dispatch('input', {target: {id: 'rootsAddPath', value: '/mnt/old'}})
+  await clickTarget(w, 'data-roots-add')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.settingsPosts).toEqual([])
+  expect(w.shell.innerHTML).toContain('Couldn&#39;t save: /mnt/old isn&#39;t a folder on this desktop.')
+  expect(w.shell.innerHTML).toContain('value="/mnt/old"')
 
-  await shell.dispatch('input', {target: {id: 'newKeyword', value: 'brand new'}})
-  expect(settingsPosts).toEqual([])
-  await shell.dispatch('change', {target: {id: 'newKeyword', value: 'brand new'}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(settingsPosts).toEqual([{newKeyword: 'brand new'}])
-  expect(shell.innerHTML).toContain('value="brand new"')
+  await w.shell.dispatch('input', {target: {id: 'rootsAddPath', value: '~/code'}})
+  await clickTarget(w, 'data-roots-add')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'folderCheck', args: ['~/code']})
+  expect(w.settingsPosts.at(-1)).toEqual({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/home/ada/code']})
+  expect(w.shell.innerHTML).toContain('~/code')
 })
 
 test('A Mac hub shows no New projects keyword and never reads /api/settings', async () => {
@@ -1242,6 +1263,7 @@ test('Projects pane wires pickFolder, roots removal via settings, foldersList + 
     answers: {
       pickFolder: {ok: true, path: '/mnt/picked', text: '/mnt/picked'},
       foldersList: () => ({ok: true, data: [...extras]}),
+      folderCheck: (post) => ({ok: true, text: post.args[0], data: {path: post.args[0], exists: true}}),
       folderRemove: (post) => {
         extras = extras.filter((x) => x !== post.args[0])
         return {ok: true, text: 'Removed'}
@@ -1275,7 +1297,7 @@ test('Projects pane wires pickFolder, roots removal via settings, foldersList + 
   expect(w.shell.innerHTML).not.toContain('/tmp/from-ask')
 
   await clickTarget(w, 'data-roots-auto')
-  expect(w.settingsPosts.at(-1)).toEqual({roots: []})
+  expect(w.settingsPosts.at(-1)).toEqual({roots: 'auto'})
 
   await w.shell.dispatch('change', {target: {id: 'newRoot', value: '/mnt/new-projects', closest: () => null}})
   await new Promise((r) => setTimeout(r, 20))
