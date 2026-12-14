@@ -776,7 +776,7 @@
     const raw = pathOnMachine(p)
     return raw.split('/').filter(Boolean).pop() || raw || String(p || '')
   }
-  const word = {working: 'Working', blocked: 'Needs you', done: 'Done', idle: 'Idle'}
+  const word = {working: 'Working', blocked: 'Waiting', done: 'Done', idle: 'Idle'}
   const norm = (s) => (word[s] ? s : 'idle')
   const asks = (i) => i.options && i.options.length > 0
   const ago = (ms) => {
@@ -2493,7 +2493,7 @@
     return (m ? m + ':' : '') + p
   }
 
-  function beginStarting(cwd, kind, profile, dispatchId) {
+  function beginStarting(cwd, kind, profile, dispatchId, stage = 'starting…') {
     const before = new Set(((state && state.agents) || []).map((a) => a.pane))
     pendingStarts.push({
       id: 'start:' + ++pendingStartSeq,
@@ -2502,7 +2502,9 @@
       kind: String(kind || ''),
       profile: String(profile || ''),
       machine: pathMachine(cwd),
-      stage: 'starting…',
+      stage,
+      failed: '',
+      settledAt: 0,
       dispatchId: typeof dispatchId === 'number' ? dispatchId : null,
       before,
     })
@@ -2534,7 +2536,13 @@
       // receipt whose pane never appears gets a 6 s grace window (Mac
       // Client.reconcileStarting).
       const r = s.dispatchId == null ? null : receipts.find((x) => x && String(x.id) === String(s.dispatchId))
-      if (r && !r.ok) continue
+      if (r && !r.ok) {
+        s.failed = String(r.detail || '').trim() || 'failed'
+        if (!s.settledAt) s.settledAt = now
+        else if (now - s.settledAt > START_SETTLE_MS) continue
+        keep.push(s)
+        continue
+      }
       if (agents.some((a) => a && !s.before.has(a.pane) && placeOfAgent(a) === placeOf(s.cwd))) continue
       if (r && r.ok) {
         const d = String(r.detail || '')
@@ -2592,7 +2600,7 @@
     const summary = state
       ? fleetSummary({
           agents: state.agents.length,
-          starting: pendingStarts.length,
+          starting: pendingStarts.filter((st) => !st.failed).length,
           working,
           waiting: qsCount,
           stopped: stoppedSessions.length,
@@ -2603,7 +2611,7 @@
       : offline
         ? `<span class="chip bad">Offline</span>`
         : !state.herdr
-          ? `<span class="chip bad">Core offline</span>`
+          ? `<span class="chip bad">hc isn't running</span>`
           : `<span class="chip sum" title="${esc(summary)}">${glyph(working || pendingStarts.length ? 'working' : state.agents.length ? 'done' : 'idle')}<span class="chip-text">${esc(summary)}</span></span>`
 
     return `<header class="top">
@@ -2690,14 +2698,15 @@
     const ups = s.inbox.filter((i) => !asks(i))
     const topHtml = renderTopBar()
 
-    // Needs You cards
+    // Waiting cards
     let needsHtml = ''
     if (qs.length) {
-      needsHtml += `<div class="section"><div class="label">Needs you <span class="n">${qs.length}</span></div>`
+      needsHtml += `<div class="section"><div class="label">Waiting <span class="n">${qs.length}</span></div>`
       needsHtml += qs
         .map((i) => {
           const pend = s.pending.find((p) => p.item === i.id)
           const g = gist(i.body)
+          const ask = askViewOf(i)
           const ag = s.agents.find((a) => a.pane === i.pane)
           const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((i.agent || '').split(' · ')[0], true)
           return `<div class="q${i.kind === 'route' ? ' route' : ''}${fresh('q' + i.id)}">
@@ -2706,15 +2715,20 @@
               ${i.pane ? `<button type="button" class="open" data-open="${esc(i.pane)}">Open</button>` : ''}
               <button type="button" class="x" data-dismiss="${i.id}" aria-label="Dismiss">${xIcon}</button>
             </div>
-            ${g ? `<div class="gist">${esc(g)}</div>` : ''}
+            ${ask && ask.header ? `<div class="ask-badge">${esc(ask.header)}</div>` : ''}${g ? `<div class="gist">${esc(g)}</div>` : ''}
             ${
               pend
                 ? `<div class="sent">${glyph('working')} ${esc(pend.label.replace(/^→ /, ''))}</div>`
                 : `<div class="opts">${i.options
-                    .map(
-                      (o) =>
-                        `<button type="button" class="opt" data-item="${i.id}" data-key="${esc(o.key)}" data-pane="${esc(i.pane || '')}"><span class="key">${esc(o.key)}</span><span>${esc(o.label)}</span></button>`,
-                    )
+                    .map((o) => {
+                      const c = ask && ask.choices ? ask.choices[o.key] : null
+                      const label = c ? c.label : o.label
+                      const detail = c && c.detail ? c.detail : ''
+                      const body = detail
+                        ? `<span class="opt-body"><span>${esc(label)}</span><span class="detail">${esc(detail)}</span></span>`
+                        : `<span>${esc(label)}</span>`
+                      return `<button type="button" class="opt" data-item="${i.id}" data-key="${esc(o.key)}" data-pane="${esc(i.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
+                    })
                     .join('')}</div>`
             }
           </div>`
@@ -2777,7 +2791,7 @@
         }
       }
       // Mac EdgeStrip: past eight agents the strip narrows the list by state,
-      // each chip counted ("All 14", "Working 3", "Needs you 1", "Idle 8").
+      // each chip counted ("All 14", "Working 3", "Waiting 1", "Idle 8").
       if (s.agents.length > 8) {
         filtersHtml += `<button type="button" class="pill" data-fstatus="all" aria-pressed="${filterStatus === 'all'}">All ${s.agents.length}</button>`
         for (const k of ['blocked', 'working', 'done', 'idle']) {
@@ -2896,12 +2910,12 @@
             return true
           })
     const startRowHtml = (st) =>
-      `<div class="row starting">
-        ${glyph('working')}
+      `<div class="row starting${st.failed ? ' failed' : ''}">
+        ${glyph(st.failed ? 'blocked' : 'working')}
         ${harnessLogoTile(st.kind)}
         <div class="text">
           <div class="t1"><span>${esc(leaf(st.cwd))}</span>${st.profile ? `<span class="pchip">${esc(st.profile)}</span>` : ''}${st.machine ? `<span class="mchip">${esc(st.machine)}</span>` : ''}</div>
-          <div class="t2">${esc(st.kind)} · ${esc(st.stage)}</div>
+          <div class="t2">${st.failed ? `Couldn't start · ${esc(st.failed)}` : `${esc(st.kind)} · ${esc(st.stage)}`}</div>
         </div>
       </div>`
 
@@ -2919,7 +2933,7 @@
       bodyHtml += `<div class="section"><div class="label">Agents ${agents.length ? `<span class="n">${agents.length}</span>` : ''}<button type="button" class="act" data-new-session>+ New / Resume</button></div>`
       bodyHtml += agents.length
         ? listHtml
-        : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Try clearing your search or filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
+        : `<div class="group"><div class="empty"><b>${s.agents.length ? 'No matching agents' : 'No agents running'}</b>${s.agents.length ? 'Clear the search or the filter above.' : 'Ask below or tap + New / Resume to launch one.'}</div></div>`
       bodyHtml += `</div>`
     }
 
@@ -2945,7 +2959,7 @@
     } else if (!qs.length && s.agents.length) {
       bodyHtml += `<div class="section"><div class="group allclear">
         <svg width="22" height="22" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="10" stroke="currentColor" stroke-width="1.6"/><path d="m6.5 11.2 3 3 6-6.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <div><b>All clear</b><span>Nothing needs you right now.</span></div>
+        <div><b>Nothing is waiting for you</b><span>When an agent asks or posts, it shows here.</span></div>
       </div></div>`
     }
 
@@ -2970,7 +2984,7 @@
   function renderAgentsInto(shell) {
     if (!state) {
       agentsMounted = false
-      shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? (linuxHubHere() ? 'Cannot reach your desktop' : 'Cannot reach your Mac') : 'Connecting to reflexd…'}</b>${offline ? 'Check Tailscale or Wi-Fi and pull to refresh.' : 'Loading live agents and inbox.'}</div></div></div>`
+      shell.innerHTML = `${renderTopBar()}<div class="section"><div class="group"><div class="empty"><b>${offline ? "Can't reach Reflex" : 'Connecting to reflexd…'}</b>${offline ? 'Check that reflexd is running and that Tailscale or Wi-Fi is up.' : 'Loading live agents and inbox.'}</div></div></div>`
       return
     }
     syncFeedLiveReplyTick()
@@ -9823,12 +9837,12 @@
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file || !openPane) return
-    showTermToast('Uploading image…')
+    showTermToast('Adding image…')
     try {
       const path = await uploadImageFile(file)
       if (path) {
         termCtrl?.sendInput(path + ' ')
-        showTermToast('Attached ' + leaf(path))
+        showTermToast('')
       }
     } catch (err) {
       showTermToast(err.message || 'Upload failed', {bad: true})
@@ -10714,7 +10728,7 @@
     } catch {
       if (seq !== askCandSeq) return null
       askCandLoading = false
-      askCandData = {ok: false, error: linuxHubHere() ? "Couldn't reach your desktop" : "Couldn't reach your Mac", ranked: []}
+      askCandData = {ok: false, error: "Couldn't reach Reflex", ranked: []}
       renderAskCandidates()
       return null
     }
@@ -10773,7 +10787,7 @@
         beginStarting(action.cwd, kind, profile, res && res.id)
         toast(clean ? `Starting ${clean}` : `Starting ${formatHarnessSpec(kind, profile)} in ${leaf(action.cwd)}`)
       } else if (action.type === 'resume' && action.cwd) {
-        await api('/api/resume', {
+        const res = await api('/api/resume', {
           cwd: action.cwd,
           kind: action.kind || '',
           profile: action.profile || '',
@@ -10782,6 +10796,7 @@
           text: action.text || '',
           label: clean || leaf(action.cwd),
         })
+        beginStarting(action.cwd, action.kind || 'claude', action.profile || '', res && res.id, 'resuming…')
         toast(clean ? `Resuming ${clean}` : `Resuming ${leaf(action.cwd)}`)
       } else {
         return false
@@ -10789,7 +10804,7 @@
       void refreshState()
       return true
     } catch {
-      toast(linuxHubHere() ? "Couldn't send to your desktop" : "Couldn't send to your Mac", {bad: true})
+      toast("Couldn't reach Reflex", {bad: true})
       return false
     }
   }
@@ -10991,7 +11006,7 @@
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    toast('Uploading image…', {sticky: true})
+    toast('Adding image…', {sticky: true})
     try {
       const path = await uploadImageFile(file)
       if (path) {
@@ -11000,7 +11015,7 @@
         askSend.disabled = !resolveAskPayload(askText.value).text
         askText.focus?.()
         scheduleAskCandidates()
-        toast('Attached ' + leaf(path))
+        toast('')
       }
     } catch (err) {
       toast(err.message || 'Upload failed', {bad: true})
@@ -12031,13 +12046,14 @@
       if (s) {
         $('newSheet').hidden = true
         toast(`Resuming ${s.title || leaf(s.cwd)}${s.machine ? ` on @${s.machine}` : ''}…`)
-        await api('/api/resume', {
+        const res = await api('/api/resume', {
           cwd: s.cwd,
           kind: s.kind,
           profile: s.profile || '',
           session: s.session,
           label: s.title || leaf(s.cwd),
-        }).catch(() => {})
+        }).catch(() => null)
+        if (res) beginStarting(s.cwd, s.kind || 'claude', s.profile || '', res.id, 'resuming…')
         void refreshState()
       }
       return
