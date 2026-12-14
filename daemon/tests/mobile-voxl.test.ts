@@ -5072,6 +5072,8 @@ describe('web client runtime boot smoke tests', () => {
 
     const ctx: any = {
       console,
+      addEventListener() {},
+      removeEventListener() {},
       Math,
       Number,
       String,
@@ -6247,6 +6249,8 @@ describe('web client runtime boot smoke tests', () => {
     const mountEl = makeEl()
     const ctx: any = {
       console,
+      addEventListener() {},
+      removeEventListener() {},
       Math,
       Number,
       String,
@@ -6556,6 +6560,8 @@ describe('web client runtime boot smoke tests', () => {
     const stageEl = makeEl()
     const termCtx: any = {
       console,
+      addEventListener() {},
+      removeEventListener() {},
       Math,
       Map,
       Set,
@@ -6597,6 +6603,7 @@ describe('web client runtime boot smoke tests', () => {
       },
       document: {
         visibilityState: 'visible',
+        body: makeEl(),
         createElement: () => makeEl(),
         addEventListener() {},
         removeEventListener() {},
@@ -6630,10 +6637,11 @@ describe('web client runtime boot smoke tests', () => {
     fireTouch('pointerup', 40, 25)
     expect(keyboardRequests).toBe(0)
 
-    // Tap URL on row 0 (col ~10 -> x = 80, y = 10): opens URL, must NOT open keyboard
+    // Tap URL on row 0 (col ~10 -> x = 80, y = 10): holds the URL behind the Open link pill, must NOT open the tab or the keyboard
     fireTouch('pointerdown', 80, 10)
     fireTouch('pointerup', 80, 10)
-    expect(openedUrl).toBe('https://example.com/docs')
+    expect(openedUrl).toBe('')
+    expect(ctrl._hint?.url).toBe('https://example.com/docs')
     expect(keyboardRequests).toBe(0)
 
     // Tap inside TUI editor row 4 (y = 85 -> row 4): MUST open keyboard!
