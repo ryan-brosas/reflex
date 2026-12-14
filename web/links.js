@@ -10,15 +10,15 @@
 ;(function () {
   // What the Mac opens (AgentPopout.swift:1169). A row's text can only hold the
   // first three; a payload can hold any, which is why opens() guards both.
-  var SCHEMES = ['http', 'https', 'file', 'mailto']
+  var SCHEMES = ['http', 'https', 'mailto']
   // What a link printed on a row can be made of (AgentPopout.swift:1164).
   // Brackets and parentheses are in it and stripped after, by trim().
-  var URL_RE = /(?:https?|file):\/\/[A-Za-z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+/gi
+  var URL_RE = /https?:\/\/[A-Za-z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+/gi
   // Single-match regex for xterm-addon-web-links (which does not call trim()):
-  // matches http/https/file URLs (case-insensitive), keeps balanced (...) and
+  // matches http/https URLs (case-insensitive), keeps balanced (...) and
   // [...] pairs, and excludes trailing sentence punctuation and unmatched ) / ].
   var WEB_LINK_RE =
-    /(?:https?|file):\/\/(?:[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])*(?:[A-Za-z0-9\-_~\/#@$&*+=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])/i
+    /https?:\/\/(?:[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])*(?:[A-Za-z0-9\-_~\/#@$&*+=%]|\([A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\)|\[[A-Za-z0-9\-._~:\/?#@!$&'*+,;=%]*\])/i
   var PUNCT = '.,;:!?\'"'
 
   function count(s, ch) {

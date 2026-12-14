@@ -347,8 +347,9 @@ assert h["mouse"] == {"enabled": True, "mods": "Control"}
 assert h["binding"] == {"key": "O", "mods": "Control|Shift"}
 assert "action" not in h
 rx = re.compile(h["regex"])
-for u in ("https://example.com/a", "http://127.0.0.1:47823", "file:///tmp/notes.txt", "mailto:you@example.com"):
+for u in ("https://example.com/a", "http://127.0.0.1:47823", "mailto:you@example.com"):
     assert rx.search(u), f"regex missed {u}"
+assert not rx.search("file:///tmp/notes.txt"), "regex matches a file link"
 PY
 
 # Fixture 2: Idempotent on rerun.
@@ -416,6 +417,18 @@ printf '[url]\n%s\n' "launch = custom \${url}" > "$foot_ini"
 XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-foot-hints > /dev/null
 grep -qF "launch = custom \${url}" "$foot_ini" || fail "foot.ini overwrote existing launch"
 ! grep -qF 'launch = xdg-open' "$foot_ini" || fail "foot.ini appended duplicate launch"
+
+# --configure-kitty-hints maps ctrl+click once and respects an existing map.
+mkdir -p "$d/cfg/kitty"
+kitty_conf=$d/cfg/kitty/kitty.conf
+printf 'font_size 11\n' >"$kitty_conf"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-kitty-hints > /dev/null
+grep -qF 'mouse_map ctrl+left click ungrabbed mouse_handle_click link' "$kitty_conf" || fail "kitty.conf did not add the ctrl+click map"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-kitty-hints > /dev/null
+[ "$(grep -c '^mouse_map ctrl+left' "$kitty_conf")" -eq 1 ] || fail "kitty.conf rerun duplicated the map"
+printf 'mouse_map ctrl+left click ungrabbed mouse_handle_click selection\n' >"$kitty_conf"
+XDG_CONFIG_HOME="$d/cfg" sh linux/install.sh --configure-kitty-hints > /dev/null
+! grep -qF 'handle_click link' "$kitty_conf" || fail "kitty.conf overwrote the user's ctrl+left map"
 
 # The Ask bar's chord (SettingsView-1.4, Hotkey-1.1/1.2): wire-up in install.sh
 # and real execution of install.sh's own Ask-bar bind + crib functions against

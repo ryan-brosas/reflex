@@ -23,12 +23,12 @@ assert.ok(typeof links.opens === 'function', 'links.js exported opens')
 assert.ok(typeof links.trim === 'function', 'links.js exported trim')
 assert.ok(typeof links.payloadUrl === 'function', 'links.js exported payloadUrl')
 
-// Web, file and mailto open; anything else, an OSC 8 payload can name (the Mac's
+// Web and mailto open; file links stay plain text; anything else, an OSC 8 payload can name (the Mac's
 // opens(), :1169), is refused before a window is opened with it.
 assert.equal(links.opens('https://example.com'), true, 'https opens')
 assert.equal(links.opens('HTTPS://example.com'), true, 'a scheme is read lowercased')
 assert.equal(links.opens('http://127.0.0.1:47999/x'), true, 'http opens')
-assert.equal(links.opens('file:///tmp/notes.txt'), true, 'file opens')
+assert.equal(links.opens('file:///tmp/notes.txt'), false, 'file does not open')
 assert.equal(links.opens('mailto:you@example.com'), true, 'mailto opens')
 assert.equal(links.opens('javascript:alert(1)'), false, 'javascript does not open')
 assert.equal(links.opens('data:text/html,<b>x</b>'), false, 'a data URL does not open')
@@ -62,14 +62,15 @@ assert.equal(links.urlOn(null, 0), '', 'a missing row')
 // A URL on its own wrap-continued row is not joined here (term.js asks by row),
 // so a stray scheme with no body is not a link.
 assert.equal(links.urlOn('https://', 2), '', 'a scheme with nothing after it')
-assert.equal(links.urlOn('see file:///tmp/notes.txt.', 12), 'file:///tmp/notes.txt', 'a file link opens')
-assert.equal(links.urlOn('see FILE:///tmp/notes.txt.', 6), 'FILE:///tmp/notes.txt', 'uppercase FILE:// scheme matches')
+assert.equal(links.urlOn('see file:///tmp/notes.txt.', 12), '', 'a file link stays plain text')
+assert.equal(links.urlOn('see FILE:///tmp/notes.txt.', 6), '', 'uppercase FILE:// stays plain text')
 assert.equal(Object.prototype.toString.call(links.WEB_LINK_RE), '[object RegExp]', 'links.js exported WEB_LINK_RE')
 
 // An OSC 8 payload is "id;url": the URL after the first ";" (the Mac's
 // getPayload() reading, :1139), and only when its scheme is one that opens.
 assert.equal(links.payloadUrl('id=https://example.com/x;https://example.com/x'), 'https://example.com/x', 'an OSC 8 link')
-assert.equal(links.payloadUrl(';file:///tmp/a.txt'), 'file:///tmp/a.txt', 'an empty id')
+assert.equal(links.payloadUrl(';https://example.com/a'), 'https://example.com/a', 'an empty id')
+assert.equal(links.payloadUrl(';file:///tmp/a.txt'), '', 'an OSC 8 file payload')
 assert.equal(links.payloadUrl('id;javascript:alert(1)'), '', 'an OSC 8 payload of another scheme')
 assert.equal(links.payloadUrl('https://example.com/x'), '', 'no ";" is no payload')
 assert.equal(links.payloadUrl(''), '', 'an empty payload')
@@ -88,6 +89,7 @@ const makeEl = () => ({
   removeEventListener: () => {},
   setPointerCapture: () => {},
   appendChild: () => {},
+  remove: () => {},
   querySelector: () => null,
 })
 
@@ -101,7 +103,10 @@ const rtSandbox = {
   performance,
   URL,
   navigator: {userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux', language: 'en-US'},
+  innerWidth: 1000,
+  innerHeight: 800,
   document: {
+    body: null,
     visibilityState: 'visible',
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -182,42 +187,39 @@ oscLinks[0].activate({button: 2}, oscLinks[0].text)
 oscLinks[0].activate({button: 1}, oscLinks[0].text)
 assert.equal(opened.length, 0, 'non-primary mouse buttons do not activate OSC 8 links')
 rt.term.select(0, 0, 2)
-oscLinks[0].activate({button: 0}, oscLinks[0].text)
+oscLinks[0].activate({button: 0, ctrlKey: true}, oscLinks[0].text)
 assert.equal(opened.length, 0, 'active selection suppresses OSC 8 link click')
 rt.term.clearSelection()
 oscLinks[0].activate({button: 0}, oscLinks[0].text)
-assert.equal(opened.at(-1)?.url, 'https://example.com/osc', 'primary click opens OSC 8 https link')
-oscLinks[1].activate({button: 0}, oscLinks[1].text)
-oscLinks[2].activate({button: 0}, oscLinks[2].text)
+assert.equal(opened.length, 0, 'a click without Ctrl never opens')
+oscLinks[0].activate({button: 0, ctrlKey: true}, oscLinks[0].text)
+assert.equal(opened.at(-1)?.url, 'https://example.com/osc', 'Ctrl+click opens OSC 8 https link')
+oscLinks[1].activate({button: 0, ctrlKey: true}, oscLinks[1].text)
+oscLinks[2].activate({button: 0, ctrlKey: true}, oscLinks[2].text)
 assert.equal(opened.length, 1, 'OSC 8 file:// and FILE:// do not window.open')
-assert.equal(toasts.length, 2, 'OSC 8 file:// and FILE:// show file toast')
-assert.equal(toasts[0].opts?.bad, true, 'file toast is marked bad')
-oscLinks[3].activate({button: 0}, oscLinks[3].text)
+assert.equal(toasts.length, 0, 'OSC 8 file:// and FILE:// stay silent')
+oscLinks[3].activate({button: 0, ctrlKey: true}, oscLinks[3].text)
 assert.equal(opened.at(-1)?.url, 'mailto:you@example.com', 'OSC 8 mailto activates')
-oscLinks[4].activate({button: 0}, oscLinks[4].text)
+oscLinks[4].activate({button: 0, ctrlKey: true}, oscLinks[4].text)
 assert.equal(opened.length, 2, 'OSC 8 javascript: never opens')
-assert.equal(toasts.length, 2, 'OSC 8 javascript: never toasts')
+assert.equal(toasts.length, 0, 'OSC 8 javascript: never toasts')
 
 const webLinks = await provide(1, 2)
 assert.deepEqual(
   webLinks.map((l) => l.text),
-  ['https://en.wikipedia.org/wiki/X_(y)', 'file:///tmp/notes.txt', 'FILE:///tmp/big.txt', 'https://example.com/a[1]'],
-  'WebLinksAddon keeps balanced parens/brackets and matches file:// and FILE://',
+  ['https://en.wikipedia.org/wiki/X_(y)', 'https://example.com/a[1]'],
+  'WebLinksAddon keeps balanced parens/brackets and skips file:// and FILE://',
 )
 const openBefore = opened.length
-const toastBefore = toasts.length
-webLinks[0].activate({button: 2}, webLinks[0].text)
+webLinks[0].activate({button: 2, ctrlKey: true}, webLinks[0].text)
 rt.term.select(0, 1, 2)
-webLinks[0].activate({button: 0}, webLinks[0].text)
+webLinks[0].activate({button: 0, ctrlKey: true}, webLinks[0].text)
 assert.equal(opened.length, openBefore, 'WebLinksAddon ignores right-click and active selection')
 rt.term.clearSelection()
-webLinks[0].activate({button: 0}, webLinks[0].text)
+webLinks[0].activate({button: 0, ctrlKey: true}, webLinks[0].text)
 assert.equal(opened.at(-1)?.url, 'https://en.wikipedia.org/wiki/X_(y)', 'WebLinksAddon opens balanced-paren URL')
-webLinks[1].activate({button: 0}, webLinks[1].text)
-webLinks[2].activate({button: 0}, webLinks[2].text)
-assert.equal(opened.length, openBefore + 1, 'WebLinksAddon file:// and FILE:// do not window.open')
-assert.equal(toasts.length, toastBefore + 2, 'WebLinksAddon file:// and FILE:// trigger toast')
-assert.equal(toasts.at(-1)?.opts?.bad, true, 'WebLinksAddon FILE:// toast is marked bad')
+webLinks[0].activate({button: 0}, webLinks[0].text)
+assert.equal(opened.length, openBefore + 1, 'WebLinksAddon click without Ctrl does not open')
 
 const wideWebLinks = await provide(1, 3)
 assert.deepEqual(
@@ -228,16 +230,16 @@ assert.deepEqual(
 
 // _urlAtCell on real IBufferCell instances (no cell.getPayload() TypeError).
 assert.equal(rt._urlAtCell(4, 0), 'https://example.com/osc', '_urlAtCell reads OSC 8 https cell')
-assert.equal(rt._urlAtCell(9, 0), 'file:///tmp/a.txt', '_urlAtCell reads OSC 8 file cell')
-assert.equal(rt._urlAtCell(14, 0), 'FILE:///tmp/upper.txt', '_urlAtCell reads OSC 8 FILE cell')
+assert.equal(rt._urlAtCell(9, 0), null, '_urlAtCell skips OSC 8 file cell')
+assert.equal(rt._urlAtCell(14, 0), null, '_urlAtCell skips OSC 8 FILE cell')
 assert.equal(rt._urlAtCell(20, 0), 'mailto:you@example.com', '_urlAtCell reads OSC 8 mailto cell')
 assert.equal(rt._urlAtCell(25, 0), null, '_urlAtCell blocks OSC 8 javascript cell')
 assert.equal(rt._urlAtCell(0, 0), null, '_urlAtCell returns null on non-link cell')
 
 assert.equal(rt._urlAtCell(6, 1), 'https://en.wikipedia.org/wiki/X_(y)', '_urlAtCell reads plain balanced-paren URL')
 assert.equal(rt._urlAtCell(39, 1), null, '_urlAtCell excludes trailing extra ")"')
-assert.equal(rt._urlAtCell(46, 1), 'file:///tmp/notes.txt', '_urlAtCell reads plain file:// URL')
-assert.equal(rt._urlAtCell(72, 1), 'FILE:///tmp/big.txt', '_urlAtCell reads plain FILE:// URL')
+assert.equal(rt._urlAtCell(46, 1), null, '_urlAtCell skips plain file:// URL')
+assert.equal(rt._urlAtCell(72, 1), null, '_urlAtCell skips plain FILE:// URL')
 assert.equal(rt._urlAtCell(98, 1), 'https://example.com/a[1]', '_urlAtCell reads plain URL with [1]')
 
 assert.equal(rt._urlAtCell(5, 2), null, '_urlAtCell on wide CJK cell returns null')
@@ -265,16 +267,42 @@ assert.equal(rt.term.hasSelection(), true)
 tapAt(5, 4)
 assert.equal(rt.term.hasSelection(), false, 'touch tap on plain text clears selection without throwing')
 
+const hintEls = []
+rtSandbox.document.body = {
+  appendChild: (el) => hintEls.push(el),
+}
+const clickHint = () => {
+  const handlers = touchListeners.get('click') || []
+  handlers.at(-1)?.({preventDefault: () => {}})
+}
+
 const openBeforeTap = opened.length
 tapAt(15, 2)
-assert.equal(opened.length, openBeforeTap + 1, 'touch tap opens plain URL after wide glyphs')
-assert.equal(opened.at(-1)?.url, 'https://example.com/wide', 'touch tap opened exact URL after wide glyphs')
+assert.equal(opened.length, openBeforeTap, 'touch tap on a link only shows the pill')
+assert.equal(rt._hint?.url, 'https://example.com/wide', 'the pill holds the tapped URL')
+assert.equal(hintEls.at(-1)?.textContent, 'Open link', 'the phone pill reads Open link')
+clickHint()
+assert.equal(opened.length, openBeforeTap + 1, 'the Open link button opens the tab')
+assert.equal(opened.at(-1)?.url, 'https://example.com/wide', 'the button opened the exact URL')
+assert.equal(rt._hint, null, 'the pill leaves after it opens')
 
 const toastBeforeTap = toasts.length
 tapAt(72, 1)
 assert.equal(opened.length, openBeforeTap + 1, 'touch tap on FILE:// does not window.open')
-assert.equal(toasts.length, toastBeforeTap + 1, 'touch tap on FILE:// shows toast')
-assert.equal(toasts.at(-1)?.opts?.bad, true, 'touch tap FILE:// toast is marked bad')
+assert.equal(rt._hint, null, 'touch tap on FILE:// shows no pill')
+assert.equal(toasts.length, toastBeforeTap, 'touch tap on FILE:// stays silent')
+
+rt._linkHoverEnter({clientX: 400, clientY: 100, ctrlKey: false}, 'https://example.com/hover')
+assert.equal(rt._hint, null, 'a plain hover shows no pill')
+rt._setCtrlHeld(true)
+assert.equal(hintEls.at(-1)?.textContent, 'Ctrl+click to open', 'Ctrl held over a link shows the hint')
+assert.equal(hintEls.at(-1)?.style.top, '114px', 'the hint sits 14 px under the pointer')
+rt._setCtrlHeld(false)
+assert.equal(rt._hint, null, 'releasing Ctrl hides the hint')
+rt._linkHoverEnter({clientX: 400, clientY: 790, ctrlKey: true}, 'https://example.com/hover')
+assert.ok(parseInt(hintEls.at(-1)?.style.top, 10) < 790, 'the hint flips above near the bottom')
+rt._linkHoverLeave()
+assert.equal(rt._hint, null, 'leaving the link hides the hint')
 
 rt.destroy()
 console.log('ok: term-links')
