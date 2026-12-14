@@ -889,6 +889,7 @@ KeyboardPanel {
               if (panel.moveCard) return panel.v.machine !== "" ? Rail.clip(panel.v.machine, 24) + " \u00b7 " + panel.t(panel.v.mark) : panel.t(panel.v.mark)
               if (panel.phase === "sent") return panel.t("working")
               if (panel.phase === "failed") return panel.t(panel.rail.peekFailure === "moved" ? "peek.movedOn" : panel.rail.peekFailure === "dismiss" ? "peek.notCleared" : "peek.notSent")
+              if (panel.v.away === true) return Rail.clip(panel.v.machine, 24) + " \u00b7 " + panel.t("ask.away")
               var age = typeof panel.v.waitedMs === "number" ? " " + Rail.age(panel.v.waitedMs) : ""
               return panel.v.machine !== "" ? Rail.clip(panel.v.machine, 24) + " \u00b7" + age : panel.t("waiting") + age
             }
@@ -1133,11 +1134,25 @@ KeyboardPanel {
           }
         }
 
+        // A machine that is not connected cannot take an answer (board 17.3).
+        Text {
+          visible: panel.phase === "ask" && !!panel.v && panel.v.away === true
+          width: parent.width
+          topPadding: 4
+          bottomPadding: 4
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: panel.v ? "\uf071  " + Rail.fill(panel.t("peek.away"), { machine: panel.v.machine }) : ""
+          color: Rail.colour("waiting")
+          font.family: panel.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
         // The choices: a keycap and its label; press the key or click the row.
         Column {
           visible: (panel.phase === "ask" || panel.phase === "sending") && !!panel.v && panel.v.options.length > 0
           width: parent.width
-          opacity: panel.phase === "sending" ? 0.5 : 1
+          opacity: panel.phase === "sending" || (!!panel.v && panel.v.away === true) ? (panel.phase === "sending" ? 0.5 : 0.4) : 1
 
           Repeater {
             model: panel.v ? panel.v.options : []
@@ -1226,6 +1241,7 @@ KeyboardPanel {
                 id: hit
                 anchors.fill: parent
                 hoverEnabled: true
+                enabled: !(panel.v && panel.v.away === true)
                 cursorShape: Qt.PointingHandCursor
                 onClicked: panel.key(row.modelData.key === "\u21e5" ? "tab" : row.modelData.key)
               }
@@ -1296,7 +1312,7 @@ KeyboardPanel {
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             spacing: 6
-            visible: !panel.onBus && !panel.routeCard && !panel.yielding
+            visible: !panel.onBus && !panel.routeCard && !panel.yielding && !(panel.v && panel.v.away === true)
             Text { textFormat: Text.PlainText; text: "enter"; color: panel.foreground; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall; font.bold: true }
             Text { textFormat: Text.PlainText; text: panel.t("peek.openTerminal"); color: panel.secondary; font.family: panel.fontFamily; font.pixelSize: Style.font.bodySmall }
           }

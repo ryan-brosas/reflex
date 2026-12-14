@@ -1611,7 +1611,7 @@ function optionsOf(item) {
 // The Peek card for a pane (PeekView), or null when it has no question.
 // via "reflexd": answered with POST /api/answer {item, key, pane}; "" when
 // there is nothing to press here (Peek offers the terminal).
-function peek(state, pane) {
+function peek(state, pane, machines) {
   if (!state || !validPane(pane)) return null
   var item = asksOf(state.inbox)[pane]
   if (!item) return null
@@ -1626,6 +1626,7 @@ function peek(state, pane) {
     pane: pane,
     itemId: item.id,
     machine: machineOf(pane),
+    away: machineOf(pane) !== "" && awayOf(machines)[machineOf(pane)] === true,
     kind: kind,
     // Whether reflexd lists an agent for this pane: the card names the agent
     // when it can, the item's own label only when it cannot.

@@ -2301,7 +2301,7 @@ Item {
   readonly property var peekQuestions: Rail.questions(agentState ? agentState.inbox : null)
   readonly property int peekCount: peekQuestions.length
   readonly property int peekIndex: Rail.questionIndex(agentState ? agentState.inbox : null, peekPane)
-  readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane) : null)
+  readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane, machineList) : null)
   // Claude's own transcript for the waiting pane, read once per question:
   // the calls it is still waiting on, with the whole question, each choice's
   // description and "Question 2 of 3", which the Mac reads from the same
@@ -2428,7 +2428,7 @@ Item {
   }
 
   function openPeek(pane, screen, from) {
-    var v = Rail.peek(agentState, pane)
+    var v = Rail.peek(agentState, pane, machineList)
     var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
     if ((!v && !mv) || !connected) return false
     closeBeadKeys()
@@ -2591,6 +2591,7 @@ Item {
   // 1-9 or ⇥ on the card: choices go to POST /api/answer.
   function answer(key) {
     if (peekPhase !== "ask" || !peekShown) return "closed"
+    if (peekShown.away === true) return "away"
     var o = Rail.choice(peekShown, key)
     if (!o) return "no such choice"
     if (peekShown.via === "bus") {

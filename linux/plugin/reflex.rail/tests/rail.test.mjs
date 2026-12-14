@@ -601,10 +601,18 @@ test("question: the line above the choices, numbered, marked or pi's arrow", () 
   expect(Rail.questionOf(rule)).toBe("")
 })
 
+test("peek: a question from a machine that is not connected is away, and answers nothing", () => {
+  const far = (state) => plain(Rail.peek(state, "vps/t7", [{ name: "vps", state: state.up ? "connected" : "disconnected" }]))
+  const s = (up) => ({ up, now: 1000, agents: [agent("vps/t7", "blocked")], inbox: [ask({ pane: "vps/t7" })] })
+  expect(far(s(false)).away).toBe(true)
+  expect(far(s(true)).away).toBe(false)
+  expect(plain(Rail.peek(stateWith([ask()]), "t7", [{ name: "vps", state: "disconnected" }])).away).toBe(false)
+})
+
 test("peek: reflexd's options, answered through reflexd", () => {
   const v = plain(Rail.peek(stateWith([ask()]), "t7"))
   expect(v).toEqual({
-    pane: "t7", itemId: 5, machine: "", kind: "pi", listed: true, profile: "", spec: "pi", folder: "herdr", head: "pi \u00b7 herdr", mark: "waiting", waitedMs: 120000,
+    pane: "t7", itemId: 5, machine: "", away: false, kind: "pi", listed: true, profile: "", spec: "pi", folder: "herdr", head: "pi \u00b7 herdr", mark: "waiting", waitedMs: 120000,
     question: "Do you want to proceed?", via: "reflexd",
     options: [{ key: "1", label: "Yes", keys: null }, { key: "2", label: "No", keys: null }],
   })

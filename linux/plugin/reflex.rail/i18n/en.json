@@ -262,6 +262,7 @@
   "peek.fullQuestion": "full question in the terminal",
   "peek.answerThere": "Answer it in the terminal.",
   "peek.openTerminal": "open terminal",
+  "peek.away": "{machine} isn\u2019t connected, so an answer can\u2019t reach it yet.",
   "peek.showAll": "show all",
   "peek.less": "less",
   "peek.close": "close",

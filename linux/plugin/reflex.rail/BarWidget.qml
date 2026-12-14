@@ -1763,6 +1763,9 @@ BarWidget {
             && !!lastCell && !!lastCell.bead && lastCell.bead.dim === true) ? 0.2
             : (root.stale || (!!firstCell && !!firstCell.bead && firstCell.bead.away === true
               && !!lastCell && !!lastCell.bead && lastCell.bead.away === true) ? 0.4 : 1)
+          Behavior on opacity {
+            NumberAnimation { duration: Style.reduceMotion || root.preview ? 0 : Style.duration(160) }
+          }
         }
       }
 
@@ -1833,6 +1836,9 @@ BarWidget {
               // Non-matches during Find drop to 20% opacity; stale daemon or away remote sit at 40%.
               opacity: !!cell.bead && cell.bead.dim === true ? 0.2
                 : (root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1)
+              Behavior on opacity {
+                NumberAnimation { duration: Style.reduceMotion || root.preview ? 0 : Style.duration(160) }
+              }
 
               // Board 8 plate behind a selected folded state chip.
               Rectangle {
