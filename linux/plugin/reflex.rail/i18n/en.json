@@ -147,8 +147,6 @@
   "daemon.failed": "reflexd didn't come back",
   "daemon.failedBody": "Open its log to see why.",
   "daemon.log": "Open log",
-  "daemon.pair": "Pair phone",
-  "daemon.quit": "Quit Reflex",
   "coreDown": "hc isn\u2019t answering \u2014 new sessions won\u2019t start",
   "working": "working",
   "waiting": "waiting",

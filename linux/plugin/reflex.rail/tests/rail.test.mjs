@@ -2880,11 +2880,9 @@ test("slowLine: the three calls the Mac times, and the give-up", () => {
 
 test("a ⋯ menu row runs by one rule for the key and the click: faded rows and a second Restart do not", () => {
   const row = (id, dim = false) => ({ id, dim })
-  // Idle: all rows run (including overnight and pair).
-  for (const id of ["overnight", "restart", "log", "pair", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
-  // Restarting fades Open log and Quit (dim), and a second Restart waits for the first.
+  for (const id of ["restart", "log"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
+  for (const id of ["overnight", "pair", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(false)
   expect(Rail.daemonRowRuns(row("log", true), "restarting")).toBe(false)
-  expect(Rail.daemonRowRuns(row("quit", true), "restarting")).toBe(false)
   expect(Rail.daemonRowRuns(row("restart"), "restarting")).toBe(false)
   // Back or failed: Restart can run again.
   expect(Rail.daemonRowRuns(row("restart"), "back")).toBe(true)
@@ -2953,7 +2951,8 @@ test("QML parity wiring: hover labels, single badge, restored Paper boards, cut 
   expect([en["waiting"], en["working"], en["done"], en["idle"]]).toEqual(["waiting", "working", "done", "idle"])
   expect(en["hover.waiting"]).toBeUndefined()
   expect(en["rail.empty"]).toBeUndefined()
-  expect(en["daemon.pair"]).toBe("Pair phone")
+  expect(en["daemon.pair"]).toBeUndefined()
+  expect(en["daemon.quit"]).toBeUndefined()
   const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
   const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
   const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")

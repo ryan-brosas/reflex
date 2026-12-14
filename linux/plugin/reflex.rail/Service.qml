@@ -1094,17 +1094,6 @@ Item {
     return true
   }
 
-  function toggleOvernight() {
-    var next = gateAway === "on" ? "auto" : "on"
-    setGate("away", next)
-    if (connected) {
-      post("/api/gate/config", { away: next }, function (status, v) {
-        if (status === 200 && v && typeof v === "object" && !Array.isArray(v)) gateStatus = v
-      })
-    }
-    return next
-  }
-
   function noteGateStatus(status) {
     if (!status || typeof status !== "object") return false
     if (adopt.running || gateAdoptQueue.length > 0) return false
@@ -2903,7 +2892,7 @@ Item {
   readonly property int inboxQuestionAt: inboxQuestions.length ? Math.min(inboxQuestion, inboxQuestions.length - 1) : -1
   readonly property var inboxQuestionShown: inboxQuestionAt >= 0 ? inboxQuestions[inboxQuestionAt] : null
 
-  // Restart reflexd, open its log, quit Reflex: the rail's ⋯ menu (board 17.8,
+  // Restart reflexd, open its log: the rail's ⋯ menu (board 17.8,
   // the Mac's ⋯ at the foot of its menu bar panel). linux/bin/reflex-daemon
   // runs as an argv inside the shell, so it works while reflexd is down, which
   // a queued action cannot (POST /api/action needs the reflexd it restarts).
@@ -2912,7 +2901,7 @@ Item {
   property int daemonMenuSel: -1
   property string daemonPhase: ""
   property string daemonError: ""
-  property var daemonRuns: ({ restart: 0, log: 0, quit: 0 })
+  property var daemonRuns: ({ restart: 0, log: 0 })
   // Which verb daemonCtl is running, so its exit is read as that one's.
   property string daemonVerb: ""
   // The Mac's Diag.slow lines (Daemon.swift:231): the journal has them all,
@@ -2930,13 +2919,9 @@ Item {
     restarting: strings.t("daemon.restarting"),
     back: strings.t("daemon.back"),
     failed: strings.t("daemon.failed"),
-    log: strings.t("daemon.log"),
-    pair: strings.t("daemon.pair"),
-    quit: strings.t("daemon.quit"),
-    overnightOn: strings.t("inbox.overnightOn"),
-    overnightAuto: strings.t("inbox.overnightAuto")
+    log: strings.t("daemon.log")
   })
-  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords, { show: gateMode !== "off", on: gateAway === "on", pair: true })
+  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords)
 
   function openDaemonMenu() {
     daemonMenuOpen = true
@@ -2987,24 +2972,6 @@ Item {
     var out = runDaemon("log")
     if (out === "ok") closeDaemonMenu()
     return out
-  }
-
-  function pairPhone() {
-    Util.execArgv(["xdg-terminal-exec", dataDir + "/bin/reflex-pair"])
-    closeDaemonMenu()
-    closeInbox()
-    return "ok"
-  }
-
-  // Quit Reflex: the daemon and Machines' tunnels stop, the popup closes, and
-  // the rail draws its own down state from the socket going away.
-  function quitReflex() {
-    if (daemonCtl.running) return "busy"
-    daemonGiveUp.stop()
-    daemonPhase = "quit"
-    closeDaemonMenu()
-    closeInbox()
-    return runDaemon("quit")
   }
 
   function failDaemon(detail) {
@@ -3063,15 +3030,8 @@ Item {
     var row = i < n ? rows[i] : null
     if (!row) return "nothing"
     if (!Rail.daemonRowRuns(row, daemonPhase)) return "busy"
-    if (row.id === "overnight") {
-      toggleOvernight()
-      closeDaemonMenu()
-      return "ok"
-    }
     if (row.id === "restart") return restartReflexd()
     if (row.id === "log") return openReflexdLog()
-    if (row.id === "pair") return pairPhone()
-    if (row.id === "quit") return quitReflex()
     return "nothing"
   }
 
@@ -3637,7 +3597,7 @@ Item {
     }
     // Back by another road (a login, a `systemctl start`): the menu stops
     // saying it did not come back.
-    if (daemonPhase === "failed" || daemonPhase === "quit") {
+    if (daemonPhase === "failed") {
       daemonBack.stop()
       daemonPhase = ""
       daemonError = ""
@@ -4581,7 +4541,6 @@ Item {
     function daemonMenu(): string { return root.daemonMenuOpen ? "open" : "closed" }
     function restartReflexd(): string { return root.restartReflexd() }
     function openReflexdLog(): string { return root.openReflexdLog() }
-    function quitReflex(): string { return root.quitReflex() }
     // A machine request's Answer: Peek on it, on the focused monitor.
     function bus(id: string): string {
       return root.openBus(id, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "") ? "ok" : "gone"

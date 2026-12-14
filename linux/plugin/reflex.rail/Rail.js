@@ -3674,7 +3674,7 @@ function daemonRowRuns(row, phase) {
   if (!row || typeof row !== "object") return false
   if (row.dim === true) return false
   if (row.id === "restart" && phase === "restarting") return false
-  return row.id === "overnight" || row.id === "restart" || row.id === "log" || row.id === "pair" || row.id === "quit"
+  return row.id === "restart" || row.id === "log"
 }
 
 // Optimistic close (Client.swift:466-478, 849-868): hide a pane as soon as

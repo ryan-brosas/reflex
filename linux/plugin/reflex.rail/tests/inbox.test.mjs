@@ -256,15 +256,14 @@ const daemonWords = {
   restarting: "Restarting reflexd\u2026",
   back: "reflexd is back",
   failed: "reflexd didn't come back",
-  log: "Open log",
-  quit: "Quit Reflex"
+  log: "Open log"
 }
 
-test("the ⋯ menu: a running reflexd, its three rows, and the count", () => {
+test("the ⋯ menu: a running reflexd, its two rows, and the count", () => {
   const m = plain(Inbox.daemonMenu(true, 12, "", daemonWords))
   expect(m.status).toEqual({ tone: "done", text: "reflexd running \u00b7 12 agents" })
-  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log", "quit"])
-  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log", "Quit Reflex"])
+  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log"])
+  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log"])
   expect(m.rows.every((r) => r.dim === false && r.tone === "")).toBe(true)
   expect(m.rows[0].glyph).toBe(Inbox.DAEMON_GLYPH.restart)
   expect(m.rows[1].glyph).toBe(Inbox.DAEMON_GLYPH.log)
@@ -303,9 +302,9 @@ test("the ⋯ menu's three phases: restarting holds the others back, back and fa
 test("the ⋯ menu without a catalog still reads, and never grows a row", () => {
   const m = plain(Inbox.daemonMenu(true, 2, "", {}))
   expect(m.status.text).toBe("reflexd running \u00b7 2 agents")
-  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log", "Quit Reflex"])
+  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log"])
   expect(plain(Inbox.daemonMenu(true, 3, "nonsense", {})).rows[0].label).toBe("Restart reflexd")
-  expect(plain(Inbox.daemonMenu(undefined, undefined, undefined, {})).status.tone).toBe("waiting")
+  expect(plain(Inbox.daemonMenu(undefined, undefined, undefined, {})).status).toEqual({ tone: "waiting", text: "reflexd is not running" })
   expect(plain(Inbox.daemonMenu(true, -4, "", {})).status.text).toBe("reflexd running \u00b7 0 agents")
   expect(plain(Inbox.daemonMenu(true, "7 agents", "", {})).status.text).toBe("reflexd running \u00b7 0 agents")
   expect(plain(Inbox.daemonMenu(true, 2.7, "", {})).status.text).toBe("reflexd running \u00b7 2 agents")
@@ -380,11 +379,7 @@ test("Mac AgentList parity: state chips (>8), 6s SteadyRows grace, stopped rows,
   expect(sr).toMatchObject({ pane: "s1", mark: "stopped", actionLabel: "Resume", armed: true })
   expect(Inbox.counts(s2, [], [], stopped).agents).toBe(2)
 
-  // Overnight Mode row appears in daemonMenu when gate is active, and Pair phone when pair is true.
-  const m = plain(Inbox.daemonMenu(true, 1, "", {}, { show: true, on: true }))
-  expect(m.rows[0]).toMatchObject({ id: "overnight", label: "Overnight Mode: On", tone: "waiting" })
-  const mOff = plain(Inbox.daemonMenu(true, 1, "", {}, { show: false, on: true }))
-  expect(mOff.rows.some((r) => r.id === "overnight")).toBe(false)
-  const mPair = plain(Inbox.daemonMenu(true, 1, "", {}, { show: false, on: false, pair: true }))
-  expect(mPair.rows.map((r) => r.id)).toEqual(["restart", "log", "pair", "quit"])
+  // Board 17.8: only Restart and Open log; Overnight and Pair live in web Settings.
+  const m = plain(Inbox.daemonMenu(true, 1, "", {}, { show: true, on: true, pair: true }))
+  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log"])
 })

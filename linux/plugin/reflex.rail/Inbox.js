@@ -780,9 +780,9 @@ function newestWait(beads) {
 // still reads while every other entry waits. The Mac times its own restart
 // (Daemon.restart), so the three phases here are its three states: restarting,
 // back, and did not come back.
-var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", quit: "\uf011", check: "\uf00c", warn: "\uf071", moon: "\uf186", phone: "\uf10b" }
+var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", check: "\uf00c", warn: "\uf071" }
 
-function daemonMenu(connected, agents, phase, w, overnight) {
+function daemonMenu(connected, agents, phase, w) {
   var words = w || {}
   var up = connected === true
   var n = Math.max(0, Math.min(9999, Math.floor(Number(agents) || 0)))
@@ -791,7 +791,7 @@ function daemonMenu(connected, agents, phase, w, overnight) {
     ? (n === 1
       ? text(words.runningOne || "reflexd running \u00b7 1 agent", MAX_TITLE)
       : text(Rail.fill(words.running || "reflexd running \u00b7 {n} agents", { n: n }), MAX_TITLE))
-    : text(words.stopped || "reflexd stopped", MAX_TITLE)
+    : text(words.stopped || "reflexd is not running", MAX_TITLE)
   var restart = {
     id: "restart",
     glyph: up ? DAEMON_GLYPH.restart : DAEMON_GLYPH.start,
@@ -812,32 +812,13 @@ function daemonMenu(connected, agents, phase, w, overnight) {
     restart.tone = "waiting"
   }
   restart.label = text(restart.label, MAX_TITLE)
-  // Restarting holds the menu open, and the two entries that would race it
-  // fade: Open log and Quit Reflex are one click away once it is back.
+  // Restarting holds the menu open and Open log fades: it is one click away
+  // once reflexd is back.
   var held = ph === "restarting"
   var menuRows = [
     restart,
-    { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "" },
-    { id: "quit", glyph: DAEMON_GLYPH.quit, label: text(words.quit || "Quit Reflex", MAX_TITLE), dim: held, tone: "" }
+    { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "" }
   ]
-  if (overnight && overnight.pair) {
-    menuRows.splice(2, 0, {
-      id: "pair",
-      glyph: DAEMON_GLYPH.phone,
-      label: text(words.pair || "Pair phone", MAX_TITLE),
-      dim: held,
-      tone: ""
-    })
-  }
-  if (overnight && overnight.show) {
-    menuRows.unshift({
-      id: "overnight",
-      glyph: DAEMON_GLYPH.moon,
-      label: text(overnight.on ? (words.overnightOn || "Overnight Mode: On") : (words.overnightAuto || "Overnight Mode: Auto"), MAX_TITLE),
-      dim: false,
-      tone: overnight.on ? "waiting" : ""
-    })
-  }
   return {
     status: { tone: up ? "done" : "waiting", text: status },
     rows: menuRows
