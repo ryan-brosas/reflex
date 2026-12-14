@@ -209,6 +209,17 @@ function groupRuns(beads) {
   return runs
 }
 
+// The repeater rows that are live beads, in bead order. A bead that left stays
+// in the model for its fade, so a bead's index and its repeater row differ
+// until it goes; every index into the beads maps through this. leaving: a
+// list of booleans, one per repeater row.
+function liveRows(leaving) {
+  var rows = []
+  var list = Array.isArray(leaving) ? leaving : []
+  for (var i = 0; i < list.length; i++) if (!list[i]) rows.push(i)
+  return rows
+}
+
 // How an agent that started another is named under it: its spec and folder
 // ("pi \u00b7 reflex", or "claude[tom] \u00b7 reflex on work" for another
 // machine), never its own title, which names a task and not a harness
@@ -3925,7 +3936,7 @@ if (typeof module !== "undefined") {
     MAX_BEADS: MAX_BEADS, bgBeadsOf: bgBeadsOf, validPane: validPane, machineOf: machineOf, markOf: markOf,
     colour: colour, clip: clip, folderOf: folderOf, order: order, view: view, age: age, tooltip: tooltip,
     spec: spec, parentOf: parentOf, nest: nest, nestBeads: nestBeads, depthOf: depthOf,
-    starterName: starterName, groupRuns: groupRuns, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
+    starterName: starterName, groupRuns: groupRuns, liveRows: liveRows, titleOf: titleOf, MAX_DEPTH: MAX_DEPTH,
     MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
     matches: matches, filtered: filtered, matchingIndices: matchingIndices, snapMatch: snapMatch,
     foundOf: foundOf, clampIndex: clampIndex, beadKeyStep: beadKeyStep, findVerb: findVerb, findCard: findCard,

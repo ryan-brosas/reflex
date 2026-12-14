@@ -541,13 +541,13 @@ BarWidget {
   }
 
   function nearestBeadIndex(boxPos) {
-    var count = beadRepeater.count
+    var count = root.liveRowList().length
     if (count <= 0) return 0
     var skipDim = keysOpen && !!rail && rail.agentQuery.trim() !== ""
     var bestIdx = 0
     var bestDist = Infinity
     for (var i = 0; i < count; i++) {
-      var item = beadRepeater.itemAt(i)
+      var item = root.cellAt(i)
       if (!item) continue
       if (skipDim && item.bead && item.bead.dim === true) continue
       var center = root.vertical
@@ -734,23 +734,23 @@ BarWidget {
   // Over its bead while the bead is drawn; where it last was when it is
   // not (folded into its state row, or gone), without reading its own x/y.
   readonly property real peekBeadX: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   readonly property real peekBeadY: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? row.y + beadBox.y + beadRow.y + item.y + item.beadOffsetY : -1
   }
   readonly property real peekBeadWidth: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? item.beadWidth : -1
   }
   readonly property real peekBeadHeight: {
-    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(peekIndex)
+    if (root.modelRev < 0 || peekIndex < 0 || peekIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(peekIndex)
     return item ? item.beadHeight : -1
   }
   property real peekX: 0
@@ -792,13 +792,13 @@ BarWidget {
     return -1
   }
   readonly property real menuBeadX: {
-    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(menuIndex)
+    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(menuIndex)
     return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   readonly property real menuBeadY: {
-    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(menuIndex)
+    if (root.modelRev < 0 || menuIndex < 0 || menuIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(menuIndex)
     return item ? row.y + beadBox.y + beadRow.y + item.y + item.beadOffsetY : -1
   }
   property real menuX: 0
@@ -824,23 +824,23 @@ BarWidget {
 
   readonly property int keysIndex: root.keysOpen && root.rail ? root.rail.beadSelAt : -1
   readonly property real keysBeadX: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? row.x + beadBox.x + beadRow.x + item.x + item.beadOffsetX : -1
   }
   readonly property real keysBeadY: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? row.y + beadBox.y + beadRow.y + item.y + item.beadOffsetY : -1
   }
   readonly property real keysBeadWidth: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? item.beadWidth : -1
   }
   readonly property real keysBeadHeight: {
-    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= beadRepeater.count) return -1
-    var item = beadRepeater.itemAt(keysIndex)
+    if (root.modelRev < 0 || keysIndex < 0 || keysIndex >= (root.beads || []).length) return -1
+    var item = root.cellAt(keysIndex)
     return item ? item.beadHeight : -1
   }
   property real keysX: 0
@@ -1678,8 +1678,17 @@ BarWidget {
 
   property int modelRev: 0
 
+  // Bead rows still fading out sit in beadRepeater, so a bead's index is not
+  // its repeater row: map through the live rows only.
+  function liveRowList() {
+    var flags = []
+    for (var i = 0; i < beadModel.count; i++) flags.push(beadModel.get(i).leaving === true)
+    return Rail.liveRows(flags)
+  }
+
   function cellAt(i) {
-    return i >= 0 && i < beadRepeater.count ? beadRepeater.itemAt(i) : null
+    var rows = root.liveRowList()
+    return i >= 0 && i < rows.length ? beadRepeater.itemAt(rows[i]) : null
   }
 
   readonly property var groupRuns: Rail.groupRuns(root.beads)
@@ -1893,7 +1902,7 @@ BarWidget {
             readonly property real beadWidth: cell.isState ? stateRow.implicitWidth : 12
             readonly property real beadHeight: cell.isState ? stateRow.implicitHeight : 12
             readonly property bool selected: root.keysOpen && !!root.rail && root.rail.beadSelShown
-              && root.rail.beadSelAt >= 0 && cell.index === root.rail.beadSelAt
+              && root.rail.beadSelAt >= 0 && !cell.leaving && root.modelRev >= 0 && root.liveRowList()[root.rail.beadSelAt] === cell.index
               && !!cell.bead && cell.bead.dim !== true
             readonly property bool queryActive: !!root.rail && root.rail.agentQuery.trim() !== ""
             width: root.vertical ? (cell.isState ? Math.max(12, stateRow.implicitWidth) : 12) : (leftGap + beadWidth)

@@ -3160,3 +3160,15 @@ test("Peek wiring (boards 13, 17.5-17.7): undo key, 2 of 7, clear tooltips, rout
   }
   expect(en["peek.nextQuestionShift"]).toBeUndefined()
 })
+
+test("bead indices map to live repeater rows while a leaving bead fades", () => {
+  expect(plain(Rail.liveRows([false, true, false, false]))).toEqual([0, 2, 3])
+  expect(plain(Rail.liveRows([true, true]))).toEqual([])
+  expect(plain(Rail.liveRows([false, false]))).toEqual([0, 1])
+  expect(plain(Rail.liveRows(undefined))).toEqual([])
+  const bar = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  expect(bar).toContain("Rail.liveRows(flags)")
+  expect(bar).toContain("beadRepeater.itemAt(rows[i])")
+  expect(bar).toContain("root.liveRowList()[root.rail.beadSelAt] === cell.index")
+  expect(bar).not.toMatch(/beadRepeater\.itemAt\((peekIndex|menuIndex|keysIndex)\)/)
+})

@@ -2461,7 +2461,6 @@ Item {
       peekShown = peekLive || Question.view(v, "", null, Quickshell.env("HOME") || "")
       peekPhase = "ask"
       root.readGate()
-      root.refreshHooks()
     } else if (gv) {
       peekShown = gv
       peekPhase = "ask"
@@ -2483,12 +2482,8 @@ Item {
     interval: 1000
     repeat: true
     running: root.peekPhase === "ask" && root.peekPane !== "" && root.connected
-    onTriggered: root.readGateStatus()
-  }
-
-  function readGateStatus() {
-    getJson("/api/gate/status", function (status, v) {
-      if (status === 200 && v && typeof v === "object" && !Array.isArray(v)) gateStatus = v
+    onTriggered: root.getJson("/api/gate/status", function (status, v) {
+      if (status === 200 && v && typeof v === "object" && !Array.isArray(v)) root.gateStatus = v
     })
   }
 
@@ -2524,7 +2519,6 @@ Item {
     peekShown = Question.view(v, "", null, Quickshell.env("HOME") || "")
     peekPhase = "ask"
     root.readGate()
-    root.refreshHooks()
     return true
   }
 

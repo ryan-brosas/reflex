@@ -146,3 +146,40 @@ test("resume rows draw the board's rotate-ccw and moon strokes, not font glyphs"
   expect(qml).not.toContain('"\\uf1da"')
   expect(qml).toContain("M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z")
 })
+
+const tryInput = (over = {}) => ({ mode: "ask", request: words, answer: answer(), answerText: words, local: [], indexed: true, machine: "", ...over })
+
+test("/try carries no pick, and its list ignores TypeSafe's answer, in Ask.js", () => {
+  expect(Ask.pickOf(tryInput())).toBe("s:t7")
+  expect(Ask.pickOf(tryInput({ try: true }))).toBe("")
+  expect(Ask.pickOf(tryInput({ try: false }))).toBe("s:t7")
+  const base = { mode: "ask", request: words, answerText: words, folders: [], sessions: [], kind: "pi", harnesses: ["pi"], harness: "pi", machines: [] }
+  const masked = Ask.rows({ ...base, answer: answer(), pick: "s:t7", unsure: true, try: true }, en)
+  const none = Ask.rows({ ...base, answer: null, pick: "", unsure: false }, en)
+  expect(plain(masked)).toEqual(plain(none))
+  const ranked = Ask.rows({ ...base, answer: answer(), pick: "s:t7", unsure: true }, en)
+  expect(plain(ranked)).not.toEqual(plain(none))
+  expect(qml).not.toContain("tokTry ? \"\" : truePick")
+  expect(qml).not.toContain("answer: tokTry ? null : answer")
+})
+
+test("the note banners that hide the list come from one pure state", () => {
+  const base = { try: false, resume: false, mode: "ask", request: "x", rowCount: 3, hasDry: false, dryWords: "", dryWhenReady: false, busy: false, connected: true, pastsReads: 1, pastCount: 0 }
+  expect(plain(Ask.noteState(base)).noteShown).toBe(false)
+  expect(plain(Ask.noteState({ ...base, try: true, hasDry: true, dryWords: "x" }))).toMatchObject({ dryShown: true, dryStale: false, noteShown: true })
+  expect(plain(Ask.noteState({ ...base, try: true, hasDry: true, dryWords: "y" }))).toMatchObject({ dryShown: true, dryStale: true, noteShown: true })
+  expect(plain(Ask.noteState({ ...base, try: true, hasDry: true, busy: true })).noteShown).toBe(false)
+  expect(plain(Ask.noteState({ ...base, try: true, dryWhenReady: true }))).toMatchObject({ dryAsking: true, noteShown: true })
+  const resume = { ...base, resume: true, mode: "search", request: "", rowCount: 0 }
+  expect(plain(Ask.noteState({ ...resume, pastsReads: 0 }))).toMatchObject({ resumeReading: true, resumeEmpty: false, noteShown: true })
+  expect(plain(Ask.noteState(resume))).toMatchObject({ resumeReading: false, resumeEmpty: true, noteShown: true })
+  expect(plain(Ask.noteState({ ...resume, rowCount: 2 })).noteShown).toBe(false)
+  expect(qml).toContain("Ask.noteState(")
+})
+
+test("while a note card hides the list, ctrl+w, ctrl+N and arrows leave its rows alone", () => {
+  const body = (name) => qml.slice(qml.indexOf("function " + name + "("), qml.indexOf("function " + name + "(") + 400)
+  expect(body("move")).toContain("noteShown")
+  expect(body("pickRow")).toContain("if (noteShown) return")
+  expect(body("closeSelected")).toContain("noteShown ||")
+})
