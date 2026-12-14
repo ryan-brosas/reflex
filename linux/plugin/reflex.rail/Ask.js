@@ -1737,7 +1737,7 @@ function enterPlan(o) {
   // Copying images to a machine counts as on its way: Enter again would start
   // the copy over while its process is running (board 9, state 4).
   if (o.phase === "copying" || o.phase === "sending" || o.phase === "sent") return { act: "none" }
-  if (o.try && o.mode === "ask") return { act: "try" }
+  if (o.try && o.mode !== "commands" && o.mode !== "machines") return { act: "try" }
   if (!r) return { act: "none" }
   var kind = o.kind || "pi"
   if (o.mode === "commands" || o.mode === "machines") {

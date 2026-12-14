@@ -2208,6 +2208,11 @@ test("/try: Enter routes, never sends, with or without rows", () => {
   expect(Ask.enterPlan({ phase: "typing", mode: "ask", request: words, selected: row, try: true })).toEqual({ act: "try" })
   expect(Ask.enterPlan({ phase: "typing", mode: "ask", request: words, selected: null, try: true })).toEqual({ act: "try" })
   expect(Ask.enterPlan({ phase: "sending", mode: "ask", request: words, selected: row, try: true })).toEqual({ act: "none" })
+  const past = { kind: "resume", session: "s1", cwd: "/w", agent: "claude", mode: "resume", label: "past" }
+  for (const mode of ["resume", "search"]) {
+    expect(Ask.enterPlan({ phase: "typing", mode, request: words, selected: past, try: true })).toEqual({ act: "try" })
+    expect(Ask.enterPlan({ phase: "typing", mode, request: "", selected: row, try: true })).toEqual({ act: "try" })
+  }
   expect(Ask.enterPlan({ phase: "typing", mode: "ask", request: words, selected: row, try: false, wants: true }).act).toBe("wait")
 })
 
