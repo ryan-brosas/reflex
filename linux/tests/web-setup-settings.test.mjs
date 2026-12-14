@@ -1859,3 +1859,74 @@ test('Terminal: a phone sees Font as desktop only with the board reason', async 
   expect(w.shell.innerHTML).toContain('Change this on the desktop itself.')
   expect(w.shell.innerHTML).toMatch(/data-term-font[^>]* disabled/)
 })
+test('round 3, board 15a: the sidebar carries the mascot and Setup sits in its own card below the panes', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP})
+  await w.openPane('general')
+  const html = w.shell.innerHTML
+  expect(html).toMatch(/class="set-ident"><img class="set-ident-mark" src="\/favicon\.png"/)
+  const main = html.slice(html.indexOf('id="setList"'), html.indexOf('id="setListSetup"'))
+  const setup = html.slice(html.indexOf('id="setListSetup"'))
+  expect(main).toContain('data-set-pane="general"')
+  expect(main).toContain('data-set-pane="phone"')
+  expect(main).not.toContain('data-set-pane="setup"')
+  expect(setup).toContain('data-set-pane="setup"')
+})
+
+test('round 3, board 15a: Appearance is one full-width System, Light, Dark control with no inner title, and Keep awake says it with a cup', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP, settings: {startCore: true}})
+  await w.openPane('general')
+  const html = w.shell.innerHTML
+  const card = html.slice(html.indexOf('appearance-card'), html.indexOf('Keep awake</div>'))
+  expect(card).toContain('class="seg appearance-seg"')
+  expect(card.match(/data-set-appearance="/g)).toHaveLength(3)
+  expect(card).not.toContain('<b>Appearance</b>')
+  expect(card.indexOf('appearance-seg')).toBeLessThan(card.indexOf('appearance-note'))
+  expect(html).toMatch(/class="awake-foot"><svg class="awake-foot-ico"[^>]*>.*<\/svg><span data-awake-foot>/)
+})
+
+test('round 3, board 15h: This desktop has a menu, Move is a From to To row, the trust note sits below its card, Add a machine folds inside its card', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', machines: ['vps'], machineStates: {vps: 'connected'}},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected'}]},
+    settings: {fileApproval: 'made', runApproval: 'ask'},
+  })
+  await w.openPane('machines')
+  let html = w.shell.innerHTML
+  const desk = html.slice(html.indexOf('This desktop · Omarchy'), html.indexOf('machine-card-foot'))
+  expect(desk).toContain('data-machine-menu="."')
+  expect(html).not.toContain('data-set-row="This desktop">Check setup')
+
+  const more = makeEl('')
+  more.dataset = {machineMenu: '.'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-menu]' ? more : null)}})
+  html = w.shell.innerHTML
+  expect(html).toContain('data-set-pane="setup" data-set-row="This desktop">Check setup')
+
+  const move = html.slice(html.indexOf('data-move-settings'), html.indexOf('What agents elsewhere may do'))
+  expect(move.indexOf('Move every session')).toBeLessThan(move.indexOf('id="moveFrom"'))
+  expect(move.indexOf('id="moveFrom"')).toBeLessThan(move.indexOf('move-arrow'))
+  expect(move.indexOf('move-arrow')).toBeLessThan(move.indexOf('id="moveTo"'))
+  expect(move.indexOf('id="moveTo"')).toBeLessThan(move.indexOf('data-move-run'))
+
+  const trust = html.slice(html.indexOf('What agents elsewhere may do'), html.indexOf('data-machine-add-box'))
+  expect(trust.indexOf('</div><p class="trust-note"')).toBeGreaterThan(trust.indexOf('data-approval="runApproval"'))
+  expect(trust.slice(0, trust.indexOf('<p class="trust-note"'))).not.toContain('Commands from sandboxes ask')
+
+  const add = html.slice(html.indexOf('data-machine-add-box'))
+  expect(add).toContain('class="group add-disc open"')
+  expect(add.indexOf('data-machine-add-toggle')).toBeLessThan(add.indexOf('Turn on ssh there'))
+  expect(add).not.toContain('<div class="label">Add a machine</div>')
+
+  await clickTarget(w, 'data-machine-add-toggle')
+  html = w.shell.innerHTML
+  expect(html).toContain('class="group add-disc"')
+  expect(html.slice(html.indexOf('data-machine-add-box'))).not.toContain('Turn on ssh there')
+})
+
+test('round 3, board 15h: the three trust pickers share one width in the stylesheet', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'web/styles.css'), 'utf8')
+  expect(css).toMatch(/\.set-select\[data-approval\]\s*\{[^}]*width:\s*230px/)
+})
