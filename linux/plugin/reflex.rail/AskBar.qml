@@ -827,13 +827,17 @@ Item {
 
   // Enter (or ctrl+enter, open: send, then show its terminal; on an earlier
   // session in a lookup, ctrl+enter forks it instead).
-  function submit(openAfter, fork) {
-    catchUp()
-    var plan = Ask.enterPlan({
+  function planNow(fork) {
+    return Ask.enterPlan({
       phase: phase, mode: mode, request: request, selected: selected, userPicked: userPicked, thinking: thinking,
       wants: Ask.wantsAnswer(mode, request, tokens, offline), answerText: answerText, kind: kind, naming: naming, name: newName,
       parent: newParent, offline: offline, away: machineAway, images: images.length, fork: !!fork, try: tokTry
     })
+  }
+
+  function submit(openAfter, fork) {
+    catchUp()
+    var plan = planNow(fork)
     // A new try at it: the last image trouble is over.
     imageProblem = ""
     // reflexd down: nothing goes; your words stay for when it is back.
@@ -1457,20 +1461,33 @@ Item {
     onExited: function (code) { root.copied(code, imageCopyOut.text) }
   }
 
-  // ctrl+1..9: that row, deliberately.
-  function pickRow(n) {
+  // ctrl+1..9: that row, deliberately. The e2e names the row it means (want):
+  // choosing can rebuild the rows (a name being typed lets go of its frozen
+  // list), so it goes only if that row is still the selection and its Enter
+  // is not left waiting for TypeSafe's pick.
+  function pickRow(n, want) {
     if (noteShown) return "no such row"
     if (n < 1 || n > rows.length) return "no such row"
     choose(rows[n - 1].id)
-    return submit(false)
+    var no = want === undefined ? "" : chosenRefusal(want)
+    return no !== "" ? no : submit(false)
   }
 
-  // The e2e's Enter on one row by id: nothing if that row is not listed.
+  function chosenRefusal(want) {
+    if (!selected || selected.id !== String(want)) return "refused: " + (selected ? selected.id : "")
+    return planNow(false).act === "wait" ? "refused: !wait" : ""
+  }
+
+  // The e2e's Enter on one row by id: nothing if that row is not listed. The
+  // list is brought up to the words first, as submit would do after the row was
+  // chosen, so the row it names is the row it presses.
   function enterOn(id, openAfter) {
     if (!opened) return "closed"
+    catchUp()
     if (ids.indexOf(String(id)) < 0) return "no such row"
     choose(String(id))
-    return submit(!!openAfter)
+    var no = chosenRefusal(id)
+    return no !== "" ? no : submit(!!openAfter)
   }
 
   // A click selects; a double click is Enter. Ignored just after the rows
@@ -1542,7 +1559,7 @@ Item {
   }
 
   // One path for every key, pressed or sent over IPC (askKey) by the e2e.
-  function act(name) {
+  function act(name, want) {
     if (!opened) return "closed"
     if (name === "esc") { clearOrClose(); return "ok" }
     if (name === "enter") return submit(false)
@@ -1567,7 +1584,7 @@ Item {
       return "ok"
     }
     var m = /^ctrl\+([1-9])$/.exec(name)
-    if (m) return pickRow(Number(m[1]))
+    if (m) return pickRow(Number(m[1]), want)
     return "no such key"
   }
 
@@ -1586,6 +1603,22 @@ Item {
 
   function key(name) {
     return act(String(name))
+  }
+
+  // A key on one row by id (the e2e's askKeyOn): the row it would act on is
+  // worked out here, in the same call, by Rail.keyTarget from the rows as they
+  // are, and the key goes (through act, the path a press takes) only when that
+  // is `id`. The list is brought up to the words first, for every key: a pause
+  // still running would rebuild it inside submit, after the row was compared.
+  // Enter with TypeSafe's pick still to come would go to a row not chosen yet,
+  // so it is refused, and act hands pickRow the id to check once it has chosen.
+  // Keys that act on no row are not held back.
+  function keyOn(id, name) {
+    var k = String(name)
+    catchUp()
+    var t = Rail.keyTarget("ask", k, { opened: opened, ids: ids, selected: selected ? selected.id : "", plan: planNow(k === "ctrl+enter" && mode === "search").act })
+    if (t !== null && t !== String(id)) return "refused: " + t
+    return act(k, String(id))
   }
 
   // Up and down walk the lines of a request of several lines until the
