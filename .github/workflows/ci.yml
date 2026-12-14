@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Qt 6 declarative, WebSockets and Quickshell
-        run: pacman -Syu --noconfirm --needed qt6-declarative qt6-websockets quickshell curl tar
+        run: pacman -Syu --noconfirm --needed qt6-declarative qt6-websockets quickshell xorg-server-xvfb curl tar
 
       - name: Parse rail plugin QML
         run: sh linux/tests/qml-parse.sh
@@ -68,16 +68,21 @@ jobs:
           dir="$RUNNER_TEMP/omarchy"
           mkdir -p "$dir"
           curl -fsSL -o "$dir/omarchy.tar.gz" \
-            https://codeload.github.com/basecamp/omarchy/tar.gz/b7e900cedd0c98e843aba4ae3ec301172044238a
+            https://codeload.github.com/basecamp/omarchy/tar.gz/9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c
           tar -xzf "$dir/omarchy.tar.gz" -C "$dir" --strip-components=1 --wildcards '*/shell'
           sum=$(cd "$dir/shell" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
-          test "$sum" = "b3c8fc44845fa36f3129c143b7a6900bb6715e746544019f557b71cc3f0fd6b5" || { echo "shell tree checksum $sum"; exit 1; }
+          test "$sum" = "93135f498c1bfd3e18680c5a5c8568051c85c3db2937f6dd40e15e4bd648c234" || { echo "shell tree checksum $sum"; exit 1; }
           echo "OMARCHY_SHELL_DIR=$dir/shell" >> "$GITHUB_ENV"
 
       - name: Type-check rail plugin QML (qmllint)
         env:
           REQUIRE_QML_TYPES: "1"
         run: sh linux/tests/qml-types.sh
+
+      - name: Load rail plugin QML (real Quickshell, private Xvfb)
+        env:
+          REQUIRE_QML_LOAD: "1"
+        run: sh linux/tests/qml-load.sh
 
   daemon:
     name: Daemon typecheck, tests & Linux build
