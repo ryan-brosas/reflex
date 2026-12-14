@@ -344,8 +344,8 @@ test('a restart that times out leaves the row failed until a state arrives, then
   await w.clickDaemon('restart')
   await w.settle(150)
   expect(w.shell.innerHTML).toContain('reflexd didn&#39;t come back')
-  expect(w.shell.innerHTML).not.toContain('\u00b7 ')
-  expect(w.shell.innerHTML).not.toContain('2 agents')
+  expect(w.shell.innerHTML).toContain('<b>Stopped</b>')
+  expect(w.shell.innerHTML).not.toContain('Running')
 
   await w.dispatchDoc('visibilitychange')
   await w.settle()

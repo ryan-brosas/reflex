@@ -385,6 +385,20 @@
     return {line: count === 1 ? '1 agent' : `${count} agents`, tone: 'done'}
   }
 
+  function daemonRow(s) {
+    const v = s || {}
+    const phase = String(v.phase == null ? '' : v.phase)
+    const err = String(v.error == null ? '' : v.error).trim()
+    const stopped = 'It starts again by itself in a few seconds.'
+    const owns = 'Owns what the rail and this app show.'
+    if (phase === 'restarting') return {title: 'Restarting\u2026', detail: owns, tone: 'idle'}
+    if (phase === 'failed' || v.offline) return {title: 'Stopped', detail: err || stopped, tone: 'waiting'}
+    if (!v.hasState) return {title: 'Connecting\u2026', detail: owns, tone: 'idle'}
+    const n = Math.floor(Number(v.agents))
+    const count = Number.isFinite(n) && n > 0 ? n : 0
+    return {title: `Running \u00b7 ${count === 1 ? '1 agent' : `${count} agents`}`, detail: owns, tone: 'done'}
+  }
+
   // The one client for queued actions: queues a reflex-actions job through
   // ADR 0004's /api/action and waits for its done receipt (reflexd only writes
   // the queue file, a user service runs it and drops the result under
@@ -460,9 +474,9 @@
 
   const JEV_PROVIDERS = [
     {id: 'typesafe', name: 'TypeSafe Jev', subtitle: 'Direct Jev API'},
-    {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1 · 0.10+'},
-    {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna · 0.10+'},
-    {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap · jev-fabric 0.7+'},
+    {id: 'gemini', name: 'Gemini Decision', subtitle: 'gemini-decision-1', min: '0.10.0'},
+    {id: 'openai', name: 'OpenAI Decisions', subtitle: 'gpt-6-luna', min: '0.10.0'},
+    {id: 'subq', name: 'SubQ Snap', subtitle: 'Snap', min: '0.7.0'},
     {id: 'openrouter', name: 'OpenRouter', subtitle: 'OpenRouter gateway'},
     {id: 'vercel', name: 'Vercel', subtitle: 'AI Gateway'},
   ]
@@ -519,6 +533,7 @@
     approvalFooter,
     aboutVersion,
     daemonLine,
+    daemonRow,
     queueAction,
     HARNESS_ORDER,
     sortHarnesses,

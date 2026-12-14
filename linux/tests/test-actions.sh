@@ -62,6 +62,15 @@ case "$*" in
 esac
 STUB
 
+make_stub reflex-daemon <<'STUB'
+[ "$*" = "restart" ] || { echo "bad reflex-daemon: $*" >&2; exit 2; }
+if [ "${TEST_KILL_PPID:-0}" = "1" ]; then
+  kill -TERM "$PPID"
+  exit 1
+fi
+systemctl --user restart reflexd
+STUB
+
 make_stub journalctl <<'STUB'
 [ "$*" = "--user -u reflexd -n 200 --no-pager -o short" ] || { echo "bad journalctl: $*" >&2; exit 2; }
 printf 'Apr 01 line1\nApr 01 line2\n'
@@ -352,7 +361,7 @@ done
 [ ! -e "$REFLEX_DATA/actions/done/00000000000000fe.json" ] || fail "dangling symlink must not produce done entry"
 [ ! -e "$REFLEX_DATA/actions/done/00000000000000fd.json" ] || fail "directory must not produce done entry"
 first_call=$(head -n 1 "$TEST_CALLS")
-[ "$first_call" = "systemctl --user restart reflexd" ] || fail "expected at=100 restart first, got: $first_call"
+[ "$first_call" = "reflex-daemon restart" ] || fail "expected at=100 restart through reflex-daemon first, got: $first_call"
 rm -rf "$REFLEX_DATA/actions/rejected"/*
 
 enqueue 0000000000000003 '{"id":"0000000000000003","action":"foldersList","args":[],"at":10,"local":true}'

@@ -414,8 +414,8 @@ dispatch_action() {
 
   case "$action" in
     restart)
-      sc=$(find_cmd systemctl) || { write_done_text "$id" false "systemctl not found."; return 0; }
-      if run_capture "$out" "$sc" --user restart reflexd; then
+      rd=$(find_cmd reflex-daemon) || { write_done_text "$id" false "reflex-daemon not found."; return 0; }
+      if run_capture "$out" "$rd" restart; then
         [ -s "$out" ] || printf 'Restarted reflexd.\n' > "$out"
         write_done "$id" true "$out"
       else
@@ -848,6 +848,10 @@ dispatch_action() {
       else
         write_done "$id" false "$out"
       fi
+      ;;
+    routeProviders)
+      rr=$(find_cmd reflex-route) || { write_done_text "$id" false "reflex-route not found."; return 0; }
+      run_json_action "$id" "Read the routing keys." "$rr" providers --json
       ;;
     routeKeyRemove)
       rr=$(find_cmd reflex-route) || { write_done_text "$id" false "reflex-route not found."; return 0; }

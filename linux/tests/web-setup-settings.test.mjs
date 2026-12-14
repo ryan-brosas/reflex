@@ -462,7 +462,7 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
 
   await openPane('routing')
   expect(shell.innerHTML).toContain('data-route-provider="gemini"')
-  expect(shell.innerHTML).toContain('Active')
+  expect(shell.innerHTML).toMatch(/data-route-select="gemini" aria-pressed="true"/)
 
   await openPane('setup')
   const setupHtml = shell.innerHTML
@@ -1153,7 +1153,7 @@ test('General pane wires live settings controls and Reflex daemon section withou
   await w.openPane('general')
   const html = w.shell.innerHTML
   expect(html).toContain('data-setting-toggle="startCore"')
-  expect(html).toContain('data-setting-set="awakeMode"')
+  expect(html).toContain('data-setting-select="awakeMode"')
   expect(html).toContain('data-setting-num="awakeBattery"')
   expect(html).toContain('data-setting-toggle="awakeDisplay"')
   expect(html).toContain('data-general-daemon')
@@ -1191,6 +1191,14 @@ test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove +
     answers: {
       routeKeyOpen: {ok: true, text: 'Opened terminal for gemini'},
       routeKeyRemove: {ok: true, text: 'Removed key for gemini'},
+      routeProviders: {
+        ok: true,
+        data: {
+          providers: ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel'].map((id) => ({id, active: id === 'typesafe', keySaved: id === 'gemini'})),
+          credentialCommand: false,
+          jevVersion: '0.11.2',
+        },
+      },
     },
   })
   await w.openPane('routing')
@@ -1198,7 +1206,7 @@ test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove +
   for (const id of ['typesafe', 'gemini', 'openai', 'subq', 'openrouter', 'vercel']) {
     expect(html).toContain(`data-route-provider="${id}"`)
   }
-  expect(html).toContain('Active')
+  expect(html).toContain('data-route-select="typesafe" aria-pressed="true"')
   expect(html).toContain('data-setting-toggle="jevLongContext"')
 
   const sel = makeEl('')
@@ -1218,7 +1226,8 @@ test('Routing pane shows 6 provider tiles, jevLongContext, routeKeyOpen/Remove +
   keyRm.dataset = {routeKeyRemove: 'gemini'}
   await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-route-key-remove]' ? keyRm : null)}})
   await new Promise((r) => setTimeout(r, 20))
-  expect(w.actionPosts.at(-1)).toEqual({action: 'routeKeyRemove', args: ['gemini']})
+  expect(w.actionPosts.filter((a) => a.action === 'routeKeyRemove').at(-1)).toEqual({action: 'routeKeyRemove', args: ['gemini']})
+  expect(w.actionPosts.at(-1)).toEqual({action: 'routeProviders', args: []})
 
   // Unsupported action falls back to clipboard Copy
   const fb = await bootWebApp({

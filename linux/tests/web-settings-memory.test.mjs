@@ -307,7 +307,7 @@ test('Routing on a Linux hub shows the Memory section, even from a macOS browser
   expect(posts.some((p) => p.body.action === 'memoryList' && p.body.args.length === 0)).toBe(true)
   expect(shell.innerHTML).toContain('Memory')
   expect(shell.innerHTML).toContain('Routing memory')
-  expect(shell.innerHTML).toContain('2 learned corrections \u00b7 3 recent sends. Kept on the hub.')
+  expect(shell.innerHTML).toContain('2 learned corrections, 3 recent sends.')
   expect(fetches.some((u) => u.endsWith('memory.json'))).toBe(false)
   expect(fs.existsSync(MEMORY_MARK)).toBe(false)
 })
@@ -325,28 +325,28 @@ test('Empty memory shows the Mac blurb and a disabled Forget All', async () => {
   const {shell, openPane} = await bootWebApp({hubOs: 'linux', userAgent: LINUX_UA, action: queue.action})
   await openPane('routing')
   expect(shell.innerHTML).toContain(
-    'Remembers your recent sends (6 hours) so follow-ups like \u201calso add tests there\u201d land in the same session, plus any route you override. Kept on the hub.',
+    'Remembers your sends for 6 hours, so a follow-up lands with the same agent. Kept on this desktop.',
   )
   expect(shell.innerHTML).toContain('data-memory-forget disabled')
-  expect(shell.innerHTML).not.toContain('Inspect learned routes')
+  expect(shell.innerHTML).not.toContain('Learned routes')
 })
 
 test('One correction and one send read singular', async () => {
   const queue = queueStub(listResult([CORRECTIONS[1]], [SENDS[1]]))
   const {shell, openPane} = await bootWebApp({hubOs: 'linux', userAgent: LINUX_UA, action: queue.action})
   await openPane('routing')
-  expect(shell.innerHTML).toContain('1 learned correction \u00b7 1 recent send. Kept on the hub.')
+  expect(shell.innerHTML).toContain('1 learned correction, 1 recent send.')
 })
 
-test('Inspect learned routes lists newest first with ages, capped like the Mac', async () => {
+test('Learned routes lists newest first with ages, capped like the Mac', async () => {
   const queue = queueStub(listResult(CORRECTIONS, SENDS))
   const {shell, openPane, clickOn} = await bootWebApp({hubOs: 'linux', userAgent: LINUX_UA, action: queue.action})
   await openPane('routing')
-  expect(shell.innerHTML).toContain('Inspect learned routes (5)')
+  expect(shell.innerHTML).toContain('Learned routes (5)')
   await clickOn('data-memory-expand')
   const html = shell.innerHTML
-  expect(html).toContain('Learned corrections (2)')
-  expect(html).toContain('Recent sends (3)')
+  expect(html).toContain('Corrections')
+  expect(html).toContain('Recent sends')
   expect(html).toContain('just now')
   expect(html).toContain('12m ago')
   expect(html).toContain('3h ago')
@@ -369,8 +369,8 @@ test('Inspect learned routes lists newest first with ages, capped like the Mac',
   await big.openPane('routing')
   await big.clickOn('data-memory-expand')
   const bigHtml = big.shell.innerHTML
-  expect(bigHtml).toContain('Learned corrections (25)')
-  expect(bigHtml).toContain('Recent sends (15)')
+  expect(bigHtml).toContain('Corrections')
+  expect(bigHtml).toContain('Recent sends')
   expect(bigHtml).toContain('\u201ccorr 24\u201d')
   expect(bigHtml).not.toContain('\u201ccorr 4\u201d')
   expect(bigHtml).toContain('\u201csend 14\u201d')
@@ -392,8 +392,8 @@ test('× forgets the correction it listed, and re-renders the returned list', as
   const remove = posts.filter((p) => p.body.action === 'memoryRemove')
   expect(remove.length).toBe(1)
   expect(remove[0].body.args).toEqual([`corr:1:${CORRECTIONS[1].at}`])
-  expect(shell.innerHTML).toContain('1 learned correction \u00b7 3 recent sends. Kept on the hub.')
-  expect(shell.innerHTML).toContain('Learned corrections (1)')
+  expect(shell.innerHTML).toContain('1 learned correction, 3 recent sends.')
+  expect(shell.innerHTML).toContain('Corrections')
 })
 
 test('Forget All counts what it clears, arms for 3s without posting, and fires on second click', async () => {
@@ -410,14 +410,14 @@ test('Forget All counts what it clears, arms for 3s without posting, and fires o
   expect(posts.length).toBe(before)
   expect(shell.innerHTML).toContain('data-memory-forget')
   expect(shell.innerHTML).toContain('btn sm danger armed')
-  expect(shell.innerHTML).toContain('Confirm Forget all')
+  expect(shell.innerHTML).toContain('Click again. 2 corrections and 3 sends go.')
 
   queue.answer = {ok: true, text: 'Cleared Ask bar memory.', data: {sends: [], corrections: []}}
   await clickOn('data-memory-forget')
   const forget = posts.filter((p) => p.body.action === 'memoryForget')
   expect(forget.length).toBe(1)
   expect(forget[0].body.args).toEqual([])
-  expect(shell.innerHTML).toContain('Remembers your recent sends (6 hours)')
+  expect(shell.innerHTML).toContain('Remembers your sends for 6 hours')
   expect(shell.innerHTML).toContain('data-memory-forget disabled')
 })
 
@@ -429,7 +429,7 @@ test('A failed action shows its own words and keeps the rows', async () => {
   queue.answer = {ok: false, text: 'Memory entry not found: corr:1:1'}
   await clickOn('data-memory-remove', {memoryRemove: 'corr:1:1'})
   expect(shell.innerHTML).toContain('Memory entry not found: corr:1:1')
-  expect(shell.innerHTML).toContain('Learned corrections (2)')
+  expect(shell.innerHTML).toContain('Corrections')
 })
 
 test('A 401 asks you to sign in again', async () => {
