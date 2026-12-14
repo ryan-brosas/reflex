@@ -3334,13 +3334,12 @@ function movePlaces(machines, on, words) {
   var w = words || {}
   var here = String(on === undefined || on === null ? "" : on)
   var out = []
-  if (here !== "") out.push({ name: ".", label: w["move.here"] || "this machine" })
+  if (here !== "") out.push({ name: ".", label: w["move.here"] || "This desktop", away: false })
   var list = Array.isArray(machines) ? machines : []
   for (var i = 0; i < list.length && out.length < 17; i++) {
     var m = list[i]
     if (!m || typeof m.name !== "string" || m.name === "" || m.name === here) continue
-    if (m.state !== "" && m.state !== "connected") continue
-    out.push({ name: m.name, label: m.name })
+    out.push({ name: m.name, label: m.name, away: m.state !== "" && m.state !== "connected" })
   }
   return out
 }

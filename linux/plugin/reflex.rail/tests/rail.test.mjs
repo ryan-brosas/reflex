@@ -2398,12 +2398,12 @@ test("move: where an agent can go", () => {
     { name: "far", state: "disconnected" },
     { name: "lane-x", state: "connected" },
   ]
-  // Here: every connected machine but this one, never the one it is on.
-  expect(Rail.movePlaces(machines, "", {}).map((p) => p.name)).toEqual(["vps", "lane-x"])
+  // Here: every machine but this one, an away one marked so it draws dimmed.
+  expect(Rail.movePlaces(machines, "", {}).map((p) => p.name + ":" + p.away)).toEqual(["vps:false", "far:true", "lane-x:false"])
   // On another machine: this machine first, then the rest.
   const from = Rail.movePlaces(machines, "vps", {})
-  expect(from.map((p) => p.name)).toEqual([".", "lane-x"])
-  expect(from[0].label).toBe("this machine")
+  expect(from.map((p) => p.name)).toEqual([".", "far", "lane-x"])
+  expect(from[0].label).toBe("This desktop")
   expect(Rail.movePlaces(machines, "vps", { "move.here": "hier" })[0].label).toBe("hier")
   expect(plain(Rail.movePlaces(null, "", {}))).toEqual([])
   expect(plain(Rail.movePlaces([null, { name: "" }, { name: 7 }], "", {}))).toEqual([])

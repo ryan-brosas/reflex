@@ -4047,8 +4047,9 @@ Item {
         root.moveError = plan.why
         // The Mac's words: "didn't move", then why — a notification, and the
         // same in the web inbox (on the live recovered pane when one came back).
-        root.notify(strings.t("notice.moveFailed"), Rail.redact(plan.why, token))
-        root.post("/api/note", { pane: plan.pane, agent: "reflex", title: strings.t("notice.moveFailed"), body: Rail.redact(plan.why, token) }, function () {})
+        var failTitle = Rail.fill(strings.t("notice.moveFailedFor"), { agent: agentLabel !== "" ? agentLabel : pane })
+        root.notify(failTitle, Rail.redact(plan.why, token))
+        root.post("/api/note", { pane: plan.pane, agent: "reflex", title: failTitle, body: Rail.redact(plan.why, token) }, function () {})
       } else if (plan.outcome === "queued") {
         root.queueMove(pane, machine, false)
       } else if (plan.outcome === "moved") {
@@ -4056,6 +4057,10 @@ Item {
         var title = Rail.fill(strings.t("notice.moved"), { agent: agentLabel !== "" ? agentLabel : pane, machine: place })
         var body = Rail.fill(strings.t("notice.movedBody"), { from: fromPlace })
         root.notify(title, body)
+        root.post("/api/note", {
+          pane: "", agent: agentLabel !== "" ? agentLabel : pane,
+          title: Rail.fill(strings.t("notice.movedTitle"), { machine: place }), body: body
+        }, function () {})
         if (root.moveNotes[pane]) {
           var nextNotes = {}
           for (var k in root.moveNotes) if (k !== pane) nextNotes[k] = root.moveNotes[k]

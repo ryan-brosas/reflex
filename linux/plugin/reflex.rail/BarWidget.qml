@@ -643,10 +643,12 @@ BarWidget {
     property string glyph: ""
     property string label: ""
     property bool checked: false
+    property bool dim: false
     property color tint: Commons.Color.popups.text
     signal picked()
     width: parent ? parent.width : 0
     height: 28
+    opacity: dim ? 0.4 : 1
 
     Rectangle {
       anchors.fill: parent
@@ -699,6 +701,7 @@ BarWidget {
       id: hit
       anchors.fill: parent
       hoverEnabled: true
+      enabled: !menuRow.dim
       cursorShape: Qt.PointingHandCursor
       onClicked: menuRow.picked()
     }
@@ -1514,9 +1517,10 @@ BarWidget {
         delegate: MenuRow {
           required property var modelData
           glyph: "\uf187"
+          dim: modelData.away === true
           label: modelData.name === "."
             ? strings.t("menu.moveHere")
-            : Rail.fill(strings.t("menu.moveTo"), { machine: modelData.label })
+            : Rail.fill(strings.t("menu.moveRow"), { machine: modelData.label, state: modelData.away === true ? strings.t("menu.moveAway") : strings.t("menu.moveConnected") })
           onPicked: root.moveTo(modelData.name)
         }
       }
