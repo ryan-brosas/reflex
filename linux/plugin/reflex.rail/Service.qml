@@ -228,15 +228,19 @@ Item {
     return Rail.newestWaiting(agentState, order, recents)
   }
 
-  function holdBeadKeys(screen, on) {
+  function holdBeadKeys(screen, on, index) {
     var s = String(screen === undefined || screen === null ? "" : screen)
     if (on === true) {
       if (s === "" || !beadKeysFree) return false
+      var list = view && Array.isArray(view.beads) ? view.beads : []
+      var at = index === undefined || list.length === 0 ? 0 : Rail.clampIndex(index, list.length)
       if (beadKeysScreen !== s) {
         if (beadKeysHeld) closeBeadKeys()
         beadKeysScreen = s
-        beadSel = 0
+        beadSel = at
         beadSelShown = false
+      } else if (index !== undefined) {
+        beadSel = at
       }
       beadKeysHeld = true
       return true
@@ -491,15 +495,25 @@ Item {
         // remembered pick with no folder falls back to. Its line, and the
         // terminal itself, are not repeated here.
         var place = what[1] || root.openInPreferred
-        if (place !== "attach" && why.indexOf("reflex-attach:") !== 0) {
-          // On another machine the toast says where (board 8: "Couldn't open
-          // a shell on vps"), because the same place works here.
-          var where = Rail.machineOf(String(what[0]))
-          root.notify(
-            where !== ""
-              ? Rail.fill(strings.t("menu.couldNotOpenMachine"), { name: root.placeName(place), machine: where })
-              : Rail.fill(strings.t("menu.couldNotOpen"), { name: root.placeName(place) }),
-            Rail.clip(why || ("exited " + code), 160))
+        var where = Rail.machineOf(String(what[0]))
+        var gone = where !== "" && Rail.awayOf(root.machineList)[where] === true
+        if (gone || (place !== "attach" && why.indexOf("reflex-attach:") !== 0)) {
+          var target = null
+          for (var vb = 0; vb < root.view.beads.length; vb++) if (root.view.beads[vb].pane === String(what[0])) target = root.view.beads[vb]
+          var fail = Rail.openFailure({
+            place: root.placeName(place), shell: place === "shell", machine: where, away: gone,
+            folder: target ? target.folder : "", spec: target ? target.spec : "", why: why || ("exited " + code)
+          }, {
+            couldNotOpen: strings.t("menu.couldNotOpen"),
+            couldNotOpenMachine: strings.t("menu.couldNotOpenMachine"),
+            couldNotOpenIn: strings.t("menu.couldNotOpenIn"),
+            couldNotOpenInMachine: strings.t("menu.couldNotOpenInMachine"),
+            couldNotOpenShell: strings.t("menu.couldNotOpenShell"),
+            couldNotOpenShellMachine: strings.t("menu.couldNotOpenShellMachine"),
+            couldNotOpenAgent: strings.t("menu.couldNotOpenAgent"),
+            awayBody: strings.t("menu.awayBody")
+          })
+          root.notify(fail.title, fail.body)
         }
       }
       Qt.callLater(root.pumpOpen)
@@ -1082,17 +1096,6 @@ Item {
     gateSet.command = [gateSetBin, "--no-restart", k, String(value === undefined || value === null ? "" : value)]
     gateSet.running = true
     return true
-  }
-
-  function toggleOvernight() {
-    var next = gateAway === "on" ? "auto" : "on"
-    setGate("away", next)
-    if (connected) {
-      post("/api/gate/config", { away: next }, function (status, v) {
-        if (status === 200 && v && typeof v === "object" && !Array.isArray(v)) gateStatus = v
-      })
-    }
-    return next
   }
 
   function noteGateStatus(status) {
@@ -2298,7 +2301,7 @@ Item {
   readonly property var peekQuestions: Rail.questions(agentState ? agentState.inbox : null)
   readonly property int peekCount: peekQuestions.length
   readonly property int peekIndex: Rail.questionIndex(agentState ? agentState.inbox : null, peekPane)
-  readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane) : null)
+  readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane, machineList) : null)
   // Claude's own transcript for the waiting pane, read once per question:
   // the calls it is still waiting on, with the whole question, each choice's
   // description and "Question 2 of 3", which the Mac reads from the same
@@ -2425,7 +2428,7 @@ Item {
   }
 
   function openPeek(pane, screen, from) {
-    var v = Rail.peek(agentState, pane)
+    var v = Rail.peek(agentState, pane, machineList)
     var mv = v ? null : Rail.peekMove(agentState, pane, moveNotes, moveQueue)
     if ((!v && !mv) || !connected) return false
     closeBeadKeys()
@@ -2588,6 +2591,7 @@ Item {
   // 1-9 or ⇥ on the card: choices go to POST /api/answer.
   function answer(key) {
     if (peekPhase !== "ask" || !peekShown) return "closed"
+    if (peekShown.away === true) return "away"
     var o = Rail.choice(peekShown, key)
     if (!o) return "no such choice"
     if (peekShown.via === "bus") {
@@ -2873,6 +2877,7 @@ Item {
   readonly property var inboxRows: InboxModel.rows({
     tab: inboxTab,
     state: agentState,
+    replyTexts: sessionReplies,
     posts: feedPosts,
     filter: inboxFilter,
     stateFilter: inboxStateFilter,
@@ -2893,7 +2898,7 @@ Item {
   readonly property int inboxQuestionAt: inboxQuestions.length ? Math.min(inboxQuestion, inboxQuestions.length - 1) : -1
   readonly property var inboxQuestionShown: inboxQuestionAt >= 0 ? inboxQuestions[inboxQuestionAt] : null
 
-  // Restart reflexd, open its log, quit Reflex: the rail's ⋯ menu (board 17.8,
+  // Restart reflexd, open its log: the rail's ⋯ menu (board 17.8,
   // the Mac's ⋯ at the foot of its menu bar panel). linux/bin/reflex-daemon
   // runs as an argv inside the shell, so it works while reflexd is down, which
   // a queued action cannot (POST /api/action needs the reflexd it restarts).
@@ -2902,7 +2907,7 @@ Item {
   property int daemonMenuSel: -1
   property string daemonPhase: ""
   property string daemonError: ""
-  property var daemonRuns: ({ restart: 0, log: 0, quit: 0 })
+  property var daemonRuns: ({ restart: 0, log: 0 })
   // Which verb daemonCtl is running, so its exit is read as that one's.
   property string daemonVerb: ""
   // The Mac's Diag.slow lines (Daemon.swift:231): the journal has them all,
@@ -2920,13 +2925,9 @@ Item {
     restarting: strings.t("daemon.restarting"),
     back: strings.t("daemon.back"),
     failed: strings.t("daemon.failed"),
-    log: strings.t("daemon.log"),
-    pair: strings.t("daemon.pair"),
-    quit: strings.t("daemon.quit"),
-    overnightOn: strings.t("inbox.overnightOn"),
-    overnightAuto: strings.t("inbox.overnightAuto")
+    log: strings.t("daemon.log")
   })
-  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords, { show: gateMode !== "off", on: gateAway === "on", pair: true })
+  readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords)
 
   function openDaemonMenu() {
     daemonMenuOpen = true
@@ -2977,24 +2978,6 @@ Item {
     var out = runDaemon("log")
     if (out === "ok") closeDaemonMenu()
     return out
-  }
-
-  function pairPhone() {
-    Util.execArgv(["xdg-terminal-exec", dataDir + "/bin/reflex-pair"])
-    closeDaemonMenu()
-    closeInbox()
-    return "ok"
-  }
-
-  // Quit Reflex: the daemon and Machines' tunnels stop, the popup closes, and
-  // the rail draws its own down state from the socket going away.
-  function quitReflex() {
-    if (daemonCtl.running) return "busy"
-    daemonGiveUp.stop()
-    daemonPhase = "quit"
-    closeDaemonMenu()
-    closeInbox()
-    return runDaemon("quit")
   }
 
   function failDaemon(detail) {
@@ -3053,15 +3036,8 @@ Item {
     var row = i < n ? rows[i] : null
     if (!row) return "nothing"
     if (!Rail.daemonRowRuns(row, daemonPhase)) return "busy"
-    if (row.id === "overnight") {
-      toggleOvernight()
-      closeDaemonMenu()
-      return "ok"
-    }
     if (row.id === "restart") return restartReflexd()
     if (row.id === "log") return openReflexdLog()
-    if (row.id === "pair") return pairPhone()
-    if (row.id === "quit") return quitReflex()
     return "nothing"
   }
 
@@ -3111,7 +3087,7 @@ Item {
 
   // "web ↗": the full feed in the web app, through the single-use grant.
   function openWeb() {
-    Util.execArgv([webBin])
+    Util.execArgv([webBin, "--tab", "foryou"])
     return true
   }
 
@@ -3125,6 +3101,7 @@ Item {
     if (InboxModel.TABS.indexOf(t) < 0) return false
     inboxTab = t
     inboxStateFilter = ""
+    if (t === "replies") loadReplies()
     if (t === "agents") updateInboxSteady()
     else inboxSteady = null
     // All agents opens with its first row picked, so Enter works at once.
@@ -3443,6 +3420,51 @@ Item {
     noticeCounts = next
   }
 
+  property var sessionReplies: ({})
+  property var replyAsked: ({})
+
+  function replyKindOf(pane) {
+    var list = agentState && Array.isArray(agentState.agents) ? agentState.agents : []
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].pane === pane) return String(list[i].kind || "")
+    return ""
+  }
+
+  function fetchReply(item, done) {
+    if (!item || typeof item.id !== "number" || !Rail.validPane(item.pane) || !Rail.replyKind(replyKindOf(item.pane))) {
+      done("")
+      return
+    }
+    if (typeof sessionReplies[item.id] === "string") {
+      done(sessionReplies[item.id])
+      return
+    }
+    getJson("/api/session-reply?pane=" + encodeURIComponent(item.pane), function (status, v) {
+      var reply = status === 200 && v && typeof v.reply === "string" ? v.reply.trim() : ""
+      if (reply !== "") {
+        var next = {}
+        for (var k in sessionReplies) next[k] = sessionReplies[k]
+        next[item.id] = reply
+        sessionReplies = next
+      }
+      done(reply)
+    })
+  }
+
+  function loadReplies() {
+    var list = agentState && Array.isArray(agentState.inbox) ? agentState.inbox : []
+    var asked = 0
+    for (var i = 0; i < list.length && asked < 10; i++) {
+      var it = list[i]
+      if (!it || it.kind !== "ready" || replyAsked[it.id] === true) continue
+      var nextAsked = {}
+      for (var k in replyAsked) nextAsked[k] = replyAsked[k]
+      nextAsked[it.id] = true
+      replyAsked = nextAsked
+      asked++
+      fetchReply(it, function () {})
+    }
+  }
+
   function arriveItems(s) {
     var r = Rail.itemArrivals(s, itemSeen, !itemsSettled, frontPane)
     itemSeen = r.known
@@ -3454,11 +3476,21 @@ Item {
       var made = Rail.itemNotice(s, r.fresh[i], words)
       if (!made) continue
       if (made.kind === "finished" && !root.notifyDone) continue
-      notices = notices.concat([noticeArgv(made)])
       counted(made.kind)
       sent++
+      if (made.kind === "finished" && Rail.replyKind(replyKindOf(made.pane))) {
+        (function (m, item) {
+          fetchReply(item, function (reply) {
+            if (reply !== "") m.body = Rail.argText(Rail.replyLines(reply, 2))
+            notices = notices.concat([noticeArgv(m)])
+            sendNotice()
+          })
+        })(made, r.fresh[i])
+        continue
+      }
+      notices = notices.concat([noticeArgv(made)])
+      sendNotice()
     }
-    if (sent > 0) sendNotice()
     return sent
   }
 
@@ -3627,7 +3659,7 @@ Item {
     }
     // Back by another road (a login, a `systemctl start`): the menu stops
     // saying it did not come back.
-    if (daemonPhase === "failed" || daemonPhase === "quit") {
+    if (daemonPhase === "failed") {
       daemonBack.stop()
       daemonPhase = ""
       daemonError = ""
@@ -4077,8 +4109,9 @@ Item {
         root.moveError = plan.why
         // The Mac's words: "didn't move", then why — a notification, and the
         // same in the web inbox (on the live recovered pane when one came back).
-        root.notify(strings.t("notice.moveFailed"), Rail.redact(plan.why, token))
-        root.post("/api/note", { pane: plan.pane, agent: "reflex", title: strings.t("notice.moveFailed"), body: Rail.redact(plan.why, token) }, function () {})
+        var failTitle = Rail.fill(strings.t("notice.moveFailedFor"), { agent: agentLabel !== "" ? agentLabel : pane })
+        root.notify(failTitle, Rail.redact(plan.why, token))
+        root.post("/api/note", { pane: plan.pane, agent: "reflex", title: failTitle, body: Rail.redact(plan.why, token) }, function () {})
       } else if (plan.outcome === "queued") {
         root.queueMove(pane, machine, false)
       } else if (plan.outcome === "moved") {
@@ -4086,6 +4119,10 @@ Item {
         var title = Rail.fill(strings.t("notice.moved"), { agent: agentLabel !== "" ? agentLabel : pane, machine: place })
         var body = Rail.fill(strings.t("notice.movedBody"), { from: fromPlace })
         root.notify(title, body)
+        root.post("/api/note", {
+          pane: "", agent: agentLabel !== "" ? agentLabel : pane,
+          title: Rail.fill(strings.t("notice.movedTitle"), { machine: place }), body: body
+        }, function () {})
         if (root.moveNotes[pane]) {
           var nextNotes = {}
           for (var k in root.moveNotes) if (k !== pane) nextNotes[k] = root.moveNotes[k]
@@ -4556,8 +4593,7 @@ Item {
     // A post's Open (board 10): the web app, where the For You feed
     // and the inbox are read and answered (reflex-web, ADR 0001).
     function web(): string {
-      Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
-      return "ok"
+      return root.openWeb() ? "ok" : "refused"
     }
     // The inbox (board 11): on the focused monitor, a key on its card, and a
     // row by index for the e2e, so a click never lands on another row.
@@ -4571,7 +4607,6 @@ Item {
     function daemonMenu(): string { return root.daemonMenuOpen ? "open" : "closed" }
     function restartReflexd(): string { return root.restartReflexd() }
     function openReflexdLog(): string { return root.openReflexdLog() }
-    function quitReflex(): string { return root.quitReflex() }
     // A machine request's Answer: Peek on it, on the focused monitor.
     function bus(id: string): string {
       return root.openBus(id, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "") ? "ok" : "gone"

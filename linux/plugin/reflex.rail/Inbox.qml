@@ -90,11 +90,8 @@ KeyboardPanel {
       if (panel.daemonRows[i].id === id) row = panel.daemonRows[i]
     }
     if (!Rail.daemonRowRuns(row, rail.daemonPhase)) return
-    if (id === "overnight") rail.toggleOvernight()
-    else if (id === "restart") rail.restartReflexd()
+    if (id === "restart") rail.restartReflexd()
     else if (id === "log") rail.openReflexdLog()
-    else if (id === "pair") rail.pairPhone()
-    else if (id === "quit") rail.quitReflex()
   }
 
   // One row of the ⋯ menu, and of the down card's two (board 17.8/17.9): the
@@ -1296,12 +1293,6 @@ KeyboardPanel {
               dim: modelData.dim
               picked: panel.daemonSel === index
               onActivated: panel.runDaemonRow(modelData.id)
-            }
-
-            PanelSeparator {
-              visible: modelData.id === "overnight" || (index === panel.daemonRows.length - 2 && panel.daemonRows[panel.daemonRows.length - 1].id === "quit")
-              width: parent.width
-              foreground: panel.foreground
             }
           }
         }

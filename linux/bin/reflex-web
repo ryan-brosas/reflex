@@ -10,6 +10,8 @@
 #
 #   reflex-web          focus the window, or open one
 #   reflex-web --open   open a new window
+#   reflex-web --tab foryou
+#                       open a new window on the For You tab
 #   reflex-web --pane MACHINE/PANE
 #                       open the terminal on that pane in its own window
 #
@@ -21,9 +23,20 @@
 set -u
 open=0
 pane=
+tab=
 while [ $# -gt 0 ]; do
   case $1 in
     --open) open=1 ;;
+    --tab)
+      shift
+      case ${1:-} in
+        foryou) tab=$1 ;;
+        *)
+          echo "reflex-web: --tab takes foryou" >&2
+          exit 2
+          ;;
+      esac
+      ;;
     --pane)
       shift
       if [ $# -eq 0 ] || [ -z "$1" ]; then
@@ -120,7 +133,7 @@ fi
 # window after its URL without the query, the class the launcher entry has, so
 # every window this opens carries one class and a window cannot be told to show
 # another pane: with a pane the page is always opened at it.
-if [ "$open" = 0 ] && [ -z "$pane" ] && command -v omarchy-launch-or-focus > /dev/null 2>&1; then
+if [ "$open" = 0 ] && [ -z "$pane" ] && [ -z "$tab" ] && command -v omarchy-launch-or-focus > /dev/null 2>&1; then
   exec omarchy-launch-or-focus "$(omarchy-webapp-window-class "${window_base:-$base}/")" -- "$0" --open
 fi
 
@@ -147,6 +160,9 @@ if [ "$served" = "$base" ]; then served=''; fi
 url="${served:-${window_base:-$base}}/?g=$grant"
 if [ -n "$pane" ]; then
   url="$url&pane=$pane"
+fi
+if [ -n "$tab" ]; then
+  url="$url#$tab"
 fi
 if command -v omarchy-launch-webapp > /dev/null 2>&1; then
   exec omarchy-launch-webapp "$url"

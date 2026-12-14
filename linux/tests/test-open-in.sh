@@ -1,7 +1,7 @@
 #!/bin/sh
 # Test linux/bin/reflex-open-in: it lists the places this machine can open an
-# agent's folder in (the terminal, Files, $EDITOR in a terminal, each GUI
-# editor installed, a shell), opens the one it is asked for, remembers the
+# agent's folder in (the terminal, Files, the editor Omarchy opens, nvim, each
+# GUI editor installed, one Shell), opens the one it is asked for, remembers the
 # last one picked in $REFLEX_DATA/open-in.json, falls back to the terminal
 # when that place cannot run on the machine the click is for, opens a shell
 # on another machine through hc and attaches to it here, opens an editor over
@@ -21,7 +21,8 @@ subject=$PWD/linux/bin/reflex-open-in
 
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/bin" "$d/data"
+mkdir -p "$d/bin" "$d/data" "$d/home"
+export HOME="$d/home"
 export LOG="$d/log" REFLEX_DATA="$d/data" REFLEX_ATTACH="$d/bin/reflex-attach"
 export MACHINES="$d/machines.json"
 : > "$LOG"
@@ -41,7 +42,7 @@ shift
 } >> "$LOG"
 EOF
 chmod +x "$d/bin/log-argv"
-for c in myedit code cursor zed windsurf subl; do
+for c in myedit nvim omarchy-launch-editor code cursor zed windsurf subl; do
   # shellcheck disable=SC2016 # $@ expands in the fake, not here
   printf '#!/bin/sh\nexec %s/log-argv %s "$@"\n' "$d/bin" "$c" > "$d/bin/$c"
   chmod +x "$d/bin/$c"
@@ -130,18 +131,20 @@ grep -q 'reflex-open-in' linux/install.sh || fail "install.sh does not install r
 ! grep -q 'eval' "$subject" || fail "reflex-open-in evals"
 ! grep -q 'REFLEX_TOKEN' "$subject" || fail "reflex-open-in reads REFLEX_TOKEN"
 
-# --list: the terminal first, then Files, then installed terminals, then GUI editors.
-# No shell or $VISUAL/$EDITOR target.
+# --list: the terminal first, then Files, the editor, nvim, the GUI editors,
+# and one Shell. No per-emulator rows.
 reset
 out=$("$subject" --list) || fail "--list exited $?"
 printf '%s' "$out" | jq -e '.preferred == "attach" and .default == "attach" and .machine == "" and .ssh == false' > /dev/null ||
   fail "--list defaults: $out"
-for id in attach files code cursor zed windsurf subl; do
+for id in attach files editor nvim code cursor zed windsurf subl shell; do
   printf '%s' "$out" | jq -e --arg id "$id" 'any(.targets[]; .id == $id)' > /dev/null ||
     fail "--list lacks $id: $out"
 done
-printf '%s' "$out" | jq -e '(any(.targets[]; .id == "shell" or .id == "editor")) | not' > /dev/null ||
-  fail "--list should omit shell and editor: $out"
+printf '%s' "$out" | jq -e '(.targets[] | select(.id == "editor") | .name) == "Editor · myedit" and (.targets[] | select(.id == "shell") | .name) == "Shell"' > /dev/null ||
+  fail "--list editor and shell names: $out"
+printf '%s' "$out" | jq -e '(any(.targets[]; .id == "foot" or .id == "alacritty" or .id == "xdg-terminal-exec")) | not' > /dev/null ||
+  fail "--list should not list one row per terminal emulator: $out"
 printf '%s' "$out" | jq -e '[.targets[].id] | .[0] == "attach" and .[1] == "files"' > /dev/null ||
   fail "--list order: $out"
 # No listing line escaped its file: every place says what kind it is.
@@ -163,11 +166,16 @@ waitfor 'xdg-open [/home/me/My Projects]' || fail "--preferred did not open File
 if seen 'hc [run'; then fail "--preferred did not use the place picked last"; fi
 [ "$(pref)" = '{"preferred":"files"}' ] || fail "--preferred rewrote the place kept: $(pref)"
 
-# Removed editor target refuses cleanly instead of opening $EDITOR.
+# The editor Omarchy opens takes the folder, and is kept for the next click.
 reset
-if "$subject" --target editor t7 2> /dev/null; then
-  fail "removed editor target succeeded"
-fi
+"$subject" --target editor t7 || fail "editor exited $?"
+waitfor 'omarchy-launch-editor [/home/me/My Projects]' || fail "editor argv: $(cat "$LOG")"
+[ "$(pref)" = '{"preferred":"editor"}' ] || fail "editor not remembered: $(pref)"
+
+reset
+"$subject" --target nvim t7 || fail "nvim exited $?"
+waitfor 'xdg-terminal-exec [--app-id=reflex.editor]' || fail "nvim argv: $(cat "$LOG")"
+seen '[nvim] [/home/me/My Projects]' || fail "nvim did not take the folder: $(cat "$LOG")"
 
 # A GUI editor takes the folder itself.
 reset
@@ -217,8 +225,8 @@ if seen 'xdg-open'; then fail "--preferred opened this machine's file manager fo
 # An editor over ssh, when hc reaches that machine with plain ssh.
 printf 'vps\thost.example\n' > "$REFLEX_DATA/open-in.tsv"
 reset
-"$subject" --list --machine vps | jq -e '.ssh == true and (any(.targets[]; .id == "shell") | not)' > /dev/null ||
-  fail "a plain ssh machine still lists shell, or no ssh"
+"$subject" --list --machine vps | jq -e '.ssh == true and any(.targets[]; .id == "shell" and .name == "Shell (through hc)")' > /dev/null ||
+  fail "a plain ssh machine lacks Shell (through hc), or no ssh"
 "$subject" --target code vps/t7 || fail "ssh editor exited $?"
 waitfor 'code [--folder-uri] [vscode-remote://ssh-remote+host.example/home/vps/api]' ||
   fail "ssh editor argv: $(cat "$LOG")"
@@ -230,7 +238,7 @@ rm -f "$REFLEX_DATA/open-in.tsv"
 # the listing, and an editor asked for anyway falls back rather than dying.
 reset
 out=$("$subject" --list --machine vps) || fail "remote --list exited $?"
-printf '%s' "$out" | jq -e '.ssh == false and (any(.targets[]; .id == "files" or .id == "shell" or .id == "editor") | not)' > /dev/null ||
+printf '%s' "$out" | jq -e '.ssh == false and (any(.targets[]; .id == "files" or .id == "editor" or .id == "nvim" or .id == "code") | not) and any(.targets[]; .id == "shell")' > /dev/null ||
   fail "remote --list for a command target: $out"
 kept=$(pref)
 "$subject" --target code vps/t7 2> "$d/err" || fail "an editor on a command target died instead of falling back"
@@ -300,9 +308,8 @@ reset
 "$subject" --help > /dev/null 2>&1 || true
 if seen 'hc [' || seen 'xdg-open'; then fail "--help ran something"; fi
 
-# --list includes installed Linux terminals as top-level kind=="terminal"
-# targets, and --target launches an installed terminal locally and remotely;
-# --shell picks the preferred terminal for remote shells.
+# Terminal emulators stay runnable by name (an older open-in.json may hold
+# one) but are not listed: a kept emulator reads back as Shell.
 for t in foot alacritty kitty ghostty wezterm; do
   # shellcheck disable=SC2016 # $@ expands in the fake, not here
   printf '#!/bin/sh\nexec %s/log-argv %s "$@"\n' "$d/bin" "$t" > "$d/bin/$t"
@@ -310,19 +317,18 @@ for t in foot alacritty kitty ghostty wezterm; do
 done
 reset
 list_terms=$("$subject" --list) || fail "--list with terminals exited $?"
-for t in foot alacritty kitty ghostty wezterm xdg-terminal-exec; do
-  printf '%s' "$list_terms" | jq -e --arg t "$t" 'any(.targets[]; .id == $t and .kind == "terminal")' >/dev/null ||
-    fail "--list missing terminal $t: $list_terms"
-done
-reset
+printf '%s' "$list_terms" | jq -e '[.targets[].id] | index("foot") == null and index("shell") != null' > /dev/null ||
+  fail "--list with terminals installed: $list_terms"
 "$subject" --target foot t7 || fail "--target foot exited $?"
 waitfor 'foot [--working-directory=/home/me/My Projects]' || fail "foot argv: $(cat "$LOG")"
+[ "$(pref)" = '{"preferred":"shell"}' ] || fail "an emulator was kept by name: $(pref)"
 reset
 "$subject" --target foot vps/t7 || fail "remote --target foot exited $?"
 waitfor 'foot [--app-id=reflex.t9x] [--title=api] [hc] [attach] [t9x]' || fail "remote foot argv: $(cat "$LOG")"
 printf '{"preferred":"alacritty"}\n' > "$REFLEX_DATA/open-in.json"
+"$subject" --list | jq -e '.preferred == "shell"' > /dev/null || fail "a kept emulator did not read back as shell"
 reset
-"$subject" --shell --machine vps || fail "remote --shell with preferred alacritty exited $?"
-waitfor 'alacritty [--class] [reflex.t9x] [-T] [t9x] [-e] [hc] [attach] [t9x]' || fail "remote alacritty argv: $(cat "$LOG")"
+"$subject" --shell --machine vps || fail "remote --shell exited $?"
+waitfor 'xdg-terminal-exec [--app-id=reflex.t9x]' || fail "remote shell terminal: $(cat "$LOG")"
 
 echo "ok: open in"

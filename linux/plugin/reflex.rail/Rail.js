@@ -5,7 +5,7 @@
 // calls these; BarWidget.qml only draws the result.
 
 // EdgeStrip.swift dotLimit = 8: past 8 live items, fold into one row per state.
-var MAX_BEADS = 8
+var MAX_BEADS = 12
 var MAX_MESSAGE = 16 * 1024 * 1024
 var DEFAULT_PORT = 47823
 
@@ -580,6 +580,37 @@ function awayOf(machines) {
   return out
 }
 
+// The toast for an open that failed (boards 8 and 17.3): title and body. A
+// machine that is away says so and that its beads come back; a shell is "a
+// shell"; any other place names the folder it was to open.
+function openFailure(o, words) {
+  var w = words || {}
+  var machine = String(o.machine || "")
+  if (machine !== "" && o.away === true) {
+    return {
+      title: fill(w.couldNotOpenAgent || "Couldn't open {name} on {machine}", { name: clip(o.spec || o.place, 48), machine: machine }),
+      body: fill(w.awayBody || "{machine} isn\u2019t connected. Its beads light up again when it is.", { machine: machine })
+    }
+  }
+  var title
+  var shell = o.shell === true
+  var folder = clip(o.folder, 48)
+  if (shell) {
+    title = machine !== ""
+      ? fill(w.couldNotOpenShellMachine || "Couldn't open a shell on {machine}", { machine: machine })
+      : (w.couldNotOpenShell || "Couldn't open a shell")
+  } else if (folder !== "") {
+    title = machine !== ""
+      ? fill(w.couldNotOpenInMachine || "Couldn't open {folder} in {place} on {machine}", { folder: folder, place: clip(o.place, 32), machine: machine })
+      : fill(w.couldNotOpenIn || "Couldn't open {folder} in {place}", { folder: folder, place: clip(o.place, 32) })
+  } else {
+    title = machine !== ""
+      ? fill(w.couldNotOpenMachine || "Couldn't open {name} on {machine}", { name: clip(o.place, 32), machine: machine })
+      : fill(w.couldNotOpen || "Couldn't open {name}", { name: clip(o.place, 32) })
+  }
+  return { title: title, body: clip(o.why, 160) }
+}
+
 // The agents held for a machine, and their panes (what Service.qml probes).
 function heldOn(hold, machine) {
   var xs = mapOf(hold && hold.lastOn)[String(machine || "")]
@@ -809,12 +840,13 @@ function paneGone(v) {
   return SHELLS.indexOf(name) >= 0
 }
 
-// The rail as drawn. Past MAX_BEADS working and waiting keep a bead each (a
-// waiting bead is where a click answers the question), and done and idle fold
-// into one row per state with its count: the row says how many and opens the
-// whole list, so the bar cannot grow and no agent slips off the count (the
-// Mac's Rail.dots). Inside a state the panes switched to last come first
-// (recents, Service.qml's).
+// The rail as drawn. Up to MAX_BEADS agents get a bead each. Past that, done
+// and idle fold first into one chip per state with its count; working folds
+// only when waiting and working alone pass MAX_BEADS, and waiting folds last
+// (a waiting bead is where a click answers the question). A chip says how
+// many and opens the whole list, so the bar cannot grow and no agent slips off
+// the count (board 17.1). Inside a state the panes switched to last come
+// first (recents, Service.qml's).
 //
 // held: the beads last drawn before reflexd went away ({beads, more}), kept
 // by Service.qml for up to 15 s. While nothing live replaces them, they
@@ -1040,15 +1072,34 @@ function live(state, ord, connected, starting, stopped, recents, machines, query
   if (hasQuery) {
     for (var bm = 0; bm < liveBeads.length; bm++) liveBeads[bm].dim = !matches(liveBeads[bm], q)
   }
-  // Ranked and nested across all beads; past MAX_BEADS (EdgeStrip dotLimit 8),
-  // fold all live beads + starting + active background sessions into one row
-  // per state (waiting, working, done, idle).
   var bgBeads = bgBeadsOf(bg, away, q, hasQuery)
   var ordered = ranked(liveBeads, o, recents)
-  if (starts.length + ordered.length + bgBeads.length > MAX_BEADS) {
-    out.beads = stateRows(starts.concat(ordered).concat(bgBeads), q)
-  } else {
+  var folded = foldedMarks(starts.concat(ordered).concat(bgBeads))
+  if (folded === null) {
     out.beads = starts.concat(nestBeads(ordered, byPane)).concat(bgBeads)
+  } else {
+    var chipped = []
+    var kept = []
+    var shownByPane = Object.create(null)
+    for (var ko = 0; ko < ordered.length; ko++) {
+      if (folded[ordered[ko].mark] === true) {
+        chipped.push(ordered[ko])
+      } else {
+        kept.push(ordered[ko])
+        shownByPane[ordered[ko].pane] = byPane[ordered[ko].pane]
+      }
+    }
+    var keptStarts = []
+    for (var ks = 0; ks < starts.length; ks++) {
+      if (folded[starts[ks].mark] === true) chipped.push(starts[ks])
+      else keptStarts.push(starts[ks])
+    }
+    var keptBg = []
+    for (var kb = 0; kb < bgBeads.length; kb++) {
+      if (folded[bgBeads[kb].mark] === true) chipped.push(bgBeads[kb])
+      else keptBg.push(bgBeads[kb])
+    }
+    out.beads = keptStarts.concat(nestBeads(kept, shownByPane)).concat(keptBg).concat(stateRows(chipped, q))
   }
   // The lost agents are one folded ring after the live beads, and the live
   // beads never move for it: non-matches set `dim` and narrow `matches`.
@@ -1127,6 +1178,23 @@ function nestBeads(beads, byPane) {
     out.push(b)
   }
   return out
+}
+
+// The marks that fold into a chip, or null while everyone keeps a bead.
+function foldedMarks(beads) {
+  if (beads.length <= MAX_BEADS) return null
+  var waiting = 0
+  var working = 0
+  var folded = Object.create(null)
+  for (var i = 0; i < beads.length; i++) {
+    var m = beads[i].mark
+    if (m === "waiting") waiting++
+    else if (m === "working") working++
+    else folded[m] = true
+  }
+  if (waiting + working > MAX_BEADS) folded.working = true
+  if (waiting > MAX_BEADS) folded.waiting = true
+  return folded
 }
 
 // One row per state with its count (and match count when Find has a query),
@@ -1543,7 +1611,7 @@ function optionsOf(item) {
 // The Peek card for a pane (PeekView), or null when it has no question.
 // via "reflexd": answered with POST /api/answer {item, key, pane}; "" when
 // there is nothing to press here (Peek offers the terminal).
-function peek(state, pane) {
+function peek(state, pane, machines) {
   if (!state || !validPane(pane)) return null
   var item = asksOf(state.inbox)[pane]
   if (!item) return null
@@ -1558,6 +1626,7 @@ function peek(state, pane) {
     pane: pane,
     itemId: item.id,
     machine: machineOf(pane),
+    away: machineOf(pane) !== "" && awayOf(machines)[machineOf(pane)] === true,
     kind: kind,
     // Whether reflexd lists an agent for this pane: the card names the agent
     // when it can, the item's own label only when it cannot.
@@ -1960,6 +2029,21 @@ function said(body, max) {
     .map(bare)
     .filter(function (l) { return l !== "" })
   return clip(ls.join(" "), max || 300)
+}
+
+// The harnesses whose own session file reflexd can read a last reply from
+// (GET /api/session-reply, ADR 0004 §5).
+function replyKind(kind) {
+  return kind === "claude" || kind === "pi" || kind === "pi-fabric"
+}
+
+// The first n lines of a reply, blank lines dropped, each cut to a line.
+function replyLines(text, n) {
+  var ls = String(text === undefined || text === null ? "" : text)
+    .split("\n")
+    .map(function (l) { return l.replace(/\s+/g, " ").trim() })
+    .filter(function (l) { return l !== "" })
+  return ls.slice(0, n || 2).map(function (l) { return clip(l, 160) }).join("\n")
 }
 
 // The items that arrived since the last state, and the ones now known.
@@ -2411,7 +2495,7 @@ function tooltip(bead, words, sinceMs, hint, harnesses, question) {
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
   var awayLine = bead.away
-    ? clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120)
+    ? clip(fill(w.away || "{machine} isn\u2019t connected. This is what it last showed.", { machine: clip(bead.machine, 64) }), 120)
     : ""
   var qLine = bead.mark === "waiting" && typeof question === "string"
     ? clip(question.replace(/\s+/g, " ").trim(), 120)
@@ -3266,13 +3350,12 @@ function movePlaces(machines, on, words) {
   var w = words || {}
   var here = String(on === undefined || on === null ? "" : on)
   var out = []
-  if (here !== "") out.push({ name: ".", label: w["move.here"] || "this machine" })
+  if (here !== "") out.push({ name: ".", label: w["move.here"] || "This desktop", away: false })
   var list = Array.isArray(machines) ? machines : []
   for (var i = 0; i < list.length && out.length < 17; i++) {
     var m = list[i]
     if (!m || typeof m.name !== "string" || m.name === "" || m.name === here) continue
-    if (m.state !== "" && m.state !== "connected") continue
-    out.push({ name: m.name, label: m.name })
+    out.push({ name: m.name, label: m.name, away: m.state !== "" && m.state !== "connected" })
   }
   return out
 }
@@ -3606,7 +3689,7 @@ function daemonRowRuns(row, phase) {
   if (!row || typeof row !== "object") return false
   if (row.dim === true) return false
   if (row.id === "restart" && phase === "restarting") return false
-  return row.id === "overnight" || row.id === "restart" || row.id === "log" || row.id === "pair" || row.id === "quit"
+  return row.id === "restart" || row.id === "log"
 }
 
 // Optimistic close (Client.swift:466-478, 849-868): hide a pane as soon as
@@ -3718,7 +3801,7 @@ if (typeof module !== "undefined") {
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
     subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody,
     noticeKind: noticeKind, itemArrivals: itemArrivals, itemNotice: itemNotice,
-    postArrivals: postArrivals, postNotice: postNotice, said: said, MAX_POSTS: MAX_POSTS,
+    postArrivals: postArrivals, postNotice: postNotice, said: said, replyKind: replyKind, replyLines: replyLines, MAX_POSTS: MAX_POSTS,
     badgeOf: badgeOf, badgeLabel: badgeLabel, badgeTip: badgeTip, MAX_COUNT: MAX_COUNT,
     askBound: askBound, askChordOf: askChordOf, askTip: askTip,
     clears: clears, readsOf: readsOf, pendingOf: pendingOf,
@@ -3740,7 +3823,7 @@ if (typeof module !== "undefined") {
     closingStart: closingStart, closingConfirm: closingConfirm, closingDrop: closingDrop,
     closingPrune: closingPrune, withoutClosing: withoutClosing,
     HOLD_MS: HOLD_MS, FORGET_MS: FORGET_MS, emptyHold: emptyHold, connectedOf: connectedOf,
-    awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
+    awayOf: awayOf, openFailure: openFailure, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
     holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,
     holdForget: holdForget, holdForgetMachine: holdForgetMachine, withHeld: withHeld,
     daemonRowRuns: daemonRowRuns,

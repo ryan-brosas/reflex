@@ -57,7 +57,8 @@ run() {
 run
 [ "$(notices)" = 1 ] || fail "expected one notification"
 grep -q 'Reflex is starting it again' "$LOG" || fail "no restarting words"
-grep -q 'journalctl --user -u reflexd' "$LOG" || fail "no log hint"
+grep -q 'Open its log to see why' "$LOG" || fail "no log hint"
+grep -q -e '--action Open log omarchy-shell reflex.rail openReflexdLog' "$LOG" || fail "no Open log action"
 ! grep -q tok123 "$LOG" "$d/out" || fail "token leaked"
 
 # The same crash again: told once, not once per retry.
@@ -69,12 +70,9 @@ sh "$subject" > /dev/null 2>&1 || fail "second run exited $?"
 : > "$LOG"
 STUB_ACTIVE=failed sh "$subject" > /dev/null 2>&1 || fail "give-up run exited $?"
 [ "$(notices)" = 1 ] || fail "giving up said nothing"
-grep -q 'could not be restarted' "$LOG" || fail "no give-up words"
-# The way out has to work: after the start limit is spent a plain start is
-# refused ("start request repeated too quickly"), so the failed state goes
-# first.
-grep -q 'systemctl --user reset-failed reflexd && systemctl --user start reflexd' "$LOG" ||
-  fail "no way out given"
+grep -q "reflexd didn't come back" "$LOG" || fail "no give-up words"
+grep -q -e '--action Restart omarchy-shell reflex.rail restartReflexd' "$LOG" || fail "no Restart action"
+if grep '^notify' "$LOG" | grep -q 'systemctl --user'; then fail "the give-up notice sends the user to systemctl"; fi
 
 # A second reflexd holds the port: named with its pid, so the loop explains it.
 : > "$LOG"

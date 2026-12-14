@@ -1,7 +1,7 @@
 #!/bin/sh
 # Test linux/bin/reflex-daemon: the order restart runs its systemctl calls in,
 # the tunnel gate, a refused restart, the log window's exact argv and its
-# fallback, quit's two units, the usage exit, and reflexd's token staying out
+# fallback, quit refused, the usage exit, and reflexd's token staying out
 # of every stub's argv and environment.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -172,22 +172,17 @@ if [ -s "$LOG" ]; then
   fail "a launcher ran with none on PATH"
 fi
 
-# Quit: reflexd and Machines' tunnels, and nothing else.
+# Quit is not a verb: the Mac's quit has no Linux counterpart (board 17.8).
 run "$subject" quit
-expect_calls "systemctl|--user|stop|reflexd.service|reflex-machines-tunnel.service|" "quit"
-[ "$status" -eq 0 ] || fail "quit exited $status"
-if grep -q '^hc|' "$LOG"; then
-  fail "quit called hc"
+[ "$status" -eq 2 ] || fail "quit exited $status, not 2"
+if [ -s "$LOG" ]; then
+  fail "quit ran a command"
 fi
-if grep -q '^herdr|' "$LOG"; then
-  fail "quit called herdr"
-fi
-expect_no_token quit
 
 # An unknown verb is a usage error, and runs nothing.
 run "$subject" restartd
 [ "$status" -eq 2 ] || fail "an unknown verb exited $status, not 2"
-grep -q 'usage: reflex-daemon restart|log|quit' "$d/err" || fail "no usage line"
+grep -q 'usage: reflex-daemon restart|log' "$d/err" || fail "no usage line"
 if [ -s "$LOG" ]; then
   fail "an unknown verb ran a command"
 fi

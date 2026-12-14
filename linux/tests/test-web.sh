@@ -213,6 +213,14 @@ grep -qF "api('/api/reindex'" web/app.js || fail "Projects Scan now does not cal
 # Keep awake is Linux-only and must stay hidden on a Mac.
 grep -qF "if (linuxHubHere() && wants('general'))" web/app.js || fail "Keep awake section is not gated on linuxHubHere()"
 
+# --tab foryou opens a new window on the For You tab, never focuses another
+# one, and takes nothing else.
+: > "$LOG"
+sh "$subject" --tab foryou > /dev/null 2>&1 || fail "--tab foryou exited $?"
+grep -q "omarchy-launch-webapp http://127.0.0.1:47999/?g=$grant#foryou" "$LOG" || fail "no For You url: $(cat "$LOG")"
+if grep -q '^focus' "$LOG"; then fail "--tab focused another window"; fi
+if sh "$subject" --tab 'x#y' > /dev/null 2>&1; then fail "--tab took a free word"; fi
+
 # A pane on another machine is opened in this page by reflex-attach
 # (OptimisticEcho-1.0): reflex-web passes it as pane=<pane> beside the grant, and
 # the page opens it only when it is a pane the rail would take.

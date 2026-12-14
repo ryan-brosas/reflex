@@ -7,9 +7,9 @@ import qs.Ui
 import "Rail.js" as Rail
 import "Inbox.js" as InboxModel
 
-// The rail: one bead per agent up to MAX_BEADS (past that, working and waiting
-// keep a bead each while done and idle fold into one row per state with its
-// count), then Ask. Every monitor's bar
+// The rail: one bead per agent up to MAX_BEADS (past that, done and idle fold
+// first into one chip per state with its count, working only when waiting and
+// working pass MAX_BEADS, waiting last), then Ask. Every monitor's bar
 // builds its own copy; they all draw what the one service holds, and tell it
 // how many beads they drew (the e2e test reads that).
 // preview, when set, is drawn instead of the service's view: the board
@@ -105,12 +105,12 @@ BarWidget {
 
   function tip(bead) {
     var words = {
-      working: strings.t("hover.working"),
-      waiting: strings.t("hover.waiting"),
-      done: strings.t("hover.done"),
-      idle: strings.t("hover.idle"),
-      stopped: strings.t("hover.stopped"),
-      starting: strings.t("hover.starting"),
+      working: strings.t("working"),
+      waiting: strings.t("waiting"),
+      done: strings.t("done"),
+      idle: strings.t("idle"),
+      stopped: strings.t("stopped"),
+      starting: strings.t("starting"),
       // The ring's tooltip (board 7): how many were lost, why, and what a
       // click does.
       restart: strings.t("stopped.lostRestart"),
@@ -141,7 +141,9 @@ BarWidget {
         ? strings.t("tip.peek")
         : (moveNote !== "" && !stale
             ? strings.t("tip.move")
-            : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() }))
+            : (bead && bead.folder && preferredPlaceNameFor(bead) !== ""
+                ? Rail.fill(strings.t("tip.clickIn"), { folder: bead.folder, name: preferredPlaceNameFor(bead) })
+                : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() })))
     }
     var question = bead && typeof bead.question === "string" ? bead.question : ""
     if (question === "" && rail && bead && bead.mark === "waiting" && bead.pane) {
@@ -174,7 +176,7 @@ BarWidget {
     if (!rail || preview) return
     if (!rail.openInbox(screenName)) return
     rail.inboxSetTab("agents")
-    if (stateWord) rail.inboxSetStateFilter(stateWord)
+    if (stateWord) rail.inboxSetFilter(stateWord)
   }
 
   // A bead's click: a waiting chip opens Peek on the newest question, while
@@ -641,10 +643,12 @@ BarWidget {
     property string glyph: ""
     property string label: ""
     property bool checked: false
+    property bool dim: false
     property color tint: Commons.Color.popups.text
     signal picked()
     width: parent ? parent.width : 0
     height: 28
+    opacity: dim ? 0.4 : 1
 
     Rectangle {
       anchors.fill: parent
@@ -697,6 +701,7 @@ BarWidget {
       id: hit
       anchors.fill: parent
       hoverEnabled: true
+      enabled: !menuRow.dim
       cursorShape: Qt.PointingHandCursor
       onClicked: menuRow.picked()
     }
@@ -1512,9 +1517,10 @@ BarWidget {
         delegate: MenuRow {
           required property var modelData
           glyph: "\uf187"
+          dim: modelData.away === true
           label: modelData.name === "."
             ? strings.t("menu.moveHere")
-            : Rail.fill(strings.t("menu.moveTo"), { machine: modelData.label })
+            : Rail.fill(strings.t("menu.moveRow"), { machine: modelData.label, state: modelData.away === true ? strings.t("menu.moveAway") : strings.t("menu.moveConnected") })
           onPicked: root.moveTo(modelData.name)
         }
       }
@@ -1728,7 +1734,8 @@ BarWidget {
         onClicked: function (mouse) {
           if (root.rail && !root.preview) {
             root.closeMenu()
-            root.rail.startFind(root.screenName, root.nearestBeadIndex(root.vertical ? mouse.y : mouse.x))
+            var near = root.nearestBeadIndex(root.vertical ? mouse.y : mouse.x)
+            if (!root.rail.holdBeadKeys(root.screenName, true, near)) root.rail.startFind(root.screenName, near)
           }
         }
       }
@@ -1756,6 +1763,9 @@ BarWidget {
             && !!lastCell && !!lastCell.bead && lastCell.bead.dim === true) ? 0.2
             : (root.stale || (!!firstCell && !!firstCell.bead && firstCell.bead.away === true
               && !!lastCell && !!lastCell.bead && lastCell.bead.away === true) ? 0.4 : 1)
+          Behavior on opacity {
+            NumberAnimation { duration: Style.reduceMotion || root.preview ? 0 : Style.duration(160) }
+          }
         }
       }
 
@@ -1826,6 +1836,9 @@ BarWidget {
               // Non-matches during Find drop to 20% opacity; stale daemon or away remote sit at 40%.
               opacity: !!cell.bead && cell.bead.dim === true ? 0.2
                 : (root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1)
+              Behavior on opacity {
+                NumberAnimation { duration: Style.reduceMotion || root.preview ? 0 : Style.duration(160) }
+              }
 
               // Board 8 plate behind a selected folded state chip.
               Rectangle {
@@ -2080,7 +2093,7 @@ BarWidget {
         y: root.vertical ? 3 : 0
         textFormat: Text.PlainText
         text: root.countLabel
-        color: root.askCount > 0 ? Rail.colour("waiting") : root.secondary
+        color: Rail.colour("waiting")
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: 11
         font.bold: true
