@@ -536,13 +536,8 @@ BarWidget {
   function preferredPlaceNameFor(bead) {
     if (!rail || !bead) return ""
     var list = rail.openLists ? rail.openLists[bead.machine || ""] : null
-    var id = list && list.preferred ? list.preferred : rail.openInPreferred
-    var places = list && list.targets ? list.targets : []
-    for (var i = 0; i < places.length; i++) {
-      if (places[i].id !== id) continue
-      return places[i].kind === "herdr" ? "" : placeLabel(places[i])
-    }
-    return id && id !== "attach" ? id : ""
+    var place = Rail.preferredPlace(list, rail.openInPreferred)
+    return place && place.kind !== "herdr" ? placeLabel(place) : ""
   }
 
   function nearestBeadIndex(boxPos) {
@@ -1721,16 +1716,55 @@ BarWidget {
       targetSet[k] = true
       targetKeys.push(k)
     }
+    // A bead that leaves (hc says it really ended, board 17.3) fades out over
+    // 160 ms before its cell goes, so the others slide in after it is gone;
+    // one that comes back inside that time just fades in again.
+    var fading = false
+    var gone = ({})
+    for (var lk in root.leavingBeads) gone[lk] = root.leavingBeads[lk]
+    var instant = Style.reduceMotion || root.preview
     for (var r = beadModel.count - 1; r >= 0; r--) {
-      if (!targetSet[beadModel.get(r).beadKey]) beadModel.remove(r, 1)
+      var rk = beadModel.get(r).beadKey
+      if (targetSet[rk]) {
+        if (beadModel.get(r).leaving) beadModel.setProperty(r, "leaving", false)
+        delete gone[rk]
+      } else if (instant) {
+        beadModel.remove(r, 1)
+        delete gone[rk]
+      } else if (!beadModel.get(r).leaving) {
+        gone[rk] = root.seenBeads[rk] || null
+        beadModel.setProperty(r, "leaving", true)
+        fading = true
+      }
     }
+    root.leavingBeads = gone
+    var pos = 0
     for (var t = 0; t < targetKeys.length; t++) {
       var key = targetKeys[t]
+      while (pos < beadModel.count && beadModel.get(pos).leaving) pos++
       var cur = beadModelIndex(key)
-      if (cur < 0) beadModel.insert(t, { beadKey: key })
-      else if (cur !== t) beadModel.move(cur, t, 1)
+      if (cur < 0) beadModel.insert(pos, { beadKey: key, leaving: false })
+      else if (cur !== pos) beadModel.move(cur, pos, 1)
+      pos++
     }
+    root.seenBeads = root.beadsByKey
+    if (fading) leaveTimer.restart()
     modelRev++
+  }
+
+  property var leavingBeads: ({})
+  property var seenBeads: ({})
+
+  Timer {
+    id: leaveTimer
+    interval: Style.duration(160)
+    onTriggered: {
+      for (var r = beadModel.count - 1; r >= 0; r--) {
+        if (beadModel.get(r).leaving) beadModel.remove(r, 1)
+      }
+      root.leavingBeads = ({})
+      root.modelRev++
+    }
   }
 
   Grid {
@@ -1848,7 +1882,8 @@ BarWidget {
             id: cell
             required property string beadKey
             required property int index
-            readonly property var bead: root.beadsByKey[beadKey] || null
+            required property bool leaving
+            readonly property var bead: root.beadsByKey[beadKey] || (leaving ? root.leavingBeads[beadKey] : null) || null
             readonly property bool isState: !!bead && bead.state === true
             readonly property real leftGap: root.beadLayout.left[beadKey] !== undefined
               ? root.beadLayout.left[beadKey] : (index > 0 ? 6 : 0)
@@ -1866,6 +1901,7 @@ BarWidget {
 
             Item {
               id: slot
+              enabled: !cell.leaving
               // The bar asks its target this before it shows a tooltip.
               readonly property bool tooltipHovered: hover.containsMouse && !root.keysCardShown
               x: cell.beadOffsetX
@@ -1873,7 +1909,8 @@ BarWidget {
               width: cell.beadWidth
               height: cell.beadHeight
               // Non-matches during Find drop to 20% opacity; stale daemon or away remote sit at 40%.
-              opacity: !!cell.bead && cell.bead.dim === true ? 0.2
+              opacity: cell.leaving ? 0
+                : !!cell.bead && cell.bead.dim === true ? 0.2
                 : (root.stale || (!!cell.bead && cell.bead.away === true) ? 0.4 : 1)
               Behavior on opacity {
                 NumberAnimation { duration: Style.reduceMotion || root.preview ? 0 : Style.duration(160) }

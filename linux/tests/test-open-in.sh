@@ -227,6 +227,10 @@ printf 'vps\thost.example\n' > "$REFLEX_DATA/open-in.tsv"
 reset
 "$subject" --list --machine vps | jq -e '.ssh == true and any(.targets[]; .id == "shell" and .name == "Shell (through hc)")' > /dev/null ||
   fail "a plain ssh machine lacks Shell (through hc), or no ssh"
+"$subject" --list --machine vps | jq -e 'any(.targets[]; .id == "code" and .name == "VS Code · over ssh")' > /dev/null ||
+  fail "a remote ssh editor is not listed as 'VS Code · over ssh'"
+"$subject" --list | jq -e 'any(.targets[]; .id == "code" and .name == "VS Code")' > /dev/null ||
+  fail "the local editor lost its plain name"
 "$subject" --target code vps/t7 || fail "ssh editor exited $?"
 waitfor 'code [--folder-uri] [vscode-remote://ssh-remote+host.example/home/vps/api]' ||
   fail "ssh editor argv: $(cat "$LOG")"

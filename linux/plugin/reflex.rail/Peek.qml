@@ -173,6 +173,26 @@ KeyboardPanel {
     // Delete, or x: arms Dismiss on the stopped list (the Mac's × twice).
     onDeleteRequested: panel.key("del")
 
+    // Board 17.5: the next question's content fades in over 120 ms; the
+    // first open and a close are not between two questions and stay put.
+    property string shownKey: ""
+    Connections {
+      target: panel
+      function onCodeKeyChanged() {
+        if (Rail.crossFades(keys.shownKey, panel.codeKey)) contentFade.restart()
+        keys.shownKey = panel.codeKey
+      }
+    }
+    NumberAnimation {
+      id: contentFade
+      target: column
+      property: "opacity"
+      from: 0
+      to: 1
+      duration: Style.reduceMotion ? 0 : Style.duration(120)
+    }
+    Component.onCompleted: shownKey = panel.codeKey
+
     Column {
       id: column
       width: parent.width

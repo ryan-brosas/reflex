@@ -2302,9 +2302,10 @@ Item {
   // EdgeStrip.swift:1831): every question waiting on you, newest first, and
   // where the card's own sits among them. Rail.questions keeps one per pane,
   // so a route pick (keyed by item id, no pane) never counts here.
-  readonly property var peekQuestions: Rail.questions(agentState ? agentState.inbox : null)
+  readonly property var railPanes: (view && Array.isArray(view.beads) ? view.beads : []).map(function (b) { return b && b.pane ? b.pane : "" })
+  readonly property var peekQuestions: Rail.questions(agentState ? agentState.inbox : null, railPanes)
   readonly property int peekCount: peekQuestions.length
-  readonly property int peekIndex: Rail.questionIndex(agentState ? agentState.inbox : null, peekPane)
+  readonly property int peekIndex: Rail.questionIndex(agentState ? agentState.inbox : null, peekPane, railPanes)
   readonly property var peekBase: peekRouteItem > 0 ? Rail.peekRoute(agentState, peekRouteItem) : (peekPane !== "" ? Rail.peek(agentState, peekPane, machineList) : null)
   // Claude's own transcript for the waiting pane, read once per question:
   // the calls it is still waiting on, with the whole question, each choice's
@@ -2596,7 +2597,7 @@ Item {
       return
     }
     var inbox = Rail.withoutItem(agentState ? agentState.inbox : null, peekDone)
-    var s = Rail.pinStep(true, inbox, pane)
+    var s = Rail.pinStep(true, inbox, pane, railPanes)
     if (s.act === "open" && openPeek(s.pane, peekScreen, "")) return
     if (pane !== "" && Rail.questionIndex(inbox, pane) >= 0 && openPeek(pane, peekScreen, "")) return
     emptyPeek()
@@ -2676,7 +2677,7 @@ Item {
     checkMoves()
     syncMovePeek()
     if (peekPhase === "empty") {
-      var fillPane = Rail.pinFill(peekPhase, Rail.withoutItem(agentState ? agentState.inbox : null, peekDone))
+      var fillPane = Rail.pinFill(peekPhase, Rail.withoutItem(agentState ? agentState.inbox : null, peekDone), railPanes)
       if (fillPane !== "") openPeek(fillPane, peekScreen, "")
     }
     if (frontPane !== "") seen(frontPane)
@@ -2815,7 +2816,7 @@ Item {
   function nextPeek(dir) {
     if (peekPhase !== "ask") return "closed"
     if (peekShown && peekShown.via === "bus") return "refused"
-    var p = Rail.stepQuestion(agentState ? agentState.inbox : null, peekPane, dir)
+    var p = Rail.stepQuestion(agentState ? agentState.inbox : null, peekPane, dir, railPanes)
     if (p === "") return "no other question"
     return openPeek(p, peekScreen, "") ? "ok" : "no other question"
   }
@@ -4159,7 +4160,12 @@ Item {
         var fromPlace = Rail.movePlaceLabel(fromMachine, root.moveWords())
         var title = Rail.fill(strings.t("notice.moved"), { agent: agentLabel !== "" ? agentLabel : pane, machine: place })
         var body = Rail.fill(strings.t("notice.movedBody"), { from: fromPlace })
-        root.notify(title, body)
+        // The pane it came up as, from reflex-move's moved-pane marker (board
+        // 14's [Open terminal]); with none the notice goes without the button.
+        var movedNotice = { title: Rail.argText(title), body: Rail.argText(Rail.clip(body, 300)), pane: plan.pane !== pane && plan.pane !== "" ? plan.pane : "", actions: [] }
+        if (movedNotice.pane !== "") movedNotice.actions = [{ label: strings.t("notice.openTerminal"), ipc: "open" }]
+        root.notices = root.notices.concat([root.noticeArgv(movedNotice)])
+        root.sendNotice()
         root.post("/api/note", {
           pane: "", agent: agentLabel !== "" ? agentLabel : pane,
           title: Rail.fill(strings.t("notice.movedTitle"), { machine: place }), body: body

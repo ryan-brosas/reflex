@@ -1281,8 +1281,11 @@ function routeOf(inbox, itemId) {
 // first, the way asksOf reads them. A route pick is keyed by item id and is
 // not a pane's question, so it is not one of these dots.
 
-// Every question waiting on you, one per pane, in the inbox's own order.
-function questions(inbox) {
+// Every question waiting on you, one per pane, in the inbox's own order, or
+// in the rail's when railOrder (the panes of the beads, left to right) is
+// given: board 17.5's "newest question first, the rail's waiting order", so
+// Tab steps to the next bead along. A pane the rail does not draw goes last.
+function questions(inbox, railOrder) {
   var asks = asksOf(inbox)
   var list = Array.isArray(inbox) ? inbox : []
   var out = []
@@ -1290,7 +1293,12 @@ function questions(inbox) {
     var it = list[i]
     if (it && it.kind === "ask" && validPane(it.pane) && typeof it.id === "number" && asks[it.pane] === it) out.push(it)
   }
-  return out
+  if (!Array.isArray(railOrder) || railOrder.length === 0) return out
+  var place = Object.create(null)
+  for (var j = 0; j < railOrder.length; j++) if (typeof railOrder[j] === "string" && !(railOrder[j] in place)) place[railOrder[j]] = j
+  var keyed = out.map(function (q, n) { return { q: q, n: n, k: q.pane in place ? place[q.pane] : Number.MAX_SAFE_INTEGER } })
+  keyed.sort(function (a, b) { return a.k !== b.k ? (a.k < b.k ? -1 : 1) : a.n - b.n })
+  return keyed.map(function (e) { return e.q })
 }
 
 // The pane with the newest waiting question directly from state (used when
@@ -1337,10 +1345,19 @@ function newestWaiting(state, ord, recents) {
   return qs.length > 0 ? qs[0].pane : ""
 }
 
+// Whether the card changing from one question to another fades its content
+// in (board 17.5, 120 ms): both are questions, and they differ. The first open
+// (no key before) and a close (no key after) do not fade.
+function crossFades(fromKey, toKey) {
+  var a = String(fromKey === undefined || fromKey === null ? "" : fromKey)
+  var b = String(toKey === undefined || toKey === null ? "" : toKey)
+  return a !== "" && b !== "" && a !== b
+}
+
 // Where `pane` sits among them, 0-based; -1 when it is not one of them (a
 // route card has no pane, and a question just answered is gone).
-function questionIndex(inbox, pane) {
-  var qs = questions(inbox)
+function questionIndex(inbox, pane, railOrder) {
+  var qs = questions(inbox, railOrder)
   for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) return i
   return -1
 }
@@ -1349,8 +1366,8 @@ function questionIndex(inbox, pane) {
 // does (EdgeStrip.swift:534, (index + 1) % count). "" when there is no other
 // question, so a lone wait keeps ⇥ for its own answer. A card with no pane (a
 // route pick) steps to the first question, or to the last going back.
-function stepQuestion(inbox, pane, dir) {
-  var qs = questions(inbox)
+function stepQuestion(inbox, pane, dir, railOrder) {
+  var qs = questions(inbox, railOrder)
   if (qs.length < 2) return ""
   var d = dir < 0 ? -1 : 1
   var at = -1
@@ -1384,8 +1401,8 @@ function peekPrefsText(pinned) {
 // The question waiting after this one, wrapping, never the one just answered;
 // the first when that pane asks nothing any more; "" when nothing else waits.
 // Route picks and pane ids that are not addresses never come back.
-function pinNext(inbox, pane) {
-  var qs = questions(inbox)
+function pinNext(inbox, pane, railOrder) {
+  var qs = questions(inbox, railOrder)
   if (qs.length === 0) return ""
   var at = -1
   for (var i = 0; i < qs.length; i++) if (qs[i].pane === pane) at = i
@@ -1396,17 +1413,17 @@ function pinNext(inbox, pane) {
 // What the card does once an answer, a dismiss, or a question answered in the
 // terminal leaves it: show the next question, or stop with the empty card.
 // Unpinned, it closes as it always did.
-function pinStep(pinned, inbox, pane) {
+function pinStep(pinned, inbox, pane, railOrder) {
   if (pinned !== true) return { act: "close" }
-  var p = pinNext(inbox, pane)
+  var p = pinNext(inbox, pane, railOrder)
   return p === "" ? { act: "empty" } : { act: "open", pane: p }
 }
 
 // An empty pinned card fills from the first question waiting, and only then:
 // a card showing a question is not replaced under you.
-function pinFill(phase, inbox) {
+function pinFill(phase, inbox, railOrder) {
   if (String(phase) !== "empty") return ""
-  var qs = questions(inbox)
+  var qs = questions(inbox, railOrder)
   return qs.length > 0 ? qs[0].pane : ""
 }
 
@@ -3099,6 +3116,20 @@ function redact(text, token) {
 // these only read what it says and refuse what it must not be given.
 
 var OPEN_IN_DEFAULT = "attach"
+
+// The place a bead's plain click runs, from one machine's listing: the place
+// kept (list.preferred, else the one picked last here), else what the helper
+// says this machine runs by default, else the terminal. null when the listing
+// holds none of them (not read yet), so a caller never shows a raw id such as
+// "files" for a machine that has no Files.
+function preferredPlace(list, kept) {
+  var targets = list && Array.isArray(list.targets) ? list.targets : []
+  var ids = [list && list.preferred ? list.preferred : kept, list ? list.default : "", OPEN_IN_DEFAULT]
+  for (var i = 0; i < ids.length; i++) {
+    for (var j = 0; j < targets.length; j++) if (targets[j] && ids[i] && targets[j].id === ids[i]) return targets[j]
+  }
+  return null
+}
 var OPEN_PLACE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 var OPEN_KINDS = ["herdr", "files", "terminal", "editor"]
 var MAX_PLACES = 32
@@ -3632,7 +3663,7 @@ function moveExitPlan(code, stdout, stderr, pane, machine, words) {
   var targetPane = pane
   var errLines = []
   for (var i = 0; i < rawErrLines.length; i++) {
-    var m = /^reflex-move:\s*recovered-pane=(\S+)$/.exec(rawErrLines[i])
+    var m = /^reflex-move:\s*(?:recovered|moved)-pane=(\S+)$/.exec(rawErrLines[i])
     if (m) {
       if (m[1] === "none") targetPane = ""
       else if (validPane(m[1])) targetPane = m[1]
@@ -3904,7 +3935,7 @@ if (typeof module !== "undefined") {
     bgSession: bgSession, bgRemove: bgRemove,
     working: working, countChanged: countChanged,
     asksOf: asksOf, questionOf: questionOf, peek: peek, peekRoute: peekRoute, routeOf: routeOf, choice: choice,
-    questions: questions, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
+    questions: questions, crossFades: crossFades, questionIndex: questionIndex, stepQuestion: stepQuestion, dots: dots, MAX_DOTS: MAX_DOTS,
     peekPrefs: peekPrefs, peekPrefsText: peekPrefsText, pinNext: pinNext, pinStep: pinStep, pinFill: pinFill,
     withoutItem: withoutItem, pinWord: pinWord, doneAdd: doneAdd, doneKeep: doneKeep, doneDrop: doneDrop, doneIds: doneIds, MAX_DONE: MAX_DONE,
     peekAway: peekAway, peekTakesKeys: peekTakesKeys, PEEK_STAYS: PEEK_STAYS,
@@ -3930,7 +3961,7 @@ if (typeof module !== "undefined") {
     gateDeferredCount: gateDeferredCount, gateAgo: gateAgo, gatePill: gatePill, gatePresence: gatePresence,
     gateModes: gateModes, gateAwayName: gateAwayName, gateUndoName: gateUndoName,
     gateNextUndo: gateNextUndo, gateNextAway: gateNextAway,
-    OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, openPlace: openPlace, openList: openList,
+    OPEN_IN_DEFAULT: OPEN_IN_DEFAULT, preferredPlace: preferredPlace, openPlace: openPlace, openList: openList,
     CLOSE_MS: CLOSE_MS, closeStep: closeStep, alreadyGone: alreadyGone,
     CLOSE_CONFIRMED_MS: CLOSE_CONFIRMED_MS, CLOSE_PENDING_MS: CLOSE_PENDING_MS,
     closingStart: closingStart, closingConfirm: closingConfirm, closingDrop: closingDrop,
