@@ -3971,7 +3971,9 @@
         .join('') || '<span class="prof-none">No harness is offered yet.</span>') +
       '</div>'
     h +=
-      '<div class="prof-detail">Applies immediately when routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks one for one session.</div></div></div>'
+      '<div class="prof-detail">When routing or the Ask bar starts a session in a folder. Only profiles signed in here (plus pi, pi-fabric and opencode when they have no profile) are offered; /claude[tom] in the Ask bar picks another for one session.</div>' +
+      rowSaveErrorHtml('harness') +
+      '<div class="prof-save">' + rowSaveHtml('harness') + '</div></div></div>'
 
     const cards = specs.map((spec) => profileCard(spec))
     if (!specs.length) {
@@ -4003,9 +4005,7 @@
     const signIn = "reflex profile login 'claude[work]'"
     const seed = "reflex keys seed 'claude[work]'"
     h += '<div class="section"><div class="label">Add a profile</div><div class="group">'
-    h += here
-      ? '<div class="prof-detail">Sign in to a profile in a terminal, then hand it to this desktop to keep fresh and share.</div>'
-      : '<div class="prof-detail">Sign in to a profile in a terminal. It is kept under ~/.reflex/profiles on this desktop; a machine that keeps logins fresh hands it out (there: reflex keys seed).</div>'
+    h += '<div class="prof-detail">In a terminal: sign it in. It is kept under ~/.reflex/profiles on this machine.</div>'
     h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
     h += '</div></div>'
     if (linuxHubHere()) {
@@ -4016,8 +4016,8 @@
       h += `<div class="section"><div class="label">Start new sessions on</div><div class="group"><div class="pref-row">
         <div><b>Default machine</b><span>Where new sessions start when no @machine is named.</span></div>
         <div class="pref-ctl">${setSelectHtml('data-setting-select="defaultMachine"', machChoices.map((m) => [m, m || 'This desktop']), defMach, {disabled: daemonSettingsBusy})}${rowSaveHtml('defaultMachine')}</div>
-      </div></div></div>`
-      h += keptDisclosureHtml('profiles', ['~/.local/share/reflex/web/profiles.json', '~/.local/share/reflex/profile-usage.json', '~/.local/share/reflex/settings.json'])
+      </div>${rowSaveErrorHtml('defaultMachine')}</div></div>`
+      h += keptDisclosureHtml('profiles', ['settings.json (harness, defaultMachine, choices)', 'profiles under ~/.reflex/profiles (reflex profile ls | login | default | rm)'])
     }
     return h
   }
@@ -5577,9 +5577,16 @@
     rowSaveState.set(key, entry)
   }
 
+  function rowSaveErrorHtml(key) {
+    const entry = rowSaveState.get(key)
+    if (!entry || entry.state !== 'error') return ''
+    return '<div class="prof-detail row-error-line" style="color:var(--amber)">Couldn’t save: Reflex isn’t answering.</div>'
+  }
+
   function rowSaveHtml(key) {
     const entry = rowSaveState.get(key)
     if (!entry) return ''
+    if (entry.state === 'error' && (key === 'harness' || key === 'defaultMachine')) return ''
     if (entry.state === 'saving') return '<span class="row-save is-saving">Saving…</span>'
     if (entry.state === 'saved') return '<span class="row-save is-saved">Saved</span>'
     if (entry.state === 'error') {

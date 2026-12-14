@@ -1602,3 +1602,35 @@ test('Machines: a refused remove keeps the sheet open with hc\'s reason, and no 
   expect(none.shell.innerHTML).toContain('No other machine yet. Add one below.')
   expect(none.shell.innerHTML).toContain('This desktop · Omarchy')
 })
+
+test('Profiles: the harness tiles show Saved, and a refused default machine reads the board sentence in amber', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: ['pi', 'claude[work]'], machines: ['vps'], machineStates: {vps: 'connected'}},
+    settings: {harness: 'pi'},
+    profiles: {},
+  })
+  await w.openPane('profiles')
+  expect(w.shell.innerHTML).toContain('In a terminal: sign it in. It is kept under ~/.reflex/profiles on this machine.')
+  const tile = makeEl('')
+  tile.dataset = {profHarness: 'claude[work]'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-harness]' ? tile : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.shell.innerHTML).toContain('<span class="row-save is-saved">Saved</span>')
+
+  const down = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: ['pi'], machines: ['vps'], machineStates: {vps: 'connected'}},
+    settings: {defaultMachine: ''},
+    settingsPostError: 'nope',
+    profiles: {},
+  })
+  await down.openPane('profiles')
+  await down.shell.dispatch('change', {target: {dataset: {settingSelect: 'defaultMachine'}, value: 'vps', closest: () => null}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(down.shell.innerHTML).toContain('Couldn’t save: Reflex isn’t answering.')
+  expect(down.shell.innerHTML).toContain('color:var(--amber)')
+  expect(down.shell.innerHTML).toContain('<option value="" selected>This desktop</option>')
+})
