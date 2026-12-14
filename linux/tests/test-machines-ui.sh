@@ -405,7 +405,9 @@ grep -qF 'Copy Reconnect' web/app.js || fail "the Machines card has no Reconnect
 grep -qF 'Copy Remove' web/app.js || fail "the Machines card has no Remove"
 grep -qF 'This desktop' web/app.js || fail "this desktop is not the card's first row"
 grep -qF 'class="machine-tile"' web/app.js || fail "a machine card has no tile"
-grep -qF '.machine-chip {' web/styles.css || fail "web/styles.css has no .machine-chip"
+if grep -qF '.machine-chip {' web/styles.css; then
+  fail "web/styles.css still has the dead .machine-chip rule (no card draws it since board 15h)"
+fi
 grep -qF 'data-copy-cmd' web/app.js || fail "the card claims to run what a page cannot"
 grep -qF 'MACHINE_ARG_RE' web/app.js || fail "web/app.js does not validate machine command arguments"
 grep -qF 'r.state' web/app.js web/settings-panes.js || fail "web/app.js does not use r.state"
