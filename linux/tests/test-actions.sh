@@ -784,3 +784,53 @@ assert_ok 0000000000000036 '.data.providers[0].keySaved == true and .data.jevVer
 enqueue 0000000000000037 '{"id":"0000000000000037","action":"railEnable","args":[],"at":37,"local":false}'
 run_runner
 assert_fail 0000000000000037
+
+# 7. The /api/action contract: rail and web posts, the allowlist, the runner.
+contract="$repo/linux/tests/action-contract.sh"
+sh "$contract" "$repo" || fail "action contract broken in the repo"
+
+# Each gap must fail the contract on its own: copy the three sides, drop or add
+# one entry, and expect the failure named for it.
+contract_copy() {
+  rm -rf "$tmp/cc"
+  mkdir -p "$tmp/cc/daemon/src" "$tmp/cc/linux/bin" "$tmp/cc/linux/plugin" "$tmp/cc/web"
+  cp "$repo/daemon/src/action-queue.ts" "$tmp/cc/daemon/src/"
+  cp "$repo/linux/bin/reflex-actions" "$tmp/cc/linux/bin/"
+  cp -R "$repo/linux/plugin/reflex.rail" "$tmp/cc/linux/plugin/"
+  cp "$repo/web/"*.js "$tmp/cc/web/"
+}
+
+contract_expect() {
+  want=$1
+  out=$(sh "$contract" "$tmp/cc" 2>&1) && fail "contract passed with $want broken"
+  case $out in
+    *"FAIL ($want)"*) ;;
+    *) fail "contract did not name ($want): $out" ;;
+  esac
+}
+
+contract_copy
+sh "$contract" "$tmp/cc" > /dev/null || fail "contract failed on an unchanged copy"
+
+contract_copy
+sed -i '/^  tailscaleOn: /d' "$tmp/cc/daemon/src/action-queue.ts"
+contract_expect a
+contract_expect c
+
+contract_copy
+sed -i '/^    fontsList)$/d' "$tmp/cc/linux/bin/reflex-actions"
+contract_expect b
+
+contract_copy
+sed -i 's/^    \*)$/    ghostAction)\n      ;;\n    *)/' "$tmp/cc/linux/bin/reflex-actions"
+contract_expect c
+
+contract_copy
+sed -i "s/runAction('folderCheck'/runAction('folderCheckX'/" "$tmp/cc/web/app.js"
+contract_expect a
+
+contract_copy
+printf '  Component.onCompleted: root.post("/api/action", { action: "ghostRail", args: [] })\n' >> "$tmp/cc/linux/plugin/reflex.rail/Service.qml"
+contract_expect a
+
+echo "PASS: rail and web posts, reflexd's allowlist and reflex-actions agree, and each gap fails."

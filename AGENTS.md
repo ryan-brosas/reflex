@@ -58,7 +58,7 @@ Run the full check suite before committing or pushing:
 ./linux/check.sh
 ```
 
-Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify` across all units, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse + `qml-lint.sh`, `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, hermetic `scripts/test-*`, rail `bun test`, `web-*.test.mjs`, and `term-resize.test.mjs`):
+Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify` across all units, JSON/manifest validation, `omarchy-plugin-validate` when installed, rail QML parse + `qml-lint.sh` + `qml-types.sh` (Qt 6 `qmllint` with `qs` mapped to the Omarchy shell, fails on `[incompatible-type]`, skips without Qt 6 or the shell), `node --check` on `web/*.js`, all `linux/tests/test-*.sh`, hermetic `scripts/test-*`, rail `bun test`, `web-*.test.mjs`, and `term-resize.test.mjs`):
 ```sh
 ./linux/check.sh --linux-only
 ```
@@ -75,7 +75,7 @@ Live Omarchy stack E2E (requires running `reflexd`, `hc`, and Omarchy shell):
 
 It runs on monitor 1 (Hyprland id 0; `E2E_MONITOR` picks another) and never moves your pointer, opens anything on another monitor (a step that finds the focus elsewhere is refused and fails the run), or itself puts focus on another agent's terminal (the plugin marks what a focused `reflex.<pane>` window holds as read). One exception: when the run closes its own window, Hyprland hands focus to the next window in that workspace's focus history (`input:focus_on_close=0`), which can be another agent's terminal; keep a window that is not one in front on monitor 1. Keys that act on a row go through the plugin's `peekKeyOn`, `stoppedKeyOn`, `inboxKeyOn`, `askKeyOn` and `askEnterOn`, which refuse in the same call when the row is not the pane or id named; the run names only panes it created.
 
-CI runs `.github/workflows/ci.yml` on every PR and on pushes to `main`: `linux` (`check.sh --linux-only` with a pinned `omarchy-plugin-validate`), `qml` (rail QML parse in an `archlinux` container, the Qt Omarchy runs), and `daemon`.
+CI runs `.github/workflows/ci.yml` on every PR and on pushes to `main`: `linux` (`check.sh --linux-only` with a pinned `omarchy-plugin-validate`), `qml` (rail QML parse and the `qml-types.sh` gate in an `archlinux` container, the Qt Omarchy runs, against the Omarchy shell pinned at `b7e900c` with `REQUIRE_QML_TYPES=1` so a missing tool fails), and `daemon`.
 
 ## Conventions & Guardrails
 

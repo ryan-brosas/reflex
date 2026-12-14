@@ -97,6 +97,9 @@ esac
 step "rail plugin static QML lint"
 linux/tests/qml-lint.sh
 
+step "rail plugin QML type gate (Qt 6 qmllint, qs mapped to the Omarchy shell)"
+linux/tests/qml-types.sh
+
 step "web JS syntax checks"
 for f in \
   web/app.js \
