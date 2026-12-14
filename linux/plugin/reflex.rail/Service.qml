@@ -3081,7 +3081,7 @@ Item {
 
   // "web ↗": the full feed in the web app, through the single-use grant.
   function openWeb() {
-    Util.execArgv([webBin])
+    Util.execArgv([webBin, "--tab", "foryou"])
     return true
   }
 
@@ -4531,8 +4531,7 @@ Item {
     // A post's Open (board 10): the web app, where the For You feed
     // and the inbox are read and answered (reflex-web, ADR 0001).
     function web(): string {
-      Util.execArgv([Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"])
-      return "ok"
+      return root.openWeb() ? "ok" : "refused"
     }
     // The inbox (board 11): on the focused monitor, a key on its card, and a
     // row by index for the e2e, so a click never lands on another row.
