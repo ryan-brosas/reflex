@@ -3295,6 +3295,36 @@ Item {
     return "no such key"
   }
 
+  // The keys that act on a row, held to one pane (the e2e's *KeyOn verbs): the
+  // row the key would act on is worked out here, in the same call, by
+  // Rail.keyTarget from the list as it is now, and the key goes (through the
+  // handler a press reaches) only when that row is `want`; otherwise nothing
+  // is pressed and the answer names the row it would have acted on. Nothing
+  // waits between the check and the key, so a list that reorders cannot land
+  // a key on another agent. A key that acts on no agent is not held back.
+  function keyRefused(list, want, key, snap) {
+    var t = Rail.keyTarget(list, String(key), snap)
+    return t === null || t === String(want) ? "" : "refused: " + t
+  }
+
+  function peekKeyOn(pane, key) {
+    var no = keyRefused("peek", pane, key, { phase: peekPhase, pane: peekPane, shown: peekShown, yielding: peekYielding })
+    return no !== "" ? no : peekKey(String(key))
+  }
+
+  function stoppedKeyOn(pane, key) {
+    var no = keyRefused("stopped", pane, key, { open: stoppedOpen, sel: stoppedSel, rows: stopped.map(function (r) { return r.pane }) })
+    return no !== "" ? no : stoppedKey(String(key))
+  }
+
+  function inboxKeyOn(pane, key) {
+    var no = keyRefused("inbox", pane, key, {
+      open: inboxScreen !== "", menu: daemonMenuOpen, connected: connected, tab: inboxTab, cursor: inboxCursor,
+      rows: inboxRows, question: inboxQuestionShown
+    })
+    return no !== "" ? no : inboxKey(String(key))
+  }
+
   // For You's open posts, from reflexd's own snapshot (the feed's rev is in
   // every state, so the card reads again only when the feed changed).
   function readFeed() {
@@ -4513,6 +4543,12 @@ Item {
       return root.openPeek(pane, screen !== "" ? screen : (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""), "ipc") ? "ok" : "no question"
     }
     function peekKey(key: string): string { return root.peekKey(key) }
+    // The e2e's keys, each held to the pane (or row id) it must act on: refused,
+    // with the row it would have acted on, when that is another.
+    function peekKeyOn(pane: string, key: string): string { return root.peekKeyOn(pane, key) }
+    function stoppedKeyOn(pane: string, key: string): string { return root.stoppedKeyOn(pane, key) }
+    function inboxKeyOn(pane: string, key: string): string { return root.inboxKeyOn(pane, key) }
+    function askKeyOn(id: string, key: string): string { return askBar.keyOn(id, key) }
     // Tab and shift+tab on the card: the next or previous waiting question,
     // the way the card's own ⇥ steps through them.
     function nextPeek(dir: int): string { return root.nextPeek(dir) }
