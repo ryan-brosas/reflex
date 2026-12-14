@@ -124,6 +124,7 @@ const DESKTOP_ACTION_SAMPLES: readonly [ActionName, string[]][] = [
   ['routeKeyOpen', ['vercel']],
   ['pickFolder', []],
   ['hotkeyInstall', []],
+  ['railEnable', []],
 ]
 
 function allDesktopOnlyRefusedHeld(): {checked: number; failure?: string} {
