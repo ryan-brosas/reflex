@@ -136,6 +136,11 @@ bun test linux/plugin/reflex.rail/tests
 step "web unit tests (web-*.test.mjs)"
 bun test linux/tests/web-*.test.mjs
 
+step "web behavioral tests (node)"
+for t in agents-tab feed-compose feed-keys optimistic-echo term-links; do
+  node "linux/tests/$t.test.mjs"
+done
+
 step "terminal resize & size-ownership unit tests"
 bun test linux/tests/term-resize.test.mjs
 

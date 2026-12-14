@@ -52,7 +52,7 @@ configure_alacritty_hints() {
         {
           printf '\n'
           printf '%s\n' "$marker" \
-            '# Matches OSC 8 hyperlinks and plain printed URLs (https, http, file, mailto).' \
+            '# Matches OSC 8 hyperlinks and plain printed URLs (https, http, mailto).' \
             '[[hints.enabled]]' \
             'command = "xdg-open"' \
             'hyperlinks = true' \
@@ -60,7 +60,7 @@ configure_alacritty_hints() {
             'persist = false' \
             'binding = { key = "O", mods = "Control|Shift" }' \
             'mouse = { enabled = true, mods = "Control" }' \
-            'regex = "(?:(?:https?|file)://|mailto:)[^\\s\"<>]+"'
+            'regex = "(?:https?://|mailto:)[^\\s\"<>]+"'
         } >> "$alac"
         echo "Links: ctrl+click opens one in the bar's terminal (added a hints block to $alac)"
       else
@@ -91,6 +91,25 @@ configure_foot_hints() {
   fi
 }
 
+configure_kitty_hints() {
+  kitty_conf=${XDG_CONFIG_HOME:-$HOME/.config}/kitty/kitty.conf
+  marker='# Reflex: ctrl+click opens the link under the pointer'
+  if [ -f "$kitty_conf" ]; then
+    if grep -qF "$marker" "$kitty_conf"; then
+      echo "Links: ctrl+click opens one in kitty"
+    elif grep -Eq '^[[:space:]]*mouse_map[[:space:]]+ctrl\+left[[:space:]]' "$kitty_conf"; then
+      echo "Links: your kitty.conf maps ctrl+left itself; add mouse_map ctrl+left click ungrabbed mouse_handle_click link if ctrl+click does not open links"
+    else
+      {
+        printf '\n'
+        printf '%s\n' "$marker" \
+          'mouse_map ctrl+left click ungrabbed mouse_handle_click link'
+      } >> "$kitty_conf"
+      echo "Links: ctrl+click opens one in kitty (added a mouse_map to $kitty_conf)"
+    fi
+  fi
+}
+
 if [ "${1:-}" = "--configure-alacritty-hints" ]; then
   configure_alacritty_hints
   exit 0
@@ -98,6 +117,11 @@ fi
 
 if [ "${1:-}" = "--configure-foot-hints" ]; then
   configure_foot_hints
+  exit 0
+fi
+
+if [ "${1:-}" = "--configure-kitty-hints" ]; then
+  configure_kitty_hints
   exit 0
 fi
 
@@ -999,9 +1023,11 @@ if command -v omarchy-shell > /dev/null 2>&1; then
   bindFind
 fi
 
-# Links in the bar's terminal (Alacritty [[hints.enabled]] / Foot [url]).
+# Links in the bar's terminal (Alacritty [[hints.enabled]], Foot [url], kitty
+# mouse_map; Ghostty opens a link on ctrl+click by default).
 configure_alacritty_hints
 configure_foot_hints
+configure_kitty_hints
 
 # The chord install.sh bound (or took, unasked, missing) is served beside the
 # web UI the way awake.json and remote.json are, so Settings can name it
