@@ -140,3 +140,9 @@ test("failure sentences use the curly apostrophe", () => {
     expect(en[k]).not.toContain("'")
   }
 })
+
+test("resume rows draw the board's rotate-ccw and moon strokes, not font glyphs", () => {
+  expect(qml).toContain('kind: entry.modelData.icon === "background" ? "moon" : "past"')
+  expect(qml).not.toContain('"\\uf1da"')
+  expect(qml).toContain("M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z")
+})

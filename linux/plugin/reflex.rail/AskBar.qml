@@ -2415,17 +2415,12 @@ Item {
                   }
                 }
 
-                // An earlier session: a clock with an arrow back, as the Mac's
-                // clock.arrow.circlepath, and a moon for a running one.
-                Text {
+                DryGlyph {
                   anchors.centerIn: parent
                   visible: entry.modelData.kind === "resume"
-                  textFormat: Text.PlainText
-                  // nf-fa-moon-o / nf-fa-history
-                  text: entry.modelData.icon === "background" ? "\uf186" : "\uf1da"
-                  color: Rail.colour("working")
-                  font.family: root.fontFamily
-                  font.pixelSize: 14
+                  kind: entry.modelData.icon === "background" ? "moon" : "past"
+                  tone: Rail.colour("working")
+                  glyph: 14
                 }
 
                 // A new folder: a folder with a plus, green (board 7).
@@ -3510,6 +3505,7 @@ Item {
     property string kind: "live"
     property color tone: "white"
     property real box: 14
+    property real glyph: 12
     width: box
     height: box
 
@@ -3517,7 +3513,7 @@ Item {
       anchors.centerIn: parent
       width: 24
       height: 24
-      scale: 0.5
+      scale: glyph / 24
 
       Shape {
         anchors.fill: parent
@@ -3536,29 +3532,29 @@ Item {
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
           strokeColor: tone
-          strokeWidth: 3.2
+          strokeWidth: 38.4 / glyph
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
           PathSvg {
-            path: kind === "route" ? "m15 10 5 5-5 5" : kind === "help" ? "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" : kind === "new" ? "M5 12h14"
+            path: kind === "moon" ? "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" : kind === "route" ? "m15 10 5 5-5 5" : kind === "help" ? "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" : kind === "new" ? "M5 12h14"
               : kind === "past" ? "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" : kind === "x" ? "M18 6 6 18" : "M5 12h14"
           }
         }
         ShapePath {
           strokeColor: tone
-          strokeWidth: 3.2
+          strokeWidth: 38.4 / glyph
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
           PathSvg {
-            path: kind === "route" ? "M4 4v7a4 4 0 0 0 4 4h12" : kind === "help" ? "M12 17h.01" : kind === "new" ? "M12 5v14"
+            path: kind === "moon" ? "M12 3h.01" : kind === "route" ? "M4 4v7a4 4 0 0 0 4 4h12" : kind === "help" ? "M12 17h.01" : kind === "new" ? "M12 5v14"
               : kind === "past" ? "M3 3v5h5" : kind === "x" ? "m6 6 12 12" : "m12 5 7 7-7 7"
           }
         }
         ShapePath {
           strokeColor: kind === "help" ? tone : "transparent"
-          strokeWidth: 3.2
+          strokeWidth: 38.4 / glyph
           fillColor: "transparent"
           PathAngleArc { centerX: 12; centerY: 12; radiusX: 10; radiusY: 10; startAngle: 0; sweepAngle: kind === "help" ? 360 : 0 }
         }
