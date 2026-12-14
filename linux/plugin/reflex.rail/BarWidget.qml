@@ -176,7 +176,7 @@ BarWidget {
     if (!rail || preview) return
     if (!rail.openInbox(screenName)) return
     rail.inboxSetTab("agents")
-    if (stateWord) rail.inboxSetStateFilter(stateWord)
+    if (stateWord) rail.inboxSetFilter(stateWord)
   }
 
   // A bead's click: a waiting chip opens Peek on the newest question, while
@@ -1734,7 +1734,8 @@ BarWidget {
         onClicked: function (mouse) {
           if (root.rail && !root.preview) {
             root.closeMenu()
-            root.rail.startFind(root.screenName, root.nearestBeadIndex(root.vertical ? mouse.y : mouse.x))
+            var near = root.nearestBeadIndex(root.vertical ? mouse.y : mouse.x)
+            if (!root.rail.holdBeadKeys(root.screenName, true, near)) root.rail.startFind(root.screenName, near)
           }
         }
       }

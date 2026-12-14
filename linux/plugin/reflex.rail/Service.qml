@@ -228,15 +228,19 @@ Item {
     return Rail.newestWaiting(agentState, order, recents)
   }
 
-  function holdBeadKeys(screen, on) {
+  function holdBeadKeys(screen, on, index) {
     var s = String(screen === undefined || screen === null ? "" : screen)
     if (on === true) {
       if (s === "" || !beadKeysFree) return false
+      var list = view && Array.isArray(view.beads) ? view.beads : []
+      var at = index === undefined || list.length === 0 ? 0 : Rail.clampIndex(index, list.length)
       if (beadKeysScreen !== s) {
         if (beadKeysHeld) closeBeadKeys()
         beadKeysScreen = s
-        beadSel = 0
+        beadSel = at
         beadSelShown = false
+      } else if (index !== undefined) {
+        beadSel = at
       }
       beadKeysHeld = true
       return true
