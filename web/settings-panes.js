@@ -286,6 +286,17 @@
     }
   }
 
+  // The browser's back or forward landed on a pane: step the nav there when it
+  // is the next one either way, else jump (history and nav then differ).
+  function travelTo(nav, id, linux) {
+    const found = paneById(id, linux)
+    if (!found) return nav
+    const cur = nav && paneById(nav.pane, linux) ? nav : null
+    if (cur && cur.back[cur.back.length - 1] === found.id) return travel(cur, 'back', linux)
+    if (cur && cur.forward[cur.forward.length - 1] === found.id) return travel(cur, 'forward', linux)
+    return openPane(nav, found.id, linux)
+  }
+
   function travel(nav, dir, linux) {
     const list = panesForHub(linux)
     const cur = nav && paneById(nav.pane, linux) ? nav : {pane: list[0].id, back: [], forward: []}
@@ -670,6 +681,7 @@
     paneById,
     openPane,
     travel,
+    travelTo,
     APPROVALS,
     approvalValue,
     approvalFooter,

@@ -4123,7 +4123,7 @@
         .map((spec) => {
           const on = spec === dflt
           const tip = on ? `New sessions start as ${spec}.` : `Set default harness to ${spec}`
-          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-harness="${esc(spec)}" aria-pressed="${on}" title="${esc(tip)}">${specHtml(spec)}</button>`
+          return `<button type="button" class="prof-tile${on ? ' on' : ''}" data-prof-harness="${esc(spec)}" aria-pressed="${on}" title="${esc(tip)}"${savesOff() ? ' disabled' : ''}>${specHtml(spec)}</button>`
         })
         .join('') || '<span class="prof-none">No harness is offered yet.</span>') +
       '</div>'
@@ -4177,7 +4177,7 @@
       h += `<div class="section"><div class="label">Start new sessions on</div><div class="group"><div class="pref-row">
         <div><span>When routing or the Ask bar starts a session and you named no machine. @vps in the Ask bar picks another for one session.</span></div>
         <div class="pref-ctl"><div class="seg">${machChoices
-          .map((m) => `<button type="button" data-default-machine="${esc(m)}" aria-pressed="${m === defMach}">${esc(m || 'This desktop')}${awayNames.has(m) ? ' (away)' : ''}</button>`)
+          .map((m) => `<button type="button" data-default-machine="${esc(m)}" aria-pressed="${m === defMach}"${savesOff() ? ' disabled' : ''}>${esc(m || 'This desktop')}${awayNames.has(m) ? ' (away)' : ''}</button>`)
           .join('')}</div>${rowSaveHtml('defaultMachine')}</div>
       </div>${rowSaveErrorHtml('defaultMachine')}<div class="prof-detail">The default machine sits with the default profile; reflexd reads it live, so the Ask bar and the phone obey it.</div></div></div>`
       h += keptDisclosureHtml('profiles', ['~/.local/share/reflex/web/profiles.json', '~/.local/share/reflex/profile-usage.json', '~/.local/share/reflex/settings.json'])
@@ -4411,7 +4411,8 @@
     const n = (v) => Number(v) || 0
     const deferredCount = n(counts.defer) + n(counts.reject_hard)
     const total = n(counts.total) > 0 ? n(counts.total) : 0
-    const off = gateBusy ? ' disabled' : ''
+    const down = savesDown()
+    const off = gateBusy || down ? ' disabled' : ''
 
     // The three cards, with the Mac's own words under each (GateModeInfo).
     const cardsList = [
@@ -4422,7 +4423,7 @@
     const cards = cardsList
       .map(
         ([v, title, detail]) =>
-          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"><b>${title}</b><span>${detail}</span></button>`,
+          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"${off}><b>${title}</b><span>${detail}</span></button>`,
       )
       .join('')
     const modeDetail = (cardsList.find(([v]) => v === k.mode) || cardsList[0])[2]
@@ -4439,8 +4440,9 @@
       k.mode === 'off' || !gateStatus
         ? ''
         : `<span class="gate-pill" title="${esc(awayTip)}">${st.isAway ? 'Away' : 'Present'} \u00b7 idle ${esc(gateIdle(st.idleSec))}</span>`
-    const pills =
-      k.mode === 'off'
+    const pills = down
+      ? '<span class="gate-pill offline">Offline</span>'
+      : k.mode === 'off'
         ? '<span class="gate-pill">Off</span>'
         : `${k.shadow ? '<span class="gate-pill shadow">Shadow</span>' : '<span class="gate-pill on">Active</span>'}${presence}`
 
@@ -4507,23 +4509,25 @@
       ['5000', '5 s'],
     ]
 
-    return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group" data-gate>
-      <div class="pref-row"><div><b>Mode</b><span>${esc(modeDetail)}</span></div><div class="pref-ctl">${rowSaveHtml('gateMode')}</div></div>
-      <div class="gate-modes">${cards}</div>
+    return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group${down ? ' gate-down' : ''}" data-gate>
+      <div class="pref-row"><div><b>Mode</b><span${down ? ' class="gate-warn"' : ''}>${esc(down ? 'reflexd is not answering yet.' : modeDetail)}</span></div><div class="pref-ctl">${rowSaveHtml('gateMode')}</div></div>
+      <div class="gate-modes">${cards}</div>${
+        down ? '<div class="gate-down-note">The mode you chose is kept and pushed again when reflexd is back (every 15 s with your idle time).</div>' : ''
+      }
       ${
         k.mode === 'off'
           ? ''
           : `<div class="pref-row gate-stack">
         <div><b>When away</b><span>${esc(awayDetail)}</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away)}${rowSaveHtml('gateAway')}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away, {disabled: down})}${rowSaveHtml('gateAway')}</div>
       </div>
       <div class="pref-row gate-stack">
         <div><b>TUI undo delay</b><span>Wait before pressing one-time Yes on terminal prompts (Codex and unhooked panes). Hooked harnesses answer immediately.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs))}${rowSaveHtml('gateUndo')}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs), {disabled: down})}${rowSaveHtml('gateUndo')}</div>
       </div>
       <div class="pref-row">
         <div><b>Shadow mode</b><span>Evaluate and log ${esc(routeProviderName())}\u2019s verdicts without approving or denying anything.</span></div>
-        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {label: 'Shadow mode'})}${rowSaveHtml('gateShadow')}</div>
+        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {label: 'Shadow mode', disabled: down})}${rowSaveHtml('gateShadow')}</div>
       </div>
       ${(() => {
         const hookNames = settingsRegistry()?.HOOK_HARNESS_LIST || ['claude', 'codex', 'pi', 'opencode', 'agy']
@@ -5841,6 +5845,16 @@
     }
   }
 
+  const RESTART_HEALTH_MS = 20000
+  async function waitReflexHealthy(timeoutMs) {
+    const t0 = Date.now()
+    while (!(await reflexHealthy())) {
+      if (Date.now() - t0 >= timeoutMs) return false
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return true
+  }
+
   async function waitForReflexBack(rowKey = '', timeoutMs = 30000) {
     const t0 = Date.now()
     let down = false
@@ -6030,9 +6044,9 @@
     render()
     setReconnecting(true)
     const out = await runAction('restart', [], {timeoutMs: 30000, everyMs: 1000, tolerant: true})
-    while (!(await reflexHealthy())) await new Promise((r) => setTimeout(r, 500))
+    const back = await waitReflexHealthy(RESTART_HEALTH_MS)
     setReconnecting(false)
-    if (out && out.ok) {
+    if (back && out && out.ok) {
       daemonCtl = {phase: '', error: ''}
       render()
       toast('reflexd is back')
@@ -6325,7 +6339,7 @@
             ['agents', 'While agents work'],
             ['always', 'Always'],
             ['off', 'Off'],
-          ], awakeModeVal, {})}${rowSaveHtml('awakeMode')}</div>
+          ], awakeModeVal, {disabled: savesOff()})}${rowSaveHtml('awakeMode')}</div>
         </div>
         <div class="pref-row"><div><b>On battery, let it sleep</b><span>${noBattery ? 'This desktop has no battery.' : 'Unplugged and at or below this charge, Reflex stops holding it awake.'}</span></div>
           <div class="pref-ctl">${setSelectHtml('data-setting-num="awakeBattery"', [
@@ -7056,7 +7070,7 @@
       <div class="pref-row"><div><b>Find folders in</b><span>${
         rootsExplicit ? 'Only the folders listed below.' : 'Your home and every drive under /mnt and /media.'
       }</span></div>
-        <div class="seg"><button type="button" data-roots-auto aria-pressed="${!rootsExplicit}">Everywhere</button><button type="button" data-roots-explicit aria-pressed="${rootsExplicit}">Only these folders</button></div>
+        <div class="seg"><button type="button" data-roots-auto aria-pressed="${!rootsExplicit}"${savesOff() ? ' disabled' : ''}>Everywhere</button><button type="button" data-roots-explicit aria-pressed="${rootsExplicit}"${savesOff() ? ' disabled' : ''}>Only these folders</button></div>
       </div>`
     if (rootsExplicit) {
       for (const r of roots) {
@@ -10344,6 +10358,45 @@
     if (!opts.fromPop) syncNavHistory()
   }
 
+  function afterPaneOpen() {
+    gateLoop()
+    syncPairPoll()
+    syncProfilesLoop()
+    rescanThemes()
+    if (linuxHubHere() && gatePaneVisible()) void loadGate()
+    if (linuxHubHere() && routingPaneVisible()) loadRouteState()
+    if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
+    if (linuxHubHere() && settingsNav.pane === 'rail') {
+      void refreshRailStatus(true)
+      void refreshOpenInList()
+      void refreshFeedPrefs()
+    }
+    if (linuxHubHere() && settingsNav.pane === 'setup') {
+      void refreshSetup()
+      void refreshSetupChecks()
+    }
+    if (linuxHubHere() && settingsNav.pane === 'routing' && !routePing) void testRouting()
+    setupChecksLoop()
+    if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
+    if (linuxHubHere() && settingsNav.pane === 'terminal') void refreshFonts()
+    if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
+  }
+
+  // Every pane change is a browser history entry, so the back button walks
+  // Settings the way Back and Forward in the window do (board 15l). The entry
+  // before the first change is stamped with its pane so back can return to it.
+  function setSettingsNav(next) {
+    const prev = settingsNav.pane
+    settingsNav = next
+    if (next.pane === prev) return
+    if (typeof history?.pushState !== 'function' || typeof history.replaceState !== 'function') return
+    const cur = history.state && history.state.reflexEpoch === navEpoch ? history.state : null
+    if (!cur || !cur.settingsPane) {
+      history.replaceState({...(cur || {reflexDepth: historyDepth, reflexEpoch: navEpoch}), settingsPane: prev}, '')
+    }
+    history.pushState({reflexDepth: historyDepth, reflexEpoch: navEpoch, view: 'settings', settingsPane: next.pane}, '')
+  }
+
   window.addEventListener('popstate', (e) => {
     const actualDepth = e.state?.reflexEpoch === navEpoch ? Number(e.state.reflexDepth) || 0 : 0
     historyDepth = actualDepth
@@ -10352,6 +10405,17 @@
       clearTimeout(navBackResetTimer)
       navBackResetTimer = null
       syncNavHistory()
+      return
+    }
+    const histPane = e.state?.reflexEpoch === navEpoch ? e.state.settingsPane : ''
+    if (histPane && activeTab === 'settings' && !openPane) {
+      const rx = settingsRegistry()
+      if (rx && typeof rx.travelTo === 'function' && histPane !== settingsNav.pane) {
+        settingsNav = rx.travelTo(settingsNav, histPane, linuxHubHere())
+        render(true)
+        afterPaneOpen()
+        window.scrollTo?.(0, 0)
+      }
       return
     }
     $('sMenu').hidden = true
@@ -11778,7 +11842,7 @@
       const dir = e.key === 'ArrowLeft' ? 'back' : 'forward'
       if (rx && settingsNav[dir].length) {
         e.preventDefault()
-        settingsNav = rx.travel(settingsNav, dir, linuxHubHere())
+        setSettingsNav(rx.travel(settingsNav, dir, linuxHubHere()))
         render(true)
         window.scrollTo?.(0, 0)
       }
@@ -12547,7 +12611,7 @@
     if (target.closest('[data-route-open-setup]')) {
       const rxs = settingsRegistry()
       if (rxs) {
-        settingsNav = rxs.openPane(settingsNav, 'setup')
+        setSettingsNav(rxs.openPane(settingsNav, 'setup'))
         render(true)
       }
       return
@@ -12580,10 +12644,7 @@
       }
       navigator.clipboard.writeText(cmd).then(
         () => {
-          routeCopy.textContent = 'Copied'
-          setTimeout(() => {
-            routeCopy.textContent = label
-          }, 1400)
+          toast('Copied. Paste it in a terminal.')
         },
         () => {
           routeCopy.textContent = 'Copy failed'
@@ -12691,29 +12752,6 @@
     }
 
 
-    const afterPaneOpen = () => {
-      gateLoop()
-      syncPairPoll()
-      syncProfilesLoop()
-      rescanThemes()
-      if (linuxHubHere() && gatePaneVisible()) void loadGate()
-      if (linuxHubHere() && routingPaneVisible()) loadRouteState()
-      if (linuxHubHere() && gatePaneVisible() && !hooksStatusData) void refreshHooksStatus()
-      if (linuxHubHere() && settingsNav.pane === 'rail') {
-        void refreshRailStatus(true)
-        void refreshOpenInList()
-        void refreshFeedPrefs()
-      }
-      if (linuxHubHere() && settingsNav.pane === 'setup') {
-        void refreshSetup()
-        void refreshSetupChecks()
-      }
-      if (linuxHubHere() && settingsNav.pane === 'routing' && !routePing) void testRouting()
-      setupChecksLoop()
-      if (linuxHubHere() && settingsNav.pane === 'projects') void refreshExtraFolders()
-      if (linuxHubHere() && settingsNav.pane === 'terminal') void refreshFonts()
-      if (profilesPaneVisible()) maybeRefreshProfilesOnOpen()
-    }
 
     const openPaneLink = target.closest('[data-open-settings-pane]')
     if (openPaneLink) {
@@ -12722,7 +12760,7 @@
       const rx = settingsRegistry()
       switchTab('settings')
       if (rx && paneId) {
-        settingsNav = rx.openPane(settingsNav, paneId, linuxHubHere())
+        setSettingsNav(rx.openPane(settingsNav, paneId, linuxHubHere()))
         render(true)
         afterPaneOpen()
       }
@@ -12736,7 +12774,7 @@
     if (setPaneBtn) {
       const rx = settingsRegistry()
       if (rx) {
-        settingsNav = rx.openPane(settingsNav, setPaneBtn.dataset.setPane, linuxHubHere())
+        setSettingsNav(rx.openPane(settingsNav, setPaneBtn.dataset.setPane, linuxHubHere()))
         settingsPhonePane = true
         render(true)
         afterPaneOpen()
@@ -12755,7 +12793,7 @@
     if (setBackBtn) {
       const rx = settingsRegistry()
       if (rx && settingsNav.back.length) {
-        settingsNav = rx.travel(settingsNav, 'back', linuxHubHere())
+        setSettingsNav(rx.travel(settingsNav, 'back', linuxHubHere()))
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
@@ -12766,7 +12804,7 @@
     if (setFwdBtn) {
       const rx = settingsRegistry()
       if (rx && settingsNav.forward.length) {
-        settingsNav = rx.travel(settingsNav, 'forward', linuxHubHere())
+        setSettingsNav(rx.travel(settingsNav, 'forward', linuxHubHere()))
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
@@ -12798,7 +12836,7 @@
       const rx = settingsRegistry()
       const id = openPaneBtn.dataset.openPane
       if (rx && id) {
-        settingsNav = rx.openPane(settingsNav, id, linuxHubHere())
+        setSettingsNav(rx.openPane(settingsNav, id, linuxHubHere()))
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
@@ -13395,7 +13433,9 @@
       rootsModeDraft = 'auto'
       rootsAddError = ''
       if (currentRootsList().length === 0) render(true)
-      else void saveSetting({roots: 'auto'})
+      else void saveSetting({roots: 'auto'}).then((ok) => {
+        if (ok) void reindexWhenUp()
+      })
       return
     }
     if (target.closest('[data-roots-refresh]')) {
@@ -13834,7 +13874,7 @@
       const rx = settingsRegistry()
       switchTab('settings')
       if (rx && h === '#machines') {
-        settingsNav = rx.openPane(settingsNav, 'machines')
+        setSettingsNav(rx.openPane(settingsNav, 'machines'))
         render(true)
       }
     } else if (h.startsWith('#desktop/')) {

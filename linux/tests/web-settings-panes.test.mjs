@@ -474,3 +474,18 @@ test('rowHits gives up to two row labels, and a row label alone finds its pane',
   expect(S.filterPanes('folder index', true).map((p) => p.id)).toEqual(['projects'])
   expect(S.filterPanes('vpn', true)).toEqual([])
 })
+
+test('travelTo follows the browser back and forward one pane at a time, and jumps otherwise', () => {
+  let nav = {pane: 'general', back: [], forward: []}
+  nav = S.openPane(nav, 'machines', true)
+  nav = S.openPane(nav, 'terminal', true)
+  const back = S.travelTo(nav, 'machines', true)
+  expect(back.pane).toBe('machines')
+  expect(back.forward).toEqual(['terminal'])
+  const fwd = S.travelTo(back, 'terminal', true)
+  expect(fwd).toEqual(nav)
+  const jump = S.travelTo(nav, 'rail', true)
+  expect(jump.pane).toBe('rail')
+  expect(S.travelTo(nav, 'nope', true)).toBe(nav)
+})
+
