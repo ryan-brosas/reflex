@@ -739,6 +739,7 @@ askFree() {
 bindAskBar() {
   binds=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
   askkey=$share/ask-key
+  askHeld=$(cat "$askkey" 2> /dev/null || true)
 
   if [ ! -f "$binds" ]; then
     printf '%s\n' missing > "$askkey"
@@ -768,17 +769,17 @@ bindAskBar() {
           free) askChordNow=SUPER+ALT+R ;;
           taken)
             printf '%s\n' taken > "$askkey"
-            echo "Ask bar: SUPER+R and SUPER+ALT+R are both taken, so no chord was bound; open it with: omarchy-shell reflex.rail ask"
+            echo "Ask bar: no key. SUPER+R and SUPER+ALT+R are both taken. Click the Ask glyph, or see Settings › Rail."
             ;;
           *)
             printf '%s\n' unasked > "$askkey"
-            echo "Ask bar: SUPER+R is taken and Hyprland did not answer about SUPER+ALT+R, so nothing was bound. Run install.sh again inside Hyprland, or open it with: omarchy-shell reflex.rail ask"
+            echo "Ask bar: no key. Hyprland didn’t answer. Install again from inside Omarchy."
             ;;
         esac
         ;;
       *)
         printf '%s\n' unasked > "$askkey"
-        echo "Ask bar: Hyprland did not answer about SUPER+R, so nothing was bound. Run install.sh again inside Hyprland, or open it with: omarchy-shell reflex.rail ask"
+        echo "Ask bar: no key. Hyprland didn’t answer. Install again from inside Omarchy."
         ;;
     esac
     if [ -n "$askChordNow" ]; then
@@ -786,7 +787,16 @@ bindAskBar() {
       printf '\n-- Reflex: %s opens the Ask bar.\n%s\n' "$askChordNow" "$(askBind "$askSpaced")" >> "$binds"
       hyprctl reload > /dev/null 2>&1 || true
       printf '%s\n' "$askChordNow" > "$askkey"
-      echo "Ask bar: $askChordNow"
+      askWhy=""
+      case "$askChordNow" in
+        SUPER+ALT+R) askWhy=" (SUPER+R was already another shortcut)" ;;
+        *)
+          case "$askHeld" in
+            SUPER+*|ALT+*|CTRL+*|SHIFT+*) askWhy=" (its line was gone from your key bindings, so it’s back)" ;;
+          esac
+          ;;
+      esac
+      echo "Ask bar: $askChordNow$askWhy"
     fi
   fi
 }
