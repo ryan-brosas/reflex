@@ -235,6 +235,9 @@ case "${1:-}:${2:-}" in
     [ $# -eq 3 ] || exit 2
     echo "removed key $3"
     ;;
+  providers:--json)
+    printf '{"providers":[{"id":"typesafe","active":true,"keySaved":true}],"credentialCommand":false,"jevVersion":"0.11.2"}\n'
+    ;;
   *) echo "bad reflex-route: $*" >&2; exit 2 ;;
 esac
 STUB
@@ -760,3 +763,10 @@ grep -q 'reflex\.rail\.ask' "$HOME/.config/hypr/bindings.lua" || fail "hotkeyIns
 PICK_CANCEL=1 enqueue 0000000000000035 '{"id":"0000000000000035","action":"pickFolder","args":[],"at":35,"local":true}'
 PICK_CANCEL=1 run_runner
 assert_ok 0000000000000035 '.text == "" and .data.path == "" and .data.cancelled == true'
+
+enqueue 0000000000000036 '{"id":"0000000000000036","action":"routeProviders","args":[],"at":36,"local":false}'
+run_runner
+assert_ok 0000000000000036 '.data.providers[0].keySaved == true and .data.jevVersion == "0.11.2"'
+enqueue 0000000000000037 '{"id":"0000000000000037","action":"railEnable","args":[],"at":37,"local":false}'
+run_runner
+assert_fail 0000000000000037

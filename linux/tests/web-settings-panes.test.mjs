@@ -409,3 +409,11 @@ test('LINUX_PANES defines the 10 Board 15a Linux panes with Permission Guard and
   expect(nav).toEqual({pane: 'guard', back: ['general'], forward: []})
   expect(S.travel(nav, 'back', true)).toEqual({pane: 'general', back: [], forward: ['guard']})
 })
+
+test('daemonRow words the General › Reflex row: Running with a count, Stopped with its own reason', () => {
+  expect(S.daemonRow({hasState: true, agents: 12})).toEqual({title: 'Running \u00b7 12 agents', detail: 'Owns what the rail and this app show.', tone: 'done'})
+  expect(S.daemonRow({hasState: true, agents: 1}).title).toBe('Running \u00b7 1 agent')
+  expect(S.daemonRow({hasState: true, offline: true})).toEqual({title: 'Stopped', detail: 'It starts again by itself in a few seconds.', tone: 'waiting'})
+  expect(S.daemonRow({phase: 'failed', error: 'unit failed'}).detail).toBe('unit failed')
+  expect(S.daemonRow({phase: 'restarting'}).title).toBe('Restarting\u2026')
+})

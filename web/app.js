@@ -635,7 +635,10 @@
   let feedPrefsDirty = false
   let feedPrefsBusy = false
   let profActionBusy = ''
-  let confirmProfRemove = ''
+  let profSigningIn = ''
+  let profSignTimer = null
+  let profPickBusy = ''
+  let profPickFail = null
   let addMachineOpen = false
   let aboutDiscOpen = false
   const armedDanger = new Map() // key -> {until, timer}
@@ -3928,6 +3931,26 @@
     if (activeTab === 'settings') render()
   }
 
+  function watchProfileLogin(spec) {
+    profSigningIn = spec
+    if (profSignTimer) clearInterval(profSignTimer)
+    let n = 0
+    profSignTimer = setInterval(async () => {
+      n++
+      try {
+        await runAction('profilesRefresh')
+        await refreshProfiles(true)
+      } catch {}
+      const row = profileLoginRows().find((r) => r.profile === spec)
+      if ((n >= 2 && loginWorks(row) === true) || n >= 20) {
+        clearInterval(profSignTimer)
+        profSignTimer = null
+        profSigningIn = ''
+        if (activeTab === 'settings') render(true)
+      }
+    }, 6000)
+  }
+
   function profileCard(spec) {
     const parts = splitHarnessSpec(spec)
     const kind = parts.kind
@@ -3974,13 +3997,17 @@
     const actionsHtml = canAct
       ? `<div class="prof-acts" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
           ${!isDefault ? `<button type="button" class="btn sm" data-prof-default="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>${profActionBusy === `default:${spec}` ? 'Setting…' : 'Make default'}</button>` : ''}
-          <button type="button" class="btn sm" data-prof-login="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>${profActionBusy === `login:${spec}` ? 'Signing in…' : 'Sign in'}</button>
-          ${
-            confirmProfRemove === spec
-              ? `<button type="button" class="btn sm danger armed" data-prof-remove-yes="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>Confirm Remove</button><button type="button" class="btn sm" data-prof-remove-no>Cancel</button>`
-              : `<button type="button" class="btn sm danger" data-prof-remove="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>Remove</button>`
-          }
-        </div>`
+          <button type="button" class="btn sm" data-prof-login="${esc(spec)}"${profActionBusy || profSigningIn === spec ? ' disabled' : ''}>${profActionBusy === `login:${spec}` || profSigningIn === spec ? 'Signing in…' : 'Sign in'}</button>
+          <button type="button" class="btn sm danger${isDangerArmed(`profRemove:${spec}`) ? ' armed' : ''}" data-prof-remove="${esc(spec)}"${profActionBusy ? ' disabled' : ''}>Remove</button>
+        </div>${
+          isDangerArmed(`profRemove:${spec}`)
+            ? '<div class="prof-detail">Click again to remove it: its login and sessions here are deleted.</div>'
+            : ''
+        }${
+          profSigningIn === spec
+            ? `<div class="prof-detail">Finish the sign-in in the terminal that opened: <code>reflex profile login '${esc(spec)}'</code></div>`
+            : ''
+        }`
       : ''
     return (
       '<div class="prof-card"><div class="prof-top"><span class="prof-spec">' +
@@ -4019,15 +4046,17 @@
         const options = [''].concat(placeNames(place, h))
         const tint = HARNESS_TINT[h] || ''
         const opts = options
-          .map((n) => `<option value="${esc(n)}"${n === current ? ' selected' : ''}>${esc(n || 'your own')}</option>`)
+          .map((n) => `<option value="${esc(n)}"${n === current ? ' selected' : ''}>${esc(n || 'none')}</option>`)
           .join('')
-        const box = tint ? ` style="border-color:${tint}66"` : ''
+        const pickKey = `${place.name}|${h}`
+        const busy = profPickBusy === pickKey
+        const box = tint ? ` style="border-color:${tint}66;background:${tint}${current ? '26' : '0f'}"` : ''
         const head = tint ? ` style="color:${tint}"` : ''
         const tip = `Set what a bare ${h} on ${title} starts as`
         return (
-          `<span class="prof-pick" title="${esc(tip)}"${box}>` +
+          `<span class="prof-pick${busy ? ' busy' : ''}" title="${esc(tip)}"${box}>` +
           `<span class="prof-pick-h"${head}>${esc(h)}</span>` +
-          `<select class="set-select" style="min-width:96px" data-prof-pick="${esc(place.name)}|${esc(h)}">${opts}</select></span>`
+          `<select class="set-select" data-prof-pick="${esc(pickKey)}"${busy || !place.connected || !place.read && place.name ? ' disabled' : ''}>${opts}</select>${busy ? ROW_SPIN_SVG : ''}</span>`
         )
       })
       .join('')
@@ -4097,6 +4126,9 @@
     h += '</div></div>'
 
     h += '<div class="section"><div class="label">Default on each machine</div><div class="group">'
+    if (profPickFail) {
+      h += `<div class="prof-fail" role="alert"><span><b>Couldn\u2019t change it</b><span>${esc(profPickFail)}</span></span><button type="button" class="btn sm" data-prof-fail-ok>OK</button></div>`
+    }
     for (const place of machinePlaces()) h += machinePlaceRow(place)
     h +=
       '<div class="prof-detail">Choosing a profile updates that machine’s default immediately. A bare agent on that machine (claude, codex, agy…) starts in its default. A session stays in the profile it started in.</div></div></div>'
@@ -4104,20 +4136,21 @@
     const signIn = "reflex profile login 'claude[work]'"
     const seed = "reflex keys seed 'claude[work]'"
     h += '<div class="section"><div class="label">Add a profile</div><div class="group">'
-    h += here
-      ? '<div class="prof-detail">Sign in to a profile in a terminal, then hand it to this desktop to keep fresh and share.</div>'
-      : '<div class="prof-detail">Sign in to a profile in a terminal. It is kept under ~/.reflex/profiles on this desktop; a machine that keeps logins fresh hands it out (there: reflex keys seed).</div>'
-    h += profileCommandRow(here ? `${signIn} && ${seed}` : signIn)
+    h += '<div class="prof-detail">In a terminal: sign it in. It is kept under ~/.reflex/profiles on this machine.</div>'
+    h += profileCommandRow(signIn)
     h += '</div></div>'
     if (linuxHubHere()) {
       ensureSettings()
       const s = currentSettingsObj()
       const defMach = typeof s.defaultMachine === 'string' ? s.defaultMachine : (serverConfig.defaultMachine || '')
       const machChoices = ['', ...new Set([...knownMachines(), ...(defMach ? [defMach] : [])])]
+      const awayNames = new Set(machinePlaces().filter((p) => p.name && !p.connected).map((p) => p.name))
       h += `<div class="section"><div class="label">Start new sessions on</div><div class="group"><div class="pref-row">
-        <div><b>Default machine</b><span>Where new sessions start when no @machine is named.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-setting-select="defaultMachine"', machChoices.map((m) => [m, m || 'This desktop']), defMach)}${rowSaveHtml('defaultMachine')}</div>
-      </div></div></div>`
+        <div><span>When routing or the Ask bar starts a session and you named no machine. @vps in the Ask bar picks another for one session.</span></div>
+        <div class="pref-ctl"><div class="seg">${machChoices
+          .map((m) => `<button type="button" data-default-machine="${esc(m)}" aria-pressed="${m === defMach}">${esc(m || 'This desktop')}${awayNames.has(m) ? ' (away)' : ''}</button>`)
+          .join('')}</div>${rowSaveHtml('defaultMachine')}</div>
+      </div><div class="prof-detail">The default machine sits with the default profile; reflexd reads it live, so the Ask bar and the phone obey it.</div></div></div>`
       h += keptDisclosureHtml('profiles', ['~/.local/share/reflex/web/profiles.json', '~/.local/share/reflex/profile-usage.json', '~/.local/share/reflex/settings.json'])
     }
     return h
@@ -4284,19 +4317,23 @@
   // A card, a picker or a switch: reflexd applies it now, and the bar writes
   // the same knobs into reflexd.env, so a restart comes back with what was
   // picked here.
-  async function saveGate(patch) {
+  async function saveGate(patch, rowKey = '') {
     if (gateBusy) return
     gateBusy = true
     gateNote = ''
     gateNoteIsReadErr = false
+    if (rowKey) {
+      setRowSave(rowKey, 'saving')
+      if (gatePaneVisible()) render(true)
+    }
     try {
       const out = await api('/api/gate/config', gateConfigBody({...gateKnobs(gateStatus), ...patch}))
       if (out && typeof out === 'object') gateStatus = out
+      if (rowKey) setRowSave(rowKey, 'saved')
     } catch (e) {
-      gateNote =
-        e && e.message === 'token'
-          ? 'Sign in again to change the Permission Guard.'
-          : "Could not change the Permission Guard; the bar's Peek writes reflexd.env directly."
+      const reason = e && e.message === 'token' ? 'Sign in again.' : 'Reflex isn\u2019t answering.'
+      if (rowKey) setRowSave(rowKey, 'error', null, reason)
+      else gateNote = reason
     }
     gateBusy = false
     if (gatePaneVisible()) render()
@@ -4327,6 +4364,17 @@
   // decided on, every TUI undo step, the shadow switch, and the decisions list
   // with its total, its Deferred only filter, expandable rows and a refresh.
   // reflexd answers all of it and this page writes no file.
+  function gateDetailGrid(e, command, reason) {
+    const kv = [
+      ['command', command],
+      ['pane', String((e && e.pane) || '')],
+      ['cwd', String((e && e.cwd) || '')],
+      ['session', String((e && (e.session || e.sessionId)) || '')],
+      ['reason', reason],
+    ].filter(([, v]) => v)
+    return `<dl class="gate-detail">${kv.map(([key, v]) => `<dt>${key}</dt><dd>${key === 'command' ? `<code>${esc(v)}</code>` : esc(v)}</dd>`).join('')}</dl>`
+  }
+
   function renderGateSection() {
     const k = gateKnobs(gateStatus)
     const st = gateStatus || {}
@@ -4337,16 +4385,18 @@
     const off = gateBusy ? ' disabled' : ''
 
     // The three cards, with the Mac's own words under each (GateModeInfo).
-    const cards = [
+    const cardsList = [
       ['off', 'Off', 'Every permission prompt asks you directly.'],
       ['harmless', 'Harmless', 'Approves clearly safe checks and read commands.'],
       ['intent', 'Intent-aligned', 'Approves safe progress & workflow actions; overrides cautious harness blocks.'],
     ]
+    const cards = cardsList
       .map(
         ([v, title, detail]) =>
-          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"${off}><b>${title}</b><span>${detail}</span></button>`,
+          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"><b>${title}</b><span>${detail}</span></button>`,
       )
       .join('')
+    const modeDetail = (cardsList.find(([v]) => v === k.mode) || cardsList[0])[2]
 
     // The header's pills (RoutingPane.swift:573, 987): Off, Active or Shadow,
     // and Present or Away with the idle time that decided it.
@@ -4402,7 +4452,7 @@
         )}" aria-expanded="${open}"${off}><b>${esc(badge)}</b>${where ? `<span>${esc(where)}</span>` : ''}${
           detail && !open ? `<span class="gate-cmd">${esc(detail)}</span>` : ''
         }${meta ? `<span class="gate-when">${esc(meta)}</span>` : ''}</button>${
-          open && detail ? `<div class="gate-detail">${command ? `<code>${esc(command)}</code>` : ''}${reason ? `<span>${esc(reason)}</span>` : ''}</div>` : ''
+          open && detail ? gateDetailGrid(e, command, reason) : ''
         }${tail}</div>`
       })
       .join('')
@@ -4415,7 +4465,7 @@
       : 'No permission prompts evaluated yet. Decisions appear here live and persist for running sessions (reflex gate log).'
 
     const awayOptions = [
-      ['auto', `Auto (${Math.round(k.awayIdleSec / 60)}m idle)`],
+      ['auto', `Auto (after ${Math.round(k.awayIdleSec / 60)}m idle)`],
       ['on', 'Overnight (Away now)'],
       ['off', 'Always active'],
     ]
@@ -4429,21 +4479,22 @@
     ]
 
     return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group" data-gate>
+      <div class="pref-row"><div><b>Mode</b><span>${esc(modeDetail)}</span></div><div class="pref-ctl">${rowSaveHtml('gateMode')}</div></div>
       <div class="gate-modes">${cards}</div>
       ${
         k.mode === 'off'
           ? ''
           : `<div class="pref-row gate-stack">
         <div><b>When away</b><span>${esc(awayDetail)}</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away, {disabled: gateBusy})}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-away-select', awayOptions, k.away)}${rowSaveHtml('gateAway')}</div>
       </div>
       <div class="pref-row gate-stack">
         <div><b>TUI undo delay</b><span>Wait before pressing one-time Yes on terminal prompts (Codex and unhooked panes). Hooked harnesses answer immediately.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs), {disabled: gateBusy})}</div>
+        <div class="pref-ctl">${setSelectHtml('data-gate-undo-select', undoOptions, String(k.undoMs))}${rowSaveHtml('gateUndo')}</div>
       </div>
       <div class="pref-row">
-        <div><b>Shadow mode</b><span>Log the verdict and answer nothing.</span></div>
-        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {disabled: gateBusy, label: 'Shadow mode'})}</div>
+        <div><b>Shadow mode</b><span>Evaluate and log ${esc(routeProviderName())}\u2019s verdicts without approving or denying anything.</span></div>
+        <div class="pref-ctl">${swToggleHtml(`data-gate-shadow="${k.shadow ? 'off' : 'on'}"`, k.shadow, {label: 'Shadow mode'})}${rowSaveHtml('gateShadow')}</div>
       </div>
       ${(() => {
         const hookNames = settingsRegistry()?.HOOK_HARNESS_LIST || ['claude', 'codex', 'pi', 'opencode', 'agy']
@@ -4454,29 +4505,15 @@
               .map((name) => {
                 const val = hMap[name]
                 const installed = name === 'codex' ? val === 'hook' : val === true
-                return `<span class="gate-hook-chip${installed ? ' on' : ''}" title="${esc(name === 'codex' ? (val === 'hook' ? 'Native Hook' : 'TUI Watcher') : installed ? 'Installed' : 'Not installed')}"><i class="dot" aria-hidden="true"></i>${esc(name)}</span>`
+                const tui = name === 'codex' && val === 'tui'
+                const attr = installed ? `data-hooks-remove="${esc(name)}"` : `data-hooks-install="${esc(name)}"`
+                return `<button type="button" class="gate-hook-chip${installed ? ' on' : ''}" ${attr} aria-pressed="${installed}" title="${esc(installed ? 'Installed. Click to remove.' : 'Not installed. Click to install.')}"${hooksBusy ? ' disabled' : ''}><i class="dot" aria-hidden="true"></i>${esc(name)}${tui ? ' <small>TUI</small>' : ''}</button>`
               })
               .join('')}</div></div>`
           : ''
-        const hooksRowsHtml = hMap
-          ? hookNames
-              .filter((name) => Object.prototype.hasOwnProperty.call(hMap, name))
-              .map((name) => {
-                const val = hMap[name]
-                const installed = name === 'codex' ? val === 'hook' : val === true
-                const label = name === 'codex' ? (val === 'hook' ? 'Native Hook' : 'TUI Watcher') : installed ? 'Installed' : 'Not installed'
-                return `<div class="pref-row"><div><b>${esc(name)}</b><span>${esc(label)}</span></div>${
-                  installed
-                    ? `<button type="button" class="btn sm" data-hooks-remove="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Remove</button>`
-                    : `<button type="button" class="btn sm primary" data-hooks-install="${esc(name)}"${hooksBusy ? ' disabled' : ''}>Install</button>`
-                }</div>`
-              })
-              .join('')
-          : `<div class="pref-row"><div><b>Permission Guard hooks</b><span>Check or install native PermissionRequest hooks for installed harnesses.</span></div></div>`
         return `<div class="gate-hooks" data-hooks-section>
-          <div class="pref-row"><div><b>Harness hooks</b><span>Installed per harness from here or <code class="md-code">reflex gate install</code>.</span></div><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-status${hooksBusy ? ' disabled' : ''}>${hooksBusy ? 'Checking…' : 'Check'}</button><button type="button" class="btn sm primary" data-hooks-install="all"${hooksBusy ? ' disabled' : ''}>Install all</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy ? ' disabled' : ''}>Remove all</button></div></div>
+          <div class="pref-row"><div><b>Harness hooks</b><span>Click a harness to toggle its hook. Hooks stay strictly inert outside Reflex terminals.</span></div><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-hooks-reinstall${hooksBusy ? ' disabled' : ''}>Reinstall All</button><button type="button" class="btn sm" data-hooks-remove="all"${hooksBusy ? ' disabled' : ''}>Remove All</button></div></div>
           ${chipsHtml}
-          ${hooksRowsHtml}
         </div>`
       })()}
       <div class="pref-row">
@@ -4498,7 +4535,10 @@
       }
       ${gateNote ? `<div class="pref-row"><div><span>${esc(gateNote)}</span></div></div>` : ''}
       <div class="prof-detail">Hard-blocked destructive commands (rm -rf /, force-push, DB drops, secret exfiltration) and open design questions always escalate to you.</div>
-    </div></div>${keptDisclosureHtml('guard', ['~/.local/share/reflex/reflexd.env', '~/.local/share/reflex/gate-log.jsonl'])}`
+    </div></div>${keptDisclosureHtml('guard', [
+      'live in reflexd (/api/gate/config), written back to reflexd.env by the rail',
+      'hooks via reflex-gate-hooks (status --json, install, uninstall)',
+    ])}`
   }
 
   // ---------- Settings › Routing: memory (Linux hub only) ----------
@@ -5435,7 +5475,8 @@
     hooksBusy = true
     render(true)
     try {
-      const res = await runAction(action, args)
+      if (action === 'hooksReinstall') await runAction('hooksRemove', [])
+      const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)
       const rx = settingsRegistry()
       const parsed = rx && typeof rx.parseHooksStatus === 'function' ? rx.parseHooksStatus(res && res.data) : null
       if (res && res.ok) {
@@ -5989,16 +6030,25 @@
     )
   }
 
+  function termPreviewHtml(t) {
+    const bg = (t && t[0]) || '#1a1b26'
+    const fg = (t && t[1]) || '#c0caf5'
+    const pal = String((t && t[2]) || '').split(/\s+/).filter(Boolean)
+    const c = (i) => pal[i] || fg
+    const span = (color, text) => `<span style="color:${esc(color)}">${esc(text)}</span>`
+    return `<span class="term-preview" aria-hidden="true" style="background:${esc(bg)};color:${esc(fg)}"><span>${span(c(4), '~/VCS/jev-fabric')} ${span(c(5), 'main')}</span><span>${span(c(2), '\u276f')} claude</span><span>${span(c(2), '\u25cf')} Read ${span(c(4), 'src/follow.ts')}</span><span>${span(c(2), '  + fuel loop bounded at 64')}</span><span>${span(c(3), '?')} Run the tests now? 1 Yes  2 No</span></span>`
+  }
+
   function renderTermThemesGrid(all, editSlot, slotName, query) {
     const names = filteredThemeNames(all, editSlot, query)
-    if (!names.length) return '<div class="prof-none" style="padding:8px 0">No matching themes.</div>'
+    if (!names.length) return `<div class="prof-none" style="padding:8px 0">No theme matches \u201c${esc(String(query || '').trim())}\u201d.</div>`
     return `<div class="term-theme-list">${names
       .map((name) => {
         const t = all[name] || []
         const bg = t[0] || '#1a1b26'
         const fg = t[1] || '#c0caf5'
         const pal = String(t[2] || '').split(/\s+/).filter(Boolean)
-        const dots = [bg, fg, pal[1], pal[2], pal[4], pal[5]].filter(Boolean).slice(0, 6)
+        const dots = [pal[1] || fg, pal[2] || fg, pal[4] || fg]
         const swatchDots = dots.map((c) => `<i style="background:${esc(c)}"></i>`).join('')
         const badge = name === 'Omarchy' ? '<span class="set-badge" style="margin-left:6px">desktop</span>' : ''
         return `<button type="button" class="term-theme-row" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="term-theme-name"><span>${esc(name)}</span>${badge}</span><span class="term-theme-swatches" aria-hidden="true">${swatchDots}</span></button>`
@@ -6107,27 +6157,40 @@
       const darkT = all[termDark] || THEMES['Tokyo Night']
       const lightT = all[termLight] || THEMES['Tokyo Night Day']
       const fontFmt = Number.isInteger(fontSize) ? `${fontSize}px` : `${fontSize.toFixed(1)}px`
-      h += `<div class="section"><div class="label">Terminal Theme</div><div class="group">
+      const modeWords =
+        termMode === 'follow'
+          ? 'Following the app, terminals switch with General \u203a Appearance.'
+          : termMode === 'dark'
+            ? 'Always dark, whatever the app is set to.'
+            : 'Always light, whatever the app is set to.'
+      const nerdDefault = fonts.find((f) => f === 'JetBrainsMono Nerd Font')
+      const fontOpts = [['', nerdDefault || 'Default (Reflex Mono)'], ...fonts.filter((f) => f !== nerdDefault).map((f) => [f, f])]
+      const slotCard = (slot, t, name) =>
+        `<button type="button" class="term-slot-card" data-term-slot="${slot}" aria-pressed="${editSlot === slot}">${termPreviewHtml(t)}<span class="term-slot-meta"><b>${esc(name)}</b><span>${slot === 'dark' ? 'Dark' : 'Light'}</span>${inUseSlot === slot ? '<span class="term-inuse">In use</span>' : ''}</span></button>`
+      const linkIcon =
+        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
+      h += `<div class="term-intro">Terminals you open from the rail use your Omarchy terminal and its theme. These settings are for terminals inside this app.</div>`
+      h += `<div class="section"><div class="label">Terminal colours</div><div class="group">
         <div class="term-slot-cards">
-          <button type="button" class="term-slot-card" data-term-slot="dark" aria-pressed="${editSlot === 'dark'}">
-            <span class="term-slot-swatch" style="background:${esc(darkT[0])};color:${esc(darkT[1])}">Aa</span>
-            <span class="term-slot-meta"><b>Dark slot${inUseSlot === 'dark' ? ' · In use' : ''}</b><span>${esc(termDark)}</span></span>
-          </button>
-          <button type="button" class="term-slot-card" data-term-slot="light" aria-pressed="${editSlot === 'light'}">
-            <span class="term-slot-swatch" style="background:${esc(lightT[0])};color:${esc(lightT[1])}">Aa</span>
-            <span class="term-slot-meta"><b>Light slot${inUseSlot === 'light' ? ' · In use' : ''}</b><span>${esc(termLight)}</span></span>
-          </button>
+          ${slotCard('dark', darkT, termDark)}
+          <button type="button" class="term-link${termLinked ? ' paired' : ''}" data-toggle-term-link aria-pressed="${termLinked}" title="${termLinked ? 'Paired. Picking one picks its sibling.' : 'Not paired.'}" aria-label="Keep pairs together">${linkIcon}</button>
+          ${slotCard('light', lightT, termLight)}
+        </div>
+        <div class="pref-row"><div><b>Terminal colours</b><span>${esc(modeWords)}</span></div>
+          <div class="seg">${[
+            ['follow', 'Follow the app'],
+            ['dark', 'Always dark'],
+            ['light', 'Always light'],
+          ]
+            .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}">${l}</button>`)
+            .join('')}</div>
         </div>
         <div class="pref-row"><div><b>Keep pairs together</b><span>Picking Tokyo Night picks Tokyo Night Day, and back.</span></div>
           ${swToggleHtml('data-toggle-term-link', termLinked, {label: 'Keep pairs together'})}
         </div>
-        <div style="padding:12px 14px">
-          <input type="search" id="termThemeSearch" class="field term-theme-search" placeholder="Search themes…" value="${esc(termThemeQuery)}" autocomplete="off" spellcheck="false">
-          <div id="termThemesGrid">${renderTermThemesGrid(all, editSlot, slotName, termThemeQuery)}</div>
-        </div>
         ${
           pairs.length
-            ? `<div class="term-pair-chips">${pairs
+            ? `<div class="pref-row"><div><b>Start from a pair</b></div></div><div class="term-pair-chips">${pairs
                 .map(
                   (p) =>
                     `<button type="button" class="pair-chip${termDark === p.dark && termLight === p.light ? ' active' : ''}" data-term-pair="${esc(p.name)}" aria-pressed="${termDark === p.dark && termLight === p.light}">${esc(p.name)}</button>`,
@@ -6135,39 +6198,42 @@
                 .join('')}</div>`
             : ''
         }
+      </div></div>`
+      h += `<div class="section"><div class="label">Themes</div><div class="group">
+        <div class="pref-row"><div class="seg">${[
+          ['dark', 'Dark'],
+          ['light', 'Light'],
+        ]
+          .map(([v, l]) => `<button type="button" data-term-slot="${v}" aria-pressed="${editSlot === v}">${l}</button>`)
+          .join('')}</div></div>
+        <div style="padding:0 14px 12px">
+          <input type="search" id="termThemeSearch" class="field term-theme-search" placeholder="Search ${editSlot} themes" value="${esc(termThemeQuery)}" autocomplete="off" spellcheck="false">
+          <div id="termThemesGrid">${renderTermThemesGrid(all, editSlot, slotName, termThemeQuery)}</div>
+        </div>
         ${
           linux
-            ? `<div class="pref-row"><div><b>Import theme…</b><span>Ghostty format, with a <code>background</code> line.</span></div>
+            ? `<div class="pref-row"><div><b>Import theme\u2026</b><span>Every Ghostty theme on this desktop, and any you import here.</span></div>
               <div style="display:flex;gap:8px;align-items:center">
-                <label class="btn sm">Import theme…<input type="file" multiple data-term-import hidden></label>
+                <label class="btn sm">Import theme\u2026<input type="file" multiple data-term-import hidden></label>
                 ${desktopHere() ? '<button type="button" class="btn sm" data-term-folder>Show themes folder</button>' : ''}
               </div></div>`
             : ''
         }
       </div></div>`
-      h += `<div class="section"><div class="label">Terminal typography &amp; echo</div><div class="group">
-        <div class="pref-row"><div><b>Terminal colours</b><span>Choose whether terminal colors follow Reflex or stay dark or light.</span></div>
-          <div class="seg">${[
-            ['follow', 'Follow Reflex'],
-            ['dark', 'Always dark'],
-            ['light', 'Always light'],
-          ]
-            .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}">${l}</button>`)
-            .join('')}</div>
-        </div>
+      h += `<div class="section"><div class="label">Font</div><div class="group">
         ${
           linux
-            ? `<div class="pref-row"><div><b>Font</b><span>Monospace font family for interactive terminals.</span></div>
-          ${setSelectHtml('data-term-font', [['', 'Default (Reflex Mono)'], ...fonts.map((f) => [f, f])], termFont)}
+            ? `<div class="pref-row"><div><b>Font</b><span>${termFont ? 'Your pick. The default is the same as Omarchy.' : 'The default, the same as Omarchy.'}</span></div>
+          ${setSelectHtml('data-term-font', fontOpts, termFont)}
         </div>`
             : ''
         }
         <div class="pref-row">
           <div><b>Size</b><span>Applies to interactive terminal views.</span></div>
-          ${setStepperHtml(fontFmt, 'data-fs-delta="-0.5"', 'data-fs-delta="0.5"', {decDisabled: fontSize <= 9, incDisabled: fontSize >= 22})}
+          <div class="pref-ctl">${rowSaveHtml('termSize')}${setStepperHtml(fontFmt, 'data-fs-delta="-0.5"', 'data-fs-delta="0.5"', {decDisabled: fontSize <= 9, incDisabled: fontSize >= 22})}</div>
         </div>
         <div class="pref-row">
-          <div><b>Optimistic typing</b><span>Show keystrokes immediately on remote machines, sandboxes, and mobile links before the echo returns.</span></div>
+          <div><b>Optimistic typing</b><span>Shows your keys at once on other machines, before they echo back.</span></div>
           ${swToggleHtml('data-toggle-echo', optimisticEcho, {label: 'Optimistic typing'})}
         </div>
       </div></div>`
@@ -6205,7 +6271,13 @@
           </div>
         </div></div>`
       }
-      if (linux) h += keptDisclosureHtml('terminal', ['~/.local/share/reflex/themes', '~/.local/share/reflex/web/themes.json'])
+      if (linux) {
+        h += keptDisclosureHtml('terminal', [
+          'In this browser (each phone and browser keeps its own)',
+          'reflex.termDark, reflex.termLight, reflex.termMode, reflex.termLinked, reflex.font, reflex.fs, reflex.echo',
+          'theme files: ~/.config/ghostty/themes, Ghostty\u2019s own themes, ~/.local/share/reflex/themes (reflex-themes)',
+        ])
+      }
     }
 
     const routeLocal = (desktops || []).find((d) => d && d.local)
@@ -6283,7 +6355,12 @@
     </div></div>`
 
     if (wants('routing') && linuxHubHere()) {
-      h += renderMemorySection() + keptDisclosureHtml('routing', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/memory.json'])
+      h += renderMemorySection() + keptDisclosureHtml('routing', [
+        'settings.json (jevProvider, jevLongContext), applied when reflexd restarts',
+        'keys in your keyring: reflex-route key \u00b7 reflex-route key --remove',
+        'credential command: reflex-route credential \'["op","read",\u2026]\'',
+        'memory in ~/.local/share/reflex/memory.json',
+      ])
     }
     if (wants('guard') && linuxHubHere()) {
       h += renderGateSection()
@@ -12406,24 +12483,24 @@
     const gateMode = target.closest('[data-gate-mode]')
     if (gateMode) {
       const nextMode = gateMode.dataset.gateMode
-      void saveGate({mode: nextMode}).then(() => {
+      void saveGate({mode: nextMode}, 'gateMode').then(() => {
         if (nextMode && nextMode !== 'off' && linuxHubHere() && !hooksStatusData) void refreshHooksStatus()
       })
       return
     }
     const gateAway = target.closest('[data-gate-away]')
     if (gateAway) {
-      void saveGate({away: gateAway.dataset.gateAway})
+      void saveGate({away: gateAway.dataset.gateAway}, 'gateAway')
       return
     }
     const gateUndo = target.closest('[data-gate-undo]')
     if (gateUndo) {
-      void saveGate({undoMs: Number(gateUndo.dataset.gateUndo) || 0})
+      void saveGate({undoMs: Number(gateUndo.dataset.gateUndo) || 0}, 'gateUndo')
       return
     }
     const gateShadow = target.closest('[data-gate-shadow]')
     if (gateShadow) {
-      void saveGate({shadow: gateShadow.dataset.gateShadow === 'on'})
+      void saveGate({shadow: gateShadow.dataset.gateShadow === 'on'}, 'gateShadow')
       return
     }
     const gateFilter = target.closest('[data-gate-filter]')
@@ -12876,8 +12953,8 @@
       }
       return
     }
-    if (target.closest('[data-hooks-status]')) {
-      void refreshHooksStatus(true)
+    if (target.closest('[data-hooks-reinstall]')) {
+      void runHooksAction('hooksReinstall', [])
       return
     }
     const hooksInstBtn = target.closest('[data-hooks-install]')
@@ -13070,17 +13147,21 @@
       }
       return
     }
+    if (target.closest('[data-prof-fail-ok]')) {
+      profPickFail = null
+      render(true)
+      return
+    }
     const profLoginBtn = target.closest('[data-prof-login]')
     if (profLoginBtn) {
       const spec = profLoginBtn.dataset.profLogin
-      if (!spec || profActionBusy) return
+      if (!spec || profActionBusy || profSigningIn) return
       profActionBusy = `login:${spec}`
       render(true)
       try {
         const res = await runAction('profileLogin', [spec], {timeoutMs: 120000})
         if (res && res.ok) {
-          toast(res.text || `Opened sign in for ${spec}`)
-          void refreshProfiles(true)
+          watchProfileLogin(spec)
         } else {
           toast((res && res.text) || `Could not sign in ${spec}`, {bad: true})
         }
@@ -13094,21 +13175,14 @@
     }
     const profRmBtn = target.closest('[data-prof-remove]')
     if (profRmBtn) {
-      confirmProfRemove = profRmBtn.dataset.profRemove || ''
-      render(true)
-      return
-    }
-    if (target.closest('[data-prof-remove-no]')) {
-      confirmProfRemove = ''
-      render(true)
-      return
-    }
-    const profRmYes = target.closest('[data-prof-remove-yes]')
-    if (profRmYes) {
-      const spec = profRmYes.dataset.profRemoveYes
+      const spec = profRmBtn.dataset.profRemove
       if (!spec || profActionBusy) return
+      if (!isDangerArmed(`profRemove:${spec}`)) {
+        armDanger(`profRemove:${spec}`)
+        return
+      }
+      clearDangerArm(`profRemove:${spec}`)
       profActionBusy = `remove:${spec}`
-      confirmProfRemove = ''
       render(true)
       try {
         const res = await runAction('profileRemove', [spec], {timeoutMs: 30000})
@@ -13255,6 +13329,7 @@
       fontSize = Math.max(9, Math.min(22, Math.round((fontSize + Number(fsDelta.dataset.fsDelta)) * 2) / 2))
       store.set('reflex.fs', String(fontSize))
       termCtrl?.setFontSize(fontSize)
+      setRowSave('termSize', 'saved')
       if ($('sFontLabel')) $('sFontLabel').textContent = String(fontSize)
       if (!$('kbdSheet').hidden) renderKbdSheet()
       render()
@@ -13529,12 +13604,12 @@
       return
     }
     if (el.dataset && el.dataset.gateAwaySelect !== undefined) {
-      void saveGate({away: String(el.value || 'off')})
+      void saveGate({away: String(el.value || 'off')}, 'gateAway')
       return
     }
     if (el.dataset && el.dataset.gateUndoSelect !== undefined) {
       const n = Number(el.value)
-      if (Number.isFinite(n)) void saveGate({undoMs: n})
+      if (Number.isFinite(n)) void saveGate({undoMs: n}, 'gateUndo')
     }
   })
   $('shell').addEventListener('keydown', (e) => {
@@ -13585,17 +13660,32 @@
     const pick = e.target
     if (!pick || !pick.dataset || !pick.dataset.profPick) return
     const pair = String(pick.dataset.profPick).split('|')
-    const spec = `${pair[1]}[${pick.value}]`
+    const spec = pick.value ? `${pair[1]}[${pick.value}]` : `${pair[1]}[]`
     const args = pair[0] ? [spec, pair[0]] : [spec]
-    void runAction('profileDefault', args).then((res) => {
-      if (res && res.ok) {
-        toast(res.text || `Set default ${spec}`)
-        void refreshProfiles(true)
-        void refreshConfig()
-      } else {
-        toast((res && res.text) || 'Could not set default profile', {bad: true})
-      }
-    }).catch(() => toast('Could not set default profile', {bad: true}))
+    const place = machinePlaces().find((p) => p.name === pair[0])
+    const before = (place && placeDefaults(place)[pair[1]]) || ''
+    const title = pair[0] || 'this desktop'
+    const failWith = () => {
+      profPickFail = `Couldn\u2019t set ${pick.value ? spec : `${pair[1]} to none`} as ${title}\u2019s default. It is back to ${before ? `${pair[1]}[${before}]` : 'none'}.`
+    }
+    profPickBusy = String(pick.dataset.profPick)
+    profPickFail = null
+    render(true)
+    void runAction('profileDefault', args)
+      .then((res) => {
+        if (res && res.ok) {
+          toast(res.text || `Set default ${spec}`)
+          void refreshProfiles(true)
+          void refreshConfig()
+        } else {
+          failWith()
+        }
+      })
+      .catch(failWith)
+      .finally(() => {
+        profPickBusy = ''
+        render(true)
+      })
   })
 
   $('shell').addEventListener('change', (e) => {

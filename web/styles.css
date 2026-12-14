@@ -3190,9 +3190,24 @@ button:disabled {
 
 .gate-detail {
   flex-basis: 100%;
-  padding: 6px 8px;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 8px 10px;
   border-radius: 8px;
   background: var(--raise);
+  font-size: 11.5px;
+}
+
+.gate-detail dt {
+  color: var(--ink3);
+}
+
+.gate-detail dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .gate-detail code {
@@ -7517,7 +7532,39 @@ textarea.reel-reply-input {
   background: var(--raise);
   border: 1px solid var(--hair);
   color: var(--ink2);
-  max-width: 132px;
+  width: 128px;
+  max-width: none;
+}
+
+.prof-pick.busy {
+  opacity: 0.7;
+}
+
+.prof-pick .row-spin {
+  flex: none;
+}
+
+.prof-fail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 14px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #ffb021 12%, transparent);
+  border: 1px solid color-mix(in srgb, #ffb021 40%, transparent);
+}
+
+.prof-fail b {
+  display: block;
+  font-size: 13px;
+}
+
+.prof-fail span span {
+  display: block;
+  font-size: 12px;
+  color: var(--ink2);
 }
 
 .prof-pick-h {
@@ -7528,7 +7575,8 @@ textarea.reel-reply-input {
 
 .prof-pick select {
   min-width: 0;
-  max-width: 84px;
+  flex: 1;
+  max-width: none;
   border: 0;
   background: transparent;
   color: var(--ink);
@@ -8189,18 +8237,70 @@ textarea.reel-reply-input {
 }
 
 /* Board 15d Terminal */
+.term-intro {
+  margin: 6px 2px 0;
+  font-size: 12.5px;
+  color: var(--ink2);
+}
+
+.term-preview {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font: 11px/1.45 "JetBrainsMono Nerd Font", var(--mono);
+  white-space: pre;
+  overflow: hidden;
+  text-align: left;
+}
+
+.term-slot-meta .term-inuse {
+  display: inline-block;
+  font-size: 10.5px;
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.term-link {
+  flex: none;
+  align-self: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: var(--raise2);
+  color: var(--ink3);
+}
+
+.term-link.paired {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 50%, var(--line));
+}
+
 .term-slot-cards {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  padding: 12px 14px;
+  grid-template-columns: minmax(0, 1fr) 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
 }
 
 .term-slot-card {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-height: 168px;
+  padding: 10px;
   border-radius: 12px;
   border: 1px solid var(--hair);
   background: var(--raise);
@@ -8209,9 +8309,8 @@ textarea.reel-reply-input {
 }
 
 .term-slot-card[aria-pressed="true"] {
-  border-color: var(--blue);
-  background: var(--surface2);
-  box-shadow: 0 0 0 1px var(--blue);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 0.5px var(--ink);
 }
 
 .term-slot-swatch {
@@ -8341,6 +8440,12 @@ textarea.reel-reply-input {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink2);
+  cursor: pointer;
+}
+
+.gate-hook-chip small {
+  font-size: 10px;
+  color: var(--ink3);
 }
 
 .gate-hook-chip .dot {
