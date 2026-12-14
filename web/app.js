@@ -5197,19 +5197,17 @@
         feedPrefsDirty = false
         feedPrefsLoaded = true
         setRowSave('feedPrefs', 'saved')
-        toast('Saved For You words')
         return true
       }
-      setRowSave('feedPrefs', 'error', () => void saveFeedPrefs(rules))
-      toast((res && res.error) || 'Could not save For You words', {bad: true})
+      setRowSave('feedPrefs', 'error', null, String((res && res.error) || 'Reflex isn\u2019t answering.'))
       return false
     } catch {
-      setRowSave('feedPrefs', 'error', () => void saveFeedPrefs(rules))
-      toast('Could not save For You words', {bad: true})
+      setRowSave('feedPrefs', 'error', null, 'Reflex isn\u2019t answering.')
       return false
     } finally {
       feedPrefsBusy = false
-      if (activeTab === 'settings') render(true)
+      if (document.activeElement && document.activeElement.id === 'feedPrefsRules') paintFeedPrefs()
+      else if (activeTab === 'settings') render(true)
     }
   }
 
@@ -5697,6 +5695,13 @@
     '`journalctl --user -u reflexd`',
   ]
 
+  const KEPT_RAIL = [
+    '~/.local/share/reflex/settings.json (openIn, notifyWaiting, notifyDone, notifyPosts)',
+    'For You words in reflexd\u2019s feed (/api/feed/prefs)',
+    'SUPER+R is one line in ~/.config/hypr/bindings.lua',
+    'the plugin is reflex.rail (omarchy plugin enable reflex.rail)',
+  ]
+
   function appearanceSectionHtml() {
     return `<div class="section"><div class="label">Appearance</div><div class="group">
       <div class="pref-row"><div><b>Appearance</b><span>System follows your Omarchy theme. Only this app changes. Your terminals keep Omarchy\u2019s colours.</span></div>
@@ -5918,7 +5923,14 @@
   // grant: the bind is the whole story), and the exact line to add to
   // ~/.config/hypr/bindings.lua when none is. b is what ask-key holds, from
   // parseAskKey.
+  function askKeycapsHtml(chord) {
+    const keys = String(chord || 'SUPER+R').split('+').filter(Boolean)
+    return keys.map((k) => `<span class="keycap-kit${k.length > 1 ? ' wide' : ''}">${esc(k)}</span>`).join('<span class="keycap-plus">+</span>')
+  }
+
   function renderAskHotkeySection(b) {
+    const ask = `<div class="pref-row"><div><b>Ask bar</b><span>Type a task. Reflex sends it to a fitting agent, or starts one. Reflex itself opens from the Omarchy launcher.</span></div><div class="pref-ctl ask-keys">${askKeycapsHtml(b && b.chord)}</div></div>`
+    if (!b || b.state === 'bound') return `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group">${ask}</div></div>`
     const cmd = (c) => `<code>${esc(c)}</code>`
     const bindLine = (chord) => `o.bind("${chord.split('+').join(' + ')}", "Reflex Ask", { ipc = "reflex.rail.ask" })`
     const copy = (command, label) =>
@@ -5938,15 +5950,14 @@
               : b.state === 'unread'
                 ? 'Your bindings.lua has the Reflex Ask line, but its chord could not be read here: it is whatever that line says.'
                 : `The Ask bar's chord is not recorded yet. Click Install hotkey, or open it with ${openIt}.`
-    const badge = b.state === 'bound' ? `<span class="route-provider-badge">Ready · ${esc(b.chord)}</span>` : '<span class="route-provider-key">Not bound</span>'
     const actionBtn =
       b.state === 'bound'
         ? ''
         : desktopHere()
           ? `<button type="button" class="btn sm primary" data-hotkey-install${hotkeyBusy ? ' disabled' : ''}>${hotkeyBusy ? 'Installing…' : 'Install hotkey'}</button>`
           : copy(line, 'Copy bind')
-    return `<div class="section" data-ask-hotkey><div class="label">Ask hotkey ${badge}</div><div class="group">
-      <div class="pref-row"><div><b>Ask bar</b><span>${stateText}</span></div>${actionBtn}</div>
+    return `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group">${ask}
+      <div class="pref-row"><div><b>Shortcut</b><span>${stateText}</span></div>${actionBtn}</div>
     </div></div>`
   }
 
@@ -6718,62 +6729,117 @@
     ensureSettings()
     const s = currentSettingsObj()
     const railOff = railStatusState && railStatusState.on === false
-    const railPreview = `<div class="rail-preview" aria-hidden="true"><i class="rail-bead blue"></i><i class="rail-bead amber"></i><i class="rail-bead green"></i></div>`
+    const beadAgents = state && Array.isArray(state.agents) ? state.agents : []
+    const beadTone = (a) => {
+      const st = String((a && a.status) || '')
+      return st === 'working' ? 'blue' : st === 'waiting' || st === 'blocked' ? 'amber' : st === 'done' ? 'green' : 'grey'
+    }
+    const railPreview = `<div class="rail-preview" aria-hidden="true">${beadAgents
+      .slice(0, 9)
+      .map((a) => `<i class="rail-bead ${beadTone(a)}"></i>`)
+      .join('')}</div>`
+    const beadCount = `${beadAgents.length} ${beadAgents.length === 1 ? 'bead' : 'beads'}`
+    const phoneOnly = !desktopHere()
     const openInVal =
       typeof s.openIn === 'string' && s.openIn && s.openIn !== 'auto' ? s.openIn : openInPreferred || 'attach'
     const openInMap = new Map()
-    openInMap.set('attach', "Agent's terminal")
+    openInMap.set('attach', 'Its terminal')
     for (const item of openInChoices) {
-      if (item && item.id) openInMap.set(item.id, item.name || item.id)
+      if (item && item.id && item.id !== 'attach') openInMap.set(item.id, item.name || item.id)
     }
     if (!openInMap.has(openInVal)) openInMap.set(openInVal, openInVal)
     const openInOpts = [...openInMap.entries()]
-    const notifyDisabled = daemonSettingsBusy || railOff
+    const notifyDisabled = railOff
+    const offWhy = 'Nothing notifies while the rail is off the bar.'
     const nWaiting = s.notifyWaiting !== false
     const nDone = s.notifyDone !== false
     const nPosts = s.notifyPosts !== false
     const rulesVal = String(feedPrefsRules || '')
     let h = `<div class="section" data-rail-section><div class="label">In the bar</div><div class="group">
       <div class="pref-row">
-        <div><b>${railOff ? 'Not on the bar' : 'Showing on the Omarchy bar'}</b><span>${esc(
+        <div><b>${railOff ? 'Not on the bar' : `On the bar \u00b7 ${beadCount}`}</b><span>${esc(
           railOff
-            ? railStatusState?.reason || 'The reflex.rail plugin is not active in Omarchy right now.'
-            : 'Draws one bead per live agent; reflexd owns the state it shows.',
+            ? 'Put it back and the bar reloads for a moment.'
+            : 'One bead per agent. Blue working, amber waiting, green done, grey idle.',
         )}</span></div>
         <div class="pref-ctl">
-          ${railOff ? `<button type="button" class="btn sm primary" data-rail-enable${railStatusBusy ? ' disabled' : ''}>${railStatusBusy ? 'Restoring…' : 'Put it back'}</button>` : railPreview}
-          <button type="button" class="btn sm" data-rail-refresh${railStatusBusy ? ' disabled' : ''}>${railStatusBusy ? 'Checking…' : 'Check'}</button>
+          ${railOff ? `${phoneOnly ? '<span class="row-save">Only on the desktop itself.</span>' : ''}<button type="button" class="btn sm primary" data-rail-enable${railStatusBusy || phoneOnly ? ' disabled' : ''}>${railStatusBusy ? 'Putting it back…' : 'Put it back'}</button>` : railPreview}
         </div>
       </div>
       <div class="pref-row">
-        <div><b>A bead’s click opens</b><span>Terminal or app used when clicking an agent from the bar.</span></div>
-        <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal)}<button type="button" class="btn sm" data-open-in-refresh>Refresh</button>${rowSaveHtml('openIn')}</div>
+        <div><b>A bead\u2019s click opens</b><span>A waiting bead always opens Peek. Right-click a bead for the rest.</span></div>
+        <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal)}${rowSaveHtml('openIn')}</div>
       </div>
     </div></div>`
-    if (linuxHubHere() && askBound) h += renderAskHotkeySection(askBound)
-    else h += `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group"><div class="pref-row"><div><b>Shortcut</b><span>Opens the Ask bar anywhere on your desktop.</span></div><span class="keycap-omarchy">SUPER + R</span></div></div></div>`
+    h += renderAskHotkeySection(askBound)
     h += `
     <div class="section" data-rail-notifications><div class="label">Notifications</div><div class="group">
-      <div class="pref-row"><div><b>Waiting</b><span>Desktop notification when an agent needs your input.</span></div>
+      <div class="pref-row"><div><b>When an agent is waiting</b><span>${railOff ? offWhy : 'Its question in a notification. Answer it in Peek.'}</span></div>
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyWaiting"', nWaiting, {disabled: notifyDisabled, label: 'Waiting notifications'})}${rowSaveHtml('notifyWaiting')}</div>
       </div>
-      <div class="pref-row"><div><b>Finished</b><span>Desktop notification when a session completes a task.</span></div>
+      <div class="pref-row"><div><b>When an agent finishes</b><span>${railOff ? offWhy : 'Its last reply. Never for the terminal you\u2019re looking at.'}</span></div>
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyDone"', nDone, {disabled: notifyDisabled, label: 'Finished notifications'})}${rowSaveHtml('notifyDone')}</div>
       </div>
-      <div class="pref-row"><div><b>For You posts</b><span>Desktop notification when an agent posts a new report or summary.</span></div>
+      <div class="pref-row"><div><b>When an agent posts for you</b><span>${railOff ? offWhy : 'A new post in For You.'}</span></div>
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyPosts"', nPosts, {disabled: notifyDisabled, label: 'For You posts notifications'})}${rowSaveHtml('notifyPosts')}</div>
       </div>
     </div></div>
-    <div class="section" data-feed-prefs><div class="label">For You words</div><div class="group" style="padding:14px">
-      <div style="margin-bottom:8px"><b>Steering words</b><span style="display:block;font-size:12.5px;color:var(--ink2)">Topics or instructions used to rank and tailor For You cards.</span></div>
-      <textarea id="feedPrefsRules" class="set-textarea" maxlength="1200" placeholder="e.g. highlight test failures, security reviews, and UI regressions…">${esc(rulesVal)}</textarea>
+    <div class="section" data-feed-prefs><div class="label">For You</div><div class="group" style="padding:14px">
+      <div style="margin-bottom:8px"><b>What For You should show</b><span id="feedPrefsDetail" class="feed-prefs-detail" style="display:block;font-size:12.5px;color:var(--ink2)">${feedPrefsDetailInner()}</span></div>
+      <textarea id="feedPrefsRules" class="set-textarea${feedPrefsFailed() ? ' is-amber' : ''}" maxlength="1200" placeholder="Questions and failing tests first. Skip lint and formatting.">${esc(rulesVal)}</textarea>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
         <span id="feedPrefsCount" style="font:500 11.5px var(--mono);color:var(--ink3)">${rulesVal.length} / 1200</span>
-        <div class="pref-ctl">${rowSaveHtml('feedPrefs')}<button type="button" class="btn sm primary" data-feed-prefs-save${feedPrefsBusy ? ' disabled' : ''}>${feedPrefsBusy ? 'Saving…' : 'Save'}</button></div>
+        <div class="pref-ctl" id="feedPrefsStatus">${feedPrefsStatusInner()}</div>
       </div>
     </div></div>
-    ${keptDisclosureHtml('rail', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/feed-prefs.json', '~/.config/hypr/bindings.lua'])}`
+    ${keptDisclosureHtml('rail', KEPT_RAIL)}`
     return h
+  }
+
+  function feedPrefsFailed() {
+    const e = rowSaveState.get('feedPrefs')
+    return Boolean(e && e.state === 'error')
+  }
+
+  function feedPrefsDetailInner() {
+    const e = rowSaveState.get('feedPrefs')
+    if (e && e.state === 'error') {
+      return `<span class="is-amber">Couldn't save: ${esc(e.reason || 'Reflex isn\u2019t answering.')} Your words stay here.</span>`
+    }
+    return 'In your own words. Reflex uses them to pick and rank posts.'
+  }
+
+  function feedPrefsStatusInner() {
+    const e = rowSaveState.get('feedPrefs')
+    if (!e || e.state === 'error') return ''
+    return rowSaveHtml('feedPrefs')
+  }
+
+  function paintFeedPrefs() {
+    const detail = $('feedPrefsDetail')
+    if (detail) detail.innerHTML = feedPrefsDetailInner()
+    const status = $('feedPrefsStatus')
+    if (status) status.innerHTML = feedPrefsStatusInner()
+    const ta = $('feedPrefsRules')
+    if (ta) ta.classList.toggle('is-amber', feedPrefsFailed())
+  }
+
+  let feedPrefsTimer = null
+
+  function scheduleFeedPrefsSave() {
+    if (feedPrefsTimer) clearTimeout(feedPrefsTimer)
+    feedPrefsTimer = setTimeout(() => {
+      feedPrefsTimer = null
+      if (feedPrefsDirty) void saveFeedPrefs(feedPrefsRules)
+    }, 1000)
+  }
+
+  function flushFeedPrefsSave() {
+    if (feedPrefsTimer) {
+      clearTimeout(feedPrefsTimer)
+      feedPrefsTimer = null
+    }
+    if (feedPrefsDirty) void saveFeedPrefs(feedPrefsRules)
   }
 
   // Board 15g: Projects (default harness tiles, Roots segmented + Add/Pick, Ask-bar folders, New projects, Rebuild)
@@ -11452,6 +11518,7 @@
     }
   })
   document.addEventListener('focusout', (e) => {
+    if (e.target && e.target.id === 'feedPrefsRules') flushFeedPrefsSave()
     syncFeedDraftFocusPlayback(e)
     if (activeTab === 'feed') {
       const draft = e.target?.closest?.('[data-feed-draft]') || null
@@ -12522,10 +12589,6 @@
       if (entry && typeof entry.retryFn === 'function') entry.retryFn()
       return
     }
-    if (target.closest('[data-rail-refresh]')) {
-      void refreshRailStatus(true)
-      return
-    }
     if (target.closest('[data-rail-enable]')) {
       if (railStatusBusy) return
       railStatusBusy = true
@@ -12544,14 +12607,6 @@
         railStatusBusy = false
         render(true)
       }
-      return
-    }
-    if (target.closest('[data-open-in-refresh]')) {
-      void refreshOpenInList(true)
-      return
-    }
-    if (target.closest('[data-feed-prefs-save]')) {
-      void saveFeedPrefs(feedPrefsRules)
       return
     }
 
@@ -13437,6 +13492,7 @@
       feedPrefsDirty = true
       const cnt = $('feedPrefsCount')
       if (cnt) cnt.textContent = `${feedPrefsRules.length} / 1200`
+      scheduleFeedPrefsSave()
     } else if (el.id === 'setSearch') {
       settingsQuery = el.value
       filterSettingsRows()
