@@ -4819,7 +4819,7 @@
 
   function pairFailureLine(text) {
     const t = String(text || '')
-    if (!t || /reach|tailscale|serve|network|lan\b|bind|wi-?fi/i.test(t)) {
+    if (/can.?t reach this machine/i.test(t)) {
       return 'Couldn’t make a code. Reflex isn’t reachable from a phone yet. Turn on Let your phone reach Reflex.'
     }
     return 'Couldn’t make a code. ' + (t.split('\n').find((l) => l.trim()) || '').trim()

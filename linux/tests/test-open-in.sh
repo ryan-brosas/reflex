@@ -335,4 +335,74 @@ reset
 "$subject" --shell --machine vps || fail "remote --shell exited $?"
 waitfor 'xdg-terminal-exec [--app-id=reflex.t9x]' || fail "remote shell terminal: $(cat "$LOG")"
 
+# A machine without xdg-terminal-exec: only what can run is listed, and a
+# kept emulator (or the first installed one) opens the shell. Each case gets a
+# PATH of its own holding the stubs it names and the real tools the script
+# needs, so no emulator of the host leaks in.
+mkpath() { # mkpath DIR STUB... : stubs from $d/bin, plus the real tools
+  mkdir -p "$1"
+  dir=$1
+  shift
+  for s in "$@"; do ln -s "$d/bin/$s" "$dir/$s"; done
+  for tool in sh jq awk cut grep head tail setsid mkdir mv cat sleep sed tr basename dirname rm sort uniq wc env; do
+    p=$(command -v "$tool" 2> /dev/null || true)
+    case $p in /*) [ -e "$dir/$tool" ] || ln -s "$p" "$dir/$tool" ;; esac
+  done
+}
+base_stubs="myedit nvim omarchy-launch-editor code cursor zed windsurf subl xdg-open hc reflex-attach log-argv"
+# shellcheck disable=SC2086 # one word per stub
+mkpath "$d/p-none" $base_stubs
+# shellcheck disable=SC2086
+mkpath "$d/p-kitty" $base_stubs kitty
+# shellcheck disable=SC2086
+mkpath "$d/p-foot-kitty" $base_stubs foot kitty
+# shellcheck disable=SC2086
+mkpath "$d/p-xte" $base_stubs xdg-terminal-exec
+# shellcheck disable=SC2086
+mkpath "$d/p-noedit-kitty" myedit nvim xdg-open hc reflex-attach log-argv kitty
+
+ids() { jq -r '[.targets[].id] | join(" ")'; }
+shape='.targets | all(has("id") and has("name") and has("kind"))'
+
+out=$(PATH="$d/p-none" "$subject" --list) || fail "--list with no terminal exited $?"
+printf '%s' "$out" | jq -e "$shape" > /dev/null || fail "--list shape with no terminal: $out"
+got=$(printf '%s' "$out" | ids)
+[ "$got" = "attach files editor code cursor zed windsurf subl" ] || fail "--list with no terminal lists: $got"
+
+out=$(PATH="$d/p-kitty" "$subject" --list) || fail "--list with kitty only exited $?"
+got=$(printf '%s' "$out" | ids)
+[ "$got" = "attach files editor code cursor zed windsurf subl shell" ] || fail "--list with kitty only lists: $got"
+
+out=$(PATH="$d/p-noedit-kitty" "$subject" --list) || fail "--list without omarchy-launch-editor exited $?"
+got=$(printf '%s' "$out" | ids)
+[ "$got" = "attach files shell" ] || fail "--list with a terminal but no launcher lists: $got"
+
+out=$(PATH="$d/p-xte" "$subject" --list) || fail "--list with xdg-terminal-exec exited $?"
+got=$(printf '%s' "$out" | ids)
+[ "$got" = "attach files editor nvim code cursor zed windsurf subl shell" ] || fail "--list with xdg-terminal-exec lists: $got"
+
+# The saved emulator opens the shell when xdg-terminal-exec is missing.
+printf '{"preferred":"kitty"}\n' > "$REFLEX_DATA/open-in.json"
+reset
+PATH="$d/p-foot-kitty" "$subject" --preferred t7 || fail "kept kitty, no xdg-terminal-exec, exited $?"
+waitfor 'kitty [--directory] [/home/me/My Projects]' || fail "kept kitty did not open: $(cat "$LOG")"
+if seen 'foot ['; then fail "foot opened over the kept kitty: $(cat "$LOG")"; fi
+# A kept emulator that is gone: the first installed one.
+printf '{"preferred":"alacritty"}\n' > "$REFLEX_DATA/open-in.json"
+reset
+PATH="$d/p-foot-kitty" "$subject" --preferred t7 || fail "gone alacritty, no xdg-terminal-exec, exited $?"
+waitfor 'foot [--working-directory=/home/me/My Projects]' || fail "first installed emulator did not open: $(cat "$LOG")"
+# The shell flag takes the same road, and nothing installed says so.
+reset
+PATH="$d/p-kitty" "$subject" --shell t7 || fail "--shell with kitty only exited $?"
+waitfor 'kitty [--directory] [/home/me/My Projects]' || fail "--shell fallback: $(cat "$LOG")"
+reset
+if PATH="$d/p-none" "$subject" --shell t7 2> "$d/err"; then fail "--shell with no terminal exited 0"; fi
+grep -q 'no terminal installed' "$d/err" || fail "no-terminal message: $(cat "$d/err")"
+# With xdg-terminal-exec it stays the launcher, whatever emulator was kept.
+printf '{"preferred":"kitty"}\n' > "$REFLEX_DATA/open-in.json"
+reset
+PATH="$d/p-xte:$d/p-kitty" "$subject" --preferred t7 || fail "kept kitty with xdg-terminal-exec exited $?"
+waitfor 'xdg-terminal-exec [--app-id=reflex.shell]' || fail "launcher not used: $(cat "$LOG")"
+
 echo "ok: open in"

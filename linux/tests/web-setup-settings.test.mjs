@@ -1750,6 +1750,26 @@ test('Phone: Reach reads the board lines, the pair sheet closes on Done, and a p
   expect(w.shell.innerHTML).not.toContain('data-pair-sheet')
 })
 
+test('Phone: a pair failure that is not about reach keeps reflex-pair\'s own first line', async () => {
+  const cases = [
+    ['Reflex is not running. Start it: systemctl --user start reflexd', 'Couldn’t make a code. Reflex is not running. Start it: systemctl --user start reflexd'],
+    ['Could not stop Tailscale Serve port 443; run: tailscale serve --https=443 off', 'Couldn’t make a code. Could not stop Tailscale Serve port 443; run: tailscale serve --https=443 off'],
+    ['reflex-pair not found.', 'Couldn’t make a code. reflex-pair not found.'],
+  ]
+  for (const [text, line] of cases) {
+    const w = await bootWebApp({
+      hubOs: 'linux',
+      state: SAMPLE_STATE,
+      remote: {on: true, bind: '127.0.0.1', port: 47823, url: '', tailnet: false, pairing: false},
+      answers: {pair: {ok: false, text}},
+    })
+    await w.openPane('phone')
+    await clickTarget(w, 'data-pair-now')
+    expect(w.shell.innerHTML).toContain(line)
+    expect(w.shell.innerHTML).not.toContain('isn’t reachable from a phone')
+  }
+})
+
 test('Phone: Tailscale HTTPS shows its port, Copy address and Turn off, and amber fixes when it cannot start', async () => {
   const on = await bootWebApp({
     hubOs: 'linux',
