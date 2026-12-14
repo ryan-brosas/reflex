@@ -8429,3 +8429,8 @@ textarea.reel-reply-input {
 .pair-check { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: var(--green); color: #04201d; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; }
 .row-error-line { margin: 0 14px 10px; }
 .prof-save { padding: 0 14px 8px; min-height: 0; }
+.set-subhits { padding: 0 6px 4px 30px; }
+.set-subhit { font-size: 11.5px; color: var(--ink3); padding: 3px 8px; }
+.set-subhit b { color: var(--ink); font-weight: 600; }
+.row-flash { animation: row-flash 1.2s ease-out; }
+@keyframes row-flash { 0%, 70% { background: color-mix(in srgb, var(--blue) 10%, transparent); } 100% { background: transparent; } }

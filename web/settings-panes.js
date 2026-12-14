@@ -233,7 +233,32 @@
     if (!pane) return false
     const q = norm(query)
     if (!q) return true
-    return norm(pane.title).includes(q) || norm(pane.keywords).includes(q) || norm(pane.blurb).includes(q)
+    return (
+      norm(pane.title).includes(q) ||
+      norm(pane.keywords).includes(q) ||
+      norm(pane.blurb).includes(q) ||
+      (ROW_LABELS[pane.id] || []).some((l) => norm(l).includes(q))
+    )
+  }
+
+  const ROW_LABELS = {
+    general: ['Start with login', 'Background daemon', 'Start herdr-core automatically', 'Appearance', 'Mode', 'Battery floor', 'Also block idle'],
+    rail: ['Ask bar', 'A bead’s click opens', 'Shortcut', 'Waiting', 'Finished', 'For You posts', 'Steering words'],
+    terminal: ['Terminal colours', 'Import theme…', 'Font', 'Size', 'Optimistic typing', 'Keyboard height', 'Key preview', 'Haptics', 'Key repeat', 'Smart tap zones', 'Fit wide terminals'],
+    routing: ['Extended context (262k)', 'Pick a model', 'Test the model', 'Try routing'],
+    guard: ['Permission Guard'],
+    projects: ['Find folders in', 'Added from the Ask bar', 'New folders go in', 'Folder index'],
+    machines: ['Your machines', 'Move every session', 'Move itself here', 'Take files from this desktop', 'Run commands on this desktop', 'Add a machine'],
+    profiles: ['New sessions start as', 'Accounts', 'Add a profile', 'Start new sessions on'],
+    phone: ['Let your phone reach Reflex', 'Tailscale HTTPS', 'Pair a phone', 'Sign out every phone and browser', 'Sign out this browser'],
+    setup: ['Your setup', 'This desktop', 'Check again', 'Updates', 'About'],
+  }
+
+  function rowHits(pane, query) {
+    const q = norm(query)
+    if (!pane || !q) return []
+    const labels = ROW_LABELS[pane.id] || []
+    return labels.filter((l) => norm(l).includes(q)).slice(0, 2)
   }
 
   function filterPanes(query, linux) {
@@ -637,6 +662,8 @@
     machineStatus,
     machineAdvice,
     setupBoardRows,
+    rowHits,
+    ROW_LABELS,
     aboutVersion,
     daemonLine,
     queueAction,

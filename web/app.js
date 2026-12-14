@@ -5789,7 +5789,7 @@
     toast('reflexd is back')
   }
 
-  function renderSettingsSidebar(rx) {
+  function settingsListHtml(rx) {
     const linux = linuxHubHere()
     const panes = typeof rx.panesForHub === 'function' ? rx.panesForHub(linux) : rx.PANES
     const activePane = (typeof rx.paneById === 'function' ? rx.paneById(settingsNav.pane, linux) : null) || panes[0]
@@ -5797,18 +5797,20 @@
     const matched = typeof rx.filterPanes === 'function' ? rx.filterPanes(settingsQuery, linux) : panes
     const ids = new Set(matched.map((p) => p.id))
     const q = String(settingsQuery || '').trim()
+    const mark = (label) => {
+      const i = label.toLowerCase().indexOf(q.toLowerCase())
+      if (i < 0 || !q) return esc(label)
+      return esc(label.slice(0, i)) + '<b>' + esc(label.slice(i, i + q.length)) + '</b>' + esc(label.slice(i + q.length))
+    }
     const row = (p) => {
       const missing = p.id === 'setup' ? setupMissingCount() : 0
       const icoBg = `${p.tint}29`
-      const hitsHtml =
-        q && ids.has(p.id) && p.keywords
-          ? `<div class="set-subhits">${p.keywords
-              .split(/\s+/)
-              .filter((kw) => kw.toLowerCase().includes(q.toLowerCase()))
-              .slice(0, 2)
-              .map((kw) => `<button type="button" class="set-subhit" data-set-pane="${esc(p.id)}"><span>${esc(kw)}</span></button>`)
-              .join('')}</div>`
-          : ''
+      const hits = q && ids.has(p.id) && typeof rx.rowHits === 'function' ? rx.rowHits(p, q) : []
+      const hitsHtml = hits.length
+        ? `<div class="set-subhits">${hits
+            .map((l) => `<button type="button" class="set-subhit" data-set-pane="${esc(p.id)}" data-set-row="${esc(l)}"><span>${mark(l)}</span></button>`)
+            .join('')}</div>`
+        : ''
       return `<button type="button" class="set-row" data-set-pane="${esc(p.id)}" role="tab" aria-selected="${p.id === activeId}"${ids.has(p.id) ? '' : ' hidden'}>
         <span class="set-ico" style="background:${esc(icoBg)};color:${esc(p.tint)}" aria-hidden="true">${paneIconSvg(p.icon || p.id)}</span>
         <span class="set-row-title">${esc(p.title)}</span>${
@@ -5816,6 +5818,12 @@
         }
       </button>${hitsHtml}`
     }
+    return `${panes.map(row).join('')}
+        <div class="set-none" id="setNoMatch"${ids.size ? ' hidden' : ''}><span data-set-none-text>No settings match “${esc(settingsQuery)}”</span><div class="set-search-hint">Try awake, key, phone or theme.</div></div>`
+  }
+
+  function renderSettingsSidebar(rx) {
+    const q = String(settingsQuery || '').trim()
     return `<aside class="set-side" aria-label="Settings">
       <label class="set-search">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m16.5 16.5 4.5 4.5"/></svg>
@@ -5824,8 +5832,7 @@
       </label>
       ${settingsIdentityHtml()}
       <nav class="set-list" id="setList" role="tablist" aria-label="Settings panes">
-        ${panes.map(row).join('')}
-        <div class="set-none" id="setNoMatch"${ids.size ? ' hidden' : ''}>No settings match “${esc(settingsQuery)}”<div class="set-search-hint">Try awake, key, phone or theme.</div></div>
+        ${settingsListHtml(rx)}
       </nav>
     </aside>`
   }
@@ -5833,14 +5840,17 @@
   function settingsShell(rx, pane, body) {
     const backOff = settingsNav.back.length ? '' : ' disabled'
     const fwdOff = settingsNav.forward.length ? '' : ' disabled'
+    const paneTitle = (id) => (rx.paneById(id, linuxHubHere()) || {}).title || ''
+    const backTip = settingsNav.back.length ? 'Back to ' + paneTitle(settingsNav.back[settingsNav.back.length - 1]) : 'Back'
+    const fwdTip = settingsNav.forward.length ? 'Forward to ' + paneTitle(settingsNav.forward[settingsNav.forward.length - 1]) : 'Forward'
     const icoBg = `${pane.tint}29`
     return `<div class="settings" data-settings data-pane="${esc(pane.id)}">
       ${renderSettingsSidebar(rx)}
       <section class="set-pane" role="tabpanel" aria-labelledby="setPaneTitle">
         <div class="set-head">
           <div class="set-steps">
-            <button type="button" class="set-step back" data-set-back aria-label="Back" title="Back"${backOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
-            <button type="button" class="set-step" data-set-forward aria-label="Forward" title="Forward"${fwdOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+            <button type="button" class="set-step back" data-set-back aria-label="${esc(backTip)}" title="${esc(backTip)}"${backOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+            <button type="button" class="set-step" data-set-forward aria-label="${esc(fwdTip)}" title="${esc(fwdTip)}"${fwdOff}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
           </div>
           <span class="set-head-ico" style="background:${esc(icoBg)};color:${esc(pane.tint)}" aria-hidden="true">${paneIconSvg(pane.icon || pane.id)}</span>
           <div class="set-heading">
@@ -5856,20 +5866,31 @@
   // The search narrows the sidebar as you type, without re-rendering (a
   // re-render would drop the field's focus); the open pane stays open, as the
   // Mac's List keeps its selection while its rows filter.
+  function flashSettingsRow(label) {
+    const shell = $('shell')
+    if (!shell || !shell.querySelectorAll) return
+    const want = String(label || '').trim().toLowerCase()
+    const cands = shell.querySelectorAll('.set-body .pref-row, .set-body .label, .set-body .machine-card, .set-body .prof-detail')
+    for (const el of cands) {
+      const b = el.querySelector ? el.querySelector('b') : null
+      const text = String((b || el).textContent || '').trim().toLowerCase()
+      if (text === want || (!b && text.startsWith(want))) {
+        el.scrollIntoView?.({behavior: 'smooth', block: 'center'})
+        el.classList?.add('row-flash')
+        setTimeout(() => el.classList?.remove('row-flash'), 1200)
+        return
+      }
+    }
+  }
+
   function filterSettingsRows() {
     const rx = settingsRegistry()
     const shell = $('shell')
     const list = shell && shell.querySelector ? shell.querySelector('#setList') : null
     if (!rx || !list) return
-    const ids = new Set(rx.filterPanes(settingsQuery, linuxHubHere()).map((p) => p.id))
-    for (const row of list.querySelectorAll('[data-set-pane]')) row.hidden = !ids.has(row.dataset.setPane)
+    list.innerHTML = settingsListHtml(rx)
     const clr = shell.querySelector('[data-set-search-clear]')
     if (clr) clr.hidden = !String(settingsQuery || '').trim()
-    const none = shell.querySelector('#setNoMatch')
-    if (none) {
-      none.hidden = ids.size > 0
-      none.textContent = `No settings match “${settingsQuery}”`
-    }
   }
 
   // The Ask hotkey (SettingsView-1.4, Hotkey-1.1): the chord install.sh bound,
@@ -11390,6 +11411,17 @@
   })
 
   document.addEventListener('keydown', (e) => {
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && activeTab === 'settings' && !e.target?.closest?.('input, textarea, select')) {
+      const rx = settingsRegistry()
+      const dir = e.key === 'ArrowLeft' ? 'back' : 'forward'
+      if (rx && settingsNav[dir].length) {
+        e.preventDefault()
+        settingsNav = rx.travel(settingsNav, dir, linuxHubHere())
+        render(true)
+        window.scrollTo?.(0, 0)
+      }
+      return
+    }
     // Mac InboxView.swift:1755 — in the composer Return sends, Shift+Return
     // starts another line, and ⌘/Ctrl+Return sends and resolves even when the
     // post has media or the comments sheet is open. Option+Return is left alone.
@@ -12341,6 +12373,7 @@
         render(true)
         afterPaneOpen()
         window.scrollTo?.(0, 0)
+        if (setPaneBtn.dataset.setRow) setTimeout(() => flashSettingsRow(setPaneBtn.dataset.setRow), 0)
       }
       return
     }

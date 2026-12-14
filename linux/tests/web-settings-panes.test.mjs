@@ -458,3 +458,11 @@ test('setupBoardRows keeps the board rows, drops boat and instabox sandboxes, an
   expect(rows[5]).toMatchObject({detail: 'Not on the bar. Put it back in Rail.', action: 'rail'})
   expect(rows[6].detail).toBe('Installed for claude and pi.')
 })
+
+test('rowHits gives up to two row labels, and a row label alone finds its pane', () => {
+  const machines = S.paneById('machines', true)
+  expect(S.rowHits(machines, 'move')).toEqual(['Move every session', 'Move itself here'])
+  expect(S.rowHits(machines, '')).toEqual([])
+  expect(S.filterPanes('folder index', true).map((p) => p.id)).toEqual(['projects'])
+  expect(S.filterPanes('vpn', true)).toEqual([])
+})

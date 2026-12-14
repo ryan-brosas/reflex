@@ -1734,3 +1734,24 @@ test('Setup: Updates shows inline results, no Reflex button, no boat or instabox
   expect(w.shell.innerHTML).toContain('It ran, but jev-fabric is still 0.9.0.')
   expect(w.shell.innerHTML).toContain('>Try again<')
 })
+
+test('Settings search: sub-hits follow typing, the no-match hint stays, and back and forward name their pane', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP})
+  await w.openPane('general')
+  const list = {innerHTML: ''}
+  const baseQuery = w.shell.querySelector
+  w.shell.querySelector = (sel) => (sel === '#setList' ? list : baseQuery(sel))
+  await w.shell.dispatch('input', {target: {id: 'setSearch', value: 'move'}})
+  expect(list.innerHTML).toContain('data-set-row="Move every session"')
+  expect(list.innerHTML).toContain('<b>Move</b> every session')
+  await w.shell.dispatch('input', {target: {id: 'setSearch', value: 'vpn'}})
+  expect(list.innerHTML).not.toContain('data-set-row=')
+  expect(list.innerHTML).toContain('No settings match “vpn”')
+  expect(list.innerHTML).toContain('<div class="set-search-hint">Try awake, key, phone or theme.</div>')
+  await w.shell.dispatch('input', {target: {id: 'setSearch', value: ''}})
+  await w.openPane('machines')
+  await w.openPane('routing')
+  await clickTarget(w, 'data-set-back')
+  expect(w.shell.innerHTML).toContain('title="Back to General"')
+  expect(w.shell.innerHTML).toContain('title="Forward to Routing"')
+})
