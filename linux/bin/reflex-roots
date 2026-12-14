@@ -273,6 +273,7 @@ build_setup_json() {
   command -v jq >/dev/null 2>&1 || die "needs jq"
   _now=$(date +%s 2>/dev/null || printf '0')
   _user=$(account_name)
+  _host=$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || printf '')
   _roots_raw=$(effective_roots)
   _mode='explicit'
   case $_roots_raw in
@@ -300,6 +301,8 @@ build_setup_json() {
   jq -nc \
     --argjson at "$_now" \
     --arg user "$_user" \
+    --arg host "$_host" \
+    --arg home "$HOME" \
     --arg rootsMode "$_mode" \
     --arg rootsRaw "$_roots_raw" \
     --argjson roots "$_roots_json" \
@@ -311,6 +314,8 @@ build_setup_json() {
     '{
       at: $at,
       user: $user,
+      host: $host,
+      home: $home,
       rootsMode: $rootsMode,
       rootsRaw: $rootsRaw,
       roots: $roots,

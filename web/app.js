@@ -613,6 +613,9 @@
   let machineBusy = ''
   let confirmMachineRemove = ''
   let moveBusy = false
+  let moveLines = []
+  let machineMenuFor = ''
+  let machineRemoveError = ''
   let profilesPollTimer = null
   let profilesRefreshing = false
   let pairResult = null
@@ -6279,7 +6282,7 @@
     // Machines (Linux): the machines hc dials, and the one command that adds
     // another. Adding one is a command here, not a daemon feature (ADR 0002).
     if (linuxHubHere()) {
-      if (wants('machines')) h += renderMachinesSection() + renderApprovalsSection()
+      if (wants('machines')) h += renderMachinesSection()
     } else if (wants('machines')) {
       h += renderMachinesNoteSection()
     }
@@ -6312,6 +6315,12 @@
     if (daemonSettings && daemonSettings.settings && typeof daemonSettings.settings === 'object') return daemonSettings.settings
     if (approvals && approvals.settings && typeof approvals.settings === 'object') return approvals.settings
     return {}
+  }
+
+  function machineAdviceOf(res, host) {
+    const rx = settingsRegistry()
+    if (rx && typeof rx.machineAdvice === 'function') return rx.machineAdvice(res, host)
+    return {ok: Boolean(res && res.ok), text: String((res && res.text) || ''), cmd: ''}
   }
 
   function isUnsupportedActionResult(res) {
@@ -6414,6 +6423,7 @@
     const rx = approvalsRegistry()
     if (!rx || !Object.prototype.hasOwnProperty.call(rx.APPROVALS, key)) return
     approvalsError = ''
+    setRowSave(key, 'saving')
     let res = null
     try {
       res = await api('/api/settings', {[key]: String(value)})
@@ -6425,9 +6435,11 @@
       const snap = {settings: res.settings, local: res.local !== false, at: Date.now()}
       approvals = snap
       daemonSettings = snap
+      setRowSave(key, 'saved')
     } else if (res && res.ok === false) {
       approvalsError = String(res.error || 'reflexd refused that value.')
     }
+    if (!res || res.ok === false) setRowSave(key, 'error', () => void saveApproval(key, value))
     render()
   }
 
@@ -6436,188 +6448,131 @@
     if (!rx) return ''
     ensureApprovals()
     const locked = !approvals || approvals.local === false
-    const row = (key, title, help) =>
-      `<div class="pref-row"><div><b>${esc(title)}</b><span>${esc(help)}</span></div>
+    const row = (key, title) =>
+      `<div class="pref-row"><div><b>${esc(title)}</b></div>
         <div class="pref-ctl">${setSelectHtml(`data-approval="${key}"`, rx.APPROVALS[key] || [], approvalOf(key), {disabled: locked})}${rowSaveHtml(key)}</div>
       </div>`
     const foot = rx.approvalFooter(approvalOf('runApproval'))
     let h = '<div class="section"><div class="label">What agents elsewhere may do</div><div class="group">'
-    h += row(
-      'moveApproval',
-      'Move itself',
-      'reflex move self: Peek shows Move, and Not Now. Moves a running session onto this desktop.',
-    )
-    h += row(
-      'fileApproval',
-      'Take files from this desktop',
-      'reflex home fetch and ls: Peek shows Send or Show, and Not Now. Files go to the same ~ path there.',
-    )
-    h += row(
-      'runApproval',
-      'Run commands on this desktop',
-      'reflex home run: Peek shows the command with Run, and Not Now, and its output and exit code go back. Always allow includes sandboxes Reflex made, so what an agent there read could steer what runs here.',
-    )
+    h += row('moveApproval', 'Move itself here')
+    h += row('fileApproval', 'Take files from this desktop')
+    h += row('runApproval', 'Run commands on this desktop')
     h += `<div class="pref-row"><div><span${foot.warn ? ' style="color:var(--amber)"' : ''}>${esc(foot.text)}</span></div></div>`
     if (approvals && approvals.local === false) {
       h += '<div class="pref-row"><div><span>Change this on the desktop itself.</span></div></div>'
     }
     if (approvalsError) h += `<div class="pref-row"><div><span>${esc(approvalsError)}</span></div></div>`
-    return h + '</div></div>' + keptDisclosureHtml('machines', ['~/.local/share/reflex/settings.json', '~/.local/share/reflex/machines.json', '~/.config/herdr/machines.json'])
+    return h + '</div></div>'
   }
 
   function renderMachinesSection() {
     ensureFreshConfigForMachines()
     ensureSettings()
-    const mono = 'font-family:var(--mono)'
+    const rx = approvalsRegistry()
     const MACHINE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
     const pickArg = (...xs) => xs.find((x) => typeof x === 'string' && MACHINE_ARG_RE.test(x)) || ''
-    const machineCopyLabel = (kind) => (kind === 'retry' ? 'Copy Try Again' : 'Copy Remove…')
     const rows = machinesState ? machinesState.rows : []
-    const countWord = (n) => (n === 0 ? 'No agents' : n === 1 ? '1 agent' : `${n} agents`)
     const namesOf = (r) => [r.key, r.id, r.label, String(r.target || '').split('@').pop(), r.target].filter(Boolean)
     const agentsOn = (r) => (state?.agents || []).filter((a) => namesOf(r).includes(machineOf(a))).length
     const here = (state?.agents || []).filter((a) => !machineOf(a)).length
-    const hcNote = (r) => {
-      const st = r.state && r.state !== 'connected' && r.state !== 'disconnected' ? r.state : ''
-      if (st && r.why && r.why !== st) return `${st}: ${r.why}`
-      return r.why || st || (r.state && r.state !== 'connected' ? r.state : '')
-    }
-    const details = (r) => {
-      const note = hcNote(r)
-      let primary
-      let extra = ''
-      if (r.enabled === false) {
-        primary = 'Disabled in herdr'
-      } else if (r.link === 'connected') {
-        primary = `Connected · ${countWord(agentsOn(r))}`
-        if (note) extra = `hc says ${note}`
-      } else if (r.link === 'connecting') {
-        primary = 'Connecting…'
-        if (r.why) extra = `hc says ${r.why}`
-      } else if (r.link === 'down') {
-        if (r.reason) {
-          primary = r.reason
-          if (note && note !== r.reason) extra = `hc says ${note}`
-        } else {
-          primary = note || 'Off: its tunnel is down'
-        }
-      } else {
-        primary = note || 'Not connected'
-      }
-      return [primary, extra, r.version ? `version ${r.version}` : ''].filter(Boolean).join(' · ')
-    }
+    const monitorIcon =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>'
+    const serverIcon =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg>'
+    const dotHtml = (tone) => '<span class="machine-dot ' + esc(tone) + '" aria-hidden="true"></span>'
     const cardOf = (r) => {
       const name = r.label || r.id || r.key
-      const chip = r.key && r.key !== name ? `<span class="machine-chip">${esc(r.key)}</span>` : ''
-      const sess = r.session && r.session !== 'default' ? ` · session ${r.session}` : ''
-      const ssh = r.target ? `ssh ${r.target}${sess}` : 'reached through hc, not ssh'
+      const st = rx && typeof rx.machineStatus === 'function' ? rx.machineStatus(r, agentsOn(r)) : {tone: 'idle', text: 'Away', retry: true, busy: false}
+      const sess = r.session && r.session !== 'default' ? ' · session ' + r.session : ''
+      const sub = [r.target ? 'ssh ' + r.target + sess : 'reached through hc', r.version ? 'hc ' + r.version : ''].filter(Boolean).join(' · ')
       const retryArg = pickArg(r.key, r.id)
       const removeArg = pickArg(r.id, r.key)
-      const busyRetry = machineBusy === `retry:${retryArg}`
-      const busyRm = machineBusy === `remove:${removeArg}`
-      const retry =
-        r.enabled === false || !retryArg
-          ? ''
-          : `<button type="button" class="btn sm" data-machine-retry="${esc(retryArg)}" data-fallback-label="${esc(machineCopyLabel('retry'))}"${busyRetry ? ' disabled' : ''}>${busyRetry ? 'Retrying…' : 'Try Again'}</button>`
-      const remove = removeArg
-        ? `<button type="button" class="btn sm danger" data-machine-remove="${esc(removeArg)}" data-fallback-label="${esc(machineCopyLabel('remove'))}"${busyRm ? ' disabled' : ''}>${busyRm ? 'Removing…' : 'Remove…'}</button>`
+      const busyRetry = machineBusy === 'retry:' + retryArg
+      const menuId = removeArg || retryArg
+      const menuOpen = machineMenuFor && machineMenuFor === menuId
+      const action =
+        st.retry && retryArg && r.enabled !== false
+          ? '<button type="button" class="btn sm" data-machine-retry="' + esc(retryArg) + '" data-fallback-label="Copy Reconnect"' + (busyRetry || st.busy ? ' disabled' : '') + '>' + (busyRetry ? 'Reconnecting…' : 'Reconnect') + '</button>'
+          : st.busy
+            ? '<button type="button" class="btn sm" disabled>Reconnect</button>'
+            : ''
+      const menu = menuId
+        ? '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="' + esc(menuId) + '" aria-label="More for ' + esc(name) + '" aria-haspopup="menu" aria-expanded="' + Boolean(menuOpen) + '">⋯</button>' +
+          (menuOpen
+            ? '<div class="machine-menu" role="menu">' +
+              (retryArg && r.enabled !== false ? '<button type="button" role="menuitem" data-machine-retry="' + esc(retryArg) + '" data-fallback-label="Copy Reconnect">Reconnect</button>' : '') +
+              (removeArg ? '<button type="button" role="menuitem" class="danger" data-machine-remove="' + esc(removeArg) + '" data-fallback-label="Copy Remove…">Remove…</button>' : '') +
+              '</div>'
+            : '') +
+          '</div>'
         : ''
-      return `<div class="machine-card machine-row">
-        <div class="machine-card-head"><b>${esc(name)}</b>${chip}</div>
-        <span class="machine-ssh" style="${mono}">${esc(ssh)}</span>
-        <span class="machine-link ${esc(r.link || 'off')}">${esc(details(r))}</span>
-        <div class="machine-card-foot">${retry}${remove}</div>
-      </div>`
+      const spin = st.busy ? '<span class="machine-spin" aria-hidden="true"></span>' : dotHtml(st.tone)
+      return '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + serverIcon + '</span><div class="machine-id"><b>' + esc(name) + '</b><span class="machine-sub">' + esc(sub) + '</span></div>' + menu + '</div>' +
+        '<div class="machine-card-foot"><span class="machine-status ' + esc(st.tone) + '">' + spin + '<span>' + esc(st.text) + '</span></span>' + action + '</div></div>'
     }
     const fromConfig = (m) => {
       const raw = String(serverConfig.machineStates?.[m] || '') || machineOnlineState(m) || 'not connected'
-      const word = raw === 'connected' || raw === 'online' ? 'Connected' : raw === 'connecting' ? 'Connecting…' : raw === 'disconnected' ? 'Off' : raw
-      return `<div class="machine-card machine-row">
-        <div class="machine-card-head"><b>${esc(m)}</b></div>
-        <span class="machine-ssh" style="${mono}">ssh ${esc(m)}</span>
-        <span class="machine-link">${esc(word)}</span>
-      </div>`
+      const ok = raw === 'connected' || raw === 'online'
+      const word = ok ? 'Connected' : raw === 'connecting' ? 'Connecting…' : raw === 'disconnected' ? 'Away · not reachable over ssh' : raw
+      return '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + serverIcon + '</span><div class="machine-id"><b>' + esc(m) + '</b><span class="machine-sub">ssh ' + esc(m) + '</span></div></div><div class="machine-card-foot"><span class="machine-status ' + (ok ? 'ok' : 'idle') + '">' + dotHtml(ok ? 'ok' : 'idle') + '<span>' + esc(word) + '</span></span></div></div>'
     }
-    const thisDesktopCard = `<div class="machine-card machine-row">
-      <div class="machine-card-head"><b>This desktop</b><span class="machine-chip">hub</span></div>
-      <span class="machine-link connected">Connected · ${esc(countWord(here))}</span>
-    </div>`
+    const hostName = String(setupState?.host || '').trim()
+    const thisDesktopCard = '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + monitorIcon + '</span><div class="machine-id"><b>' + esc(hostName || 'This desktop') + '</b><span class="machine-sub">This desktop · Omarchy</span></div></div><div class="machine-card-foot"><span class="machine-status ok">' + dotHtml('ok') + '<span>' + esc(here === 0 ? 'No agents' : here === 1 ? '1 agent' : here + ' agents') + '</span></span></div></div>'
+    const emptyNote = '<div class="machine-empty">No other machine yet. Add one below.</div>'
     const fallbackList = knownMachines()
     const cardsHtml = machinesState
-      ? rows.length
-        ? thisDesktopCard + rows.map(cardOf).join('')
-        : thisDesktopCard + `<div class="machine-card"><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div>`
-      : fallbackList.length
-        ? thisDesktopCard + fallbackList.map(fromConfig).join('')
-        : thisDesktopCard + `<div class="machine-card"><b>No other machine yet</b><span>Its agents and folders show up here once it is added.</span></div>`
+      ? thisDesktopCard + rows.map(cardOf).join('')
+      : thisDesktopCard + fallbackList.map(fromConfig).join('')
+    const noOthers = machinesState ? rows.length === 0 : fallbackList.length === 0
     const moveTargets = [...new Set((serverConfig.machines || []).filter(
       (m) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m) && serverConfig.machineStates?.[m] === 'connected',
     ))]
-    const validMoveOpts = ['.', ...moveTargets]
-    const fromVal = validMoveOpts.includes(moveFromMachine) ? moveFromMachine : '.'
-    const toVal = validMoveOpts.includes(moveToMachine) && moveToMachine !== fromVal
-      ? moveToMachine
-      : validMoveOpts.find((m) => m !== fromVal) || ''
+    const awayTargets = rows
+      .map((r) => pickArg(r.key, r.id))
+      .filter((m, i, a) => m && !moveTargets.includes(m) && a.indexOf(m) === i)
+    const fromVal = moveFromMachine === '.' || moveTargets.includes(moveFromMachine) ? moveFromMachine : '.'
+    const toVal = moveTargets.includes(moveToMachine) || (moveToMachine === '.' && fromVal !== '.') ? moveToMachine : ''
     moveFromMachine = fromVal
     moveToMachine = toVal
-    const moveOptionsFrom = [['.', 'This machine'], ...moveTargets.map((m) => [m, m])]
-    const moveOptionsTo = [...moveTargets.map((m) => [m, m]), ['.', 'This machine']]
-    const moveRow = moveTargets.length
-      ? `<div class="pref-row" data-move-settings>
-        <div><b>Move a machine’s sessions</b><span>Every session on one machine moves to another, each with its project and conversation; a busy one goes when its turn ends.</span></div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${setSelectHtml('id="moveFrom" title="Move sessions from"', moveOptionsFrom, fromVal)}
-          ${setSelectHtml('id="moveTo" title="Move sessions to"', moveOptionsTo, toVal)}
-          <button type="button" class="btn sm primary" data-move-run${moveBusy ? ' disabled' : ''}>${moveBusy ? 'Moving…' : 'Move'}</button>
-        </div>
-      </div>`
+    const fromCount = fromVal === '.' ? here : (state?.agents || []).filter((a) => machineOf(a) === fromVal).length
+    const optHtml = (v, label, cur, disabled) => '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + (disabled ? ' disabled' : '') + '>' + esc(label) + '</option>'
+    const fromSel = '<select class="set-select" id="moveFrom" title="Move sessions from">' + optHtml('.', 'This desktop', fromVal) + moveTargets.map((m) => optHtml(m, m, fromVal)).join('') + '</select>'
+    const toSel = '<select class="set-select" id="moveTo" title="Move sessions to">' + optHtml('', 'Choose…', toVal) + moveTargets.filter((m) => m !== fromVal).map((m) => optHtml(m, m, toVal)).join('') + (fromVal !== '.' ? optHtml('.', 'This desktop', toVal) : '') + awayTargets.map((m) => optHtml(m, m + ' (away)', toVal, true)).join('') + '</select>'
+    const moveReady = Boolean(toVal) && toVal !== fromVal && !moveBusy
+    const moveRow = moveTargets.length || awayTargets.length
+      ? '<div class="section" data-move-settings><div class="label">Sessions</div><div class="group"><div class="pref-row"><div><b>Move every session</b><span>claude, pi, pi-fabric and codex sessions, each with its project and conversation. A busy one moves when its turn ends.</span></div>' +
+        '<div class="move-ctl"><label>From ' + fromSel + '</label><label>To ' + toSel + '</label><button type="button" class="btn sm primary" data-move-run' + (moveReady ? '' : ' disabled') + '>' + (moveBusy ? 'Moving…' : 'Move ' + fromCount) + '</button></div></div>' +
+        (moveLines.length ? '<div class="move-progress" data-move-progress>' + moveLines.map((l) => '<div>' + esc(l) + '</div>').join('') + '</div>' : '') +
+        '</div></div>'
       : ''
-    const s = currentSettingsObj()
-    const defMach = typeof s.defaultMachine === 'string' ? s.defaultMachine : (serverConfig.defaultMachine || '')
-    const machChoices = ['', ...new Set([...knownMachines(), ...(defMach ? [defMach] : [])])]
-    const defaultRow = `<div class="pref-row">
-      <div><b>Default machine</b><span>Where new sessions start when no @machine is named.</span></div>
-      <div class="pref-ctl">${setSelectHtml('data-setting-select="defaultMachine"', machChoices.map((m) => [m, m || 'This desktop']), defMach, {disabled: daemonSettingsBusy})}${rowSaveHtml('defaultMachine')}</div>
-    </div>`
-    const step1Done = Boolean(String(machineAddHost || '').trim())
-    const step2Done = Boolean(machineTestOut && machineTestOut.ok)
-    const addSteps = `<div class="add-machine-steps">
-      <span class="add-step ${step1Done ? 'done' : 'active'}">1. SSH target</span>
-      <span class="add-step ${step2Done ? 'done' : step1Done ? 'active' : ''}">2. Test</span>
-      <span class="add-step ${step2Done ? 'active' : ''}">3. Add</span>
-    </div>`
+    const host = String(machineAddHost || '').trim()
+    const tested = Boolean(machineTestOut && machineTestOut.ok && machineTestOut.host === host && host)
+    const stepRow = (n, title, body) => '<div class="add-step-row"><span class="add-step-n">' + n + '</span><div><b>' + esc(title) + '</b><span>' + esc(body) + '</span></div></div>'
+    const advice = machineTestOut
+      ? '<div class="machine-advice ' + (machineTestOut.ok ? 'ok' : 'warn') + '" data-machine-advice>' + (machineTestOut.ok ? '✓' : '⚠') + ' ' + esc(machineTestOut.text) +
+        (machineTestOut.cmd ? '<div class="machine-advice-cmd"><code>' + esc(machineTestOut.cmd) + '</code><button type="button" class="btn sm" data-copy-cmd="' + esc(machineTestOut.cmd) + '">Copy</button></div>' : '') + '</div>'
+      : ''
+    const addBox = '<div class="section" data-machine-add-box><div class="label">Add a machine</div><div class="group"><div class="add-steps-open">' +
+      stepRow(1, 'Turn on ssh there', 'On Linux, start sshd. On a Mac, Remote Login.') +
+      stepRow(2, 'Let this desktop sign in with a key', "Test tells you if it's missing.") +
+      stepRow(3, 'Add it', 'hc keeps a line to it from then on.') + '</div>' +
+      '<div class="pref-row"><div style="width:100%"><div class="machine-add-form"><input id="machineAddHost" type="text" autocomplete="off" spellcheck="false" placeholder="user@host" value="' + esc(machineAddHost) + '" />' +
+      '<button type="button" class="btn sm" data-machine-test' + (machineBusy === 'test' ? ' disabled' : '') + '>' + (machineBusy === 'test' ? 'Testing…' : 'Test') + '</button>' +
+      '<button type="button" class="btn sm primary teal" data-machine-add' + (machineBusy === 'add' || !tested ? ' disabled' : '') + '>' + (machineBusy === 'add' ? 'Adding…' : 'Add') + '</button></div>' + advice + '</div></div></div></div>'
     const modalHtml = confirmMachineRemove
-      ? `<div class="omarchy-modal-backdrop" data-machine-remove-backdrop><div class="omarchy-modal compact" data-machine-remove-modal role="dialog" aria-modal="true" aria-label="Remove machine">
-          <div class="omarchy-modal-head"><span>Remove ${esc(confirmMachineRemove)}?</span></div>
-          <div class="omarchy-modal-body"><p class="omarchy-modal-msg">Removes <code>${esc(confirmMachineRemove)}</code> from herdr and closes its tunnel. You can add it again later.</p></div>
-          <div class="omarchy-modal-foot">
-            <button type="button" class="omarchy-btn" data-machine-remove-no>Cancel</button>
-            <button type="button" class="omarchy-btn danger" data-machine-remove-yes="${esc(confirmMachineRemove)}"${machineBusy ? ' disabled' : ''}>Remove</button>
-          </div>
-        </div></div>`
+      ? '<div class="omarchy-modal-backdrop" data-machine-remove-backdrop><div class="omarchy-modal compact" data-machine-remove-modal role="dialog" aria-modal="true" aria-label="Remove machine">' +
+        '<div class="omarchy-modal-head"><span>Remove ' + esc(confirmMachineRemove) + '?</span></div>' +
+        '<div class="omarchy-modal-body"><p class="omarchy-modal-msg">hc forgets the connection. Its agents keep running there, and you can add it again.</p>' +
+        (machineRemoveError ? '<div class="machine-advice warn" role="alert" data-machine-remove-error><b>Couldn’t remove it</b> ' + esc(machineRemoveError) + '</div>' : '') + '</div>' +
+        '<div class="omarchy-modal-foot"><button type="button" class="omarchy-btn" data-machine-remove-no>Cancel</button>' +
+        '<button type="button" class="omarchy-btn danger" data-machine-remove-yes="' + esc(confirmMachineRemove) + '"' + (machineBusy ? ' disabled' : '') + '>Remove</button></div></div></div>'
       : ''
-    return `<div class="section"><div class="label">Machines</div><div class="group">
-      <div class="machine-grid">${cardsHtml}</div>
-      ${defaultRow}
-      ${moveRow}
-      <div class="pref-row" data-machine-add-box>
-        <div style="width:100%">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <div><b>Add a machine</b><span>Enable <code>sshd</code> and install your key (<code>ssh-copy-id &lt;host&gt;</code>), then test and add.</span></div>
-            <button type="button" class="btn sm" data-machine-add-toggle aria-expanded="${addMachineOpen}">${addMachineOpen ? 'Hide' : 'Add a machine…'}</button>
-          </div>
-          ${
-            addMachineOpen || machineAddHost || machineTestOut
-              ? `<div style="margin-top:10px">${addSteps}<div class="machine-add-form">
-                  <input id="machineAddHost" type="text" autocomplete="off" spellcheck="false" placeholder="user@host" value="${esc(machineAddHost)}" />
-                  <button type="button" class="btn sm" data-machine-test${machineBusy === 'test' ? ' disabled' : ''}>${machineBusy === 'test' ? 'Testing…' : 'Test'}</button>
-                  <button type="button" class="btn sm primary" data-machine-add${machineBusy === 'add' ? ' disabled' : ''}>${machineBusy === 'add' ? 'Adding…' : 'Add'}</button>
-                </div>${machineTestOut ? `<div class="route-err" style="${machineTestOut.ok ? 'color:var(--green, #40d187)' : ''};margin-top:6px">${esc(machineTestOut.text)}</div>` : ''}</div>`
-              : ''
-          }
-        </div>
-      </div>
-    </div></div>${modalHtml}`
+    return '<div class="section"><div class="label">Your machines</div><div class="group"><div class="machine-grid">' + cardsHtml + '</div>' + (noOthers ? emptyNote : '') + '</div></div>' +
+      moveRow + renderApprovalsSection() + addBox + keptDisclosureHtml('machines', [
+        'settings.json (moveApproval, fileApproval, runApproval)',
+        'machines are hc’s (hc machine ls)',
+        'reflex machine add · reflex-machines-ui --retry | --remove',
+      ]) + modalHtml
   }
 
   // Machines on a page that is not the serving desktop: the Mac app has the
@@ -12762,16 +12717,28 @@
       void runHooksAction('hooksRemove', args)
       return
     }
+    const machMenuBtn = target.closest('[data-machine-menu]')
+    if (machMenuBtn) {
+      const id = machMenuBtn.dataset.machineMenu || ''
+      machineMenuFor = machineMenuFor === id ? '' : id
+      render(true)
+      return
+    }
+    if (machineMenuFor && !target.closest('.machine-menu')) {
+      machineMenuFor = ''
+      render(true)
+    }
     const machRetryBtn = target.closest('[data-machine-retry]')
     if (machRetryBtn) {
       const name = machRetryBtn.dataset.machineRetry
       if (!name || machineBusy) return
+      machineMenuFor = ''
       machineBusy = `retry:${name}`
       render(true)
       try {
         const res = await runAction('machineRetry', [name])
         if (isUnsupportedActionResult(res)) {
-          copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --retry ${name}`, 'Copy Try Again')
+          copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --retry ${name}`, 'Copy Reconnect')
         } else if (res && res.ok) {
           toast(res.text || `Reconnecting ${name}`)
           void refreshMachines()
@@ -12801,11 +12768,14 @@
     const machRmBtn = target.closest('[data-machine-remove]')
     if (machRmBtn) {
       confirmMachineRemove = machRmBtn.dataset.machineRemove || ''
+      machineRemoveError = ''
+      machineMenuFor = ''
       render(true)
       return
     }
     if (target.closest('[data-machine-remove-no]')) {
       confirmMachineRemove = ''
+      machineRemoveError = ''
       render(true)
       return
     }
@@ -12814,21 +12784,23 @@
       const name = machRmYesBtn.dataset.machineRemoveYes
       if (!name || machineBusy) return
       machineBusy = `remove:${name}`
-      confirmMachineRemove = ''
+      machineRemoveError = ''
       render(true)
       try {
         const res = await runAction('machineRemove', [name])
         if (isUnsupportedActionResult(res)) {
+          confirmMachineRemove = ''
           copyCmdFallback(`~/.local/share/reflex/bin/reflex-machines-ui --remove ${name}`, 'Copy Remove…')
         } else if (res && res.ok) {
+          confirmMachineRemove = ''
           toast(res.text || `Removed ${name}`)
           void refreshMachines()
           void refreshConfig()
         } else {
-          toast((res && res.text) || `Could not remove ${name}`, {bad: true})
+          machineRemoveError = String((res && res.text) || `hc would not remove ${name}.`).trim()
         }
       } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : `Could not remove ${name}`, {bad: true})
+        machineRemoveError = err && err.message === 'token' ? 'Sign in again.' : 'Reflex isn’t answering.'
       } finally {
         machineBusy = ''
         render(true)
@@ -12843,7 +12815,8 @@
       render(true)
       try {
         const res = await runAction('machineTest', [host], {timeoutMs: 30000})
-        machineTestOut = {ok: Boolean(res && res.ok), text: (res && res.text) || (res && res.ok ? 'SSH reachable.' : 'SSH test failed.')}
+        const adv = machineAdviceOf(res, host)
+        machineTestOut = {...adv, host}
       } catch (err) {
         machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not test machine.'}
       } finally {
@@ -12855,19 +12828,23 @@
     if (target.closest('[data-machine-add]')) {
       const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
       if (!host || machineBusy) return
+      if (!(machineTestOut && machineTestOut.ok && machineTestOut.host === host)) return
       machineBusy = 'add'
       machineTestOut = null
       render(true)
       try {
-        const res = await runAction('machineAdd', [host], {timeoutMs: 30000})
-        if (res && res.ok) {
+        const res = await runAction('machineAdd', [host], {timeoutMs: 120000})
+        if (res && res.timedOut) {
+          machineTestOut = {ok: true, text: `Adding ${host}… its agents show up as beads as soon as hc reaches it.`, host}
+          void refreshMachines()
+        } else if (res && res.ok) {
           machineAddHost = ''
-          machineTestOut = {ok: true, text: res.text || `Added ${host}.`}
+          machineTestOut = {ok: true, text: `Added ${host}. Its agents show up as beads as soon as hc reaches it.`, host: ''}
           toast(`Added ${host}`)
           void refreshMachines()
           void refreshConfig()
         } else {
-          machineTestOut = {ok: false, text: (res && res.text) || `Could not add ${host}.`}
+          machineTestOut = {...machineAdviceOf(res, host), ok: false, host}
           toast(machineTestOut.text, {bad: true})
         }
       } catch (err) {
@@ -12883,22 +12860,24 @@
       const from = document.getElementById('moveFrom')?.value || moveFromMachine || '.'
       const to = document.getElementById('moveTo')?.value || moveToMachine || ''
       const okName = (v) => v === '.' || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
-      if (!okName(from) || !okName(to) || from === to) {
-        toast('Pick two different machines', {bad: true})
-        return
-      }
+      if (!okName(from) || !okName(to) || !to || from === to) return
+      const label = (m) => (m === '.' ? 'this desktop' : m)
       moveBusy = true
+      moveLines = ['Moving sessions from ' + label(from) + ' to ' + label(to) + '…']
       render(true)
       try {
-        const res = await runAction('move', [from, to], {timeoutMs: 30000})
+        const res = await runAction('move', [from, to], {timeoutMs: 120000})
+        const said = String((res && res.text) || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-6)
         if (res && res.ok) {
-          toast(res.text || `Moved sessions from ${from} to ${to}`)
+          moveLines = said.length ? said : ['Moved sessions from ' + label(from) + ' to ' + label(to) + '.']
           void refreshState()
         } else {
-          toast((res && res.text) || 'Move failed', {bad: true})
+          moveLines = said.length ? said : ['Move failed']
+          toast(moveLines.at(-1), {bad: true})
         }
       } catch (err) {
-        toast(err && err.message === 'token' ? 'Sign in again.' : 'Could not move sessions.', {bad: true})
+        moveLines = [err && err.message === 'token' ? 'Sign in again.' : 'Could not move sessions.']
+        toast(moveLines[0], {bad: true})
       } finally {
         moveBusy = false
         render(true)
@@ -13198,29 +13177,6 @@
       void addRootPath(val)
       return
     }
-    // Settings → Machines → Sessions: the command for the two machines picked,
-    // copied like every other command row.
-    const moveBtn = target.closest('[data-move-command]')
-    if (moveBtn) {
-      const from = document.getElementById('moveFrom')?.value || '.'
-      const to = document.getElementById('moveTo')?.value || ''
-      const okName = (v) => v === '.' || /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
-      const say = (label) => {
-        moveBtn.textContent = label
-        setTimeout(() => {
-          if (moveBtn.isConnected) moveBtn.textContent = 'Copy Command'
-        }, 1200)
-      }
-      if (!okName(from) || !okName(to)) return
-      if (from === to) {
-        say('Pick two machines')
-        return
-      }
-      const text = `~/.local/share/reflex/bin/reflex-move --machine ${from} --to ${to}`
-      if (!navigator.clipboard?.writeText) say('Clipboard unavailable')
-      else navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Copy failed'))
-      return
-    }
     // About's Data folder row: the one action a browser cannot do itself, so
     // it queues ADR 0004's openData and shows why when that fails.
     if (target.closest('[data-open-data]')) {
@@ -13452,20 +13408,13 @@
     if (!el) return
     if (el.id === 'moveFrom') {
       moveFromMachine = el.value
-      if (moveToMachine === moveFromMachine) {
-        const toEl = document.getElementById('moveTo')
-        const next = toEl ? [...toEl.options].find((o) => o.value !== moveFromMachine)?.value || '' : ''
-        moveToMachine = next
-        if (toEl && next) toEl.value = next
-      }
+      if (moveToMachine === moveFromMachine) moveToMachine = ''
+      moveLines = []
+      render(true)
     } else if (el.id === 'moveTo') {
       moveToMachine = el.value
-      if (moveFromMachine === moveToMachine) {
-        const fromEl = document.getElementById('moveFrom')
-        const next = fromEl ? [...fromEl.options].find((o) => o.value !== moveToMachine)?.value || '' : ''
-        moveFromMachine = next
-        if (fromEl && next) fromEl.value = next
-      }
+      moveLines = []
+      render(true)
     }
   })
 

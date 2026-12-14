@@ -558,6 +558,8 @@ dispatch_action() {
     machineAdd)
       ensure_ssh_auth_sock
       madd=$(find_cmd reflex-machine-add) || { write_done_text "$id" false "reflex-machine-add not found."; return 0; }
+      REFLEX_MACHINE_CONNECT_WAIT=${REFLEX_MACHINE_CONNECT_WAIT:-8}
+      export REFLEX_MACHINE_CONNECT_WAIT
       if run_capture "$out" "$madd" --add "$arg0"; then
         write_done "$id" true "$out"
       else

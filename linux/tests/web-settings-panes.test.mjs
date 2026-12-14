@@ -183,17 +183,17 @@ test('a stored approval outside its own key set reads as ask, never as an allow'
   expect(S.approvalValue({moveApproval: 'macs'}, 'moveApproval')).toBe('ask')
 })
 
-test('the trust footer is the Mac sentence, a warning only when commands run unasked', () => {
+test('the trust footer is the board sentence without boat or instabox, a warning only when commands run unasked', () => {
   expect(S.approvalFooter('always')).toEqual({
-    text: 'Commands from boat and instabox sandboxes run here without asking.',
+    text: 'Commands from any machine run here without asking. What an agent there read could steer what runs here.',
     warn: true,
   })
   expect(S.approvalFooter('ask')).toEqual({
-    text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    text: 'Commands from sandboxes ask, unless you choose Always allow.',
     warn: false,
   })
   expect(S.approvalFooter('macs')).toEqual({
-    text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    text: 'Commands from sandboxes ask, unless you choose Always allow.',
     warn: false,
   })
 })
@@ -408,4 +408,34 @@ test('LINUX_PANES defines the 10 Board 15a Linux panes with Permission Guard and
   const nav = S.openPane({pane: 'general', back: [], forward: []}, 'guard', true)
   expect(nav).toEqual({pane: 'guard', back: ['general'], forward: []})
   expect(S.travel(nav, 'back', true)).toEqual({pane: 'general', back: [], forward: ['guard']})
+})
+
+test('machineStatus maps a row to the board status set', () => {
+  expect(S.machineStatus({link: 'connected', state: 'connected'}, 3)).toMatchObject({tone: 'ok', text: '3 agents', retry: false})
+  expect(S.machineStatus({link: 'connected'}, 2)).toMatchObject({tone: 'ok', text: 'herdr tunnel · 2 agents'})
+  expect(S.machineStatus({link: 'connecting'}, 0)).toMatchObject({tone: 'busy', text: 'Connecting…', busy: true})
+  expect(S.machineStatus({link: 'off'}, 0)).toMatchObject({tone: 'idle', text: 'Away · not reachable over ssh', retry: true})
+  expect(S.machineStatus({link: 'down', reason: 'connection timed out'}, 0)).toMatchObject({
+    tone: 'warn',
+    text: "Can't reach it. Is it awake, and on your tailnet?",
+  })
+  expect(S.machineStatus({link: 'down', reason: 'Permission denied (publickey)'}, 0).text).toBe('Sign-in needed there')
+  expect(S.machineStatus({link: 'connected', state: 'error', why: 'hc is too old'}, 0).text).toBe('Its hc needs an update')
+  expect(S.machineStatus({link: 'connected', enabled: false}, 0).text).toBe('Off in hc')
+})
+
+test('machineAdvice turns what reflex-machine-add said into the board advice lines', () => {
+  expect(S.machineAdvice({ok: true, text: 'Tested: signed in'}, 'vps')).toEqual({ok: true, text: 'Signed in, and hc is there. Add it.', cmd: ''})
+  expect(S.machineAdvice({ok: false, text: "That machine doesn't know this one's SSH key yet. Run this once: ssh-copy-id vps"}, 'vps')).toMatchObject({
+    ok: false,
+    cmd: 'ssh-copy-id vps',
+    text: "This desktop's key isn't on it yet. Run the line below once with its password, then Test again.",
+  })
+  expect(S.machineAdvice({ok: false, text: 'Nothing answers SSH on it: sshd is off'}, 'vps').text).toBe(
+    'Nothing answers ssh there. Turn on sshd on that machine.',
+  )
+  expect(S.machineAdvice({ok: false, text: "Can't reach it: is it awake?"}, 'vps').text).toBe(
+    "Can't reach it. Is it awake, and on your network or tailnet?",
+  )
+  expect(S.machineAdvice({ok: false, text: "Signed in, but hc isn't on it. Run this"}, 'vps').text).toBe("Signed in, but hc isn't on it.")
 })

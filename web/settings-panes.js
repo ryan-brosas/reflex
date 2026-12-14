@@ -309,8 +309,66 @@
   // as a warning: "always" runs a sandbox's commands here without asking.
   function approvalFooter(run) {
     return run === 'always'
-      ? {text: 'Commands from boat and instabox sandboxes run here without asking.', warn: true}
-      : {text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.', warn: false}
+      ? {
+          text: 'Commands from any machine run here without asking. What an agent there read could steer what runs here.',
+          warn: true,
+        }
+      : {text: 'Commands from sandboxes ask, unless you choose Always allow.', warn: false}
+  }
+
+  const SIGN_IN_RE = /sign.?in|log.?in|auth|credential|permission denied|publickey|token/i
+  const UPDATE_RE = /update|upgrade|outdated|too old|incompatible/i
+  const UNREACHABLE_RE = /unreach|timed? ?out|refused|no route|resolve|down|closed|lost|reset/i
+
+  function machineAdvice(res, host) {
+    const ok = Boolean(res && res.ok)
+    const raw = String((res && res.text) || '').trim()
+    const first = raw.split('\n').find((l) => l.trim()) || ''
+    const h = String(host || '')
+    if (ok) return {ok: true, text: 'Signed in, and hc is there. Add it.', cmd: ''}
+    if (/hc isn't on it/i.test(raw)) return {ok: false, text: "Signed in, but hc isn't on it.", cmd: ''}
+    if (/Nothing answers SSH/i.test(raw)) return {ok: false, text: 'Nothing answers ssh there. Turn on sshd on that machine.', cmd: ''}
+    if (/know this one's SSH key/i.test(raw)) {
+      return {
+        ok: false,
+        text: "This desktop's key isn't on it yet. Run the line below once with its password, then Test again.",
+        cmd: 'ssh-copy-id ' + h,
+      }
+    }
+    if (/hasn't met that one|key changed/i.test(raw)) {
+      return {
+        ok: false,
+        text: "This desktop hasn't met it yet, or its key changed. Run the line below once, check the fingerprint, then Test again.",
+        cmd: 'ssh ' + h,
+      }
+    }
+    if (/Can't reach it/i.test(raw)) return {ok: false, text: "Can't reach it. Is it awake, and on your network or tailnet?", cmd: ''}
+    if (/allows only some users/i.test(raw)) return {ok: false, text: 'It let you in, then closed the connection. Its sshd allows only some users.', cmd: ''}
+    return {ok: false, text: first || 'ssh did not get through.', cmd: ''}
+  }
+
+  function machineStatus(row, agentCount) {
+    const r = row && typeof row === 'object' ? row : {}
+    const n = Number.isFinite(agentCount) ? agentCount : 0
+    const agents = n === 0 ? 'No agents' : n === 1 ? '1 agent' : n + ' agents'
+    const blob = [r.reason, r.state, r.why].filter((x) => typeof x === 'string' && x).join(' ')
+    if (r.enabled === false) return {tone: 'idle', text: 'Off in hc', retry: false, busy: false}
+    if (r.link === 'connecting') return {tone: 'busy', text: 'Connecting…', retry: true, busy: true}
+    if (SIGN_IN_RE.test(blob)) return {tone: 'warn', text: 'Sign-in needed there', retry: true, busy: false}
+    if (r.link === 'connected') {
+      const hcState = typeof r.state === 'string' ? r.state : ''
+      if (hcState && hcState !== 'connected' && UPDATE_RE.test(blob)) {
+        return {tone: 'warn', text: 'Its hc needs an update', retry: false, busy: false}
+      }
+      if (hcState && hcState !== 'connected' && r.why) return {tone: 'warn', text: String(r.why), retry: true, busy: false}
+      if (!hcState) return {tone: 'ok', text: 'herdr tunnel · ' + agents, retry: false, busy: false}
+      return {tone: 'ok', text: agents, retry: false, busy: false}
+    }
+    if (r.link === 'down' && r.reason && UNREACHABLE_RE.test(blob)) {
+      return {tone: 'warn', text: "Can't reach it. Is it awake, and on your tailnet?", retry: true, busy: false}
+    }
+    if (r.link === 'down' && r.reason) return {tone: 'warn', text: String(r.reason), retry: true, busy: false}
+    return {tone: 'idle', text: 'Away · not reachable over ssh', retry: true, busy: false}
   }
 
   // Setup's live checks (SettingsView.swift:2446 CheckRow), as
@@ -517,6 +575,8 @@
     APPROVALS,
     approvalValue,
     approvalFooter,
+    machineStatus,
+    machineAdvice,
     aboutVersion,
     daemonLine,
     queueAction,

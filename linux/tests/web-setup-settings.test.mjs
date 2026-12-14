@@ -715,7 +715,7 @@ test('Linux hub Settings › Machines has the Mac trust pickers, and one picker 
   expect(fetches.some((u) => u.endsWith('/api/settings'))).toBe(true)
   const html = shell.innerHTML
   expect(html).toContain('What agents elsewhere may do')
-  expect(html).toContain('Move itself')
+  expect(html).toContain('Move itself here')
   expect(html).toContain('Take files from this desktop')
   expect(html).toContain('Run commands on this desktop')
   expect(html).toContain('data-approval="moveApproval"')
@@ -725,7 +725,7 @@ test('Linux hub Settings › Machines has the Mac trust pickers, and one picker 
   expect(html).toContain('<option value="made" selected>Allow for sandboxes Reflex made</option>')
   expect(html).toContain('<option value="ask" selected>Ask every time</option>')
   // (Under Machines, not before it: the Mac draws Sessions first, then Trust.)
-  expect(html.indexOf('What agents elsewhere may do')).toBeGreaterThan(html.indexOf('Add a machine'))
+  expect(html.indexOf('What agents elsewhere may do')).toBeLessThan(html.indexOf('Add a machine'))
   expect(html).not.toMatch(/\bneeds you\b/i)
 
   const before = calls.filter((c) => c.method === 'POST' && c.url.includes('/api/settings')).length
@@ -737,6 +737,7 @@ test('Linux hub Settings › Machines has the Mac trust pickers, and one picker 
   expect(posts).toHaveLength(before + 1)
   expect(posts.at(-1).body).toBe(JSON.stringify({runApproval: 'macs'}))
   expect(shell.innerHTML).toContain('<option value="macs" selected>Allow from my machines</option>')
+  expect(shell.innerHTML).toContain('Saved')
   expect(shell.innerHTML).toContain('<option value="made" selected>Allow for sandboxes Reflex made</option>')
 })
 
@@ -785,7 +786,7 @@ test('the trust footer turns amber only when commands from sandboxes run here un
     settings: {fileApproval: 'always', runApproval: 'always'},
   })
   await always.openPane('machines')
-  expect(always.shell.innerHTML).toContain('Commands from boat and instabox sandboxes run here without asking.')
+  expect(always.shell.innerHTML).toContain('Commands from any machine run here without asking. What an agent there read could steer what runs here.')
   expect(always.shell.innerHTML).toContain('style="color:var(--amber)"')
   expect(always.shell.innerHTML).toContain('<option value="always" selected>Always allow</option>')
 
@@ -797,7 +798,7 @@ test('the trust footer turns amber only when commands from sandboxes run here un
   })
   await ask.openPane('machines')
   expect(ask.shell.innerHTML).toContain(
-    'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    'Commands from sandboxes ask, unless you choose Always allow.',
   )
   expect(ask.shell.innerHTML).not.toContain('color:var(--amber)')
 })
@@ -1304,7 +1305,7 @@ test('Projects pane wires pickFolder, roots removal via settings, foldersList + 
   expect(w.settingsPosts.at(-1)).toEqual({newRoot: '/mnt/new-projects'})
 })
 
-test('Machines pane wires retry, confirm+remove, test, add, move, and defaultMachine', async () => {
+test('Machines pane wires reconnect, confirm+remove, test-gated add, and move', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
     setup: SAMPLE_SETUP,
@@ -1340,19 +1341,24 @@ test('Machines pane wires retry, confirm+remove, test, add, move, and defaultMac
   await new Promise((r) => setTimeout(r, 20))
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineRemove', args: ['vps']})
 
-  await clickTarget(w, 'data-machine-add-toggle')
+  expect(w.shell.innerHTML).toContain('Turn on ssh there')
   await w.shell.dispatch('input', {target: {id: 'machineAddHost', value: 'root@box2'}})
+  await clickTarget(w, 'data-machine-add')
+  expect(w.actionPosts.some((p) => p.action === 'machineAdd')).toBe(false)
   await clickTarget(w, 'data-machine-test')
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineTest', args: ['root@box2']})
   await clickTarget(w, 'data-machine-add')
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineAdd', args: ['root@box2']})
 
+  expect(w.shell.innerHTML).toContain('<option value="" selected>Choose…</option>')
+  expect(w.shell.innerHTML).not.toContain('Default machine')
+  const before = w.actionPosts.length
+  await clickTarget(w, 'data-move-run')
+  expect(w.actionPosts.length).toBe(before)
+  await w.shell.dispatch('change', {target: {id: 'moveTo', value: 'vps', closest: () => null}})
+  expect(w.shell.innerHTML).toContain('Move 3')
   await clickTarget(w, 'data-move-run')
   expect(w.actionPosts.at(-1)).toEqual({action: 'move', args: ['.', 'vps']})
-
-  await w.shell.dispatch('change', {target: {dataset: {settingSelect: 'defaultMachine'}, value: 'vps', closest: () => null}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(w.settingsPosts.at(-1)).toEqual({defaultMachine: 'vps'})
 })
 
 test('Profiles pane renders account cards with Make default, Sign in, Remove, green current chips, and machine pickers', async () => {
@@ -1566,4 +1572,33 @@ test('Mac hub skips Linux-only fontsList, profiles polling, and desktop labels, 
   await linux.tickAwake()
   await linux.fireInterval(15000)
   expect(linux.fetches.length).toBe(fetchesAfterSignout)
+})
+
+test('Machines: a refused remove keeps the sheet open with hc\'s reason, and no machine yet says so', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', machines: ['vps'], machineStates: {vps: 'connected'}},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected', version: '0.9.2'}]},
+    answers: {machineRemove: {ok: false, text: 'hc says vps has running sessions'}},
+  })
+  await w.openPane('machines')
+  expect(w.shell.innerHTML).toContain('ssh me@vps · hc 0.9.2')
+  const rmEl = makeEl('')
+  rmEl.dataset = {machineRemove: 'vps'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-remove]' ? rmEl : null)}})
+  expect(w.shell.innerHTML).toContain('hc forgets the connection. Its agents keep running there, and you can add it again.')
+  const yes = makeEl('')
+  yes.dataset = {machineRemoveYes: 'vps'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-remove-yes]' ? yes : null)}})
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('data-machine-remove-modal')
+  expect(w.shell.innerHTML).toContain('Couldn’t remove it')
+  expect(w.shell.innerHTML).toContain('hc says vps has running sessions')
+
+  const none = await bootWebApp({hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, config: {harness: 'pi'}, machines: {at: 1, rows: []}})
+  await none.openPane('machines')
+  expect(none.shell.innerHTML).toContain('No other machine yet. Add one below.')
+  expect(none.shell.innerHTML).toContain('This desktop · Omarchy')
 })
