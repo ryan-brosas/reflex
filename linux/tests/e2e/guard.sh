@@ -40,7 +40,7 @@ g_init() {
   }
   G_MONID=$(g_hypr monitors | jq -r --arg m "$G_MON" '.[] | select(.name == $m) | .id')
   G_WARPS=$(hyprctl getoption cursor:no_warps -j 2> /dev/null | jq -r '.bool')
-  case $G_WARPS in true | false) ;; *) G_WARPS=false ;; esac
+  case $G_WARPS in true | false) ;; *) G_WARPS="" ;; esac
   hyprctl eval 'hl.config({ cursor = { no_warps = true } })' > /dev/null 2>&1
   if [ "$(hyprctl getoption cursor:no_warps -j 2> /dev/null | jq -r '.bool')" != true ]; then
     echo "cursor no_warps did not turn on; a focus move could warp your pointer, so none is made" >&2
@@ -49,7 +49,7 @@ g_init() {
   fi
   g_focus_monitor "$G_MON" || { g_warps; return 2; }
 }
-g_warps() { hyprctl eval "hl.config({ cursor = { no_warps = $G_WARPS } })" > /dev/null 2>&1; }
+g_warps() { [ -z "$G_WARPS" ] || hyprctl eval "hl.config({ cursor = { no_warps = $G_WARPS } })" > /dev/null 2>&1; }
 
 g_env() { sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" "${G_DATA:-$HOME/.local/share/reflex}/reflexd.env" 2> /dev/null | tail -n 1; }
 g_owns() {
@@ -129,7 +129,7 @@ g_act() {
     askKeyOn | askEnterOn | askEnterOpenOn) g_row_ok "$ga_t" || { g_refuse "$ga_v on '$ga_t'"; return 1; } ;;
     *) g_owns "$ga_t" || { g_refuse "$ga_v on '$ga_t': the run did not create it"; return 1; } ;;
   esac
-  case $ga_v in open | peek | peekHere | askFor | peekKeyOn | stoppedKeyOn | askKeyOn | askEnterOn | askEnterOpenOn) g_here "$ga_v" || return 1 ;; esac
+  case $ga_v in open | peek | peekHere | askFor | stoppedResume | peekKeyOn | stoppedKeyOn | inboxKeyOn | askKeyOn | askEnterOn | askEnterOpenOn) g_here "$ga_v" || return 1 ;; esac
   ga_o="" ga_e=0
   case $ga_v in
     peek | peekKeyOn | stoppedKeyOn | inboxKeyOn | askKeyOn) ga_o=$(omarchy-shell reflex.rail "$ga_v" "$ga_t" "${1:-}" 2> /dev/null) || ga_e=1 ;;
@@ -190,7 +190,7 @@ g_reflexd() {
   case $1 in
     active) systemctl --user is-active --quiet reflexd ;;
     stop) G_STOPPED=1 && systemctl --user stop reflexd ;;
-    start | restart) systemctl --user "$1" reflexd && G_STOPPED=0 ;;
+    start | restart) G_STOPPED=1; systemctl --user "$1" reflexd && G_STOPPED=0 ;;
     *) g_refuse "reflexd $1" ;;
   esac
 }

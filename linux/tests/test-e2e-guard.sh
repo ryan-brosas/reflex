@@ -71,6 +71,7 @@ EOF
 cat > "$t/bin/systemctl" << 'EOF'
 #!/bin/sh
 echo "systemctl $*" >> "$STUB_LOG"
+[ -z "${STUB_RESTART_FAILS:-}" ] || [ "$2" != restart ] || exit 1
 EOF
 chmod +x "$t/bin/"*
 # Windows, front first (focusHistoryID 0): on monitor 1 (DP-1, workspace 1) foot, then the
@@ -196,6 +197,12 @@ with 'echo DP-2 > "$STUB_FOCUS"; g_stay; g_ui ask; g_act open t1'; check "once g
 with 'echo DP-2 > "$STUB_FOCUS"; g_act peekKeyOn t1 enter; g_act stoppedKeyOn t1 1; g_act askKeyOn s:t1 enter; g_act askEnterOn s:t1; g_act askEnterOpenOn s:t1'
 check "with the focus on monitor 2 peekKeyOn, stoppedKeyOn, askKeyOn, askEnterOn and askEnterOpenOn are refused" test "$(wc -l < "$t/w/refused" | tr -d ' ')" = 5
 check "and none reaches the plugin" nope logged "reflex.rail \(peekKeyOn\|stoppedKeyOn\|askKeyOn\|askEnterOn\|askEnterOpenOn\) "
+with 'echo DP-2 > "$STUB_FOCUS"; g_act stoppedResume t1; g_act inboxKeyOn t1 enter'
+check "with the focus on monitor 2 stoppedResume and inboxKeyOn are refused and never reach the plugin" test "$(wc -l < "$t/w/refused" | tr -d ' ')" = 2
+check "(neither was sent)" nope logged "reflex.rail \(stoppedResume\|inboxKeyOn\) "
+with 'g_act stoppedResume t1; g_act inboxKeyOn t1 enter'
+check "both go through with the focus on monitor 1" logged "reflex.rail inboxKeyOn t1 enter"
+check "(stoppedResume too)" logged "reflex.rail stoppedResume t1"
 with 'g_act peekKeyOn t1 enter; g_act askKeyOn s:t1 enter; g_act askEnterOn s:t1; g_act askEnterOpenOn s:t1'
 check "the same keys go through with the focus on monitor 1" logged "reflex.rail askEnterOpenOn s:t1"
 with 'g_ui ask; g_ui askType x; echo DP-2 > "$STUB_FOCUS"; g_ui askType y; g_nav ask esc'
@@ -305,6 +312,14 @@ with 'echo "$G_MON"'; check "monitor 1 (id 0) is the default, whatever has focus
 E2E_MONITOR=DP-2 with 'echo "$G_MON"'; check "E2E_MONITOR wins" said DP-2
 E2E_MONITOR=nope with 'true'; check "E2E_MONITOR naming no monitor stops the run" test -s "$t/err"
 with 'g_cleanup'; check "cleanup puts no_warps back as it was" test "$(cat "$STUB_WARPS")" = false
+reset; echo null > "$STUB_WARPS"
+( . "$e2e/guard.sh" && g_init "$t/w" && g_cleanup ) > "$t/out" 2> "$t/err"
+check "an unreadable no_warps is restored as nothing, not forced to false" nope logged 'no_warps = false'
+check "(it was turned on for the run, and cleanup leaves the unreadable setting alone)" test "$(cat "$STUB_WARPS")" = true
+with 'g_reflexd restart; g_cleanup'; check "a restart that worked leaves nothing for cleanup to start" nope logged 'systemctl --user start reflexd'
+with 'export STUB_RESTART_FAILS=1; g_reflexd restart; echo rc=$?; g_cleanup'; check "a restart that failed says so" said rc=1
+check "and cleanup still starts reflexd" logged 'systemctl --user start reflexd'
+with 'g_reflexd stop; g_cleanup'; check "a stop leaves cleanup to start reflexd" logged 'systemctl --user start reflexd'
 
 # ---- 6. results are honest
 done_with() { with "G_PASS=$1 G_FAIL=$2; $3; g_done x; echo rc=\$?"; }

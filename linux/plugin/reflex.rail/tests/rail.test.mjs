@@ -3097,6 +3097,15 @@ test("keyTarget: the inbox's keys act on the row or question they answer, remove
   expect(Rail.keyTarget("inbox", "delete", box({ tab: "forYou" }))).toBeNull()
   expect(Rail.keyTarget("inbox", "remove", box({ cursor: 3 }))).toBe("bg:abc")
   expect(Rail.keyTarget("inbox", "remove", box({ cursor: 1 }))).toBeNull()
+  const held = [{ type: "stopped", pane: "t6" }, { type: "bg", pane: "bg:xyz" }, { type: "stopped", pane: "bad pane" }, { type: "note", pane: "bg:abc", itemId: 8 }]
+  expect(Rail.keyTarget("inbox", "remove", box({ rows: held, cursor: 0 }))).toBe("t6")
+  expect(Rail.keyTarget("inbox", "remove", box({ rows: held, cursor: 2 }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "remove", box({ rows: held, cursor: -1 }))).toBe("t6")
+  expect(Rail.keyTarget("inbox", "enter", box({ rows: held, cursor: 0 }))).toBe("t6")
+  expect(Rail.keyTarget("inbox", "enter", box({ rows: held, cursor: 1 }))).toBe("bg:xyz")
+  expect(Rail.keyTarget("inbox", "enter", box({ rows: held, cursor: 2 }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "enter", box({ rows: held, cursor: 3 }))).toBeNull()
+  expect(Rail.keyTarget("inbox", "enter", box({ rows: [{ type: "bg", pane: "" }], cursor: 0 }))).toBeNull()
   for (const k of ["esc", "tab", "backtab", "up", "down", "a", "x"]) expect(Rail.keyTarget("inbox", k, box())).toBeNull()
   // The ⋯ menu, and reflexd down: enter starts, restarts or quits something that is no agent's pane.
   expect(Rail.keyTarget("inbox", "enter", box({ menu: true }))).toBe("!daemon")

@@ -3014,13 +3014,21 @@ function inboxTarget(k, s) {
   var row = s.cursor >= 0 && s.cursor < rows.length ? rows[s.cursor] : null
   if (s.menu) return k === "enter" ? "!daemon" : null
   if (!s.connected && k === "enter") return "!daemon"
-  if (k === "enter") return row && row.type !== "post" && bgSession(row.pane) === "" && validPane(row.pane) ? row.pane : null
+  if (k === "enter") {
+    if (!row || row.type === "post") return null
+    if (row.type === "bg") return bgSession(row.pane) !== "" ? row.pane : null
+    return bgSession(row.pane) === "" && validPane(row.pane) ? row.pane : null
+  }
   var first = row || (rows.length ? rows[0] : null)
   if (k === "delete") {
     if (s.tab !== "notes" || !first || typeof first.itemId !== "number") return null
     return validPane(first.pane) ? first.pane : "item:" + first.itemId
   }
-  if (k === "remove") return first && bgSession(first.pane) !== "" ? first.pane : null
+  if (k === "remove") {
+    if (!first) return null
+    if (first.type === "stopped") return validPane(first.pane) ? first.pane : null
+    return bgSession(first.pane) !== "" ? first.pane : null
+  }
   if (DIGIT.test(k) && s.tab === "forYou") return s.question && validPane(s.question.pane) ? s.question.pane : null
   return null
 }
