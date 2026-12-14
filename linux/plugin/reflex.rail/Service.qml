@@ -491,15 +491,25 @@ Item {
         // remembered pick with no folder falls back to. Its line, and the
         // terminal itself, are not repeated here.
         var place = what[1] || root.openInPreferred
-        if (place !== "attach" && why.indexOf("reflex-attach:") !== 0) {
-          // On another machine the toast says where (board 8: "Couldn't open
-          // a shell on vps"), because the same place works here.
-          var where = Rail.machineOf(String(what[0]))
-          root.notify(
-            where !== ""
-              ? Rail.fill(strings.t("menu.couldNotOpenMachine"), { name: root.placeName(place), machine: where })
-              : Rail.fill(strings.t("menu.couldNotOpen"), { name: root.placeName(place) }),
-            Rail.clip(why || ("exited " + code), 160))
+        var where = Rail.machineOf(String(what[0]))
+        var gone = where !== "" && Rail.awayOf(root.machineList)[where] === true
+        if (gone || (place !== "attach" && why.indexOf("reflex-attach:") !== 0)) {
+          var target = null
+          for (var vb = 0; vb < root.view.beads.length; vb++) if (root.view.beads[vb].pane === String(what[0])) target = root.view.beads[vb]
+          var fail = Rail.openFailure({
+            place: root.placeName(place), shell: place === "shell", machine: where, away: gone,
+            folder: target ? target.folder : "", spec: target ? target.spec : "", why: why || ("exited " + code)
+          }, {
+            couldNotOpen: strings.t("menu.couldNotOpen"),
+            couldNotOpenMachine: strings.t("menu.couldNotOpenMachine"),
+            couldNotOpenIn: strings.t("menu.couldNotOpenIn"),
+            couldNotOpenInMachine: strings.t("menu.couldNotOpenInMachine"),
+            couldNotOpenShell: strings.t("menu.couldNotOpenShell"),
+            couldNotOpenShellMachine: strings.t("menu.couldNotOpenShellMachine"),
+            couldNotOpenAgent: strings.t("menu.couldNotOpenAgent"),
+            awayBody: strings.t("menu.awayBody")
+          })
+          root.notify(fail.title, fail.body)
         }
       }
       Qt.callLater(root.pumpOpen)

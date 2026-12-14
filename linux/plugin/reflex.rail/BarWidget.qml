@@ -105,12 +105,12 @@ BarWidget {
 
   function tip(bead) {
     var words = {
-      working: strings.t("hover.working"),
-      waiting: strings.t("hover.waiting"),
-      done: strings.t("hover.done"),
-      idle: strings.t("hover.idle"),
-      stopped: strings.t("hover.stopped"),
-      starting: strings.t("hover.starting"),
+      working: strings.t("working"),
+      waiting: strings.t("waiting"),
+      done: strings.t("done"),
+      idle: strings.t("idle"),
+      stopped: strings.t("stopped"),
+      starting: strings.t("starting"),
       // The ring's tooltip (board 7): how many were lost, why, and what a
       // click does.
       restart: strings.t("stopped.lostRestart"),
@@ -141,7 +141,9 @@ BarWidget {
         ? strings.t("tip.peek")
         : (moveNote !== "" && !stale
             ? strings.t("tip.move")
-            : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() }))
+            : (bead && bead.folder && preferredPlaceNameFor(bead) !== ""
+                ? Rail.fill(strings.t("tip.clickIn"), { folder: bead.folder, name: preferredPlaceNameFor(bead) })
+                : Rail.fill(strings.t("tip.click"), { name: preferredPlaceName() })))
     }
     var question = bead && typeof bead.question === "string" ? bead.question : ""
     if (question === "" && rail && bead && bead.mark === "waiting" && bead.pane) {
@@ -2080,7 +2082,7 @@ BarWidget {
         y: root.vertical ? 3 : 0
         textFormat: Text.PlainText
         text: root.countLabel
-        color: root.askCount > 0 ? Rail.colour("waiting") : root.secondary
+        color: Rail.colour("waiting")
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: 11
         font.bold: true

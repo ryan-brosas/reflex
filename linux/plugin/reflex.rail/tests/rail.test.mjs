@@ -191,6 +191,17 @@ test("identity: Peek carries the profile it runs in", () => {
     .toMatchObject({ listed: false, folder: "", head: "custom \u00b7 box" })
 })
 
+test("openFailure: the toasts of boards 8 and 17.3", () => {
+  const f = (o) => plain(Rail.openFailure(o, {}))
+  expect(f({ place: "Zed", folder: "reflex", why: "zed isn't installed any more" })).toEqual({ title: "Couldn't open reflex in Zed", body: "zed isn't installed any more" })
+  expect(f({ place: "Shell", shell: true, machine: "vps", why: "no" }).title).toBe("Couldn't open a shell on vps")
+  expect(f({ place: "Shell", shell: true, why: "no" }).title).toBe("Couldn't open a shell")
+  expect(f({ place: "Zed", folder: "api", machine: "vps", why: "x" }).title).toBe("Couldn't open api in Zed on vps")
+  expect(f({ place: "Open terminal", spec: "hermes", machine: "vps", away: true, why: "x" })).toEqual({
+    title: "Couldn't open hermes on vps", body: "vps isn\u2019t connected. Its beads light up again when it is.",
+  })
+})
+
 test("view: past 12 (board 17.1), done and idle fold into a chip per state", () => {
   expect(Rail.MAX_BEADS).toBe(12)
   const agents = []
@@ -1020,7 +1031,7 @@ test("fill: every Rail.fill call passes what its string asks for", () => {
   }
   // A scanner that saw nothing proves nothing: the calls are there.
   expect(seen.length).toBeGreaterThanOrEqual(15)
-  for (const key of ["ask.couldNotClose", "menu.couldNotOpen", "peek.sent"]) expect(seen).toContain(key)
+  for (const key of ["ask.couldNotClose", "tip.clickIn", "peek.sent"]) expect(seen).toContain(key)
   expect(missing).toEqual([])
   expect(unused).toEqual([])
 })
@@ -2012,8 +2023,8 @@ test("view: a connected machine's held agents draw, and an away machine's bead i
   // is flagged, and the tooltip says what it shows is the last seen (EdgeStrip-1.1).
   const away = plain(Rail.view({ agents }, ["t1", "vps/t2"], true, null, null, null, null, [{ name: "vps", state: "disconnected" }]))
   expect(away.beads.map((b) => b.away === true)).toEqual([false, true])
-  expect(Rail.tooltip(away.beads[1], { idle: "idle", away: "On {machine} \u2014 not connected; this is what it showed last" }, 0))
-    .toBe("pi \u00b7 herdr \u00b7 vps \u00b7 idle\nOn vps \u2014 not connected; this is what it showed last")
+  expect(Rail.tooltip(away.beads[1], { idle: "idle", away: "{machine} isn\u2019t connected. This is what it last showed." }, 0))
+    .toBe("pi \u00b7 herdr \u00b7 vps \u00b7 idle\nvps isn\u2019t connected. This is what it last showed.")
   // A machine the list does not name is not away, as the Mac reads its rows.
   expect(plain(Rail.view({ agents }, ["t1", "vps/t2"], true, null, null, null, null, [{ name: "other", state: "disconnected" }])).beads[1].away).toBeUndefined()
   expect(plain(Rail.connectedOf([{ name: "vps", state: "connected" }, { name: "other", state: "" }, { name: "", state: "connected" }]))).toEqual(["vps"])
@@ -2778,7 +2789,7 @@ test("identity: two-line tooltips cover profiles, children, waiting children, aw
     working: "working",
     waiting: "waiting",
     startedBy: "started by {title}",
-    away: "On {machine} \u2014 not connected; this is what it showed last",
+    away: "{machine} isn\u2019t connected. This is what it last showed.",
   }
   const agents = [
     agent("p1", "working", { kind: "pi", cwd: "/p/reflex", title: "Lead" }),
@@ -2793,13 +2804,13 @@ test("identity: two-line tooltips cover profiles, children, waiting children, aw
   }
   const v = plain(Rail.view(state, Rail.order([], agents), true, null, [], [], [], [{ name: "vps", state: "disconnected" }]))
   const byPane = Object.fromEntries(v.beads.map((b) => [b.pane, b]))
-  const hint = "click: open the terminal \u00b7 right-click: more"
+  const hint = "click: open terminal \u00b7 right-click: more"
 
   // Normal profiled agent (local and remote): two lines with hint on line 2.
   const remoteTip = Rail.tooltip(byPane["vps/r1"], words, 0, hint)
   expect(remoteTip.split("\n")).toEqual([
     "claude[tom] \u00b7 api \u00b7 vps \u00b7 working",
-    "On vps \u2014 not connected; this is what it showed last",
+    "vps isn\u2019t connected. This is what it last showed.",
   ])
   const profTip = Rail.tooltip({ kind: "claude", spec: "claude[tom]", folder: "reflex", machine: "", mark: "working" }, words, 0, hint)
   expect(profTip.split("\n")).toEqual(["claude[tom] \u00b7 reflex \u00b7 working", hint])
@@ -2939,7 +2950,8 @@ test("optimistic close hides bead immediately and restores only when API fails",
 
 test("QML parity wiring: hover labels, single badge, restored Paper boards, cut surfaces absent, and zero bare animation durations", () => {
   const en = JSON.parse(fs.readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"))
-  expect([en["hover.waiting"], en["hover.working"], en["hover.done"]]).toEqual(["Needs you", "Working", "Done"])
+  expect([en["waiting"], en["working"], en["done"], en["idle"]]).toEqual(["waiting", "working", "done", "idle"])
+  expect(en["hover.waiting"]).toBeUndefined()
   expect(en["rail.empty"]).toBeUndefined()
   expect(en["daemon.pair"]).toBe("Pair phone")
   const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
@@ -2947,7 +2959,7 @@ test("QML parity wiring: hover labels, single badge, restored Paper boards, cut 
   const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
   const inboxQml = fs.readFileSync(new URL("../Inbox.qml", import.meta.url), "utf8")
   const askQml = fs.readFileSync(new URL("../AskBar.qml", import.meta.url), "utf8")
-  expect(barQml).toContain('strings.t("hover.waiting")')
+  expect(barQml).toContain('strings.t("waiting")')
   expect(barQml).toContain("Rail.badgeTip")
   expect(barQml).not.toContain("emptyRailBox")
   expect(barQml).not.toContain("badgeSplit")

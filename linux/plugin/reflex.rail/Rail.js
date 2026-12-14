@@ -580,6 +580,37 @@ function awayOf(machines) {
   return out
 }
 
+// The toast for an open that failed (boards 8 and 17.3): title and body. A
+// machine that is away says so and that its beads come back; a shell is "a
+// shell"; any other place names the folder it was to open.
+function openFailure(o, words) {
+  var w = words || {}
+  var machine = String(o.machine || "")
+  if (machine !== "" && o.away === true) {
+    return {
+      title: fill(w.couldNotOpenAgent || "Couldn't open {name} on {machine}", { name: clip(o.spec || o.place, 48), machine: machine }),
+      body: fill(w.awayBody || "{machine} isn\u2019t connected. Its beads light up again when it is.", { machine: machine })
+    }
+  }
+  var title
+  var shell = o.shell === true
+  var folder = clip(o.folder, 48)
+  if (shell) {
+    title = machine !== ""
+      ? fill(w.couldNotOpenShellMachine || "Couldn't open a shell on {machine}", { machine: machine })
+      : (w.couldNotOpenShell || "Couldn't open a shell")
+  } else if (folder !== "") {
+    title = machine !== ""
+      ? fill(w.couldNotOpenInMachine || "Couldn't open {folder} in {place} on {machine}", { folder: folder, place: clip(o.place, 32), machine: machine })
+      : fill(w.couldNotOpenIn || "Couldn't open {folder} in {place}", { folder: folder, place: clip(o.place, 32) })
+  } else {
+    title = machine !== ""
+      ? fill(w.couldNotOpenMachine || "Couldn't open {name} on {machine}", { name: clip(o.place, 32), machine: machine })
+      : fill(w.couldNotOpen || "Couldn't open {name}", { name: clip(o.place, 32) })
+  }
+  return { title: title, body: clip(o.why, 160) }
+}
+
 // The agents held for a machine, and their panes (what Service.qml probes).
 function heldOn(hold, machine) {
   var xs = mapOf(hold && hold.lastOn)[String(machine || "")]
@@ -2448,7 +2479,7 @@ function tooltip(bead, words, sinceMs, hint, harnesses, question) {
   if (bead.mark === "waiting" && typeof bead.waitedMs === "number") st += " " + age(bead.waitedMs + Math.max(0, Number(sinceMs) || 0))
   parts.push(st)
   var awayLine = bead.away
-    ? clip(fill(w.away || "On {machine} \u2014 not connected; this is what it showed last", { machine: clip(bead.machine, 64) }), 120)
+    ? clip(fill(w.away || "{machine} isn\u2019t connected. This is what it last showed.", { machine: clip(bead.machine, 64) }), 120)
     : ""
   var qLine = bead.mark === "waiting" && typeof question === "string"
     ? clip(question.replace(/\s+/g, " ").trim(), 120)
@@ -3777,7 +3808,7 @@ if (typeof module !== "undefined") {
     closingStart: closingStart, closingConfirm: closingConfirm, closingDrop: closingDrop,
     closingPrune: closingPrune, withoutClosing: withoutClosing,
     HOLD_MS: HOLD_MS, FORGET_MS: FORGET_MS, emptyHold: emptyHold, connectedOf: connectedOf,
-    awayOf: awayOf, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
+    awayOf: awayOf, openFailure: openFailure, heldOn: heldOn, heldPanes: heldPanes, holdPanes: holdPanes,
     holdMachines: holdMachines, holdForgot: holdForgot, holdApply: holdApply,
     holdForget: holdForget, holdForgetMachine: holdForgetMachine, withHeld: withHeld,
     daemonRowRuns: daemonRowRuns,
