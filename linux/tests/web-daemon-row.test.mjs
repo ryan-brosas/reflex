@@ -399,3 +399,13 @@ test('Open log online shows the action’s text in the inline panel, escaped', a
   expect(html).toContain('data-daemon-log-copy')
   expect(html).toContain('data-daemon-log-close')
 })
+
+test('with reflexd down, saving controls are disabled with the board sentence and the identity is amber', async () => {
+  const down = await bootWebApp({hubOs: 'linux', stateDown: true})
+  await down.openGeneral()
+  const html = down.shell.innerHTML
+  expect(html).toContain('Reflex isn’t answering. It starts again by itself.')
+  expect(html).toContain('reflexd stopped')
+  expect(html).toContain('class="g waiting"')
+  expect(html).toMatch(/data-setting-toggle="[A-Za-z]+"[^>]* disabled/)
+})

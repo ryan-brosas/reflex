@@ -43,7 +43,7 @@ function makeDaemon(dir: string, token = 'test-token-123'): Daemon {
   return new Daemon(cfg)
 }
 
-test('all 38 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
+test('all 39 actions accept valid args and write mode 0600 JSON with exact schema and no tmp files', () =>
   withTempDir((dir) => {
     const validCases: [ActionName, string[] | undefined][] = [
       ['restart', undefined],
@@ -73,6 +73,7 @@ test('all 38 actions accept valid args and write mode 0600 JSON with exact schem
       ['memoryRemove', ['corr:0']],
       ['memoryForget', []],
       ['foldersList', []],
+      ['folderCheck', ['~/code']],
       ['folderRemove', ['/home/u/code']],
       ['openInList', []],
       ['fontsList', []],
@@ -171,6 +172,9 @@ test('unknown actions and bad args are refused without writing any queue files',
       {action: 'profileLogin', args: ['claude[bad;id]']},
       {action: 'profileLogin', args: ['claude', 'bad provider']},
       {action: 'memoryRemove', args: ['../secret']},
+      {action: 'folderCheck', args: ['relative/path']},
+      {action: 'folderCheck', args: ['~/../etc']},
+      {action: 'folderCheck', args: ['~user/x']},
       {action: 'folderRemove', args: ['relative/path']},
       {action: 'folderRemove', args: ['/home/u/../etc']},
       {action: 'folderRemove', args: ['/home/u/\nrm']},

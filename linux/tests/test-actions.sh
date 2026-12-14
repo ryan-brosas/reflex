@@ -159,7 +159,7 @@ esac
 STUB
 
 make_stub reflex-pair <<'STUB'
-[ "${1:-}" = "--yes" ] && [ "${2:-}" = "--no-wait" ] && [ $# -eq 2 ] || { echo "bad reflex-pair: $*" >&2; exit 2; }
+[ "${1:-}" = "--no-wait" ] && [ $# -eq 1 ] || { echo "bad reflex-pair: $*" >&2; exit 2; }
 printf '\nTake Reflex with you\nhttp://192.168.1.50:8080/?p=paircode999\n\n'
 STUB
 
@@ -450,6 +450,20 @@ jq -e '(.sends | length) == 1 and ((.sends[0] | has("id")) | not)' "$REFLEX_DATA
 grep -qxF '/srv/app2' "$REFLEX_DATA/folders.txt" || fail "folderRemove accidentally removed /srv/app2"
 ! grep -qxF '/srv/app' "$REFLEX_DATA/folders.txt" || fail "folderRemove did not remove /srv/app"
 
+enqueue 00000000000000f0 "{\"id\":\"00000000000000f0\",\"action\":\"folderCheck\",\"args\":[\"$REFLEX_DATA/\"],\"at\":70,\"local\":true}"
+enqueue 00000000000000f1 '{"id":"00000000000000f1","action":"folderCheck","args":["~"],"at":71,"local":true}'
+enqueue 00000000000000f2 '{"id":"00000000000000f2","action":"folderCheck","args":["/mnt/old-nowhere"],"at":72,"local":true}'
+enqueue bad00000000000f3 '{"id":"bad00000000000f3","action":"folderCheck","args":["~/../etc"],"at":73,"local":true}'
+enqueue bad00000000000f4 '{"id":"bad00000000000f4","action":"folderCheck","args":["rel/dir"],"at":74,"local":true}'
+run_runner
+assert_ok 00000000000000f0 ".data.exists == true and .data.path == \"$REFLEX_DATA\""
+assert_ok 00000000000000f1 '.data.exists == true and (.data.path | startswith("/"))'
+assert_fail 00000000000000f2
+jq -e '.text == "/mnt/old-nowhere isn'"'"'t a folder on this desktop." and .data.exists == false' "$REFLEX_DATA/actions/done/00000000000000f2.json" >/dev/null || fail "folderCheck miss text"
+assert_fail bad00000000000f3
+assert_fail bad00000000000f4
+rm -rf "$REFLEX_DATA/actions/rejected"/*
+
 # About's Show in Files: one reflex-open-in call that opens the data folder in
 # Files, refused off the desktop and refused with an argument.
 enqueue 0000000000000040 '{"id":"0000000000000040","action":"openData","args":[],"at":60,"local":true}'
@@ -735,7 +749,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     "$repo/linux/systemd/reflex-actions.service" >/dev/null 2>&1 || fail "systemd-analyze verify failed"
 fi
 
-echo "PASS: all 38 actions, refusals, pruning, and unit wiring verified."
+echo "PASS: all 39 actions, refusals, pruning, and unit wiring verified."
 
 # 6. New desktop-only actions & reflex update
 : > "$TEST_CALLS"

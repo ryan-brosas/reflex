@@ -233,7 +233,32 @@
     if (!pane) return false
     const q = norm(query)
     if (!q) return true
-    return norm(pane.title).includes(q) || norm(pane.keywords).includes(q) || norm(pane.blurb).includes(q)
+    return (
+      norm(pane.title).includes(q) ||
+      norm(pane.keywords).includes(q) ||
+      norm(pane.blurb).includes(q) ||
+      (ROW_LABELS[pane.id] || []).some((l) => norm(l).includes(q))
+    )
+  }
+
+  const ROW_LABELS = {
+    general: ['Start with login', 'Background daemon', 'Start herdr-core automatically', 'Appearance', 'Mode', 'Battery floor', 'Also block idle'],
+    rail: ['Ask bar', 'A bead’s click opens', 'Shortcut', 'Waiting', 'Finished', 'For You posts', 'Steering words'],
+    terminal: ['Terminal colours', 'Import theme…', 'Font', 'Size', 'Optimistic typing', 'Keyboard height', 'Key preview', 'Haptics', 'Key repeat', 'Smart tap zones', 'Fit wide terminals'],
+    routing: ['Extended context (262k)', 'Pick a model', 'Test the model', 'Try routing'],
+    guard: ['Permission Guard'],
+    projects: ['Find folders in', 'Added from the Ask bar', 'New folders go in', 'Folder index'],
+    machines: ['Your machines', 'Move every session', 'Move itself here', 'Take files from this desktop', 'Run commands on this desktop', 'Add a machine'],
+    profiles: ['New sessions start as', 'Accounts', 'Add a profile', 'Start new sessions on'],
+    phone: ['Let your phone reach Reflex', 'Tailscale HTTPS', 'Pair a phone', 'Sign out every phone and browser', 'Sign out this browser'],
+    setup: ['Your setup', 'This desktop', 'Check again', 'Updates', 'About'],
+  }
+
+  function rowHits(pane, query) {
+    const q = norm(query)
+    if (!pane || !q) return []
+    const labels = ROW_LABELS[pane.id] || []
+    return labels.filter((l) => norm(l).includes(q)).slice(0, 2)
   }
 
   function filterPanes(query, linux) {
@@ -309,8 +334,66 @@
   // as a warning: "always" runs a sandbox's commands here without asking.
   function approvalFooter(run) {
     return run === 'always'
-      ? {text: 'Commands from boat and instabox sandboxes run here without asking.', warn: true}
-      : {text: 'Commands from boat and instabox sandboxes ask, unless you choose Always allow.', warn: false}
+      ? {
+          text: 'Commands from any machine run here without asking. What an agent there read could steer what runs here.',
+          warn: true,
+        }
+      : {text: 'Commands from sandboxes ask, unless you choose Always allow.', warn: false}
+  }
+
+  const SIGN_IN_RE = /sign.?in|log.?in|auth|credential|permission denied|publickey|token/i
+  const UPDATE_RE = /update|upgrade|outdated|too old|incompatible/i
+  const UNREACHABLE_RE = /unreach|timed? ?out|refused|no route|resolve|down|closed|lost|reset/i
+
+  function machineAdvice(res, host) {
+    const ok = Boolean(res && res.ok)
+    const raw = String((res && res.text) || '').trim()
+    const first = raw.split('\n').find((l) => l.trim()) || ''
+    const h = String(host || '')
+    if (ok) return {ok: true, text: 'Signed in, and hc is there. Add it.', cmd: ''}
+    if (/hc isn't on it/i.test(raw)) return {ok: false, text: "Signed in, but hc isn't on it.", cmd: ''}
+    if (/Nothing answers SSH/i.test(raw)) return {ok: false, text: 'Nothing answers ssh there. Turn on sshd on that machine.', cmd: ''}
+    if (/know this one's SSH key/i.test(raw)) {
+      return {
+        ok: false,
+        text: "This desktop's key isn't on it yet. Run the line below once with its password, then Test again.",
+        cmd: 'ssh-copy-id ' + h,
+      }
+    }
+    if (/hasn't met that one|key changed/i.test(raw)) {
+      return {
+        ok: false,
+        text: "This desktop hasn't met it yet, or its key changed. Run the line below once, check the fingerprint, then Test again.",
+        cmd: 'ssh ' + h,
+      }
+    }
+    if (/Can't reach it/i.test(raw)) return {ok: false, text: "Can't reach it. Is it awake, and on your network or tailnet?", cmd: ''}
+    if (/allows only some users/i.test(raw)) return {ok: false, text: 'It let you in, then closed the connection. Its sshd allows only some users.', cmd: ''}
+    return {ok: false, text: first || 'ssh did not get through.', cmd: ''}
+  }
+
+  function machineStatus(row, agentCount) {
+    const r = row && typeof row === 'object' ? row : {}
+    const n = Number.isFinite(agentCount) ? agentCount : 0
+    const agents = n === 0 ? 'No agents' : n === 1 ? '1 agent' : n + ' agents'
+    const blob = [r.reason, r.state, r.why].filter((x) => typeof x === 'string' && x).join(' ')
+    if (r.enabled === false) return {tone: 'idle', text: 'Off in hc', retry: false, busy: false}
+    if (r.link === 'connecting') return {tone: 'busy', text: 'Connecting…', retry: true, busy: true}
+    if (SIGN_IN_RE.test(blob)) return {tone: 'warn', text: 'Sign-in needed there', retry: true, busy: false}
+    if (r.link === 'connected') {
+      const hcState = typeof r.state === 'string' ? r.state : ''
+      if (hcState && hcState !== 'connected' && UPDATE_RE.test(blob)) {
+        return {tone: 'warn', text: 'Its hc needs an update', retry: false, busy: false}
+      }
+      if (hcState && hcState !== 'connected' && r.why) return {tone: 'warn', text: String(r.why), retry: true, busy: false}
+      if (!hcState) return {tone: 'ok', text: 'herdr tunnel · ' + agents, retry: false, busy: false}
+      return {tone: 'ok', text: agents, retry: false, busy: false}
+    }
+    if (r.link === 'down' && r.reason && UNREACHABLE_RE.test(blob)) {
+      return {tone: 'warn', text: "Can't reach it. Is it awake, and on your tailnet?", retry: true, busy: false}
+    }
+    if (r.link === 'down' && r.reason) return {tone: 'warn', text: String(r.reason), retry: true, busy: false}
+    return {tone: 'idle', text: 'Away · not reachable over ssh', retry: true, busy: false}
   }
 
   // Setup's live checks (SettingsView.swift:2446 CheckRow), as
@@ -376,7 +459,7 @@
     if (phase === 'failed') {
       return {line: err ? `reflexd didn't come back \u00b7 ${err}` : "reflexd didn't come back", tone: 'waiting'}
     }
-    if (v.offline) return {line: 'reflexd stopped', tone: 'idle'}
+    if (v.offline) return {line: 'reflexd stopped', tone: 'waiting'}
     // Not offline and no state yet is the page still connecting, as at every
     // boot: it has not heard that reflexd is down.
     if (!v.hasState) return {line: 'connecting\u2026', tone: 'idle'}
@@ -501,6 +584,65 @@
     return any ? out : null
   }
 
+  function setupBoardRows(checks, ctx) {
+    const c = ctx && typeof ctx === 'object' ? ctx : {}
+    const by = {}
+    for (const r of Array.isArray(checks) ? checks : []) if (r && typeof r.id === 'string') by[r.id] = r
+    const rows = []
+    const plural = (n) => (n === 1 ? '1 agent' : n + ' agents')
+    if (by.hc) {
+      const ok = by.hc.ok === true
+      rows.push({
+        id: 'hc',
+        title: ok ? 'hc running' : 'hc not running',
+        detail: ok && Number.isFinite(c.agents) ? plural(c.agents) : by.hc.detail,
+        ok,
+        action: '',
+      })
+    }
+    const tok = by['your-token']
+    if (tok) {
+      const ok = tok.ok === true
+      rows.push({id: 'reflexd', title: ok ? 'Reflex answering' : 'Reflex not answering', detail: ok ? 'With your token.' : tok.detail, ok, action: ''})
+    }
+    const key = by['decision-key']
+    if (key) {
+      const ok = key.ok === true
+      rows.push({
+        id: 'decision-key',
+        title: 'Decision key',
+        detail: ok ? 'Saved in your keyring.' : 'Not set. Add it in Routing.',
+        ok,
+        action: ok ? '' : 'routing',
+      })
+    }
+    if (c.jevVersion) rows.push({id: 'jev-fabric', title: 'jev-fabric', detail: c.jevVersion + '.', ok: true, action: ''})
+    const kinds = Array.isArray(c.installed) ? [...new Set(c.installed.map((x) => String(x || '').split('[')[0].trim()).filter(Boolean))] : []
+    if (kinds.length) {
+      rows.push({id: 'agents', title: 'Agents on this desktop', detail: kinds.join(', '), more: c.statusDetail || '', ok: true, action: ''})
+    }
+    if (c.railKnown) {
+      rows.push({
+        id: 'rail',
+        title: 'Rail',
+        detail: c.railOff ? 'Not on the bar. Put it back in Rail.' : 'On the bar.',
+        ok: !c.railOff,
+        action: c.railOff ? 'rail' : '',
+      })
+    }
+    const hooks = by['guard-hooks']
+    if (hooks) {
+      const off = /^off\b/.test(hooks.detail)
+      rows.push({id: 'guard-hooks', title: 'Guard hooks', detail: off ? 'Not installed.' : 'Installed for ' + hooks.detail.replace(/, ([^,]*)$/, ' and $1') + '.', ok: !off, action: ''})
+    }
+    const pi = by['pi-extension']
+    if (pi) {
+      const ok = pi.ok === true
+      rows.push({id: 'pi-extension', title: 'pi extension', detail: ok ? 'Installed.' : 'Not installed.', ok, action: ''})
+    }
+    return rows
+  }
+
   function parseToolUpdatesData(raw) {
     if (!Array.isArray(raw)) return null
     const rows = []
@@ -531,6 +673,11 @@
     APPROVALS,
     approvalValue,
     approvalFooter,
+    machineStatus,
+    machineAdvice,
+    setupBoardRows,
+    rowHits,
+    ROW_LABELS,
     aboutVersion,
     daemonLine,
     daemonRow,

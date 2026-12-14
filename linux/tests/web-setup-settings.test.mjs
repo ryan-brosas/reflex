@@ -417,6 +417,7 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
     answers: {
       foldersList: {ok: true, data: ['/tmp/ask-proj']},
       folderRemove: {ok: true, text: 'Removed'},
+      folderCheck: (post) => ({ok: true, text: post.args[0], data: {path: post.args[0], exists: true}}),
     },
   })
   expect(docEl.dataset.hubOs).toBe('linux')
@@ -427,7 +428,9 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
   await new Promise((r) => setTimeout(r, 25))
   const projHtml = shell.innerHTML
   expect(projHtml).toContain('Rebuild')
-  expect(projHtml).toContain('42 repositories')
+  expect(projHtml).toContain('42 folders')
+  expect(projHtml).toContain('Find folders in')
+  expect(projHtml).toContain('Folder index')
   expect(projHtml).toContain('data-roots')
   expect(projHtml).toContain('/home/ada/src')
   expect(projHtml).toContain('/mnt/hdd2/projects')
@@ -472,7 +475,7 @@ test('Linux hub renders Roots, extra folders, Routing provider from /api/setting
   expect(setupHtml).not.toMatch(/\bMac\b|needs you/i)
 })
 
-test('Linux Setup pane renders Your setup card from /api/data/setup.json alongside live doctor checks and Re-check', async () => {
+test('Linux Setup pane renders Your setup card from /api/data/setup.json alongside live doctor checks and Check again', async () => {
   const {shell, fetches, actionPosts, dispatchDoc, openPane} = await bootWebApp({
     hubOs: 'linux',
     state: SAMPLE_STATE,
@@ -483,8 +486,8 @@ test('Linux Setup pane renders Your setup card from /api/data/setup.json alongsi
         text: '2 issues',
         data: [
           {id: 'hc', title: 'hc', state: 'ok', ok: true, detail: 'on PATH', fix: ''},
-          {id: 'key', title: 'Decision key', state: 'warn', ok: false, detail: 'missing', fix: 'reflex-decision-key set'},
-          {id: 'rail', title: 'Rail plugin', state: 'fail', ok: false, detail: 'not loaded', fix: 'omarchy plugin enable reflex.rail'},
+          {id: 'decision-key', title: 'decision key', state: 'fail', ok: false, detail: 'none stored', fix: 'reflex-decision-key set'},
+          {id: 'pi-extension', title: 'pi extension', state: 'warn', ok: false, detail: 'not installed', fix: 'pi install'},
         ],
       },
     },
@@ -495,10 +498,15 @@ test('Linux Setup pane renders Your setup card from /api/data/setup.json alongsi
   expect(html).toContain('Your setup')
   expect(fetches.some((u) => u === '/api/data/setup.json')).toBe(true)
   expect(html).toContain('<span class="set-badge warn">2</span>')
-  expect(html).toContain('Checks <span class="n">2</span>')
-  expect(html).toContain('Decision key')
-  expect(html).toContain('data-copy-cmd="reflex-decision-key set"')
-  expect(html).toContain('omarchy plugin enable reflex.rail')
+  expect(html).toContain('This desktop')
+  expect(html).toContain('>Check again<')
+  expect(html).toContain('hc running')
+  expect(html).toContain('Not set. Add it in Routing.')
+  expect(html).toContain('data-open-pane="routing"')
+  expect(html).toContain('>Open Routing<')
+  expect(html).toContain('starts new sessions')
+  expect(html).not.toContain('data-copy-cmd="reflex-decision-key set"')
+  expect(html).not.toContain('Your setup</b>')
 
   const before = actionsOf(actionPosts, 'doctor')
   const btn = makeEl('doctorRunBtn')
@@ -672,7 +680,7 @@ test('Permission Guard pane renders dedicated guard controls, Harness hooks, and
   expect(iosViewer.shell.innerHTML).toContain('Permission Guard')
 })
 
-test('Profile choices from /api/config drive Projects default harness tiles', async () => {
+test('Profile choices from /api/config drive the Profiles harness tiles, and Projects no longer carries them', async () => {
   const profileChoices = ['claude[personal]', 'claude[work]', 'codex[team]', 'pi', 'pi-fabric', 'opencode']
   const {shell, settingsPosts, openPane, dispatchDoc} = await bootWebApp({
     hubOs: 'linux',
@@ -682,9 +690,13 @@ test('Profile choices from /api/config drive Projects default harness tiles', as
       choices: profileChoices,
     },
     settings: {harness: 'claude[work]'},
+    profiles: {},
   })
 
   await openPane('projects')
+  expect(shell.innerHTML).not.toContain('data-prof-harness')
+  expect(shell.innerHTML).not.toContain('data-projects-harness')
+  await openPane('profiles')
   const html = shell.innerHTML
   expect(html).toContain('data-prof-harness="claude[work]" aria-pressed="true"')
   expect(html).toContain('data-prof-harness="claude[personal]"')
@@ -708,7 +720,7 @@ test('Linux hub Settings › Machines has the Mac trust pickers, and one picker 
   expect(fetches.some((u) => u.endsWith('/api/settings'))).toBe(true)
   const html = shell.innerHTML
   expect(html).toContain('What agents elsewhere may do')
-  expect(html).toContain('Move itself')
+  expect(html).toContain('Move itself here')
   expect(html).toContain('Take files from this desktop')
   expect(html).toContain('Run commands on this desktop')
   expect(html).toContain('data-approval="moveApproval"')
@@ -718,7 +730,7 @@ test('Linux hub Settings › Machines has the Mac trust pickers, and one picker 
   expect(html).toContain('<option value="made" selected>Allow for sandboxes Reflex made</option>')
   expect(html).toContain('<option value="ask" selected>Ask every time</option>')
   // (Under Machines, not before it: the Mac draws Sessions first, then Trust.)
-  expect(html.indexOf('What agents elsewhere may do')).toBeGreaterThan(html.indexOf('Add a machine'))
+  expect(html.indexOf('What agents elsewhere may do')).toBeLessThan(html.indexOf('Add a machine'))
   expect(html).not.toMatch(/\bneeds you\b/i)
 
   const before = calls.filter((c) => c.method === 'POST' && c.url.includes('/api/settings')).length
@@ -730,6 +742,7 @@ test('Linux hub Settings › Machines has the Mac trust pickers, and one picker 
   expect(posts).toHaveLength(before + 1)
   expect(posts.at(-1).body).toBe(JSON.stringify({runApproval: 'macs'}))
   expect(shell.innerHTML).toContain('<option value="macs" selected>Allow from my machines</option>')
+  expect(shell.innerHTML).toContain('Saved')
   expect(shell.innerHTML).toContain('<option value="made" selected>Allow for sandboxes Reflex made</option>')
 })
 
@@ -778,7 +791,7 @@ test('the trust footer turns amber only when commands from sandboxes run here un
     settings: {fileApproval: 'always', runApproval: 'always'},
   })
   await always.openPane('machines')
-  expect(always.shell.innerHTML).toContain('Commands from boat and instabox sandboxes run here without asking.')
+  expect(always.shell.innerHTML).toContain('Commands from any machine run here without asking. What an agent there read could steer what runs here.')
   expect(always.shell.innerHTML).toContain('style="color:var(--amber)"')
   expect(always.shell.innerHTML).toContain('<option value="always" selected>Always allow</option>')
 
@@ -790,7 +803,7 @@ test('the trust footer turns amber only when commands from sandboxes run here un
   })
   await ask.openPane('machines')
   expect(ask.shell.innerHTML).toContain(
-    'Commands from boat and instabox sandboxes ask, unless you choose Always allow.',
+    'Commands from sandboxes ask, unless you choose Always allow.',
   )
   expect(ask.shell.innerHTML).not.toContain('color:var(--amber)')
 })
@@ -808,13 +821,13 @@ test('About inside Setup names the installed build and opens the data folder; a 
   const hub = {os: 'linux', version: '0.1.203', build: '1234', commit: '52d957a'}
   const linux = await bootWebApp({hub, setup: SAMPLE_SETUP, state: SAMPLE_STATE})
   await linux.openPane('setup')
-  await clickTarget(linux, 'data-about-toggle')
   const html = linux.shell.innerHTML
   expect(linux.docEl.dataset.hubOs).toBe('linux')
   expect(linux.docEl.dataset.reflexBuild).toBe('Version 0.1.203 (1234 · 52d957a)')
   expect(html).toContain('Version 0.1.203 (1234 · 52d957a)')
-  expect(html).toContain('One reflex to every coding agent in herdr-core.')
-  expect(html).toContain('<b>Data folder</b>')
+  expect(html).toContain('One reflex to every coding agent in hc.')
+  expect(html).toContain('Open from the Omarchy launcher, or the Ask glyph in the bar.')
+  expect(html).not.toContain('<b>Data folder</b>')
   expect(html).toContain('data-open-data')
 
   const openDataBtn = makeEl('openDataBtn')
@@ -825,7 +838,6 @@ test('About inside Setup names the installed build and opens the data folder; a 
 
   const plain = await bootWebApp({hub: {os: 'linux'}, setup: SAMPLE_SETUP, state: SAMPLE_STATE})
   await plain.openPane('setup')
-  await clickTarget(plain, 'data-about-toggle')
   expect(plain.shell.innerHTML).toContain('Version dev (– · dev)')
   expect(plain.shell.innerHTML).toContain('data-open-data')
 
@@ -838,33 +850,47 @@ test('About inside Setup names the installed build and opens the data folder; a 
   expect(mac.shell.innerHTML).toContain('On a Mac, Reflex → About')
 })
 
-test('Linux hub Settings › Projects shows the New project keyword and saves an edit to /api/settings', async () => {
-  const {shell, fetches, openPane, settingsPosts, tickAwake} = await bootWebApp({
+test('Projects: Only these folders keeps its list and field with no roots, a bad folder gives an inline error, and New folders go in is a picker', async () => {
+  const folderCheck = (post) =>
+    post.args[0] === '/mnt/old'
+      ? {ok: false, text: "/mnt/old isn't a folder on this desktop.", data: {path: '/mnt/old', exists: false}}
+      : {ok: true, text: '/home/ada/code', data: {path: '/home/ada/code', exists: true}}
+  const w = await bootWebApp({
     hubOs: 'linux',
     setup: SAMPLE_SETUP,
     state: SAMPLE_STATE,
     config: {harness: 'pi'},
-    settings: {newKeyword: 'start fresh'},
+    settings: {newRoot: ''},
+    answers: {folderCheck},
   })
+  await w.openPane('projects')
+  await w.tickAwake()
+  let html = w.shell.innerHTML
+  expect(html).toContain('Your home and every drive under /mnt and /media.')
+  expect(html).not.toContain('id="rootsAddPath"')
+  expect(html).not.toContain('newKeyword')
+  expect(html).toContain('<option value="" selected>First folder above</option>')
+  expect(html).toContain('None yet. A folder you start in from the Ask bar shows here.')
 
-  expect(fetches.some((u) => u.endsWith('/api/settings'))).toBe(true)
+  await clickTarget(w, 'data-roots-explicit')
+  html = w.shell.innerHTML
+  expect(html).toContain('No folders yet, so nothing is found. Add one, or go back to Everywhere.')
+  expect(html).toContain('placeholder="Add a folder, like ~/code"')
+  expect(w.settingsPosts).toEqual([])
 
-  await openPane('projects')
-  await tickAwake()
-  const html = shell.innerHTML
-  expect(html).toContain('data-new-projects')
-  expect(html).toContain('New project keyword')
-  expect(html).toContain('id="newKeyword" type="text" maxlength="64" placeholder="new project"')
-  expect(html).toContain('value="start fresh"')
-  expect(html).toContain('Say this in a request to start in a new folder.')
-  expect(settingsPosts).toEqual([])
+  await w.shell.dispatch('input', {target: {id: 'rootsAddPath', value: '/mnt/old'}})
+  await clickTarget(w, 'data-roots-add')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.settingsPosts).toEqual([])
+  expect(w.shell.innerHTML).toContain('Couldn&#39;t save: /mnt/old isn&#39;t a folder on this desktop.')
+  expect(w.shell.innerHTML).toContain('value="/mnt/old"')
 
-  await shell.dispatch('input', {target: {id: 'newKeyword', value: 'brand new'}})
-  expect(settingsPosts).toEqual([])
-  await shell.dispatch('change', {target: {id: 'newKeyword', value: 'brand new'}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(settingsPosts).toEqual([{newKeyword: 'brand new'}])
-  expect(shell.innerHTML).toContain('value="brand new"')
+  await w.shell.dispatch('input', {target: {id: 'rootsAddPath', value: '~/code'}})
+  await clickTarget(w, 'data-roots-add')
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'folderCheck', args: ['~/code']})
+  expect(w.settingsPosts.at(-1)).toEqual({roots: ['/home/ada/src', '/mnt/hdd2/projects', '/home/ada/code']})
+  expect(w.shell.innerHTML).toContain('~/code')
 })
 
 test('A Mac hub shows no New projects keyword and never reads /api/settings', async () => {
@@ -1071,12 +1097,15 @@ test('Phone pairing polls remote.json every 1500ms and transitions through paire
   await clickTarget(w, 'data-pair-now')
   expect(w.intervalMs()).toContain(1500)
   expect(w.shell.innerHTML).toContain('https://box.ts.net/?p=9999')
+  expect(w.shell.innerHTML).toContain('data-pair-sheet')
+  expect(w.shell.innerHTML).toMatch(/Waiting for your phone… <span data-pair-countdown>(10:00|9:5\d) left<\/span>/)
+  expect(w.shell.innerHTML).toContain('pair-qr-frame')
 
   // Phone claims the code -> remote.json flips pairing: false / pairState: 'paired'
   w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: false, pairState: 'paired'})
   await w.fireInterval(1500)
   expect(w.shell.innerHTML).toContain('Your phone is in')
-  expect(w.shell.innerHTML).toContain('Add the page to your Home Screen to keep it one tap away.')
+  expect(w.shell.innerHTML).not.toContain('Home Screen')
   expect(w.intervalMs()).not.toContain(1500)
 
   // New Code -> expired
@@ -1084,8 +1113,8 @@ test('Phone pairing polls remote.json every 1500ms and transitions through paire
   expect(w.intervalMs()).toContain(1500)
   w.setRemote({on: true, bind: '127.0.0.1', port: 47823, url: 'http://127.0.0.1:47823', tailnet: false, pairing: true, pairState: 'expired'})
   await w.fireInterval(1500)
-  expect(w.shell.innerHTML).toContain('This code expired')
-  expect(w.shell.innerHTML).toContain('>New Code</button>')
+  expect(w.shell.innerHTML).toContain('This code ended. Show a new one.')
+  expect(w.shell.innerHTML).toContain('>Show code</button>')
   expect(w.intervalMs()).not.toContain(1500)
 })
 
@@ -1101,7 +1130,6 @@ test('Show in Files and Show themes folder share one gate: the desktop the hub r
   const draws = async (opts) => {
     const w = await bootWebApp({hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, ...opts})
     await w.openPane('setup')
-    await clickTarget(w, 'data-about-toggle')
     const files = w.shell.innerHTML.includes('data-open-data')
     await w.openPane('terminal')
     const folder = w.shell.innerHTML.includes('data-term-folder')
@@ -1130,7 +1158,6 @@ test('Show in Files says so when the page is no longer signed in, as the other a
     unauthorized: ['openData'],
   })
   await w.openPane('setup')
-  await clickTarget(w, 'data-about-toggle')
   expect(w.shell.innerHTML).toContain('data-open-data')
   await clickTarget(w, 'data-open-data')
   expect(w.actionPosts.at(-1)).toEqual({action: 'openData', args: []})
@@ -1251,6 +1278,7 @@ test('Projects pane wires pickFolder, roots removal via settings, foldersList + 
     answers: {
       pickFolder: {ok: true, path: '/mnt/picked', text: '/mnt/picked'},
       foldersList: () => ({ok: true, data: [...extras]}),
+      folderCheck: (post) => ({ok: true, text: post.args[0], data: {path: post.args[0], exists: true}}),
       folderRemove: (post) => {
         extras = extras.filter((x) => x !== post.args[0])
         return {ok: true, text: 'Removed'}
@@ -1284,14 +1312,14 @@ test('Projects pane wires pickFolder, roots removal via settings, foldersList + 
   expect(w.shell.innerHTML).not.toContain('/tmp/from-ask')
 
   await clickTarget(w, 'data-roots-auto')
-  expect(w.settingsPosts.at(-1)).toEqual({roots: []})
+  expect(w.settingsPosts.at(-1)).toEqual({roots: 'auto'})
 
   await w.shell.dispatch('change', {target: {id: 'newRoot', value: '/mnt/new-projects', closest: () => null}})
   await new Promise((r) => setTimeout(r, 20))
   expect(w.settingsPosts.at(-1)).toEqual({newRoot: '/mnt/new-projects'})
 })
 
-test('Machines pane wires retry, confirm+remove, test, add, move, and defaultMachine', async () => {
+test('Machines pane wires reconnect, confirm+remove, test-gated add, and move', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
     setup: SAMPLE_SETUP,
@@ -1327,19 +1355,24 @@ test('Machines pane wires retry, confirm+remove, test, add, move, and defaultMac
   await new Promise((r) => setTimeout(r, 20))
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineRemove', args: ['vps']})
 
-  await clickTarget(w, 'data-machine-add-toggle')
+  expect(w.shell.innerHTML).toContain('Turn on ssh there')
   await w.shell.dispatch('input', {target: {id: 'machineAddHost', value: 'root@box2'}})
+  await clickTarget(w, 'data-machine-add')
+  expect(w.actionPosts.some((p) => p.action === 'machineAdd')).toBe(false)
   await clickTarget(w, 'data-machine-test')
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineTest', args: ['root@box2']})
   await clickTarget(w, 'data-machine-add')
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineAdd', args: ['root@box2']})
 
+  expect(w.shell.innerHTML).toContain('<option value="" selected>Choose…</option>')
+  expect(w.shell.innerHTML).not.toContain('Default machine')
+  const before = w.actionPosts.length
+  await clickTarget(w, 'data-move-run')
+  expect(w.actionPosts.length).toBe(before)
+  await w.shell.dispatch('change', {target: {id: 'moveTo', value: 'vps', closest: () => null}})
+  expect(w.shell.innerHTML).toContain('Move 3')
   await clickTarget(w, 'data-move-run')
   expect(w.actionPosts.at(-1)).toEqual({action: 'move', args: ['.', 'vps']})
-
-  await w.shell.dispatch('change', {target: {dataset: {settingSelect: 'defaultMachine'}, value: 'vps', closest: () => null}})
-  await new Promise((r) => setTimeout(r, 20))
-  expect(w.settingsPosts.at(-1)).toEqual({defaultMachine: 'vps'})
 })
 
 test('Profiles pane renders account cards with Make default, Sign in, Remove, green current chips, and machine pickers', async () => {
@@ -1506,12 +1539,16 @@ test('Phone, Rail, and Setup (with folded About) panes wire live actions, inline
   expect(w.shell.innerHTML).not.toContain('data-hooks-section')
   expect(w.shell.innerHTML).toContain('data-your-setup')
   expect(w.shell.innerHTML).toContain('data-doctor-run')
-  expect(w.shell.innerHTML).toContain('data-about-disclosure')
+  expect(w.shell.innerHTML).toContain('data-about')
+  expect(w.shell.innerHTML).toContain('One reflex to every coding agent in hc.')
+  expect(w.shell.innerHTML).toContain('Open from the Omarchy launcher, or the Ask glyph in the bar.')
   await clickTarget(w, 'data-updates-check')
   expect(w.actionPosts.at(-1)).toEqual({action: 'updatesCheck', args: []})
   expect(w.shell.innerHTML).toContain('data-update-tool="herdr-core"')
-  expect(w.shell.innerHTML).toContain('data-update-tool="reflex"')
-  expect(w.shell.innerHTML).toContain('data-update-tool="all"')
+  expect(w.shell.innerHTML).not.toContain('data-update-tool="reflex"')
+  expect(w.shell.innerHTML).not.toContain('data-update-tool="all"')
+  expect(w.shell.innerHTML).toContain('This is 0.1.0. 0.2.0 is out.')
+  expect(w.shell.innerHTML).toContain('Reflex asks each maker once a day.')
 
   const updReflex = makeEl('')
   updReflex.dataset = {updateTool: 'reflex'}
@@ -1621,4 +1658,204 @@ test('Rail pane names the live bead count and the Paper notification copy', asyn
   expect(html).toContain('What For You should show')
   expect(html).not.toContain('data-feed-prefs-save')
   expect(html).toContain('SUPER')
+})
+
+test('Machines: a refused remove keeps the sheet open with hc\'s reason, and no machine yet says so', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', machines: ['vps'], machineStates: {vps: 'connected'}},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected', version: '0.9.2'}]},
+    answers: {machineRemove: {ok: false, text: 'hc says vps has running sessions'}},
+  })
+  await w.openPane('machines')
+  expect(w.shell.innerHTML).toContain('ssh me@vps · hc 0.9.2')
+  const rmEl = makeEl('')
+  rmEl.dataset = {machineRemove: 'vps'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-remove]' ? rmEl : null)}})
+  expect(w.shell.innerHTML).toContain('hc forgets the connection. Its agents keep running there, and you can add it again.')
+  const yes = makeEl('')
+  yes.dataset = {machineRemoveYes: 'vps'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-machine-remove-yes]' ? yes : null)}})
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('data-machine-remove-modal')
+  expect(w.shell.innerHTML).toContain('Couldn’t remove it')
+  expect(w.shell.innerHTML).toContain('hc says vps has running sessions')
+
+  const none = await bootWebApp({hubOs: 'linux', setup: SAMPLE_SETUP, state: SAMPLE_STATE, config: {harness: 'pi'}, machines: {at: 1, rows: []}})
+  await none.openPane('machines')
+  expect(none.shell.innerHTML).toContain('No other machine yet. Add one below.')
+  expect(none.shell.innerHTML).toContain('This desktop · Omarchy')
+})
+
+test('Profiles: the harness tiles show Saved, and a refused default machine reads the board sentence in amber', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: ['pi', 'claude[work]'], machines: ['vps'], machineStates: {vps: 'connected'}},
+    settings: {harness: 'pi'},
+    profiles: {},
+  })
+  await w.openPane('profiles')
+  expect(w.shell.innerHTML).toContain('In a terminal: sign it in. It is kept under ~/.reflex/profiles on this machine.')
+  const tile = makeEl('')
+  tile.dataset = {profHarness: 'claude[work]'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-prof-harness]' ? tile : null)}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.shell.innerHTML).toMatch(/<span class="row-save is-saved">(<svg[^>]*>.*?<\/svg>)?Saved<\/span>/)
+
+  const down = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', choices: ['pi'], machines: ['vps'], machineStates: {vps: 'connected'}},
+    settings: {defaultMachine: ''},
+    settingsPostError: 'nope',
+    profiles: {},
+  })
+  await down.openPane('profiles')
+  await down.shell.dispatch('change', {target: {dataset: {settingSelect: 'defaultMachine'}, value: 'vps', closest: () => null}})
+  await new Promise((r) => setTimeout(r, 20))
+  expect(down.shell.innerHTML).toContain('Couldn’t save: Reflex isn’t answering.')
+  expect(down.shell.innerHTML).toContain('color:var(--amber)')
+  expect(down.shell.innerHTML).toContain('data-default-machine="" aria-pressed="true">This desktop</button>')
+})
+
+test('Phone: Reach reads the board lines, the pair sheet closes on Done, and a pair refusal says the board sentence', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    remote: {on: true, bind: '0.0.0.0', port: 47823, url: 'http://192.168.1.5:47823', tailnet: false, pairing: false},
+    tailscale: {state: 'off', at: 1},
+    answers: {pair: {ok: false, text: "Your phone can't reach this machine yet. Install Tailscale on both and run reflex-pair --yes"}},
+  })
+  await w.openPane('phone')
+  const html = w.shell.innerHTML
+  expect(html).toContain('Let your phone reach Reflex')
+  expect(html).toContain('Reachable on this Wi-Fi only.')
+  expect(html).toContain('Not running. Start Tailscale, then come back.')
+  expect(html).toContain('Allow on this Wi-Fi')
+  expect(html).toContain('Unencrypted. Anyone on this network could read what passes')
+  expect(html).toContain('Sign out every phone and browser')
+  expect(html).toContain('Click again. Every phone and browser needs a new code, this one too.')
+  expect(html).toContain('This browser needs a new code to come back.')
+  expect(html).not.toContain('REFLEX_BIND')
+  expect(html.indexOf('>Reach<')).toBeLessThan(html.indexOf('>Pair<'))
+  expect(html.indexOf('>Pair<')).toBeLessThan(html.indexOf('>This browser<'))
+
+  await clickTarget(w, 'data-pair-now')
+  expect(w.shell.innerHTML).toContain('Couldn’t make a code. Reflex isn’t reachable from a phone yet. Turn on Let your phone reach Reflex.')
+  expect(w.actionPosts.at(-1)).toEqual({action: 'pair', args: []})
+  await clickTarget(w, 'data-pair-done')
+  expect(w.shell.innerHTML).not.toContain('data-pair-sheet')
+})
+
+test('Phone: Tailscale HTTPS shows its port, Copy address and Turn off, and amber fixes when it cannot start', async () => {
+  const on = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    remote: {on: true, bind: '127.0.0.1', port: 47823, url: '', tailnet: true, pairing: false},
+    tailscale: {state: 'on', at: 1, host: 'omarchy.tail9.ts.net', ip: '100.98.77.120', base: 'https://omarchy.tail9.ts.net', port: 443},
+  })
+  await on.openPane('phone')
+  expect(on.shell.innerHTML).toContain('Encrypted over Tailscale. Works anywhere your tailnet does.')
+  expect(on.shell.innerHTML).toContain('omarchy.tail9.ts.net · 100.98.77.120')
+  expect(on.shell.innerHTML).toContain('On · port 443')
+  expect(on.shell.innerHTML).toContain('>Copy address</button>')
+  expect(on.shell.innerHTML).toContain('>Turn off</button>')
+  expect(on.shell.innerHTML).not.toContain('Allow on this Wi-Fi')
+
+  const bad = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    remote: {on: false, bind: '127.0.0.1', port: 47823, url: '', tailnet: false, pairing: false},
+    tailscale: {state: 'no-magicdns', at: 1, host: 'omarchy.tail9.ts.net', ip: '100.1.1.1', message: 'long cli text'},
+  })
+  await bad.openPane('phone')
+  expect(bad.shell.innerHTML).toContain('Only this desktop can reach Reflex.')
+  expect(bad.shell.innerHTML).toContain('Turn on MagicDNS in the Tailscale admin first.')
+  expect(bad.shell.innerHTML).toContain('>Turn on</button>')
+})
+
+test('Setup: Updates shows inline results, no Reflex button, no boat or instabox, and the About group is open', async () => {
+  let bumped = false
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    setup: SAMPLE_SETUP,
+    answers: {
+      updatesCheck: () => ({
+        ok: true,
+        text: 'Checked',
+        data: [
+          {tool: 'herdr-core', installed: '0.9.2', latest: '0.9.2', state: 'current'},
+          {tool: 'jev-fabric', installed: '0.9.0', latest: '0.10.0', state: bumped ? 'behind' : 'behind'},
+          {tool: 'boat', installed: '1.0.0', latest: '1.1.0', state: 'behind'},
+        ],
+      }),
+      update: {ok: true, text: 'Updated'},
+    },
+  })
+  await w.openPane('setup')
+  await clickTarget(w, 'data-updates-check')
+  const html = w.shell.innerHTML
+  expect(html).toContain('0.9.2 is the newest.')
+  expect(html).toContain('This is 0.9.0. 0.10.0 is out.')
+  expect(html).not.toContain('>boat<')
+  expect(html).toContain('>Check now<')
+  expect(html).not.toContain('Update Reflex')
+  const btn = makeEl('')
+  btn.dataset = {updateTool: 'jev-fabric'}
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-update-tool]' ? btn : null)}})
+  await new Promise((r) => setTimeout(r, 40))
+  expect(w.shell.innerHTML).toContain('It ran, but jev-fabric is still 0.9.0.')
+  expect(w.shell.innerHTML).toContain('>Try again<')
+})
+
+test('Settings search: sub-hits follow typing, the no-match hint stays, and back and forward name their pane', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP})
+  await w.openPane('general')
+  const list = {innerHTML: ''}
+  const baseQuery = w.shell.querySelector
+  w.shell.querySelector = (sel) => (sel === '#setList' ? list : baseQuery(sel))
+  await w.shell.dispatch('input', {target: {id: 'setSearch', value: 'move'}})
+  expect(list.innerHTML).toContain('data-set-row="Move every session"')
+  expect(list.innerHTML).toContain('<b>Move</b> every session')
+  await w.shell.dispatch('input', {target: {id: 'setSearch', value: 'vpn'}})
+  expect(list.innerHTML).not.toContain('data-set-row=')
+  expect(list.innerHTML).toContain('No settings match “vpn”')
+  expect(list.innerHTML).toContain('<div class="set-search-hint">Try awake, key, phone or theme.</div>')
+  await w.shell.dispatch('input', {target: {id: 'setSearch', value: ''}})
+  await w.openPane('machines')
+  await w.openPane('routing')
+  await clickTarget(w, 'data-set-back')
+  expect(w.shell.innerHTML).toContain('title="Back to General"')
+  expect(w.shell.innerHTML).toContain('title="Forward to Routing"')
+})
+
+test('Settings on a handheld is a push list with blurbs and chevrons, one pane shows the Settings header, and Font is desktop only', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP, coarsePointer: true})
+  await w.dispatchDoc('click', {target: {closest: (s) => (s === '[data-tab]' ? {dataset: {tab: 'settings'}} : null)}})
+  await new Promise((r) => setTimeout(r, 30))
+  expect(w.shell.innerHTML).toContain('data-posture="handheld"')
+  expect(w.shell.innerHTML).toContain('data-view="list"')
+  expect(w.shell.innerHTML).toContain('set-row-blurb')
+  expect(w.shell.innerHTML).toContain('Reach your agents from your phone or another browser.')
+  expect(w.shell.innerHTML).not.toContain('class="set-head"')
+  await w.openPane('terminal')
+  expect(w.shell.innerHTML).toContain('data-view="pane"')
+  expect(w.shell.innerHTML).toContain('‹ Settings')
+  expect(w.shell.innerHTML).toContain('Keyboard height')
+  expect(w.shell.innerHTML).toContain('Smart tap zones')
+  expect(w.shell.innerHTML).toContain('Fit wide terminals')
+  await clickTarget(w, 'data-set-list')
+  expect(w.shell.innerHTML).toContain('data-view="list"')
+})
+
+test('Terminal: a phone sees Font as desktop only with the board reason', async () => {
+  const w = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, setup: SAMPLE_SETUP, settingsLocal: false})
+  await w.openPane('terminal')
+  expect(w.shell.innerHTML).toContain('<span class="desktop-only-tag">desktop only</span>')
+  expect(w.shell.innerHTML).toContain('Change this on the desktop itself.')
+  expect(w.shell.innerHTML).toMatch(/data-term-font[^>]* disabled/)
 })

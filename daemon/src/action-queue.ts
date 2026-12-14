@@ -50,6 +50,12 @@ function checkAbsPath(p: string): boolean {
   return PATH_RE.test(p) && !p.split('/').includes('..')
 }
 
+function checkFolderInput(p: string): boolean {
+  if (p === '~') return true
+  if (p.startsWith('~/')) return PATH_RE.test(p.slice(1)) && !p.split('/').includes('..')
+  return checkAbsPath(p)
+}
+
 function checkProfileSpec(re: RegExp, s: string): boolean {
   const m = re.exec(s)
   if (!m || !m[1] || !HARNESS_SET.has(m[1])) return false
@@ -121,6 +127,7 @@ export const ACTIONS = Object.freeze({
   memoryRemove: {desktopOnly: false, validate: oneArg((s) => MEMORY_ID_RE.test(s), 'memory id')},
   memoryForget: {desktopOnly: false, validate: noArgs},
   foldersList: {desktopOnly: false, validate: noArgs},
+  folderCheck: {desktopOnly: false, validate: oneArg(checkFolderInput, 'folder path')},
   folderRemove: {desktopOnly: false, validate: oneArg(checkAbsPath, 'folder path')},
   openInList: {desktopOnly: false, validate: noArgs},
   fontsList: {desktopOnly: false, validate: noArgs},

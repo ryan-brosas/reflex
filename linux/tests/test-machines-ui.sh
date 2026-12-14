@@ -401,15 +401,15 @@ if grep -qF 'isLinuxClient' web/app.js; then
 fi
 awk '/\.machine-actions \.btn\.danger \{/{d=NR} /color: var\(--red\);/{if (d && NR - d <= 2) ok=1} END{exit !ok}' web/styles.css ||
   fail ".machine-actions .btn.danger does not use var(--red)"
-grep -qF 'Copy Try Again' web/app.js || fail "the Machines card has no Try again"
+grep -qF 'Copy Reconnect' web/app.js || fail "the Machines card has no Reconnect"
 grep -qF 'Copy Remove' web/app.js || fail "the Machines card has no Remove"
 grep -qF 'This desktop' web/app.js || fail "this desktop is not the card's first row"
-grep -qF 'class="machine-chip"' web/app.js || fail "a machine filed under another key has no chip"
+grep -qF 'class="machine-tile"' web/app.js || fail "a machine card has no tile"
 grep -qF '.machine-chip {' web/styles.css || fail "web/styles.css has no .machine-chip"
 grep -qF 'data-copy-cmd' web/app.js || fail "the card claims to run what a page cannot"
 grep -qF 'MACHINE_ARG_RE' web/app.js || fail "web/app.js does not validate machine command arguments"
-grep -qF 'r.state' web/app.js || fail "web/app.js does not use r.state"
-grep -qF 'r.enabled === false' web/app.js || fail "web/app.js does not distinguish disabled rows from link=off"
+grep -qF 'r.state' web/app.js web/settings-panes.js || fail "web/app.js does not use r.state"
+grep -qF 'r.enabled === false' web/app.js web/settings-panes.js || fail "web/app.js does not distinguish disabled rows from link=off"
 grep -qF 'data-open-settings-pane="machines"' web/app.js || fail "Desktops All Settings link does not open machines pane directly"
 # The words the tunnel writes and the card reads are one list.
 helper_words=$(grep -F 'connected | connecting | off | down)' linux/bin/reflex-machines-ui |
