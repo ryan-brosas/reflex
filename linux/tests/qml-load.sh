@@ -7,7 +7,9 @@
 # binding errors: components are only compiled (Qt.createComponent), nothing is
 # instantiated. Quickshell runs on a private Xvfb with WAYLAND_DISPLAY,
 # HYPRLAND_INSTANCE_SIGNATURE and DBUS_SESSION_BUS_ADDRESS unset and a private
-# XDG_RUNTIME_DIR, so it cannot reach a running desktop shell.
+# XDG_RUNTIME_DIR, so it cannot reach a running desktop shell. HOME and the
+# XDG cache, config, data and state dirs are private too, so it never writes
+# into the quickshell cache the live shell uses.
 #
 #   linux/tests/qml-load.sh [DIR]   DIR defaults to linux/plugin/reflex.rail
 #
@@ -80,7 +82,7 @@ done
 }
 
 root=$tmp/root
-mkdir -p "$root" "$tmp/xdg"
+mkdir -p "$root" "$tmp/xdg" "$tmp/home/cache" "$tmp/home/config" "$tmp/home/data" "$tmp/home/state"
 chmod 700 "$tmp/xdg"
 for e in "$shell_dir"/*; do
   [ "$(basename "$e")" = shell.qml ] || ln -s "$e" "$root/$(basename "$e")"
@@ -118,6 +120,8 @@ done
 disp=$(head -n1 "$tmp/disp")
 
 env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS \
+  HOME="$tmp/home" XDG_CACHE_HOME="$tmp/home/cache" XDG_CONFIG_HOME="$tmp/home/config" \
+  XDG_DATA_HOME="$tmp/home/data" XDG_STATE_HOME="$tmp/home/state" \
   DISPLAY=":$disp" QT_QPA_PLATFORM=xcb XDG_RUNTIME_DIR="$tmp/xdg" \
   timeout 60 quickshell -p "$root/shell.qml" > "$tmp/log" 2>&1 &
 qpid=$!

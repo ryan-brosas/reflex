@@ -52,6 +52,7 @@ jobs:
   qml:
     name: Rail QML parse (Arch Qt)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # The Qt Omarchy runs. Ubuntu's older Qt rejects QML the rail ships with.
     container: archlinux:latest
     steps:
@@ -67,7 +68,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/omarchy"
           mkdir -p "$dir"
-          curl -fsSL -o "$dir/omarchy.tar.gz" \
+          curl -fsSL --retry 3 --max-time 120 -o "$dir/omarchy.tar.gz" \
             https://codeload.github.com/basecamp/omarchy/tar.gz/9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c
           tar -xzf "$dir/omarchy.tar.gz" -C "$dir" --strip-components=1 --wildcards '*/shell'
           sum=$(cd "$dir/shell" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)

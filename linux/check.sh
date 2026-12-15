@@ -115,7 +115,8 @@ for f in \
   web/term-themes.js \
   web/term.js \
   web/voxl-audio.js \
-  web/voxl-overlay.js; do
+  web/voxl-overlay.js \
+  linux/tests/action-contract-web.mjs; do
   node --check "$f"
 done
 
