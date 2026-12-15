@@ -972,4 +972,48 @@ contract_copy
 sed -i '/^  hooksInstall: /d' "$tmp/cc/daemon/src/action-queue.ts"
 contract_expect_text "posts 'hooksInstall'"
 
+# A wrapper that renames its action and also passes it through keeps the raw
+# name, so the pass-through is compared too. The repo itself passes.
+contract_copy
+contract_sub web/app.js "s/^\\( *\\)const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)\$/&\\n\\1if (args.force) await runAction(action, args)/"
+contract_expect_text "posts 'hooksReinstall'"
+
+contract_copy
+contract_sub web/app.js "s/^\\( *\\)const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)\$/\\1const next = action === 'hooksReinstall' ? 'hooksInstall' : action\\n\\1const res = await runAction(next, args)/"
+sh "$contract" "$tmp/cc" > /dev/null || fail "a rename held in a const failed the contract"
+
+# queueAction posts too: its action is the second argument.
+contract_copy
+printf 'void queueAction(null, "ghostQueued")\n' >> "$tmp/cc/web/settings-panes.js"
+contract_expect_text "posts 'ghostQueued'"
+
+contract_copy
+printf 'void queueAction(null, "fontsList")\nvoid queueAction(null)\n' >> "$tmp/cc/web/settings-panes.js"
+contract_expect_text "a call with no readable action argument"
+
+# The rewrites of one file do not carry to the next: a caller of a wrapper in
+# another file posts the name it passes.
+contract_copy
+printf "void runHooksAction('hooksReinstall')\n" > "$tmp/cc/web/zz-caller.js"
+contract_expect_text "posts 'hooksReinstall'"
+
+# The rewrite probe hides only an unreadable name: any other error stops the
+# scan (exit 2), where a swallowed one would let it print ok.
+contract_copy
+cp "$repo/linux/tests/action-contract-web.mjs" "$tmp/cc/probe.mjs"
+node --expose-internals "$tmp/cc/probe.mjs" "$tmp/cc/web/app.js" > /dev/null 2>&1 || fail "the unchanged scanner failed on web/app.js"
+contract_sub probe.mjs "s/names(id, scope, useFn, ctx, depth + 1).pass/null.pass/"
+rc=0
+node --expose-internals "$tmp/cc/probe.mjs" "$tmp/cc/web/app.js" > /dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "the rewrite probe swallowed a non-Unreadable error (exit $rc)"
+
+# A destructuring rename is an alias, as is the shorthand.
+contract_copy
+printf 'const {runAction: r2} = api\nvoid r2("ghostDestructure")\n' >> "$tmp/cc/web/app.js"
+contract_expect_text "runAction is used other than as a direct call"
+
+contract_copy
+printf 'const {runAction} = api\nvoid runAction("ghostShort")\n' >> "$tmp/cc/web/app.js"
+contract_expect_text "runAction is used other than as a direct call"
+
 echo "PASS: rail and web posts, reflexd's allowlist and reflex-actions agree, and each gap fails."

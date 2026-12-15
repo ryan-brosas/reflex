@@ -4,8 +4,8 @@
 // call, what name it posts to /api/action:
 //   post<TAB>NAME<TAB>FILE:LINE     a name the call posts
 //   bad<TAB>FILE:LINE<TAB>WHY       a call, or a use of runAction, it cannot read
-// Reads calls of runAction / runHooksAction (also as a method, or with ?.) and
-// posts to '/api/action' whose second argument holds an action key. A name is
+// Reads calls of runAction / runHooksAction (also as a method, or with ?.),
+// queueAction (its action is the second argument) and posts to '/api/action' whose second argument holds an action key. A name is
 // a string literal, a template without holes, a ternary of names, or a const
 // holding one, found by lexical scope (enclosing blocks and functions,
 // innermost first). A bare 'action' is the wrapper's own argument only when the
@@ -13,7 +13,9 @@
 // of the name runAction (an alias, a argument, a property read) is unreadable.
 // A wrapper that rewrites a name (action === 'hooksReinstall' ? 'hooksInstall'
 // : action) is read from its own code, so the caller's name maps to what is
-// really posted, and that is what is compared to the allowlist.
+// really posted, and that is what is compared to the allowlist. A wrapper that
+// also passes its action through outside that rename keeps the raw name too.
+// The rewrites belong to one scanned file.
 // Exit 0 done (bad lines are for the caller), 2 the parser or a file is unusable.
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -28,8 +30,10 @@ try {
   process.exit(2)
 }
 
-const CALLS = new Set(['runAction', 'runHooksAction'])
-const WRAPPERS = {runHooksAction: 'action', queueAction: 'action'}
+const CALLS = new Set(['runAction', 'runHooksAction', 'queueAction'])
+const ACTION_ARG = {queueAction: 1}
+const EXPOSED = new Set(['queueAction'])
+const WRAPPERS = {runAction: 'action', runHooksAction: 'action', queueAction: 'action'}
 const API = /\/api\/action/
 const API_START = /^\/api\/action(?:$|[?#])/
 
@@ -90,13 +94,13 @@ function leftString(n) {
   return null
 }
 
-const rewrites = new Map()
-
 // The names an expression can hold, by scope. pass: the wrapper whose own
-// action argument it is. useFn: the function the use sits in, directly.
-function names(e, scope, useFn, depth = 0) {
+// action argument it is. rawPass: that argument reaches the post as it is, not
+// only through a rename. useFn: the function the use sits in, directly. ctx
+// holds the rewrites of the file being scanned.
+function names(e, scope, useFn, ctx, depth = 0) {
   if (depth > 8) throw bad('a chain of consts too long to read')
-  const out = {names: new Set(), pass: null}
+  const out = {names: new Set(), pass: null, rawPass: false}
   switch (e.type) {
     case 'Literal':
       if (typeof e.value !== 'string') throw bad('not a string literal')
@@ -107,10 +111,11 @@ function names(e, scope, useFn, depth = 0) {
       out.names.add(e.quasis[0].value.cooked)
       return out
     case 'ConditionalExpression': {
-      const a = names(e.consequent, scope, useFn, depth + 1)
-      const b = names(e.alternate, scope, useFn, depth + 1)
+      const a = names(e.consequent, scope, useFn, ctx, depth + 1)
+      const b = names(e.alternate, scope, useFn, ctx, depth + 1)
       for (const x of [...a.names, ...b.names]) out.names.add(x)
       out.pass = a.pass || b.pass
+      out.rawPass = a.rawPass || b.rawPass
       const t = e.test
       if (b.pass && !a.pass && !b.names.size && t.type === 'BinaryExpression' && (t.operator === '===' || t.operator === '==')) {
         const id = t.left.type === 'Identifier' ? t.left : t.right
@@ -118,11 +123,14 @@ function names(e, scope, useFn, depth = 0) {
         if (lit.type === 'Literal' && typeof lit.value === 'string' && id.type === 'Identifier') {
           let p = null
           try {
-            p = names(id, scope, useFn, depth + 1).pass
-          } catch {}
+            p = names(id, scope, useFn, ctx, depth + 1).pass
+          } catch (err) {
+            if (!(err instanceof Unreadable)) throw err
+          }
           if (p === b.pass) {
-            if (!rewrites.has(p)) rewrites.set(p, new Map())
-            rewrites.get(p).set(lit.value, [...a.names])
+            if (!ctx.rewrites.has(p)) ctx.rewrites.set(p, new Map())
+            ctx.rewrites.get(p).set(lit.value, [...a.names])
+            out.rawPass = a.rawPass
           }
         }
       }
@@ -133,10 +141,11 @@ function names(e, scope, useFn, depth = 0) {
       if (!ds) throw bad("'" + e.name + "' is not declared in an enclosing scope")
       if (ds.length !== 1) throw bad("'" + e.name + "' is declared more than once")
       const d = ds[0]
-      if (d.kind === 'const' && d.init) return names(d.init, d.scope, useFn, depth + 1)
+      if (d.kind === 'const' && d.init) return names(d.init, d.scope, useFn, ctx, depth + 1)
       if (d.kind === 'param' && d.fn.id && WRAPPERS[d.fn.id.name] === e.name) {
         if (d.fn !== useFn) throw bad("'" + e.name + "' is " + d.fn.id.name + "'s own argument, used outside its own body (in a nested function)")
         out.pass = d.fn.id.name
+        out.rawPass = true
         return out
       }
       throw bad("'" + e.name + "' is a " + d.kind + ', not a const holding a name')
@@ -146,6 +155,7 @@ function names(e, scope, useFn, depth = 0) {
 }
 
 function scan(file) {
+  const ctx = {rewrites: new Map()}
   const ast = parse(readFileSync(file, 'utf8'))
   const sites = []
   const consumed = new Set()
@@ -245,14 +255,20 @@ function scan(file) {
         return key === 'id' && p.init && /^(FunctionExpression|ArrowFunctionExpression)$/.test(p.init.type)
       case 'CallExpression':
         return key === 'callee'
-      case 'Property':
+      case 'Property': {
+        const g = stack[stack.length - 2]
+        if (g && g.type === 'ObjectPattern') return false
+        if (p.shorthand && g && g.type === 'ObjectExpression' && EXPOSED.has(node.name)) return true
         return key === 'key' && !p.computed && !p.shorthand
+      }
       case 'MethodDefinition':
       case 'PropertyDefinition':
         return key === 'key' && !p.computed
       case 'MemberExpression': {
         const g = stack[stack.length - 2]
-        return key === 'property' && !p.computed && g && g.type === 'CallExpression' && g.callee === p
+        if (key !== 'property' || p.computed || !g) return false
+        if (g.type === 'CallExpression' && g.callee === p) return true
+        return EXPOSED.has(node.name) && g.type === 'UnaryExpression' && g.operator === 'typeof'
       }
     }
     return false
@@ -267,8 +283,9 @@ function scan(file) {
     try {
       let expr
       if (s.kind === 'call') {
-        if (!s.node.arguments.length || s.node.arguments[0].type === 'SpreadElement') throw bad('a call with no readable first argument')
-        expr = s.node.arguments[0]
+        const ix = ACTION_ARG[s.callee] || 0
+        if (s.node.arguments.length <= ix || s.node.arguments.slice(0, ix + 1).some((a) => a.type === 'SpreadElement')) throw bad('a call with no readable action argument')
+        expr = s.node.arguments[ix]
       } else {
         const rest = s.node.arguments.filter((_, j) => j !== s.index)
         if (!rest.length) continue
@@ -279,17 +296,19 @@ function scan(file) {
         if (!prop) throw bad("a post with no 'action' key")
         expr = prop.value
       }
-      const r = names(expr, s.scope, s.fn)
+      const r = names(expr, s.scope, s.fn, ctx)
       pending.push({s, r})
     } catch (e) {
       if (!(e instanceof Unreadable)) throw e
       fail(s.node, 'unreadable action name: ' + e.message)
     }
   }
+  const raw = new Set(pending.filter(({r}) => r.pass && r.rawPass).map(({r}) => r.pass))
   for (const {s, r} of pending) {
-    const map = s.kind === 'call' ? rewrites.get(s.callee) : null
+    const map = s.kind === 'call' ? ctx.rewrites.get(s.callee) : null
     for (const n of r.names) {
-      for (const m of map && map.has(n) ? map.get(n) : [n]) posted.push(['post', m, at(s.node)].join('\t'))
+      const to = map && map.has(n) ? (raw.has(s.callee) ? [n, ...map.get(n)] : map.get(n)) : [n]
+      for (const m of to) posted.push(['post', m, at(s.node)].join('\t'))
     }
   }
   return [...posted, ...fails]
