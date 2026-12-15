@@ -8,7 +8,10 @@
 # warnings; a syntax error or crash is 255): either one means the types were
 # not checked, so they fail too. The one import allowed to stay unresolved is
 # Quickshell.Hyprland: Arch's quickshell 0.3.2 ships it as an empty qmltypes that
-# qmllint cannot follow (3 warnings in the CI container, 0 on a git build).
+# qmllint cannot follow (3 warnings in the CI container, 0 on a git build). A
+# warning is exempt only when it names exactly that module, or HyprlandFocusGrab
+# (the type it provides), as a whole token: Quickshell.HyprlandTYPO and
+# Quickshell.Hyprland.Foo are not.
 #
 #   linux/tests/qml-types.sh [DIR]   DIR defaults to linux/plugin/reflex.rail
 #
@@ -74,7 +77,7 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 grep '\[import\]' "$tmp/out" > "$tmp/imports"
-grep -v 'Quickshell\.Hyprland\|HyprlandFocusGrab' "$tmp/imports" > "$tmp/imports.real"
+grep -vE '(^|[^A-Za-z0-9_.])(Quickshell\.Hyprland|HyprlandFocusGrab)("|\.?( |$))' "$tmp/imports" > "$tmp/imports.real"
 imports=$(wc -l < "$tmp/imports.real")
 hypr=$(($(wc -l < "$tmp/imports") - imports))
 if [ "$imports" -gt 0 ]; then

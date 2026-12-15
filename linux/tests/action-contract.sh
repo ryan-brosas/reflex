@@ -6,8 +6,12 @@
 #   (c) every action reflex-actions runs is on the allowlist
 # Reads text only, so it needs no daemon, queue or network. The action name of
 # a runAction(...) / runHooksAction(...) call, or of a post or ask to
-# /api/action, must be a string literal, a const holding one, or a ternary of
-# two; any other form fails as unreadable, with its file:line.
+# /api/action, must be a string literal, a const of the same function holding
+# one, or a ternary of two; any other form (a let, a const of another
+# function) fails as unreadable, with its file:line. Comments and string
+# literals are not calls. The rail posts no /api/action today (0 by rail in
+# the ok line); its scan only guards a future post, which needs a literal
+# action: "name" inside its own call.
 #
 #   linux/tests/action-contract.sh [ROOT]   ROOT defaults to the repo; the same
 #                                           layout in a temp copy works too
@@ -73,13 +77,94 @@ function lineno(p,   t) {
   gsub(/[^\n]/, "", t)
   return length(t) + 1
 }
-function skipped(p,   t) {
-  if (p > 9 && substr(buf, p - 9, 9) == "function ") return 1
-  t = substr(buf, 1, p - 1)
-  sub(/.*\n/, "", t)
-  return t ~ /^[ \t]*(\/\/|\*|\/\*)/
+# One source line. kinds gets one letter per character: c code, s string,
+# m comment. A // right after a colon is not a comment. Every { and } in code
+# is logged (the ${ } of a template aside), a { opening a function body (a function header or an arrow before
+# it) apart from the others, so a call can name the function it sits in.
+function lex(s,   i, n, c, d, k) {
+  n = length(s)
+  k = ""
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    d = substr(s, i + 1, 1)
+    if (st == "blk") {
+      k = k "m"
+      if (c == "*" && d == "/") {
+        k = k "m"
+        i++
+        st = "c"
+      }
+    } else if (st == "c") {
+      if (c == "/" && d == "/" && (i == 1 || substr(s, i - 1, 1) != ":")) {
+        for (; i <= n; i++) k = k "m"
+        break
+      } else if (c == "/" && d == "*") {
+        k = k "mm"
+        i++
+        st = "blk"
+      } else if (c == "\"" || c == "'" || c == "`") {
+        k = k "s"
+        st = c
+      } else if (c == "}" && tsp > 0 && tbd[tsp] == 0) {
+        k = k "s"
+        st = "`"
+        tsp--
+      } else {
+        k = k "c"
+        if (tsp > 0) tbd[tsp] += (c == "{") - (c == "}")
+        if (c == "{" || c == "}") {
+          nev++
+          evpos[nev] = base + i
+          evline[nev] = NR
+          evt[nev] = c == "}" ? "C" : ((hdr ~ /(^|[^A-Za-z0-9_$])function([^A-Za-z0-9_$]|$)/ || hdr ~ /=>[ \t]*$/) ? "F" : "B")
+          hdr = ""
+        } else if (c == ";") hdr = ""
+        else hdr = hdr c
+      }
+    } else {
+      k = k "s"
+      if (c == "\\" && i < n) {
+        k = k "s"
+        i++
+      } else if (st == "`" && c == "$" && d == "{") {
+        k = k "s"
+        i++
+        tsp++
+        tbd[tsp] = 0
+        st = "c"
+      } else if (c == st) st = "c"
+    }
+  }
+  if (st == "'" || st == "\"") st = "c"
+  hdr = hdr " "
+  kinds = kinds k (st == "`" ? "s" : "c")
 }
-{ buf = buf $0 "\n" }
+function fnline(p,   j) {
+  while (evi < nev && evpos[evi + 1] < p) {
+    evi++
+    if (evt[evi] == "C") {
+      if (sp > 0) sp--
+    } else {
+      sp++
+      stk[sp] = evt[evi] == "F" ? evline[evi] : 0
+    }
+  }
+  for (j = sp; j > 0; j--) if (stk[j]) return stk[j]
+  return 0
+}
+function skipped(p) {
+  if (p > 9 && substr(buf, p - 9, 9) == "function ") return 1
+  return 0
+}
+BEGIN {
+  st = "c"
+  tsp = 0
+}
+{
+  base = length(buf)
+  lex($0)
+  buf = buf $0 "\n"
+}
 END {
   len = length(buf)
   off = 1
@@ -87,21 +172,24 @@ END {
     rest = substr(buf, off)
     s1 = match(rest, /run(Hooks)?Action\(/)
     l1 = RLENGTH
-    s2 = match(rest, /\/api\/action['"`]/)
-    l2 = RLENGTH
+    s2 = match(rest, /\/api\/action['"`?#]/)
     if (!s1 && !s2) break
     kind = (s1 && (!s2 || s1 < s2)) ? 1 : 2
     p = off + (kind == 1 ? s1 : s2) - 1
-    e = p + (kind == 1 ? l1 : l2)
+    e = p + (kind == 1 ? l1 : 11)
     off = e
-    if (skipped(p)) continue
+    if (kind == 1 && (substr(kinds, p, 1) != "c" || skipped(p))) continue
+    if (kind == 2 && substr(kinds, p, 1) != "s") continue
     if (kind == 1) {
       scan(e)
-      print lineno(p) "\t" S_TXT
+      print lineno(p) "\t" fnline(p) "\t" S_TXT
       off = S_END
       continue
     }
+    while (e <= len && substr(kinds, e, 1) == "s") e++
+    off = e
     scan(e)
+    if (substr(buf, S_END, 1) == ")") continue
     p2 = S_END + 1
     while (p2 <= len && substr(buf, p2, 1) ~ /[ \t\n]/) p2++
     expr = ""
@@ -118,7 +206,7 @@ END {
         p2 = S_END + 1
       }
     }
-    print lineno(p) "\t" expr
+    print lineno(p) "\t" fnline(p) "\t" expr
   }
 }
 AWK
@@ -139,13 +227,15 @@ passthrough() {
   return 1
 }
 
-# One call at $1:$2 whose action expression is $3: a string literal, a bare
-# const holding one, or a ternary of two (const id = x ? 'a' : 'b'). Any other
-# form is unreadable and fails the test.
+# One call at $1:$2, inside the function whose body opens on line $3 (0: none),
+# whose action expression is $4: a string literal, a bare const of that same
+# function holding one, or a ternary of two (const id = x ? 'a' : 'b'). Any
+# other form, a let included, is unreadable and fails the test.
 classify() {
   f=$1
   n=$2
-  e=$3
+  fl=$3
+  e=$4
   out=""
   ok=1
   name=$(lit "$e")
@@ -158,8 +248,11 @@ classify() {
     case $e in
       *[!A-Za-z0-9_]* | "") ;;
       *)
-        def=$(sed -n "1,${n}p" "$f" | grep -E "(const|let) $e = " | tail -n 1 || true)
-        [ -z "$def" ] || rhs=${def#*= }
+        def=$(sed -n "$((fl + 1)),${n}p" "$f" | grep -E "(^|[^A-Za-z0-9_])(const|let) $e = " | tail -n 1 || true)
+        case $def in
+          *const" $e = "*) rhs=${def#*= } ;;
+          *) rhs="" ;;
+        esac
         ;;
     esac
     rhs=${rhs%;}
@@ -198,25 +291,77 @@ for f in "$web_dir"/*.js; do
   [ -f "$f" ] || continue
   case $f in */xterm*) continue ;; esac
   awk -f "$tmp/scan.awk" "$f" > "$tmp/calls"
-  while IFS=$tab read -r n e; do
-    classify "$f" "$n" "$e"
+  while IFS=$tab read -r n fl e; do
+    classify "$f" "$n" "$fl" "$e"
   done < "$tmp/calls"
 done
 
-# Rail: a post to /api/action carries an `action: "name"` in its next few lines.
+# Rail: a post to /api/action carries a literal `action: "name"` inside its own
+# call, up to the call's closing paren. rail.awk prints "LINE<TAB>NAME" for each
+# /api/action in code, with an empty NAME when the call has no such literal.
+cat > "$tmp/rail.awk" << 'AWK'
+function lineno(p,   t) {
+  t = substr(buf, 1, p - 1)
+  gsub(/[^\n]/, "", t)
+  return length(t) + 1
+}
+{ buf = buf $0 "\n" }
+END {
+  len = length(buf)
+  off = 1
+  while (match(substr(buf, off), /\/api\/action/)) {
+    p = off + RSTART - 1
+    i = p + RLENGTH
+    off = i
+    t = substr(buf, 1, p - 1)
+    sub(/.*\n/, "", t)
+    if (t ~ /^[ \t]*(\/\/|\*|\/\*)/) continue
+    while (i <= len && substr(buf, i, 1) !~ /["'\x60]/) i++
+    i++
+    depth = 0
+    while (i <= len) {
+      c = substr(buf, i, 1)
+      if (c == "\"" || c == "'" || c == "\x60") {
+        q = c
+        i++
+        while (i <= len && substr(buf, i, 1) != q) {
+          if (substr(buf, i, 1) == "\\") i++
+          i++
+        }
+      } else if (c == "(" || c == "[" || c == "{") depth++
+      else if (c == ")" || c == "]" || c == "}") {
+        if (depth == 0) break
+        depth--
+      }
+      i++
+    }
+    call = substr(buf, p, i - p)
+    gsub(/[ \t\n]+/, " ", call)
+    found = 0
+    while (match(call, /action: *"[A-Za-z][A-Za-z0-9]*" *([,}]|$)/)) {
+      name = substr(call, RSTART, RLENGTH)
+      call = substr(call, RSTART + RLENGTH)
+      sub(/^action: *"/, "", name)
+      sub(/".*/, "", name)
+      print lineno(p) "\t" name
+      found = 1
+    }
+    if (!found) print lineno(p) "\t"
+  }
+}
+AWK
+
 for f in "$rail_dir"/*.qml "$rail_dir"/*.js; do
   [ -f "$f" ] || continue
-  grep -n '/api/action' "$f" | grep -v '^[0-9]*:[[:space:]]*//' | while IFS= read -r hit; do
-    n=${hit%%:*}
-    names=$(sed -n "${n},$((n + 4))p" "$f" | grep -o 'action: *"[A-Za-z][A-Za-z0-9]*"' | sed 's/.*"\(.*\)"/\1/' || true)
-    if [ -z "$names" ]; then
-      echo "action-contract: $f:$n unreadable: posts /api/action with no action name this test can read" >&2
+  awk -f "$tmp/rail.awk" "$f" > "$tmp/railcalls"
+  while IFS=$tab read -r n a; do
+    if [ -z "$a" ]; then
+      echo "action-contract: ${f#"$root"/}:$n unreadable: posts /api/action with no action literal inside its own call" >&2
       echo "$f:$n" >> "$tmp/unreadable"
-    fi
-    for a in $names; do
+    else
       echo "$a ${f#"$root"/}:$n" >> "$tmp/posted"
-    done
-  done
+    fi
+  done < "$tmp/railcalls"
 done
 
 if [ -e "$tmp/unreadable" ]; then
