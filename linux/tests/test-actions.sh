@@ -784,3 +784,192 @@ assert_ok 0000000000000036 '.data.providers[0].keySaved == true and .data.jevVer
 enqueue 0000000000000037 '{"id":"0000000000000037","action":"railEnable","args":[],"at":37,"local":false}'
 run_runner
 assert_fail 0000000000000037
+
+# 7. The /api/action contract: rail and web posts, the allowlist, the runner.
+contract="$repo/linux/tests/action-contract.sh"
+sh "$contract" "$repo" || fail "action contract broken in the repo"
+
+# Each gap must fail the contract on its own: copy the three sides, drop or add
+# one entry, and expect the failure named for it.
+contract_copy() {
+  rm -rf "$tmp/cc"
+  mkdir -p "$tmp/cc/daemon/src" "$tmp/cc/linux/bin" "$tmp/cc/linux/plugin" "$tmp/cc/web"
+  cp "$repo/daemon/src/action-queue.ts" "$tmp/cc/daemon/src/"
+  cp "$repo/linux/bin/reflex-actions" "$tmp/cc/linux/bin/"
+  cp -R "$repo/linux/plugin/reflex.rail" "$tmp/cc/linux/plugin/"
+  cp "$repo/web/"*.js "$tmp/cc/web/"
+}
+
+contract_expect() {
+  want=$1
+  out=$(sh "$contract" "$tmp/cc" 2>&1) && fail "contract passed with $want broken"
+  case $out in
+    *"FAIL ($want)"*) ;;
+    *) fail "contract did not name ($want): $out" ;;
+  esac
+}
+
+contract_copy
+sh "$contract" "$tmp/cc" > /dev/null || fail "contract failed on an unchanged copy"
+
+contract_copy
+sed -i '/^  tailscaleOn: /d' "$tmp/cc/daemon/src/action-queue.ts"
+contract_expect a
+contract_expect c
+
+contract_copy
+sed -i '/^    fontsList)$/d' "$tmp/cc/linux/bin/reflex-actions"
+contract_expect b
+
+contract_copy
+sed -i 's/^    \*)$/    ghostAction)\n      ;;\n    *)/' "$tmp/cc/linux/bin/reflex-actions"
+contract_expect c
+
+contract_copy
+sed -i "s/runAction('folderCheck'/runAction('folderCheckX'/" "$tmp/cc/web/app.js"
+contract_expect a
+
+# The rail posts nothing to /api/action: a mention in code fails, one in a
+# comment (a whole line or the end of a line) does not.
+contract_copy
+printf '  Component.onCompleted: root.post("/api/action", { action: "ghostRail", args: [] })\n' >> "$tmp/cc/linux/plugin/reflex.rail/Service.qml"
+contract_expect rail
+
+contract_copy
+printf '  readonly property string u: "http://127.0.0.1:1/api/action"\n' >> "$tmp/cc/linux/plugin/reflex.rail/Service.qml"
+contract_expect rail
+
+contract_copy
+printf '  // POST /api/action later\n  property int z: 1 // see /api/action\n' >> "$tmp/cc/linux/plugin/reflex.rail/Service.qml"
+sh "$contract" "$tmp/cc" > /dev/null || fail "a /api/action mention in a rail comment failed the contract"
+
+# The web scan reads the code, so each of these must fail on its own. The name
+# text is what the failure has to print.
+contract_expect_text() {
+  want=$1
+  out=$(sh "$contract" "$tmp/cc" 2>&1) && fail "contract passed with $want"
+  case $out in
+    *"$want"*) ;;
+    *) fail "contract did not name '$want': $out" ;;
+  esac
+}
+
+# Replace text in a copy and fail the test when it was not there.
+contract_sub() {
+  cp "$tmp/cc/$1" "$tmp/cc/sub.orig"
+  sed -i "$2" "$tmp/cc/$1"
+  ! cmp -s "$tmp/cc/sub.orig" "$tmp/cc/$1" || fail "mutant did not change $1: $2"
+  rm -f "$tmp/cc/sub.orig"
+}
+
+# A ghost call on the line after a regex that holds backticks and no template.
+rx=$(grep -nF '/^(```|~~~)(.*)$/' "$repo/web/app.js" | head -n 1 | cut -d: -f1)
+[ -n "$rx" ] || fail "web/app.js has no fenced-code regex to seed a ghost after"
+contract_copy
+sed -i "${rx}a\\        void runAction('ghostAt7409')" "$tmp/cc/web/app.js"
+contract_expect_text "posts 'ghostAt7409'"
+
+contract_copy
+cat >> "$tmp/cc/web/app.js" << 'EOF'
+function ghostBacktick(s) {
+  s = s.replace(/`/g, '')
+  return runAction('ghostBt', [s])
+}
+EOF
+contract_expect_text "posts 'ghostBt'"
+
+# Call forms: an alias fails as unreadable, the others are read.
+contract_copy
+printf "const go = runAction\nvoid go('ghostAlias')\n" >> "$tmp/cc/web/app.js"
+contract_expect_text "runAction is used other than as a direct call"
+
+contract_copy
+printf "void runAction ('ghostSpace')\n" >> "$tmp/cc/web/app.js"
+contract_expect_text "posts 'ghostSpace'"
+
+contract_copy
+printf "void runAction?.('ghostOpt')\n" >> "$tmp/cc/web/app.js"
+contract_expect_text "posts 'ghostOpt'"
+
+contract_copy
+printf "void api.runAction('ghostMember')\nvoid runAction.call(null, 'ghostCall')\n" >> "$tmp/cc/web/app.js"
+contract_expect_text "posts 'ghostMember'"
+contract_expect_text "runAction is used other than as a direct call"
+
+# Honest forms: a comment after the const, a const of an outer function used in
+# a handler, a multi-line ternary, method definitions, an apostrophe in a
+# comment inside the arguments. Each must pass with a real name and fail with a
+# ghost one, so each is read and not skipped.
+honest_block() {
+  cat << EOF
+async function honestComment() {
+  const id = '$1' // pick one
+  await runAction(id)
+}
+function honestNested(btn, f) {
+  const id = f ? '$2' : 'fontsList'
+  btn.addEventListener('click', async () => {
+    await runAction(id)
+  })
+}
+function honestMulti(f) {
+  const id =
+    f
+      ? '$3'
+      : 'fontsList'
+  return runAction(id)
+}
+const honestApi = {
+  runAction(action, args) { return [action, args] },
+}
+class HonestQ {
+  async runAction(action) { return action }
+}
+function honestMethod() { return runAction('$4') }
+function honestApostrophe() {
+  return runAction(
+    // don't wait
+    '$5',
+    [],
+  )
+}
+EOF
+}
+
+contract_copy
+sh "$contract" "$tmp/cc" > "$tmp/base.out" || fail "contract failed on an unchanged copy"
+honest_block doctor pair fontsList folderRemove railStatus >> "$tmp/cc/web/app.js"
+sh "$contract" "$tmp/cc" > "$tmp/honest.out" 2>&1 || fail "honest forms failed the contract: $(cat "$tmp/honest.out")"
+cmp -s "$tmp/base.out" "$tmp/honest.out" || fail "honest forms changed the counts: $(cat "$tmp/honest.out")"
+
+contract_copy
+honest_block ghostH1 ghostH2 ghostH3 ghostH4 ghostH5 >> "$tmp/cc/web/app.js"
+for g in ghostH1 ghostH2 ghostH3 ghostH4 ghostH5; do
+  contract_expect_text "posts '$g'"
+done
+
+# A bare 'action' passes through only in the wrapper's own body.
+contract_copy
+printf 'function passElsewhere() { return runAction(action) }\n' >> "$tmp/cc/web/app.js"
+contract_expect_text "'action' is not declared"
+
+contract_copy
+contract_sub web/app.js "s/^\\( *\\)if (action === 'hooksReinstall') await runAction('hooksRemove', \\[\\])\$/&\\n\\1void (() => runAction(action))()/"
+contract_expect_text "used outside its own body"
+
+# hooksReinstall is not an action: runHooksAction turns it into hooksRemove and
+# hooksInstall, which are compared. Posted as itself it fails, and so does a
+# wrapper that no longer rewrites it, and an allowlist without hooksInstall.
+contract_copy
+printf "void runAction('hooksReinstall')\n" >> "$tmp/cc/web/app.js"
+contract_expect_text "posts 'hooksReinstall'"
+
+contract_copy
+contract_sub web/app.js "s/runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)/runAction(action, args)/"
+contract_expect_text "posts 'hooksReinstall'"
+
+contract_copy
+sed -i '/^  hooksInstall: /d' "$tmp/cc/daemon/src/action-queue.ts"
+contract_expect_text "posts 'hooksInstall'"
+
+echo "PASS: rail and web posts, reflexd's allowlist and reflex-actions agree, and each gap fails."

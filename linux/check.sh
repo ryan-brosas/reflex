@@ -97,6 +97,12 @@ esac
 step "rail plugin static QML lint"
 linux/tests/qml-lint.sh
 
+step "rail plugin QML type gate (Qt 6 qmllint, qs mapped to the Omarchy shell)"
+linux/tests/qml-types.sh
+
+step "rail plugin QML load gate (real Quickshell on a private Xvfb, qs mapped to the Omarchy shell)"
+linux/tests/qml-load.sh
+
 step "web JS syntax checks"
 for f in \
   web/app.js \
@@ -109,7 +115,8 @@ for f in \
   web/term-themes.js \
   web/term.js \
   web/voxl-audio.js \
-  web/voxl-overlay.js; do
+  web/voxl-overlay.js \
+  linux/tests/action-contract-web.mjs; do
   node --check "$f"
 done
 
