@@ -54,9 +54,19 @@ done
 calls=$d/calls
 : > "$calls"
 export HOME="$d/home" CALLS="$calls" JSON="$status"
-# jq reads the status for people; everything else comes from the base system.
-tools=$(dirname "$(command -v jq 2> /dev/null || echo /usr/bin/jq)")
-PATH=$share:$d/harness:$tools:/usr/bin:/bin
+# The system tools the test and the code under test run, linked into one
+# private dir. PATH never names /usr/bin or /bin, so which harnesses are on
+# PATH is only what $d/harness holds, whatever this machine has installed.
+tools=$d/sys
+mkdir -p "$tools"
+for t in awk cat chmod date dirname grep head jq ln mkdir rm sed tr wc; do
+  src=$(command -v "$t" 2> /dev/null) || {
+    echo "test-gate-hooks: needs $t on the host" >&2
+    exit 1
+  }
+  ln -s "$src" "$tools/$t"
+done
+PATH=$share:$d/harness:$tools
 export PATH
 
 fail() {
@@ -169,7 +179,7 @@ done
 # The bus alone: no logind and no Hyprland answer behind it. The bus answers
 # with real seconds, so it never falls back to the away threshold and the
 # helper needs no argument here.
-bus() { PATH=$d/dbus:$d/nologind:$d/nohypr:$tools:/usr/bin:/bin "$share/reflex-gate-idle"; }
+bus() { PATH=$d/dbus:$d/nologind:$d/nohypr:$tools "$share/reflex-gate-idle"; }
 
 cat > "$d/dbus/dbus-send" <<'EOF'
 #!/bin/sh
@@ -202,7 +212,7 @@ bus > "$d/out" || code=$?
 [ "$(cat "$d/out")" = 0 ] || fail "a bad idle answer did not read as 0"
 
 # logind, and no Hyprland answer behind it.
-logind() { PATH=$d/nobus:$d/logind:$d/nologind:$d/nohypr:$tools:/usr/bin:/bin "$share/reflex-gate-idle" "$@"; }
+logind() { PATH=$d/nobus:$d/logind:$d/nologind:$d/nohypr:$tools "$share/reflex-gate-idle" "$@"; }
 
 # logind's IdleSinceHint is a microsecond timestamp: now minus it is seconds.
 now=$(date +%s)
@@ -244,7 +254,7 @@ SINCE=0 HINT=no XDG_SESSION_ID=51 logind > "$d/out" 2> /dev/null || code=$?
 # Hyprland's screens are the last source: DPMS off everywhere is away, a screen
 # still on is you here, and one of several still on wins. hyprctl prints compact
 # JSON, so these fixtures do too (no space after the colon).
-hypr() { PATH=$d/nobus:$d/hypr:$d/nologind:$d/nohypr:$tools:/usr/bin:/bin "$share/reflex-gate-idle" "$@"; }
+hypr() { PATH=$d/nobus:$d/hypr:$d/nologind:$d/nohypr:$tools "$share/reflex-gate-idle" "$@"; }
 DPMS=false hypr > "$d/out" || fail "reflex-gate-idle failed with every screen off"
 [ "$(cat "$d/out")" = 600 ] || fail "every screen off did not answer with the away threshold"
 DPMS=false hypr 120 > "$d/out" || fail "reflex-gate-idle failed with a given threshold"
@@ -272,7 +282,7 @@ hypr 120 > "$d/out" || fail "reflex-gate-idle failed on a spaced monitor list"
 # logind answering "no" (what it always says on Hyprland, which never sets its
 # idle hint) with every screen off: the screens answer, and the away rule trips
 # instead of Peek showing Present for ever.
-both() { PATH=$d/nobus:$d/logind:$d/hypr:$tools:/usr/bin:/bin "$share/reflex-gate-idle" "$@"; }
+both() { PATH=$d/nobus:$d/logind:$d/hypr:$tools "$share/reflex-gate-idle" "$@"; }
 cat > "$d/hypr/hyprctl" <<'EOF'
 #!/bin/sh
 printf '[{"name":"eDP-1","dpmsStatus":%s},{"name":"DP-1","dpmsStatus":%s}]\n' "${DPMS:-true}" "${DPMS:-true}"
