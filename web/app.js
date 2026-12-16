@@ -2420,6 +2420,7 @@
     $('shell').classList.toggle('no-dock', !authed || activeTab !== 'agents')
     document.documentElement.classList.toggle('feed-snap', inFeed)
     document.documentElement.classList.toggle('feed-mode', inFeed)
+    document.documentElement.classList.toggle('settings-mode', Boolean(authed && activeTab === 'settings' && !openPane))
     setThemeColor()
     const qsCount = state ? state.inbox.filter(asks).length : 0
     const badge = $('tabNeedsBadge')
@@ -6328,7 +6329,7 @@
       const daemonBusy = daemonCtl.phase === 'restarting'
       h += `<div class="section" data-general-daemon data-general-settings><div class="label">Reflex</div><div class="group">
         <div class="pref-row">
-          <div class="daemon-id">${glyph(dr.tone)}<span><b>${esc(dr.title)}</b><span>${esc(dr.detail)}</span></span></div>
+          <div class="daemon-id"><span><b class="daemon-head">${glyph(dr.tone)}${esc(dr.title)}</b><span>${esc(dr.detail)}</span></span></div>
           <div style="display:flex;gap:6px">
             <button type="button" class="btn sm" data-daemon="log"${daemonBusy || daemonLogBusy ? ' disabled' : ''}>${daemonLogBusy ? 'Loading…' : 'Open log'}</button>
             <button type="button" class="btn sm" data-daemon="restart"${daemonBusy ? ' disabled' : ''}>${daemonBusy ? 'Restarting…' : 'Restart'}</button>
@@ -13266,51 +13267,11 @@
       return
     }
     if (target.closest('[data-machine-test]')) {
-      const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
-      if (!host || machineBusy) return
-      machineBusy = 'test'
-      machineTestOut = null
-      render(true)
-      try {
-        const res = await runAction('machineTest', [host], {timeoutMs: 30000})
-        const adv = machineAdviceOf(res, host)
-        machineTestOut = {...adv, host}
-      } catch (err) {
-        machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not test machine.'}
-      } finally {
-        machineBusy = ''
-        render(true)
-      }
+      await machineTestRun()
       return
     }
     if (target.closest('[data-machine-add]')) {
-      const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
-      if (!host || machineBusy) return
-      if (!(machineTestOut && machineTestOut.ok && machineTestOut.host === host)) return
-      machineBusy = 'add'
-      machineTestOut = null
-      render(true)
-      try {
-        const res = await runAction('machineAdd', [host], {timeoutMs: 120000})
-        if (res && res.timedOut) {
-          machineTestOut = {ok: true, text: `Adding ${host}… its agents show up as beads as soon as hc reaches it.`, host}
-          void refreshMachines()
-        } else if (res && res.ok) {
-          machineAddHost = ''
-          machineTestOut = {ok: true, text: `Added ${host}. Its agents show up as beads as soon as hc reaches it.`, host: ''}
-          toast(`Added ${host}`)
-          void refreshMachines()
-          void refreshConfig()
-        } else {
-          machineTestOut = {...machineAdviceOf(res, host), ok: false, host}
-          toast(machineTestOut.text, {bad: true})
-        }
-      } catch (err) {
-        machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not add machine.'}
-      } finally {
-        machineBusy = ''
-        render(true)
-      }
+      await machineAddRun()
       return
     }
     if (target.closest('[data-move-run]')) {
@@ -13801,6 +13762,65 @@
       if (Number.isFinite(n)) void saveGate({undoMs: n}, 'gateUndo')
     }
   })
+  // AddMachineView's TextField keeps focus through Test and Add, but render(true) rebuilds the form.
+  function renderKeepingHost() {
+    const keep = document.activeElement?.id === 'machineAddHost'
+    render(true)
+    if (!keep) return
+    const el = $('machineAddHost')
+    el?.focus?.()
+    const end = String(el?.value || '').length
+    el?.setSelectionRange?.(end, end)
+  }
+
+  async function machineTestRun() {
+    const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
+    if (!host || machineBusy) return
+    machineBusy = 'test'
+    machineTestOut = null
+    renderKeepingHost()
+    try {
+      const res = await runAction('machineTest', [host], {timeoutMs: 30000})
+      const adv = machineAdviceOf(res, host)
+      machineTestOut = {...adv, host}
+    } catch (err) {
+      machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not test machine.'}
+    } finally {
+      machineBusy = ''
+      renderKeepingHost()
+    }
+  }
+
+  async function machineAddRun() {
+    const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
+    if (!host || machineBusy) return
+    if (!(machineTestOut && machineTestOut.ok && machineTestOut.host === host)) return
+    machineBusy = 'add'
+    machineTestOut = null
+    renderKeepingHost()
+    try {
+      const res = await runAction('machineAdd', [host], {timeoutMs: 120000})
+      if (res && res.timedOut) {
+        machineTestOut = {ok: true, text: `Adding ${host}… its agents show up as beads as soon as hc reaches it.`, host}
+        void refreshMachines()
+      } else if (res && res.ok) {
+        machineAddHost = ''
+        machineTestOut = {ok: true, text: `Added ${host}. Its agents show up as beads as soon as hc reaches it.`, host: ''}
+        toast(`Added ${host}`)
+        void refreshMachines()
+        void refreshConfig()
+      } else {
+        machineTestOut = {...machineAdviceOf(res, host), ok: false, host}
+        toast(machineTestOut.text, {bad: true})
+      }
+    } catch (err) {
+      machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not add machine.'}
+    } finally {
+      machineBusy = ''
+      renderKeepingHost()
+    }
+  }
+
   $('shell').addEventListener('keydown', (e) => {
     const el = e.target
     if (el && el.id === 'setSearch') {
@@ -13817,6 +13837,15 @@
     if (e.key === 'Enter' && el && (el.id === 'newKeyword' || el.id === 'newRoot')) {
       e.preventDefault()
       el.blur()
+      return
+    }
+    // AddMachineView's onSubmit: Enter adds a host Test found ready, else tests it.
+    if (e.key === 'Enter' && el && el.id === 'machineAddHost') {
+      e.preventDefault()
+      const host = String(el.value || '').trim()
+      machineAddHost = el.value
+      const ready = Boolean(host && machineTestOut && machineTestOut.ok && machineTestOut.host === host)
+      void (ready ? machineAddRun() : machineTestRun())
       return
     }
     if (e.key === 'Enter' && el && el.id === 'rootsAddPath') {

@@ -1375,6 +1375,34 @@ test('Machines pane wires reconnect, confirm+remove, test-gated add, and move', 
   expect(w.actionPosts.at(-1)).toEqual({action: 'move', args: ['.', 'vps']})
 })
 
+test('Machines: Enter in the host field tests it, and adds it once Test found it ready (AddMachineView onSubmit)', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', machines: ['vps'], machineStates: {vps: 'connected'}},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected'}]},
+    answers: {machineTest: {ok: true, text: 'SSH OK'}, machineAdd: {ok: true, text: 'Added'}},
+  })
+  await w.openPane('machines')
+  // A rebuild drops focus as the browser does; the field must get it back so a second Enter lands.
+  let html = w.shell.innerHTML
+  Object.defineProperty(w.shell, 'innerHTML', {get: () => html, set: (v) => { html = v; w.document.activeElement = null }})
+  const host = w.document.getElementById('machineAddHost')
+  host.value = 'root@box2'
+  host.focus = () => { w.document.activeElement = host }
+  host.focus()
+  const enter = () => w.shell.dispatch('keydown', {key: 'Enter', target: w.document.activeElement || w.document.body})
+  await enter()
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineTest', args: ['root@box2']})
+  expect(w.document.activeElement).toBe(host)
+  await enter()
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineAdd', args: ['root@box2']})
+  expect(w.document.activeElement).toBe(host)
+})
+
 test('Profiles pane renders account cards with Make default, Sign in, Remove, green current chips, and machine pickers', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
