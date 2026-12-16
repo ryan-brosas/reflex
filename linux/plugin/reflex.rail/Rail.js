@@ -2496,6 +2496,24 @@ function resumeStep(w, state, now) {
   return { w: s, verdict: "" }
 }
 
+function resumeTick(resumes, state, now) {
+  var next = {}
+  var done = []
+  var changed = false
+  for (var pane in resumes) {
+    if (!Object.prototype.hasOwnProperty.call(resumes, pane)) continue
+    var step = resumeStep(resumes[pane], state, now)
+    if (step.w) {
+      next[pane] = step.w
+      for (var k in step.w) if (step.w[k] !== resumes[pane][k]) changed = true
+      continue
+    }
+    changed = true
+    done.push({ pane: pane, verdict: step.verdict })
+  }
+  return { next: changed ? next : null, done: done }
+}
+
 // The card's rows: nine at most, each with the key that resumes it (the rest
 // wait their turn, and the ring's count still says how many). busy and failed
 // are {pane: true} maps from Service: a row on its way back says so, one that
@@ -4106,7 +4124,7 @@ if (typeof module !== "undefined") {
     withoutItem: withoutItem, pinWord: pinWord, doneAdd: doneAdd, doneKeep: doneKeep, doneDrop: doneDrop, doneIds: doneIds, MAX_DONE: MAX_DONE,
     peekAway: peekAway, peekTakesKeys: peekTakesKeys, PEEK_STAYS: PEEK_STAYS,
     fill: fill, arrivals: arrivals, notice: notice, routeArrivals: routeArrivals, routeNotice: routeNotice,
-    stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, resumeStep: resumeStep, keyList: keyList,
+    stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, resumeStep: resumeStep, resumeTick: resumeTick, keyList: keyList,
     stepIndex: stepIndex,
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
     subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody,

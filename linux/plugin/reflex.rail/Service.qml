@@ -2132,24 +2132,14 @@ Item {
 
   property var resumes: ({})
   function checkResumes() {
-    var panes = Object.keys(resumes)
-    if (!panes.length || !agentState) return
-    var next = {}
-    var changed = false
-    var now = Date.now()
-    for (var i = 0; i < panes.length; i++) {
-      var pane = panes[i]
-      var step = Rail.resumeStep(resumes[pane], agentState, now)
-      if (step.w) {
-        next[pane] = step.w
-        if (step.w.receiptAt !== resumes[pane].receiptAt || step.w.listed !== resumes[pane].listed) changed = true
-        continue
-      }
-      changed = true
-      if (step.verdict === "live") landResume(pane)
-      else failResume(pane, strings ? strings.t("inbox.couldNotResume") : "couldn't resume it")
+    if (!Object.keys(resumes).length || !agentState) return
+    var tick = Rail.resumeTick(resumes, agentState, Date.now())
+    if (tick.next) resumes = tick.next
+    for (var i = 0; i < tick.done.length; i++) {
+      var d = tick.done[i]
+      if (d.verdict === "live") landResume(d.pane)
+      else failResume(d.pane, strings ? strings.t("inbox.couldNotResume") : "couldn't resume it")
     }
-    if (changed) resumes = next
   }
 
   function landResume(pane) {

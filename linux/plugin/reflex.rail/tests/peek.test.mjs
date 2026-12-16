@@ -54,6 +54,26 @@ test("resume: listed but silent at the deadline counts as live", () => {
   expect(Rail.resumeStep(s.w, st([], [{ pane: "t3", status: "unknown" }]), 1500 + 31000).verdict).toBe("live")
 })
 
+test("resume tick: an agent that shows then quits fails after the 10 s grace, not the 30 s deadline", () => {
+  let resumes = { t1: watch() }
+  const done = []
+  const tick = (state, now) => {
+    const r = Rail.resumeTick(resumes, state, now)
+    if (r.next) resumes = r.next
+    for (const d of r.done) done.push({ now, ...d })
+  }
+  tick(st([{ id: 7, ok: true, detail: "started rx1 in t3" }], []), 1000)
+  tick(st([], [{ pane: "t3", status: "unknown" }]), 2000)
+  for (let t = 3000; t <= 40000 && !done.length; t += 1000) tick(st([], []), t)
+  expect(done).toEqual([{ now: 14000, pane: "t1", verdict: "failed" }])
+  expect(resumes).toEqual({})
+})
+
+test("resume tick: no new map while nothing in a watch changed", () => {
+  const resumes = { t1: watch() }
+  expect(Rail.resumeTick(resumes, st([], []), 1500)).toEqual({ next: null, done: [] })
+})
+
 const box = [{ name: "box", state: "connected" }]
 
 test("bead menu: 'No other machine' only when there is none, whatever the session", () => {
