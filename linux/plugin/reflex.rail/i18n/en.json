@@ -320,6 +320,7 @@
   "menu.sshNote": "Editors open it over ssh only when hc reaches {machine} with plain ssh.",
   "menu.close": "Close agent",
   "menu.closeArmed": "Click again to close it",
+  "menu.closeTwice": "twice",
   "menu.closeNote": "It ends the agent. Armed for 3 s, then back to Close agent.",
   "menu.move": "Move to",
   "menu.moveHere": "This desktop",
