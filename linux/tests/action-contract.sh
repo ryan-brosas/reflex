@@ -6,12 +6,14 @@
 #   (c) every action reflex-actions runs is on the allowlist
 # Reads text only, so it needs no daemon, queue or network. The web half is
 # action-contract-web.mjs: it parses web/*.js with the acorn bundled in Node
-# (node --expose-internals, no install) and reads every runAction(...) and
-# runHooksAction(...) call, and every post to /api/action, by scope. The name
-# must be a string literal, a const holding one (in the call's own function or
-# an outer one), or a ternary of those; any other form, and any use of
-# runAction other than a direct call or its own definition (an alias, say),
-# fails as unreadable, with its file:line. Comments and strings are not calls.
+# (node --expose-internals, no install) and reads every runAction(...),
+# runHooksAction(...) and queueAction(...) call (queueAction's action is its
+# second argument), and every post to /api/action, by scope. The name must be
+# a string literal, a const holding one (in the call's own function or an
+# outer one), or a ternary of those; any other form, and any use of one of
+# those three names other than a direct call or its own definition (an alias,
+# say), fails as unreadable, with its file:line. Comments and strings are not
+# calls.
 # The rail posts no /api/action today: any mention of it in
 # linux/plugin/reflex.rail/*.qml or *.js outside a comment fails, so a future
 # post gets this contract extended before it ships.

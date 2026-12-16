@@ -982,6 +982,12 @@ contract_copy
 contract_sub web/app.js "s/^\\( *\\)const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)\$/\\1const next = action === 'hooksReinstall' ? 'hooksInstall' : action\\n\\1const res = await runAction(next, args)/"
 sh "$contract" "$tmp/cc" > /dev/null || fail "a rename held in a const failed the contract"
 
+# A second rename on another literal passes every other name through, so the
+# raw 'hooksReinstall' still reaches a post and is compared.
+contract_copy
+contract_sub web/app.js "s/^\\( *\\)const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)\$/&\\n\\1if (args.length > 9) void runAction(action === 'zzNever' ? 'hooksRemove' : action, [])/"
+contract_expect_text "posts 'hooksReinstall'"
+
 # queueAction posts too: its action is the second argument.
 contract_copy
 printf 'void queueAction(null, "ghostQueued")\n' >> "$tmp/cc/web/settings-panes.js"
@@ -991,6 +997,18 @@ contract_copy
 printf 'void queueAction(null, "fontsList")\nvoid queueAction(null)\n' >> "$tmp/cc/web/settings-panes.js"
 contract_expect_text "a call with no readable action argument"
 
+# A hole-free template key is read like a string key.
+contract_copy
+cat >> "$tmp/cc/web/app.js" << 'EOF'
+void rx[`queueAction`](api, "ghostTpl")
+EOF
+contract_expect_text "posts 'ghostTpl'"
+
+# The queueAction shorthand is allowed only in settings-panes.js's export.
+contract_copy
+printf 'const p = {queueAction}\nvoid p["queue" + "Action"](null, "ghostExposed")\n' >> "$tmp/cc/web/settings-panes.js"
+contract_expect_text "queueAction is used other than as a direct call"
+
 # The rewrites of one file do not carry to the next: a caller of a wrapper in
 # another file posts the name it passes.
 contract_copy
@@ -998,11 +1016,11 @@ printf "void runHooksAction('hooksReinstall')\n" > "$tmp/cc/web/zz-caller.js"
 contract_expect_text "posts 'hooksReinstall'"
 
 # The rewrite probe hides only an unreadable name: any other error stops the
-# scan (exit 2), where a swallowed one would let it print ok.
+# scan (exit 2), where a swallowed one would let the scan exit 0.
 contract_copy
 cp "$repo/linux/tests/action-contract-web.mjs" "$tmp/cc/probe.mjs"
 node --expose-internals "$tmp/cc/probe.mjs" "$tmp/cc/web/app.js" > /dev/null 2>&1 || fail "the unchanged scanner failed on web/app.js"
-contract_sub probe.mjs "s/names(id, scope, useFn, ctx, depth + 1).pass/null.pass/"
+contract_sub probe.mjs "s/= names(id, /= null.x(id, /"
 rc=0
 node --expose-internals "$tmp/cc/probe.mjs" "$tmp/cc/web/app.js" > /dev/null 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "the rewrite probe swallowed a non-Unreadable error (exit $rc)"

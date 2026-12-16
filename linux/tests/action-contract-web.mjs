@@ -3,22 +3,28 @@
 // so the CI linux job has it; run with --expose-internals) and prints, per
 // call, what name it posts to /api/action:
 //   post<TAB>NAME<TAB>FILE:LINE     a name the call posts
-//   bad<TAB>FILE:LINE<TAB>WHY       a call, or a use of runAction, it cannot read
-// Reads calls of runAction / runHooksAction (also as a method, or with ?.),
-// queueAction (its action is the second argument) and posts to '/api/action' whose second argument holds an action key. A name is
-// a string literal, a template without holes, a ternary of names, or a const
-// holding one, found by lexical scope (enclosing blocks and functions,
-// innermost first). A bare 'action' is the wrapper's own argument only when the
-// call is directly in the body of runHooksAction or queueAction. Any other use
-// of the name runAction (an alias, a argument, a property read) is unreadable.
-// A wrapper that rewrites a name (action === 'hooksReinstall' ? 'hooksInstall'
-// : action) is read from its own code, so the caller's name maps to what is
-// really posted, and that is what is compared to the allowlist. A wrapper that
-// also passes its action through outside that rename keeps the raw name too.
-// The rewrites belong to one scanned file.
+//   bad<TAB>FILE:LINE<TAB>WHY       a call or a use it cannot read
+// The wrappers are runAction, runHooksAction and queueAction. It reads every
+// call of them (also as a method, with ?., or by a string or hole-free
+// template key; queueAction's action is its second argument) and every call
+// whose argument starts with '/api/action' and whose object argument holds an
+// 'action' key. A name is a string literal, a template without holes, a
+// ternary of names, or a const holding one, found by lexical scope (enclosing
+// blocks and functions, innermost first). A bare 'action' is the wrapper's own
+// argument only directly in that wrapper's body. Any use of a wrapper's name
+// other than a call or a definition (an alias, an argument, a destructure) is
+// unreadable, except the queueAction shorthand in settings-panes.js's export
+// object (const api = {...}) and a typeof check of .queueAction.
+// Each place a wrapper's own action reaches a post is a pass site: 'raw' (the
+// action as it is) or a rename of literal L to names X (action === L ? X :
+// action). A caller's name n posts the union over that wrapper's sites: n for
+// a raw site, and for a rename site X when n is L, else n. A nested or other
+// ternary keeps its inner sites, so the outer literal stays raw. The sites
+// belong to one scanned file: a caller in another file posts n as it is.
 // Exit 0 done (bad lines are for the caller), 2 the parser or a file is unusable.
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
+import {basename} from 'node:path'
 
 let acorn
 try {
@@ -95,12 +101,12 @@ function leftString(n) {
 }
 
 // The names an expression can hold, by scope. pass: the wrapper whose own
-// action argument it is. rawPass: that argument reaches the post as it is, not
-// only through a rename. useFn: the function the use sits in, directly. ctx
-// holds the rewrites of the file being scanned.
-function names(e, scope, useFn, ctx, depth = 0) {
+// action argument it is. sites: how that argument reaches the post, each
+// 'raw' (as it is) or {lit, to} (action === lit ? to : action). useFn: the
+// function the use sits in, directly.
+function names(e, scope, useFn, depth = 0) {
   if (depth > 8) throw bad('a chain of consts too long to read')
-  const out = {names: new Set(), pass: null, rawPass: false}
+  const out = {names: new Set(), pass: null, sites: []}
   switch (e.type) {
     case 'Literal':
       if (typeof e.value !== 'string') throw bad('not a string literal')
@@ -111,27 +117,24 @@ function names(e, scope, useFn, ctx, depth = 0) {
       out.names.add(e.quasis[0].value.cooked)
       return out
     case 'ConditionalExpression': {
-      const a = names(e.consequent, scope, useFn, ctx, depth + 1)
-      const b = names(e.alternate, scope, useFn, ctx, depth + 1)
+      const a = names(e.consequent, scope, useFn, depth + 1)
+      const b = names(e.alternate, scope, useFn, depth + 1)
       for (const x of [...a.names, ...b.names]) out.names.add(x)
       out.pass = a.pass || b.pass
-      out.rawPass = a.rawPass || b.rawPass
+      out.sites = [...a.sites, ...b.sites]
       const t = e.test
-      if (b.pass && !a.pass && !b.names.size && t.type === 'BinaryExpression' && (t.operator === '===' || t.operator === '==')) {
+      const bare = (r) => r.sites.length === 1 && r.sites[0] === 'raw'
+      if (b.pass && !a.pass && !b.names.size && bare(b) && t.type === 'BinaryExpression' && (t.operator === '===' || t.operator === '==')) {
         const id = t.left.type === 'Identifier' ? t.left : t.right
         const lit = id === t.left ? t.right : t.left
         if (lit.type === 'Literal' && typeof lit.value === 'string' && id.type === 'Identifier') {
           let p = null
           try {
-            p = names(id, scope, useFn, ctx, depth + 1).pass
+            p = names(id, scope, useFn, depth + 1)
           } catch (err) {
             if (!(err instanceof Unreadable)) throw err
           }
-          if (p === b.pass) {
-            if (!ctx.rewrites.has(p)) ctx.rewrites.set(p, new Map())
-            ctx.rewrites.get(p).set(lit.value, [...a.names])
-            out.rawPass = a.rawPass
-          }
+          if (p && p.pass === b.pass && bare(p)) out.sites = [{lit: lit.value, to: [...a.names]}]
         }
       }
       return out
@@ -141,11 +144,11 @@ function names(e, scope, useFn, ctx, depth = 0) {
       if (!ds) throw bad("'" + e.name + "' is not declared in an enclosing scope")
       if (ds.length !== 1) throw bad("'" + e.name + "' is declared more than once")
       const d = ds[0]
-      if (d.kind === 'const' && d.init) return names(d.init, d.scope, useFn, ctx, depth + 1)
+      if (d.kind === 'const' && d.init) return names(d.init, d.scope, useFn, depth + 1)
       if (d.kind === 'param' && d.fn.id && WRAPPERS[d.fn.id.name] === e.name) {
         if (d.fn !== useFn) throw bad("'" + e.name + "' is " + d.fn.id.name + "'s own argument, used outside its own body (in a nested function)")
         out.pass = d.fn.id.name
-        out.rawPass = true
+        out.sites = ['raw']
         return out
       }
       throw bad("'" + e.name + "' is a " + d.kind + ', not a const holding a name')
@@ -155,7 +158,6 @@ function names(e, scope, useFn, ctx, depth = 0) {
 }
 
 function scan(file) {
-  const ctx = {rewrites: new Map()}
   const ast = parse(readFileSync(file, 'utf8'))
   const sites = []
   const consumed = new Set()
@@ -209,6 +211,7 @@ function scan(file) {
         if (c.type === 'Identifier' && CALLS.has(c.name)) callee = c.name
         else if (c.type === 'MemberExpression' && !c.computed && CALLS.has(c.property.name)) callee = c.property.name
         else if (c.type === 'MemberExpression' && c.computed && c.property.type === 'Literal' && CALLS.has(c.property.value)) callee = c.property.value
+        else if (c.type === 'MemberExpression' && c.computed && c.property.type === 'TemplateLiteral' && !c.property.expressions.length && CALLS.has(c.property.quasis[0].value.cooked)) callee = c.property.quasis[0].value.cooked
         if (callee) sites.push({kind: 'call', callee, node, scope, fn})
         const i = node.arguments.findIndex((a) => {
           const s = leftString(a)
@@ -244,6 +247,14 @@ function scan(file) {
     stack.pop()
   }
 
+  // The one object that hands queueAction out: settings-panes.js's const api.
+  function isExport(stack) {
+    const [d, v, o] = stack.slice(-4, -1)
+    return basename(file) === 'settings-panes.js' && d && o && o.type === 'ObjectExpression' &&
+      v.type === 'VariableDeclarator' && v.init === o && v.id.type === 'Identifier' && v.id.name === 'api' &&
+      d.type === 'VariableDeclaration' && d.kind === 'const'
+  }
+
   function okUse(node, stack) {
     const p = stack[stack.length - 1]
     const key = node.__key
@@ -258,7 +269,7 @@ function scan(file) {
       case 'Property': {
         const g = stack[stack.length - 2]
         if (g && g.type === 'ObjectPattern') return false
-        if (p.shorthand && g && g.type === 'ObjectExpression' && EXPOSED.has(node.name)) return true
+        if (p.shorthand && EXPOSED.has(node.name) && isExport(stack)) return true
         return key === 'key' && !p.computed && !p.shorthand
       }
       case 'MethodDefinition':
@@ -296,18 +307,25 @@ function scan(file) {
         if (!prop) throw bad("a post with no 'action' key")
         expr = prop.value
       }
-      const r = names(expr, s.scope, s.fn, ctx)
+      const r = names(expr, s.scope, s.fn)
       pending.push({s, r})
     } catch (e) {
       if (!(e instanceof Unreadable)) throw e
       fail(s.node, 'unreadable action name: ' + e.message)
     }
   }
-  const raw = new Set(pending.filter(({r}) => r.pass && r.rawPass).map(({r}) => r.pass))
+  const passSites = new Map()
+  for (const {r} of pending) {
+    if (!r.pass) continue
+    if (!passSites.has(r.pass)) passSites.set(r.pass, [])
+    passSites.get(r.pass).push(...r.sites)
+  }
   for (const {s, r} of pending) {
-    const map = s.kind === 'call' ? ctx.rewrites.get(s.callee) : null
+    const ps = s.kind === 'call' ? passSites.get(s.callee) : null
     for (const n of r.names) {
-      const to = map && map.has(n) ? (raw.has(s.callee) ? [n, ...map.get(n)] : map.get(n)) : [n]
+      const to = new Set()
+      if (!ps) to.add(n)
+      else for (const p of ps) for (const m of p === 'raw' || p.lit !== n ? [n] : p.to) to.add(m)
       for (const m of to) posted.push(['post', m, at(s.node)].join('\t'))
     }
   }
