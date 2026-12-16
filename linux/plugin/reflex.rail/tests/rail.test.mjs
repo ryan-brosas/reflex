@@ -2989,8 +2989,9 @@ test("slowLine: the three calls the Mac times, and the give-up", () => {
 
 test("a ⋯ menu row runs by one rule for the key and the click: faded rows and a second Restart do not", () => {
   const row = (id, dim = false) => ({ id, dim })
-  for (const id of ["restart", "log"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
-  for (const id of ["overnight", "pair", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(false)
+  for (const id of ["restart", "log", "quit"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(true)
+  for (const id of ["overnight", "pair"]) expect(Rail.daemonRowRuns(row(id), "")).toBe(false)
+  expect(Rail.daemonRowRuns(row("quit", true), "restarting")).toBe(false)
   expect(Rail.daemonRowRuns(row("log", true), "restarting")).toBe(false)
   expect(Rail.daemonRowRuns(row("restart"), "restarting")).toBe(false)
   // Back or failed: Restart can run again.
@@ -3061,7 +3062,7 @@ test("QML parity wiring: hover labels, single badge, restored Paper boards, cut 
   expect(en["hover.waiting"]).toBeUndefined()
   expect(en["rail.empty"]).toBeUndefined()
   expect(en["daemon.pair"]).toBeUndefined()
-  expect(en["daemon.quit"]).toBeUndefined()
+  expect(en["daemon.quit"]).toBe("Quit Reflex")
   const barQml = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
   const peekQml = fs.readFileSync(new URL("../Peek.qml", import.meta.url), "utf8")
   const svcQml = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
@@ -3099,7 +3100,7 @@ test("QML parity wiring: hover labels, single badge, restored Paper boards, cut 
   expect(svcQml).toContain("moveTell")
   expect(svcQml).toContain("startFind")
   expect(svcQml).not.toContain("pairPhone")
-  expect(svcQml).not.toContain("quitReflex")
+  expect(svcQml).toContain("quitReflex")
   expect(inboxQml).not.toContain("rail.pairPhone()")
   expect(inboxQml).toContain("PanelSeparator")
   expect(inboxQml).toContain("rowItem.rowData")

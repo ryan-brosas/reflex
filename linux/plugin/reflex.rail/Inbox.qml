@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import qs.Commons
 import qs.Commons as Commons
@@ -25,7 +26,8 @@ KeyboardPanel {
   readonly property color amber: Qt.lighter(Rail.colour("waiting"), 1)
   readonly property color teal: Qt.lighter(Rail.colour("machine"), 1)
 
-  readonly property bool down: !rail || !rail.connected
+  readonly property bool restarting: !!rail && rail.daemonPhase === "restarting"
+  readonly property bool down: !rail || (!rail.connected && !restarting)
   property bool webWhy: false
   onDownChanged: if (!down) webWhy = false
   readonly property string tab: rail ? rail.inboxTab : "forYou"
@@ -37,7 +39,7 @@ KeyboardPanel {
   readonly property int questionAt: rail ? rail.inboxQuestionAt : -1
   readonly property var rows: rail ? rail.inboxRows : []
   readonly property int cursor: rail ? rail.inboxCursor : -1
-  readonly property bool quiet: !down && InboxModel.quiet(counts)
+  readonly property bool quiet: !down && InboxModel.quiet(counts, tab)
   readonly property bool tabEmpty: !down && (!counts || !(counts[tab] > 0))
   // The Agents tab types into its filter: the key catcher steps aside there
   // and the field takes the keyboard (board 11, "type to filter").
@@ -84,6 +86,10 @@ KeyboardPanel {
     if (tone === "waiting") return panel.amber
     return panel.foreground
   }
+  function glyphColor(row) {
+    if (row && row.glyphTone) return toneColor(row.glyphTone)
+    return panel.secondary
+  }
 
   function runDaemonRow(id) {
     if (!rail) return
@@ -94,6 +100,20 @@ KeyboardPanel {
     if (!Rail.daemonRowRuns(row, rail.daemonPhase)) return
     if (id === "restart") rail.restartReflexd()
     else if (id === "log") rail.openReflexdLog()
+    else if (id === "quit") rail.quitReflex()
+  }
+
+  component MenuGap: Item {
+    width: parent ? parent.width : 0
+    height: 11
+
+    Rectangle {
+      x: 4
+      y: 5
+      width: parent.width - 8
+      height: 1
+      color: panel.tint(panel.foreground, 0.12)
+    }
   }
 
   // One row of the ⋯ menu, and of the down card's two (board 17.8/17.9): the
@@ -104,7 +124,9 @@ KeyboardPanel {
     property string label: ""
     property bool picked: false
     property bool dim: false
+    property bool spin: false
     property color tint: panel.foreground
+    property color glyphTint: panel.secondary
     signal activated()
     width: parent ? parent.width : 0
     height: 28
@@ -113,7 +135,7 @@ KeyboardPanel {
       anchors.fill: parent
       radius: Style.cornerRadius > 0 ? 5 : 0
       color: daemonRow.picked || daemonRowHit.containsMouse
-        ? Style.hoverFillFor(panel.foreground)
+        ? panel.tint(panel.foreground, 0.08)
         : "transparent"
     }
 
@@ -125,10 +147,40 @@ KeyboardPanel {
       horizontalAlignment: Text.AlignHCenter
       textFormat: Text.PlainText
       text: daemonRow.glyph
-      color: daemonRow.tint
+      color: daemonRow.glyphTint
       opacity: daemonRow.dim ? 0.4 : 1
       font.family: panel.fontFamily
-      font.pixelSize: Style.font.body
+      font.pixelSize: Style.font.subtitle
+    }
+
+    Shape {
+      id: daemonSpin
+      visible: daemonRow.spin
+      x: 13
+      width: 10
+      height: 10
+      anchors.verticalCenter: parent.verticalCenter
+      preferredRendererType: Shape.CurveRenderer
+      ShapePath {
+        strokeColor: panel.tint(panel.foreground, 0.16)
+        strokeWidth: 1.5
+        fillColor: "transparent"
+        PathAngleArc { centerX: 5; centerY: 5; radiusX: 4; radiusY: 4; startAngle: 0; sweepAngle: 360 }
+      }
+      ShapePath {
+        strokeColor: panel.secondary
+        strokeWidth: 1.5
+        fillColor: "transparent"
+        capStyle: ShapePath.RoundCap
+        PathAngleArc { centerX: 5; centerY: 5; radiusX: 4; radiusY: 4; startAngle: -90; sweepAngle: 105 }
+      }
+      RotationAnimator on rotation {
+        from: 0
+        to: 360
+        duration: Style.duration(900)
+        loops: Animation.Infinite
+        running: daemonSpin.visible && panel.open && !Style.reduceMotion
+      }
     }
 
     Text {
@@ -193,7 +245,7 @@ KeyboardPanel {
     Column {
       id: column
       width: parent.width
-      spacing: 10
+      spacing: 12
 
       // Header: "Inbox", the questions chip, "web ↗" for the full feed.
       Item {
@@ -214,21 +266,32 @@ KeyboardPanel {
         Row {
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          spacing: 10
+          spacing: 8
 
           Rectangle {
             id: chip
             visible: !panel.down && panel.questionCount > 0
-            width: chipText.implicitWidth + 14
-            height: 18
-            radius: Style.cornerRadius > 0 ? 9 : 0
+            width: chipText.implicitWidth + 34
+            height: 20
+            radius: Style.cornerRadius > 0 ? 10 : 0
             color: panel.tint(panel.amber, 0.14)
             border.width: 1
             border.color: panel.tint(panel.amber, 0.45)
 
+            Bead {
+              x: 8
+              width: 12
+              height: 12
+              anchors.verticalCenter: parent.verticalCenter
+              mark: "waiting"
+              foreground: panel.foreground
+              ground: panel.ground
+            }
+
             Text {
               id: chipText
-              anchors.centerIn: parent
+              x: 26
+              anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: panel.questionCount === 1
                 ? panel.t("question.one")
@@ -264,21 +327,33 @@ KeyboardPanel {
             }
           }
 
+          Item { width: 2; height: 1 }
+
           // The rail's ⋯ (board 17.8, the Mac's MoreMenuButton): restart
           // reflexd, open its log, quit Reflex. It stays while reflexd is down,
           // which is when it is needed most, and "web ↗" does not.
-          Text {
+          Rectangle {
             id: more
-            textFormat: Text.PlainText
-            text: "\uf141"
-            color: moreHit.containsMouse ? panel.foreground : panel.secondary
-            font.family: panel.fontFamily
-            font.pixelSize: Style.font.bodySmall
+            width: 18
+            height: 18
+            anchors.verticalCenter: parent.verticalCenter
+            radius: Style.cornerRadius > 0 ? 4 : 0
+            color: panel.rail && panel.rail.daemonMenuOpen
+              ? panel.tint(panel.foreground, 0.12)
+              : (moreHit.containsMouse ? panel.tint(panel.foreground, 0.08) : "transparent")
+
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "\uf141"
+              color: moreHit.containsMouse || (panel.rail && panel.rail.daemonMenuOpen) ? panel.foreground : panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.body
+            }
 
             MouseArea {
               id: moreHit
               anchors.fill: parent
-              anchors.margins: -4
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: if (panel.rail) panel.rail.toggleDaemonMenu()
@@ -291,12 +366,12 @@ KeyboardPanel {
       Item {
         visible: !panel.down
         width: parent.width
-        height: 22
+        height: 29
 
         Row {
-          anchors.left: parent.left
-          anchors.bottom: parent.bottom
-          spacing: 12
+          x: -6
+          anchors.top: parent.top
+          spacing: 2
 
           Repeater {
             model: panel.tabList
@@ -305,32 +380,33 @@ KeyboardPanel {
               id: tabItem
               required property var modelData
               readonly property bool active: panel.tab === modelData.id
-              width: tabRow.implicitWidth
-              height: 22
+              width: tabRow.implicitWidth + 12
+              height: 28
 
               Row {
                 id: tabRow
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 6
-                spacing: 4
+                x: 6
+                y: 6
+                spacing: 5
 
                 Text {
                   textFormat: Text.PlainText
                   text: tabItem.modelData.label
                   color: tabItem.active ? panel.foreground : panel.secondary
                   font.family: panel.fontFamily
-                  font.pixelSize: Style.font.bodySmall
+                  font.pixelSize: Style.font.body
                   font.bold: tabItem.active
                 }
 
                 Text {
                   visible: tabItem.modelData.count > 0
+                  anchors.verticalCenter: parent.verticalCenter
                   textFormat: Text.PlainText
                   text: String(tabItem.modelData.count)
-                  color: tabItem.modelData.amber ? panel.amber : (tabItem.active ? panel.foreground : panel.muted)
+                  color: tabItem.modelData.amber ? panel.amber : panel.secondary
                   font.family: panel.fontFamily
                   font.pixelSize: Style.font.bodySmall
-                  font.bold: tabItem.active
+                  font.bold: true
                 }
               }
 
@@ -359,15 +435,29 @@ KeyboardPanel {
         width: parent.width
         spacing: 6
 
-        Text {
+        Row {
           width: parent.width
-          textFormat: Text.PlainText
-          wrapMode: Text.Wrap
-          text: panel.t("down")
-          color: panel.amber
-          font.family: panel.fontFamily
-          font.pixelSize: Style.font.subtitle
-          font.bold: true
+          spacing: 5
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "\uf071"
+            color: panel.amber
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.body
+          }
+
+          Text {
+            width: parent.width - x
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: panel.t("down")
+            color: panel.amber
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+          }
         }
 
         Text {
@@ -396,7 +486,8 @@ KeyboardPanel {
         // daemon is started or read here rather than in a terminal.
         Column {
           width: parent.width
-          spacing: 2
+          topPadding: 4
+          spacing: 0
 
           Repeater {
             model: panel.daemonRows.filter(function (r) { return r.id === "restart" || r.id === "log" })
@@ -406,7 +497,9 @@ KeyboardPanel {
               required property int index
               glyph: modelData.glyph
               label: modelData.label
+              spin: !!modelData.spin
               tint: panel.toneColor(modelData.tone)
+              glyphTint: panel.glyphColor(modelData)
               dim: modelData.dim
               picked: panel.daemonSel === index
               onActivated: panel.runDaemonRow(modelData.id)
@@ -479,7 +572,7 @@ KeyboardPanel {
           text: panel.counts
             ? Rail.fill(panel.t("inbox.filtered"), { n: panel.rows.length, of: panel.counts.agents })
             : ""
-          color: panel.muted
+          color: Commons.Color.muted
           font.family: panel.fontFamily
           font.pixelSize: Style.font.bodySmall
         }
@@ -541,7 +634,8 @@ KeyboardPanel {
       Flickable {
         id: list
         visible: !panel.down && !panel.quiet
-        width: parent.width
+        x: -8
+        width: parent.width + 16
         height: Math.min(listColumn.implicitHeight, 380)
         contentHeight: listColumn.implicitHeight
         clip: true
@@ -550,15 +644,16 @@ KeyboardPanel {
 
         Column {
           id: listColumn
-          width: list.width
-          spacing: 8
+          x: 8
+          width: list.width - 16
+          spacing: 0
 
           // The oldest live question, its answers on keycaps; tab moves on.
           Rectangle {
             id: card
             visible: panel.tab === "forYou" && panel.question !== null
             width: parent.width
-            height: visible ? cardColumn.implicitHeight + 16 : 0
+            height: visible ? cardColumn.implicitHeight + 26 : 0
             radius: Style.cornerRadius > 0 ? 8 : 0
             color: panel.tint(panel.amber, 0.05)
             border.width: 1
@@ -566,14 +661,14 @@ KeyboardPanel {
 
             Column {
               id: cardColumn
-              x: 8
-              y: 8
-              width: parent.width - 16
-              spacing: 6
+              x: 13
+              y: 13
+              width: parent.width - 26
+              spacing: 10
 
               Item {
                 width: parent.width
-                height: 16
+                height: 18
 
                 Bead {
                   id: cardMark
@@ -597,7 +692,7 @@ KeyboardPanel {
                   text: panel.question ? panel.question.head : ""
                   color: panel.foreground
                   font.family: panel.fontFamily
-                  font.pixelSize: Style.font.bodySmall
+                  font.pixelSize: Style.font.subtitle
                   font.bold: true
                 }
 
@@ -622,19 +717,19 @@ KeyboardPanel {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                lineHeightMode: Text.ProportionalHeight
-                lineHeight: 1.3
+                lineHeightMode: Text.FixedHeight
+                lineHeight: 19
                 text: panel.question
                   ? (panel.question.question !== "" ? panel.question.question : panel.t("peek.noQuestion"))
                   : ""
                 color: panel.foreground
                 font.family: panel.fontFamily
-                font.pixelSize: Style.font.body
+                font.pixelSize: Style.font.subtitle
               }
 
               Column {
                 width: parent.width
-                spacing: 2
+                spacing: 0
 
                 Repeater {
                   model: panel.question ? panel.question.options : []
@@ -643,7 +738,7 @@ KeyboardPanel {
                     id: choice
                     required property var modelData
                     width: parent.width
-                    height: 22
+                    height: 28
 
                     Rectangle {
                       id: cap
@@ -689,6 +784,11 @@ KeyboardPanel {
                 }
               }
             }
+          }
+
+          Item {
+            width: parent.width
+            height: card.visible ? 12 : 0
           }
 
           // An answer that did not land says so here, under the card the keys
@@ -737,9 +837,9 @@ KeyboardPanel {
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 text: rowWrap.modelData.sectionHeader ? String(rowWrap.modelData.sectionHeader).toUpperCase() : ""
-                color: panel.muted
+                color: Commons.Color.accent
                 font.family: panel.fontFamily
-                font.pixelSize: 10
+                font.pixelSize: Style.font.bodySmall
                 font.bold: true
                 font.letterSpacing: 0.7
               }
@@ -757,20 +857,22 @@ KeyboardPanel {
                 readonly property int indent: rowData.type === "agent" && typeof rowData.depth === "number" && rowData.depth > 0
                   ? Math.min(Rail.MAX_DEPTH, rowData.depth) * 16 : 0
                 width: parent.width
-                height: Math.max(24, rowTexts.implicitHeight + 10)
-                // Gone rows dim during the 6 s SteadyRows grace; old replies fade.
-                opacity: rowData.gone ? 0.4 : (rowData.type === "reply" && rowIndex > 0 ? 0.6 : 1)
+                height: Math.max(24, rowTexts.implicitHeight + 16)
+                opacity: rowData.gone ? 0.4 : 1
 
                 Rectangle {
-                  anchors.fill: parent
+                  visible: rowItem.selected
+                  x: -8
+                  width: parent.width + 16
+                  height: parent.height
                   radius: Style.cornerRadius > 0 ? 6 : 0
-                  color: rowItem.selected ? panel.tint(panel.foreground, 0.08) : "transparent"
+                  color: panel.tint(panel.foreground, 0.08)
                 }
 
                 Text {
                   visible: rowItem.indent > 0
                   x: rowItem.indent - 10
-                  y: 5
+                  y: 9
                   textFormat: Text.PlainText
                   text: "\u21b3"
                   color: panel.secondary
@@ -780,8 +882,8 @@ KeyboardPanel {
 
                 Bead {
                   id: rowMark
-                  x: 4 + rowItem.indent
-                  y: 6
+                  x: rowItem.indent
+                  y: 11
                   width: 12
                   height: 12
                   mark: rowItem.rowData.mark
@@ -792,9 +894,9 @@ KeyboardPanel {
 
                 Column {
                   id: rowTexts
-                  x: 24 + rowItem.indent
-                  y: 5
-                  width: Math.max(0, parent.width - 24 - rowItem.indent - 2 - rowItem.removeSpace)
+                  x: 22 + rowItem.indent
+                  y: 8
+                  width: Math.max(0, parent.width - 22 - rowItem.indent - rowItem.removeSpace)
                   spacing: 2
 
                   // An agent's own title comes first, its state under it.
@@ -816,7 +918,7 @@ KeyboardPanel {
                   // own line is its title, so it is drawn as one (board 11).
                   Item {
                     width: parent.width
-                    height: rowItem.rowData.type === "note" ? 17 : 15
+                    height: 18
                     visible: rowItem.rowData.head !== ""
 
                     Text {
@@ -826,7 +928,7 @@ KeyboardPanel {
                       visible: typeof rowItem.rowData.ageMs === "number"
                       textFormat: Text.PlainText
                       text: typeof rowItem.rowData.ageMs === "number" ? Rail.age(rowItem.rowData.ageMs) : ""
-                      color: panel.muted
+                      color: Commons.Color.muted
                       font.family: panel.fontFamily
                       font.pixelSize: 11
                     }
@@ -863,10 +965,9 @@ KeyboardPanel {
                       textFormat: Text.PlainText
                       elide: Text.ElideRight
                       text: rowItem.rowData.head
-                      color: rowItem.rowData.type === "note" ? panel.foreground : panel.secondary
+                      color: panel.secondary
                       font.family: panel.fontFamily
-                      font.pixelSize: rowItem.rowData.type === "note" ? Style.font.body : 11
-                      font.bold: rowItem.rowData.type === "note"
+                      font.pixelSize: Style.font.bodySmall
                     }
                   }
 
@@ -878,6 +979,8 @@ KeyboardPanel {
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: 17
                     text: rowItem.rowData.title
                     color: panel.foreground
                     font.family: panel.fontFamily
@@ -890,10 +993,12 @@ KeyboardPanel {
                     width: parent.width
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                    maximumLineCount: 2
+                    maximumLineCount: rowItem.rowData.type === "reply" ? 3 : 2
                     elide: Text.ElideRight
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: 17
                     text: rowItem.rowData.body
-                    color: rowItem.selected || (rowItem.rowData.type === "reply" && rowItem.rowIndex === 0) ? panel.foreground : panel.secondary
+                    color: rowItem.selected || (rowItem.rowData.type === "reply" && !rowItem.rowData.read) ? panel.foreground : panel.secondary
                     font.family: panel.fontFamily
                     font.pixelSize: Style.font.body
                   }
@@ -980,9 +1085,9 @@ KeyboardPanel {
       Column {
         visible: panel.quiet
         width: parent.width
+        topPadding: 22
+        bottomPadding: 19
         spacing: 4
-
-        Item { width: parent.width; height: 6 }
 
         Text {
           width: parent.width
@@ -991,7 +1096,7 @@ KeyboardPanel {
           text: panel.t("inbox.nothing")
           color: panel.foreground
           font.family: panel.fontFamily
-          font.pixelSize: Style.font.body
+          font.pixelSize: Style.font.subtitle
           font.bold: true
         }
 
@@ -1252,7 +1357,7 @@ KeyboardPanel {
       x: Math.max(0, column.width - width)
       y: 24
       width: 240
-      height: menuColumn.implicitHeight + 12
+      height: menuColumn.implicitHeight + 16
       radius: Style.cornerRadius > 0 ? 8 : 0
       color: panel.ground
       border.width: 1
@@ -1261,18 +1366,18 @@ KeyboardPanel {
 
       Column {
         id: menuColumn
-        x: 6
-        y: 6
-        width: parent.width - 12
+        x: 8
+        y: 8
+        width: parent.width - 16
         spacing: 0
 
         // What reflexd is doing now: a 7 px dot, then the line. Not a row.
         Item {
           width: parent.width
-          height: 22
+          height: 28
 
           Rectangle {
-            x: 10
+            x: 14
             width: 7
             height: 7
             radius: 3.5
@@ -1282,7 +1387,7 @@ KeyboardPanel {
 
           Text {
             anchors.left: parent.left
-            anchors.leftMargin: 30
+            anchors.leftMargin: 34
             anchors.right: parent.right
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
@@ -1295,6 +1400,8 @@ KeyboardPanel {
           }
         }
 
+        MenuGap {}
+
         Repeater {
           model: panel.daemonRows
 
@@ -1304,10 +1411,14 @@ KeyboardPanel {
             width: parent.width
             spacing: 0
 
+            MenuGap { visible: !!modelData.gap }
+
             DaemonRow {
               glyph: modelData.glyph
               label: modelData.label
+              spin: !!modelData.spin
               tint: panel.toneColor(modelData.tone)
+              glyphTint: panel.glyphColor(modelData)
               dim: modelData.dim
               picked: panel.daemonSel === index
               onActivated: panel.runDaemonRow(modelData.id)
