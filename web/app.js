@@ -7660,9 +7660,13 @@
 
   const isRichMedia = (m) => m && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio')
   const postMedia = (post) => (Array.isArray(post?.media) ? post.media.filter(Boolean) : [])
-  const isDecisionAttachment = (post, m) => post?.kind === 'decision' && isRichMedia(m)
+  const isDecisionAttachment = (post, m) => post?.kind === 'decision' && m?.kind === 'image'
   const postVisuals = (post) => postMedia(post).filter((m) => isRichMedia(m) && !isDecisionAttachment(post, m))
   const postFiles = (post) => postMedia(post).filter((m) => m.kind === 'file' || isDecisionAttachment(post, m))
+  const reelByline = (post, authorName) => {
+    const who = post.authorKind || authorName
+    return post.project && !who.includes(' · ') ? `${who} · ${post.project}` : who
+  }
 
   function fmtMediaTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '--:--'
@@ -8111,7 +8115,7 @@
       <div class="reel-overlay${expanded ? ' expanded' : ''}${activePlayable ? ' has-vbar' : ''}">
         <div class="reel-copy">
           <div class="reel-author-line">
-            <span class="reel-handle">${esc(post.project && !authorName.includes(' · ') ? `${authorName} · ${post.project}` : authorName)}</span>
+            <span class="reel-handle">${esc(reelByline(post, authorName))}</span>
             <span class="feed-kind ${km.cls}">${esc(km.label)}</span>
             ${urgent && isOpen ? '<span class="feed-urgent-dot" title="Urgent"></span>' : ''}
             <span class="reel-age" data-ts="${ts}">${ago(ts)}</span>
