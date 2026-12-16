@@ -137,10 +137,13 @@ ShellRoot {
 QML
 
 printf 'output * resolution 1280x720\n' > "$tmp/sway.conf"
+# Arch's sway carries cap_sys_nice; a container that cannot grant it refuses
+# the exec. cp drops file capabilities, so run the copy.
+cp "$(command -v sway)" "$tmp/sway"
 env -u WAYLAND_DISPLAY -u DISPLAY -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS \
   HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/xdg" XDG_CONFIG_HOME="$tmp/home/config" \
   WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-  sway -c "$tmp/sway.conf" > "$tmp/sway.log" 2>&1 &
+  "$tmp/sway" -c "$tmp/sway.conf" > "$tmp/sway.log" 2>&1 &
 spid=$!
 wl=""
 i=0
