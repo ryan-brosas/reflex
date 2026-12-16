@@ -129,14 +129,44 @@ function kindOf(state, it) {
   return text(raw, raw.indexOf("[") >= 0 ? 40 : 24)
 }
 
+function replyLog(prev, state, texts) {
+  var own = texts && typeof texts === "object" ? texts : {}
+  var live = itemsOf(state, "ready")
+  var reflexdStarting = !state || !Array.isArray(state.agents) || state.agents.length === 0
+  var seen = {}
+  var out = []
+  for (var i = 0; i < live.length; i++) {
+    var it = live[i]
+    seen[it.id] = true
+    out.push({ item: it, read: false, text: typeof own[it.id] === "string" ? own[it.id] : "" })
+  }
+  var old = Array.isArray(prev) ? prev : []
+  for (var j = 0; j < old.length; j++) {
+    var e = old[j]
+    if (!e || !e.item || seen[e.item.id]) continue
+    seen[e.item.id] = true
+    out.push({ item: e.item, read: e.read === true || !reflexdStarting, text: typeof e.text === "string" ? e.text : "" })
+  }
+  out.sort(function (x, y) {
+    var ax = typeof x.item.at === "number" ? x.item.at : 0
+    var ay = typeof y.item.at === "number" ? y.item.at : 0
+    return ay - ax
+  })
+  return out.slice(0, MAX_ROWS)
+}
+
 // Replies: what each finished agent said last, as reflexd's "ready" item
 // carries it (the screen's tail), newest first.
-function replies(state, w, texts) {
-  var list = itemsOf(state, "ready")
+function replies(state, w, texts, log) {
   var words = w || {}
   var own = texts && typeof texts === "object" ? texts : {}
-  return list.map(function (it) {
+  var list = Array.isArray(log)
+    ? log
+    : itemsOf(state, "ready").map(function (it) { return { item: it, read: false, text: "" } })
+  return list.map(function (e) {
+    var it = e.item
     var a = it.pane && Rail.validPane(it.pane) ? agentOf(state, it.pane) : null
+    var said = typeof own[it.id] === "string" && own[it.id] !== "" ? own[it.id] : e.text
     var kind = kindOf(state, it)
     var folder = a ? text(Rail.folderOf(a.cwd), 48) : ""
     return {
@@ -149,7 +179,8 @@ function replies(state, w, texts) {
       machine: text(a ? Rail.machineOf(a.pane) : "", 64),
       mark: "done",
       title: "",
-      body: typeof own[it.id] === "string" && own[it.id] !== "" ? bodyOf(own[it.id], MAX_BODY) : bodyOf(it.body, MAX_BODY),
+      body: said ? bodyOf(said, MAX_BODY) : bodyOf(it.body, MAX_BODY),
+      read: e.read === true,
       at: typeof it.at === "number" ? it.at : 0,
       ageMs: ageMs(state, it.at)
     }
@@ -677,10 +708,9 @@ function agentRows(state, ord, filter, w, pasts, opts) {
 
 // The posts of For You: head "hermes posted · jev-plugin-restore", then the
 // post's title and body.
-function postRows(raw, state, w) {
+function postRows(list, state, w) {
   var words = w || {}
-  var list = posts(raw)
-  return list.map(function (p) {
+  return (Array.isArray(list) ? list : []).map(function (p) {
     var a = p.pane && Rail.validPane(p.pane) ? agentOf(state, p.pane) : null
     var name = p.author !== "" ? p.author : p.pane !== "" ? p.pane : "agent"
     return {
@@ -709,7 +739,7 @@ function rows(args) {
   var tab = String(a.tab || "forYou")
   var state = a.state || null
   var w = a.words || {}
-  if (tab === "replies") return replies(state, w, a.replyTexts)
+  if (tab === "replies") return replies(state, w, a.replyTexts, a.replyLog)
   if (tab === "notes") return notes(state, w)
   if (tab === "agents") return agentRows(state, a.ord, a.filter, w, a.pasts, a)
   return postRows(a.posts, state, w)
@@ -717,7 +747,7 @@ function rows(args) {
 
 // What each tab's label counts: For You is the questions plus the open posts
 // (the same pair the count on the Ask glyph adds up), the rest their items.
-function counts(state, rawPosts, pasts, stopped) {
+function counts(state, postList, pasts, stopped) {
   var list = state && Array.isArray(state.inbox) ? state.inbox : []
   var ready = 0
   var notesN = 0
@@ -729,14 +759,13 @@ function counts(state, rawPosts, pasts, stopped) {
   var live = state && Array.isArray(state.agents) ? state.agents.filter(function (x) { return x && Rail.validPane(x.pane) }).length : 0
   var bgCount = bgAgentRows(pasts, "", {}).length
   var stoppedCount = Array.isArray(stopped) ? stopped.length : 0
-  var open = Array.isArray(rawPosts) ? Math.min(rawPosts.length, MAX_POSTS) : 0
+  var open = Array.isArray(postList) ? Math.min(postList.length, MAX_POSTS) : 0
   return { forYou: questions(state).length + open, replies: ready, notes: notesN, agents: live + bgCount + stoppedCount }
 }
 
-// Whether nothing at all waits: no question, post, reply, note or agent.
-function quiet(counts) {
+function quiet(counts, tab) {
   var c = counts || {}
-  return !((c.forYou > 0) || (c.replies > 0) || (c.notes > 0) || (c.agents > 0))
+  return String(tab || "forYou") === "forYou" && !(c.forYou > 0)
 }
 
 function tabIndex(tab) {
@@ -781,13 +810,18 @@ function newestWait(beads) {
 // still reads while every other entry waits. The Mac times its own restart
 // (Daemon.restart), so the three phases here are its three states: restarting,
 // back, and did not come back.
-var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", check: "\uf00c", warn: "\uf071" }
+var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", quit: "\uf011", check: "\uf00c", warn: "\uf071" }
+
+function listing(state, known, phase) {
+  return state || (phase === "restarting" ? known || null : null)
+}
 
 function daemonMenu(connected, agents, phase, w) {
   var words = w || {}
-  var up = connected === true
-  var n = Math.max(0, Math.min(9999, Math.floor(Number(agents) || 0)))
   var ph = String(phase === undefined || phase === null ? "" : phase)
+  var held = ph === "restarting"
+  var up = connected === true || held
+  var n = Math.max(0, Math.min(9999, Math.floor(Number(agents) || 0)))
   var status = up
     ? (n === 1
       ? text(words.runningOne || "reflexd running \u00b7 1 agent", MAX_TITLE)
@@ -798,27 +832,28 @@ function daemonMenu(connected, agents, phase, w) {
     glyph: up ? DAEMON_GLYPH.restart : DAEMON_GLYPH.start,
     label: up ? (words.restart || "Restart reflexd") : (words.start || "Start reflexd"),
     dim: false,
-    tone: ""
+    tone: "",
+    glyphTone: ""
   }
-  if (ph === "restarting") {
+  if (held) {
     restart.glyph = ""
+    restart.spin = true
     restart.label = words.restarting || "Restarting reflexd\u2026"
   } else if (ph === "back") {
     restart.glyph = DAEMON_GLYPH.check
     restart.label = words.back || "reflexd is back"
-    restart.tone = "done"
+    restart.glyphTone = "done"
   } else if (ph === "failed") {
     restart.glyph = DAEMON_GLYPH.warn
     restart.label = words.failed || "reflexd didn't come back"
     restart.tone = "waiting"
+    restart.glyphTone = "waiting"
   }
   restart.label = text(restart.label, MAX_TITLE)
-  // Restarting holds the menu open and Open log fades: it is one click away
-  // once reflexd is back.
-  var held = ph === "restarting"
   var menuRows = [
     restart,
-    { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "" }
+    { id: "log", glyph: DAEMON_GLYPH.log, label: text(words.log || "Open log", MAX_TITLE), dim: held, tone: "", glyphTone: "" },
+    { id: "quit", glyph: DAEMON_GLYPH.quit, label: text(words.quit || "Quit Reflex", MAX_TITLE), dim: held, tone: "", glyphTone: "", gap: true }
   ]
   return {
     status: { tone: up ? "done" : "waiting", text: status },
@@ -832,9 +867,9 @@ if (typeof module !== "undefined") {
     STEADY_GRACE_MS: STEADY_GRACE_MS, AGENT_STATES: AGENT_STATES,
     text: text, bodyOf: bodyOf, ageMs: ageMs, questions: questions, posts: posts,
     replies: replies, notes: notes, agentRows: agentRows, bgAgentRows: bgAgentRows, stoppedAgentRows: stoppedAgentRows,
-    postRows: postRows, rows: rows, counts: counts, quiet: quiet,
+    postRows: postRows, rows: rows, counts: counts, quiet: quiet, replyLog: replyLog,
     projectsOf: projectsOf, insideProject: insideProject, steadyUpdate: steadyUpdate, agentChips: agentChips,
     tabIndex: tabIndex, nextTab: nextTab, newestWait: newestWait, unread: unread,
-    daemonMenu: daemonMenu, DAEMON_GLYPH: DAEMON_GLYPH
+    listing: listing, daemonMenu: daemonMenu, DAEMON_GLYPH: DAEMON_GLYPH
   }
 }

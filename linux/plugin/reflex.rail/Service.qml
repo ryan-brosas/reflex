@@ -2871,6 +2871,7 @@ Item {
   property int feedReads: 0
   property string inboxFeedRev: ""
   property var feedPosts: []
+  property var replySeen: []
 
   readonly property string webBin: Quickshell.env("HOME") + "/.local/share/reflex/bin/reflex-web"
 
@@ -2915,13 +2916,14 @@ Item {
     onTriggered: root.updateInboxSteady()
   }
 
-  readonly property var inboxAgentChips: InboxModel.agentChips(agentState, inboxStateFilter, inboxWords)
-  readonly property var inboxQuestions: InboxModel.questions(agentState)
-  readonly property var inboxCounts: InboxModel.counts(agentState, feedPosts, pasts, Rail.stoppedRows(stopped))
+  readonly property var inboxAgentChips: InboxModel.agentChips(daemonListing, inboxStateFilter, inboxWords)
+  readonly property var inboxQuestions: InboxModel.questions(daemonListing)
+  readonly property var inboxCounts: InboxModel.counts(daemonListing, feedPosts, pasts, Rail.stoppedRows(stopped))
   readonly property var inboxRows: InboxModel.rows({
     tab: inboxTab,
-    state: agentState,
+    state: daemonListing,
     replyTexts: sessionReplies,
+    replyLog: replySeen,
     posts: feedPosts,
     filter: inboxFilter,
     stateFilter: inboxStateFilter,
@@ -2951,7 +2953,7 @@ Item {
   property int daemonMenuSel: -1
   property string daemonPhase: ""
   property string daemonError: ""
-  property var daemonRuns: ({ restart: 0, log: 0 })
+  property var daemonRuns: ({ restart: 0, log: 0, quit: 0 })
   // Which verb daemonCtl is running, so its exit is read as that one's.
   property string daemonVerb: ""
   // The Mac's Diag.slow lines (Daemon.swift:231): the journal has them all,
@@ -2959,7 +2961,8 @@ Item {
   property var slowCalls: []
 
   readonly property string daemonBin: dataDir + "/bin/reflex-daemon"
-  readonly property int daemonAgents: agentState && Array.isArray(agentState.agents) ? agentState.agents.length : 0
+  readonly property var daemonListing: InboxModel.listing(agentState, knownState, daemonPhase)
+  readonly property int daemonAgents: daemonListing && Array.isArray(daemonListing.agents) ? daemonListing.agents.length : 0
   readonly property var daemonMenuWords: ({
     running: strings.t("daemon.running"),
     runningOne: strings.t("daemon.runningOne"),
@@ -2969,7 +2972,8 @@ Item {
     restarting: strings.t("daemon.restarting"),
     back: strings.t("daemon.back"),
     failed: strings.t("daemon.failed"),
-    log: strings.t("daemon.log")
+    log: strings.t("daemon.log"),
+    quit: strings.t("daemon.quit")
   })
   readonly property var daemonMenuRows: InboxModel.daemonMenu(connected, daemonAgents, daemonPhase, daemonMenuWords)
 
@@ -3020,6 +3024,12 @@ Item {
 
   function openReflexdLog() {
     var out = runDaemon("log")
+    if (out === "ok") closeDaemonMenu()
+    return out
+  }
+
+  function quitReflex() {
+    var out = runDaemon("quit")
     if (out === "ok") closeDaemonMenu()
     return out
   }
@@ -3082,6 +3092,7 @@ Item {
     if (!Rail.daemonRowRuns(row, daemonPhase)) return "busy"
     if (row.id === "restart") return restartReflexd()
     if (row.id === "log") return openReflexdLog()
+    if (row.id === "quit") return quitReflex()
     return "nothing"
   }
 
@@ -3148,8 +3159,7 @@ Item {
     if (t === "replies") loadReplies()
     if (t === "agents") updateInboxSteady()
     else inboxSteady = null
-    // All agents opens with its first row picked, so Enter works at once.
-    inboxCursor = t === "agents" ? 0 : -1
+    inboxCursor = t === "forYou" ? -1 : 0
     inboxQuestion = 0
     inboxFailure = ""
     return true
@@ -4269,6 +4279,7 @@ Item {
     order = Rail.order(order, visible.agents)
     agentState = visible
     knownState = visible
+    replySeen = InboxModel.replyLog(replySeen, visible, sessionReplies)
     noteAwake()
     arrive(visible)
   }

@@ -96,12 +96,15 @@ test("posts: untrusted fields clipped and checked, anything else dropped", () =>
 
 test("counts: For You is the questions plus the open posts, as the glyph adds them", () => {
   expect(plain(Inbox.counts(state, feed))).toEqual({ forYou: 4, replies: 2, notes: 1, agents: 5 })
-  expect(Inbox.quiet(Inbox.counts({ now, agents: [], inbox: [] }, []))).toBe(true)
-  expect(Inbox.quiet(Inbox.counts(state, []))).toBe(false)
+  expect(Inbox.quiet(Inbox.counts({ now, agents: [], inbox: [] }, []), "forYou")).toBe(true)
+  expect(Inbox.quiet(Inbox.counts(state, []), "forYou")).toBe(false)
+  const idle = Inbox.counts({ now, agents: [agent("t1", "idle")], inbox: [] }, [])
+  expect(Inbox.quiet(idle, "forYou")).toBe(true)
+  expect(Inbox.quiet(idle, "agents")).toBe(false)
 })
 
 test("For You rows: posts after the question card, head, machine chip and age", () => {
-  const rows = plain(Inbox.rows({ tab: "forYou", state, posts: feed, words }))
+  const rows = plain(Inbox.rows({ tab: "forYou", state, posts: Inbox.posts(feed), words }))
   expect(rows.map((r) => r.type)).toEqual(["post", "post"])
   expect(rows[0].head).toBe("hermes posted \u00b7 jev-plugin-restore")
   expect(rows[0].machine).toBe("vps")
@@ -265,11 +268,11 @@ test("Replies read the agent's own session reply when there is one, the screen t
   expect(Object.fromEntries(rows.map((r) => [r.itemId, r.body]))).toEqual({ 4: "Done.\nTests pass.", 5: "other tail" })
 })
 
-test("the ⋯ menu: a running reflexd, its two rows, and the count", () => {
+test("the ⋯ menu: a running reflexd, its three rows, and the count", () => {
   const m = plain(Inbox.daemonMenu(true, 12, "", daemonWords))
   expect(m.status).toEqual({ tone: "done", text: "reflexd running \u00b7 12 agents" })
-  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log"])
-  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log"])
+  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log", "quit"])
+  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log", "Quit Reflex"])
   expect(m.rows.every((r) => r.dim === false && r.tone === "")).toBe(true)
   expect(m.rows[0].glyph).toBe(Inbox.DAEMON_GLYPH.restart)
   expect(m.rows[1].glyph).toBe(Inbox.DAEMON_GLYPH.log)
@@ -297,7 +300,8 @@ test("the ⋯ menu's three phases: restarting holds the others back, back and fa
     glyph: Inbox.DAEMON_GLYPH.check,
     label: "reflexd is back",
     dim: false,
-    tone: "done"
+    tone: "",
+    glyphTone: "done"
   })
   const failed = plain(Inbox.daemonMenu(false, 0, "failed", daemonWords))
   expect(failed.rows[0].label).toBe("reflexd didn't come back")
@@ -308,7 +312,7 @@ test("the ⋯ menu's three phases: restarting holds the others back, back and fa
 test("the ⋯ menu without a catalog still reads, and never grows a row", () => {
   const m = plain(Inbox.daemonMenu(true, 2, "", {}))
   expect(m.status.text).toBe("reflexd running \u00b7 2 agents")
-  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log"])
+  expect(m.rows.map((r) => r.label)).toEqual(["Restart reflexd", "Open log", "Quit Reflex"])
   expect(plain(Inbox.daemonMenu(true, 3, "nonsense", {})).rows[0].label).toBe("Restart reflexd")
   expect(plain(Inbox.daemonMenu(undefined, undefined, undefined, {})).status).toEqual({ tone: "waiting", text: "reflexd is not running" })
   expect(plain(Inbox.daemonMenu(true, -4, "", {})).status.text).toBe("reflexd running \u00b7 0 agents")
@@ -385,7 +389,57 @@ test("Mac AgentList parity: state chips (>8), 6s SteadyRows grace, stopped rows,
   expect(sr).toMatchObject({ pane: "s1", mark: "stopped", actionLabel: "Resume", armed: true })
   expect(Inbox.counts(s2, [], [], stopped).agents).toBe(2)
 
-  // Board 17.8: only Restart and Open log; Overnight and Pair live in web Settings.
   const m = plain(Inbox.daemonMenu(true, 1, "", {}, { show: true, on: true, pair: true }))
-  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log"])
+  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log", "quit"])
+})
+
+test("For You rows from the posts Service keeps: author, pane and mark survive", () => {
+  const rows = plain(Inbox.rows({ tab: "forYou", state, posts: Inbox.posts(feed), words }))
+  expect(rows[0].head).toBe("hermes posted \u00b7 jev-plugin-restore")
+  expect(rows[0].pane).toBe("vps/t3")
+  expect(rows[0].mark).toBe("working")
+  expect(rows[1].head).toBe("claude posted \u00b7 api")
+})
+
+test("Replies keep a read one, faded, after reflexd drops it; the count is only the unread", () => {
+  const ready = (id, pane, body, at) => ({ id, kind: "ready", pane, agent: "pi", title: "finished", body, options: [], at })
+  const agents = [agent("t5", "done"), agent("t9", "done", { kind: "claude", cwd: "/home/u/api" })]
+  const both = { now, agents, inbox: [ready(8, "t5", "Fixed the ring clip.", now - 240000), ready(5, "t9", "Opened PR #212.", now - 600000)] }
+  let log = Inbox.replyLog([], both)
+  const one = { now, agents, inbox: [both.inbox[0]] }
+  log = Inbox.replyLog(log, one)
+  const rows = plain(Inbox.rows({ tab: "replies", state: one, words, replyLog: log }))
+  expect(rows.map((r) => [r.pane, r.read])).toEqual([["t5", false], ["t9", true]])
+  expect(rows[1].body).toBe("Opened PR #212.")
+  expect(Inbox.counts(one, []).replies).toBe(1)
+  const starting = Inbox.replyLog(log, { now, agents: [], inbox: [] })
+  expect(plain(starting).map((e) => e.read)).toEqual([false, true])
+})
+
+test("the ⋯ menu mid-restart keeps the last count and spins in Restart's glyph slot", () => {
+  const m = plain(Inbox.daemonMenu(false, 12, "restarting", daemonWords))
+  expect(m.status).toEqual({ tone: "done", text: "reflexd running \u00b7 12 agents" })
+  expect(m.rows[0].spin).toBe(true)
+  expect(m.rows[0].label).toBe("Restarting reflexd\u2026")
+})
+
+test("the ⋯ menu ends with Quit Reflex behind a gap, as the Mac's does; back greens only the check", () => {
+  const m = plain(Inbox.daemonMenu(true, 12, "", { ...daemonWords, quit: "Quit Reflex" }))
+  expect(m.rows.map((r) => r.id)).toEqual(["restart", "log", "quit"])
+  expect(m.rows[2]).toMatchObject({ label: "Quit Reflex", glyph: Inbox.DAEMON_GLYPH.quit, gap: true, dim: false })
+  expect(plain(Inbox.daemonMenu(true, 12, "restarting", daemonWords)).rows[2].dim).toBe(true)
+  const back = plain(Inbox.daemonMenu(true, 12, "back", daemonWords)).rows[0]
+  expect([back.tone, back.glyphTone]).toEqual(["", "done"])
+  const failed = plain(Inbox.daemonMenu(false, 0, "failed", daemonWords)).rows[0]
+  expect([failed.tone, failed.glyphTone]).toEqual(["waiting", "waiting"])
+})
+
+test("mid-restart the Inbox reads the last listing, so counts and questions survive; down, it reads none", () => {
+  expect(Inbox.listing(state, null, "")).toBe(state)
+  expect(Inbox.listing(null, state, "restarting")).toBe(state)
+  expect(Inbox.listing(null, state, "")).toBe(null)
+  expect(Inbox.listing(null, state, "failed")).toBe(null)
+  const held = Inbox.listing(null, state, "restarting")
+  expect(plain(Inbox.counts(held, feed))).toEqual(plain(Inbox.counts(state, feed)))
+  expect(Inbox.questions(held).length).toBe(2)
 })
