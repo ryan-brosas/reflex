@@ -8,12 +8,20 @@
 # action-contract-web.mjs: it parses web/*.js with the acorn bundled in Node
 # (node --expose-internals, no install) and reads every runAction(...),
 # runHooksAction(...) and queueAction(...) call (queueAction's action is its
-# second argument), and every post to /api/action, by scope. The name must be
-# a string literal, a const holding one (in the call's own function or an
-# outer one), or a ternary of those; any other form, and any use of one of
-# those three names other than a direct call or its own definition (an alias,
-# say), fails as unreadable, with its file:line. Comments and strings are not
-# calls.
+# second argument), and every post to /api/action, by scope. When the value
+# that reaches /api/action could differ from what it reads, the call fails as
+# unreadable, with its file:line. The name must be a string literal, a
+# template without holes, a const holding one (in the call's own function or
+# an outer one), or a ternary of those. Inside a wrapper, a bare 'action' is
+# its own argument (a plain parameter, never a catch parameter), and a rename
+# like action === L ? X : action or action !== L ? action : X (== or !=, L on
+# either side, a literal or a const holding one) maps L to X for its callers.
+# It fails on: any write to a wrapper's action (=, +=, ++, a destructure, a
+# for-in or for-of target) or 'arguments', 'eval' or 'with' inside a wrapper;
+# a post body that is not one object literal with one 'action' key and no
+# spread or computed key; and any use of the three names other than a direct
+# call or its own definition (an alias, say), except settings-panes.js's
+# export. Comments and strings are not calls.
 # The rail posts no /api/action today: any mention of it in
 # linux/plugin/reflex.rail/*.qml or *.js outside a comment fails, so a future
 # post gets this contract extended before it ships.
@@ -21,7 +29,8 @@
 #   linux/tests/action-contract.sh [ROOT]   ROOT defaults to the repo; the same
 #                                           layout in a temp copy works too
 #
-# Exit 0 the three sets agree, 1 a gap (each is printed), 2 a source could not be read.
+# Exit 0 the three sets agree, 1 a gap (each is printed), 2 a source could
+# not be read.
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

@@ -1020,7 +1020,7 @@ contract_expect_text "posts 'hooksReinstall'"
 contract_copy
 cp "$repo/linux/tests/action-contract-web.mjs" "$tmp/cc/probe.mjs"
 node --expose-internals "$tmp/cc/probe.mjs" "$tmp/cc/web/app.js" > /dev/null 2>&1 || fail "the unchanged scanner failed on web/app.js"
-contract_sub probe.mjs "s/= names(id, /= null.x(id, /"
+contract_sub probe.mjs "s/return names(e, scope, useFn, depth)\$/return null.x(e)/"
 rc=0
 node --expose-internals "$tmp/cc/probe.mjs" "$tmp/cc/web/app.js" > /dev/null 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "the rewrite probe swallowed a non-Unreadable error (exit $rc)"
@@ -1033,5 +1033,62 @@ contract_expect_text "runAction is used other than as a direct call"
 contract_copy
 printf 'const {runAction} = api\nvoid runAction("ghostShort")\n' >> "$tmp/cc/web/app.js"
 contract_expect_text "runAction is used other than as a direct call"
+
+# Each of these mutants must fail with its text, and each passed the scanner
+# at 83ce2bc. 'honest' rows must pass with the counts unchanged. Columns:
+# FILE, a sed script that must change it, the text or 'honest'.
+contract_copy
+sh "$contract" "$tmp/cc" > "$tmp/base.out" || fail "contract failed on an unchanged copy"
+tab=$(printf '\t')
+rows=0
+while IFS=$tab read -r file expr want <&3; do
+  case $file in '#'* | '') continue ;; esac
+  rows=$((rows + 1))
+  contract_copy
+  contract_sub "$file" "$expr"
+  if [ "$want" = honest ]; then
+    sh "$contract" "$tmp/cc" > "$tmp/honest.out" 2>&1 || fail "honest rewrite failed the contract ($expr): $(cat "$tmp/honest.out")"
+    cmp -s "$tmp/base.out" "$tmp/honest.out" || fail "honest rewrite changed the counts ($expr): $(cat "$tmp/honest.out")"
+  else
+    contract_expect_text "$want"
+  fi
+done 3<< 'MUTANTS'
+# 1. A write to a wrapper's action, also from a nested function.
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1if (args.length > 9) action = 'ghostReassign'\n&#	writes runHooksAction's own action argument
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1if (args.length > 9) action += 'Ghost'\n&#	writes runHooksAction's own action argument
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1if (args.length > 9) [action] = ['ghostArr']\n&#	writes runHooksAction's own action argument
+web/settings-panes.js	s#^\( *\)const q = await ask('/api/action', {action, #\1if (o.ghost) action = 'ghostQ'\n&#	writes queueAction's own action argument
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1if (args.length > 9) action++\n&#	writes runHooksAction's own action argument
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1for (action of ['ghostFor']) break\n&#	writes runHooksAction's own action argument
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1for (action in {ghostIn: 1}) break\n&#	writes runHooksAction's own action argument
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1({a: action} = {a: 'ghostObj'})\n&#	writes runHooksAction's own action argument
+web/app.js	s#^\( *\)return rx.queueAction(api, action, args, options)$#\1const later = () => { action = 'ghostLater' }\n\1later()\n&#	writes runAction's own action argument
+# 1. arguments, eval and with reach the action without naming it.
+web/app.js	s#^\( *\)return rx.queueAction(api, action, args, options)$#\1arguments[0] = 'ghostArgs'\n&#	'arguments' inside runAction
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1if (args.length > 9) eval(String(args[9]))\n&#	'eval' inside runHooksAction
+web/app.js	s#^\( *\)return rx.queueAction(api, action, args, options)$#\1with (options || {}) return rx.queueAction(api, action, args, options)#	'with' inside runAction
+# 1. The action is a plain parameter where callers pass it.
+web/settings-panes.js	s#async function queueAction(call, action, args, opts)#async function queueAction(action, call, args, opts)#	'action' is a param, not a const holding a name
+web/app.js	s#function runAction(action, args = \[\], options)#function runAction(...action)#	'action' is a param, not a const holding a name
+# 2. A catch parameter is never the wrapper's action.
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1try { if (args.length > 9) throw 'ghostCatch' } catch (action) { void runAction(action, []) }\n&#	'action' is a catch, not a const
+web/app.js	s#^\( *\)return rx.queueAction(api, action, args, options)$#\1try { if (options.g) throw 'ghostCatch' } catch (action) { return rx.queueAction(api, action, args, options) }\n&#	'action' is a catch, not a const
+# 3. A post body sends one readable action.
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1if (args.length > 9) void api('/api/action', {action: 'hooksInstall', action: 'ghostDup'})\n&#	more than one 'action' key
+web/settings-panes.js	s#{action, args: Array#{action, action: 'ghostDupQ', args: Array#	more than one 'action' key
+web/app.js	s#^\( *\)if (action === 'hooksReinstall') await runAction('hooksRemove', \[\])$#\1if (args.length > 9) void api('/api/action', args, {action: 'hooksInstall'})\n&#	a body other than one object literal
+# 4. Renames that mean the same are read, and nothing else is.
+web/app.js	s#action === 'hooksReinstall' ? 'hooksInstall' : action#action !== 'hooksReinstall' ? action : 'hooksInstall'#	honest
+web/app.js	s#action === 'hooksReinstall' ? 'hooksInstall' : action#'hooksReinstall' != action ? action : 'hooksInstall'#	honest
+web/app.js	s#^\( *\)const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)$#\1const R = 'hooksReinstall'\n\1const res = await runAction(action === R ? 'hooksInstall' : action, args)#	honest
+web/app.js	s#action === 'hooksReinstall' ? 'hooksInstall' : action#action !== 'hooksReinstall' ? action : 'ghostRev'#	posts 'ghostRev'
+web/app.js	s#action === 'hooksReinstall' ? 'hooksInstall' : action#action !== 'hooksReinstall' ? 'hooksInstall' : action#	posts 'hooksReinstall'
+web/app.js	s#action === 'hooksReinstall' ? 'hooksInstall' : action#(args.g ? action : 'zz') === 'hooksReinstall' ? 'hooksInstall' : action#	posts 'hooksReinstall'
+web/app.js	s#^\( *\)const res = await runAction(action === 'hooksReinstall' ? 'hooksInstall' : action, args)$#\1const R = args.g ? 'hooksReinstall' : 'zz'\n\1const res = await runAction(action === R ? 'hooksInstall' : action, args)#	posts 'hooksReinstall'
+# 6. Only the IIFE's own top-level const api hands queueAction out.
+web/settings-panes.js	$a ;(() => { const api = {queueAction}; void api['queue' + 'Action'](null, 'ghostApi2') })()	queueAction is used other than as a direct call
+web/settings-panes.js	s#^\( *\)globalThis.ReflexSettingsPanes = api$#\1const leak = () => { const api = {queueAction}; return api }\n&#	queueAction is used other than as a direct call
+MUTANTS
+[ "$rows" -eq 28 ] || fail "read $rows mutant rows, not 28"
 
 echo "PASS: rail and web posts, reflexd's allowlist and reflex-actions agree, and each gap fails."
