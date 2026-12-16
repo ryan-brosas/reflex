@@ -1636,6 +1636,7 @@ Item {
     if (!changed) return
     starts = next
     checkStarts()
+    checkResumes()
   }
 
   Process {
@@ -2118,25 +2119,55 @@ Item {
       if (status === 200 && v && typeof v.id === "number") {
         resumed++
         watchResume(row, v.id)
-        post("/api/close", { pane: pane }, function (status, w) {
-          // The lost pane is forgotten once reflexd says so: keep it off the
-          // reads that race the close.
-          if (status === 200 && w && w.ok === true) leave(pane, Date.now())
-          refreshStopped()
-        })
+        var next = {}
+        for (var w in resumes) next[w] = resumes[w]
+        next[pane] = { id: v.id, at: Date.now(), receiptAt: 0, newPane: "", listed: false }
+        resumes = next
         return
       }
-      var b = {}
-      for (var k in stoppedBusy) b[k] = stoppedBusy[k]
-      b[pane] = false
-      stoppedBusy = b
-      var f = {}
-      for (var j in stoppedFailed) f[j] = stoppedFailed[j]
-      f[pane] = true
-      stoppedFailed = f
-      stoppedError = Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160)
+      failResume(pane, Rail.clip(Rail.redact(status === 0 ? "reflexd is not answering" : (v && v.error) || ("HTTP " + status), token), 160))
     })
     return true
+  }
+
+  property var resumes: ({})
+  function checkResumes() {
+    var panes = Object.keys(resumes)
+    if (!panes.length || !agentState) return
+    var next = {}
+    var changed = false
+    var now = Date.now()
+    for (var i = 0; i < panes.length; i++) {
+      var pane = panes[i]
+      var step = Rail.resumeStep(resumes[pane], agentState, now)
+      if (step.w) {
+        next[pane] = step.w
+        if (step.w.receiptAt !== resumes[pane].receiptAt || step.w.listed !== resumes[pane].listed) changed = true
+        continue
+      }
+      changed = true
+      if (step.verdict === "live") landResume(pane)
+      else failResume(pane, strings ? strings.t("inbox.couldNotResume") : "couldn't resume it")
+    }
+    if (changed) resumes = next
+  }
+
+  function landResume(pane) {
+    post("/api/close", { pane: pane }, function (status, w) {
+      if (status === 200 && w && w.ok === true) leave(pane, Date.now())
+      refreshStopped()
+    })
+  }
+
+  function failResume(pane, why) {
+    var b = {}
+    for (var k in stoppedBusy) if (k !== pane) b[k] = stoppedBusy[k]
+    stoppedBusy = b
+    var f = {}
+    for (var j in stoppedFailed) f[j] = stoppedFailed[j]
+    f[pane] = true
+    stoppedFailed = f
+    stoppedError = why
   }
 
   // The resumed session is watched like a start (Ask.startStep): its terminal
@@ -2675,6 +2706,7 @@ Item {
     if (inboxScreen !== "" && inboxTab === "agents") updateInboxSteady()
     checkReceipt()
     checkStarts()
+    checkResumes()
     moveFile.reload()
     checkMoves()
     syncMovePeek()
@@ -4323,6 +4355,7 @@ Item {
     noteAwake()
     stoppedCalling = false
     stoppedBusy = ({})
+    resumes = ({})
     stoppedFailed = ({})
     stoppedKnown = ({})
     stoppedSettled = false
@@ -4494,6 +4527,7 @@ Item {
       stoppedSel: stoppedSel,
       stoppedBusy: Object.keys(stoppedBusy),
       stoppedFailed: Object.keys(stoppedFailed),
+      resumes: Object.keys(resumes),
       stoppedError: stoppedError,
       stoppedAnnounced: stoppedAnnounced,
       resumed: resumed,

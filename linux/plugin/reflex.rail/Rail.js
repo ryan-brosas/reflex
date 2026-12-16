@@ -2460,6 +2460,42 @@ function stoppedSub(row, now, words) {
   return subOf(row, stoppedTail(row, now, words))
 }
 
+var RESUME_LIVE_MS = 30000
+var RESUME_RECEIPT_MS = 900000
+var RESUME_GONE_MS = 10000
+function resumeStep(w, state, now) {
+  var s = {}
+  for (var k in w) if (Object.prototype.hasOwnProperty.call(w, k)) s[k] = w[k]
+  var receipts = state && Array.isArray(state.receipts) ? state.receipts : []
+  var agents = state && Array.isArray(state.agents) ? state.agents : []
+  if (!s.receiptAt) {
+    for (var i = 0; i < receipts.length; i++) {
+      var r = receipts[i]
+      if (!r || String(r.id) !== String(s.id)) continue
+      if (!r.ok) return { w: null, verdict: "failed" }
+      s.receiptAt = now
+      var d = String(r.detail || "")
+      var at = d.lastIndexOf(" in ")
+      var p = at >= 0 ? d.slice(at + 4).trim() : ""
+      s.newPane = validPane(p) ? p : ""
+      break
+    }
+    if (!s.receiptAt) return now - s.at > RESUME_RECEIPT_MS ? { w: null, verdict: "failed" } : { w: s, verdict: "" }
+  }
+  var a = null
+  for (var j = 0; j < agents.length; j++) if (agents[j] && s.newPane !== "" && agents[j].pane === s.newPane) a = agents[j]
+  if (a) {
+    s.listed = true
+    s.goneAt = 0
+    if (a.status && a.status !== "unknown") return { w: null, verdict: "live" }
+  } else if (s.listed) {
+    if (!s.goneAt) s.goneAt = now
+    if (now - s.goneAt > RESUME_GONE_MS) return { w: null, verdict: "failed" }
+  }
+  if (now - s.receiptAt > RESUME_LIVE_MS) return { w: null, verdict: a ? "live" : "failed" }
+  return { w: s, verdict: "" }
+}
+
 // The card's rows: nine at most, each with the key that resumes it (the rest
 // wait their turn, and the ring's count still says how many). busy and failed
 // are {pane: true} maps from Service: a row on its way back says so, one that
@@ -2881,6 +2917,11 @@ function gatePresence(status, mode) {
   if (!status || typeof status !== "object") return ""
   if (gateModeName(mode) === GATE_MODES.off) return ""
   return status.isAway === true ? "Away" : "Present"
+}
+
+function peekGateText(mode, undoLine, verdictLine) {
+  if (gateModeName(mode) === GATE_MODES.off) return ""
+  return undoLine || verdictLine || ""
 }
 
 // The mode tiles: mode, the Mac's name, and the line under it. words overrides
@@ -4058,7 +4099,7 @@ if (typeof module !== "undefined") {
     withoutItem: withoutItem, pinWord: pinWord, doneAdd: doneAdd, doneKeep: doneKeep, doneDrop: doneDrop, doneIds: doneIds, MAX_DONE: MAX_DONE,
     peekAway: peekAway, peekTakesKeys: peekTakesKeys, PEEK_STAYS: PEEK_STAYS,
     fill: fill, arrivals: arrivals, notice: notice, routeArrivals: routeArrivals, routeNotice: routeNotice,
-    stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, keyList: keyList,
+    stoppedRows: stoppedRows, stoppedBead: stoppedBead, stoppedCard: stoppedCard, resumeStep: resumeStep, keyList: keyList,
     stepIndex: stepIndex,
     stoppedSub: stoppedSub, stoppedTip: stoppedTip, whyWord: whyWord, agoText: agoText,
     subOf: subOf, stopPlace: stopPlace, resumeBody: resumeBody,
@@ -4070,7 +4111,7 @@ if (typeof module !== "undefined") {
     isActionableAsk: isActionableAsk, isQueuedCodexQuestion: isQueuedCodexQuestion,
     isCodexFolderAccess: isCodexFolderAccess, askedAfter: askedAfter,
     updates: updates, behind: behind, updateTarget: updateTarget, updateTip: updateTip,
-    gateVerdict: gateVerdict, gateBadge: gateBadge, gateColour: gateColour, gateLine: gateLine,
+    gateVerdict: gateVerdict, gateBadge: gateBadge, gateColour: gateColour, gateLine: gateLine, peekGateText: peekGateText,
     gateModeName: gateModeName, parseGateStatus: parseGateStatus, gateHarness: gateHarness,
     gateKinds: gateKinds, gateOnPath: gateOnPath, gateHooks: gateHooks,
     gateEvent: gateEvent, gateLatest: gateLatest, parseGate: parseGate,

@@ -1,0 +1,55 @@
+import { test, expect } from "bun:test"
+import fs from "node:fs"
+import vm from "node:vm"
+
+const source = fs.readFileSync(new URL("../Rail.js", import.meta.url), "utf8").replace(/^\.pragma library\s*/, "")
+const sandbox = { module: { exports: {} } }
+vm.runInNewContext(source, sandbox, { filename: "Rail.js" })
+const Rail = sandbox.module.exports
+
+test("peek gate line: none while the guard is off (CHOICES P1)", () => {
+  expect(Rail.peekGateText("off", "", "")).toBe("")
+  expect(Rail.peekGateText("", "", "")).toBe("")
+  expect(Rail.peekGateText("off", "", "Approved by Permission Guard.")).toBe("")
+})
+
+test("peek gate line: the countdown, else the last verdict, while the guard is on", () => {
+  expect(Rail.peekGateText("harmless", "", "Escalated to you.")).toBe("Escalated to you.")
+  expect(Rail.peekGateText("intent", "Approves in 2 s", "Escalated to you.")).toBe("Approves in 2 s")
+  expect(Rail.peekGateText("harmless", "", "")).toBe("")
+})
+
+const watch = (extra = {}) => ({ id: 7, at: 1000, receiptAt: 0, newPane: "", listed: false, ...extra })
+const st = (receipts, agents) => ({ receipts, agents })
+
+test("resume: waits for the receipt, then for the agent to report", () => {
+  let s = Rail.resumeStep(watch(), st([], []), 1500)
+  expect(s.verdict).toBe("")
+  s = Rail.resumeStep(s.w, st([{ id: 7, ok: true, detail: "started rx1-5307 in t3" }], []), 2000)
+  expect(s.verdict).toBe("")
+  expect(s.w.newPane).toBe("t3")
+  s = Rail.resumeStep(s.w, st([], [{ pane: "t3", status: "unknown" }]), 2500)
+  expect(s.verdict).toBe("")
+  expect(Rail.resumeStep(s.w, st([], [{ pane: "t3", status: "idle" }]), 3000).verdict).toBe("live")
+})
+
+test("resume: a failed receipt is couldn't resume", () => {
+  expect(Rail.resumeStep(watch(), st([{ id: 7, ok: false, detail: "spawn_failed" }], []), 1500).verdict).toBe("failed")
+})
+
+test("resume: a harness that exits at once is couldn't resume", () => {
+  let s = Rail.resumeStep(watch(), st([{ id: 7, ok: true, detail: "started rx1 in t3" }], [{ pane: "t3", status: "unknown" }]), 1500)
+  expect(s.verdict).toBe("")
+  const gone = Rail.resumeStep(s.w, st([], []), 2500)
+  expect(gone.verdict).toBe("")
+  expect(Rail.resumeStep(gone.w, st([], [{ pane: "t3", status: "unknown" }]), 9000).verdict).toBe("")
+  expect(Rail.resumeStep(gone.w, st([], []), 2500 + 11000).verdict).toBe("failed")
+  const never = Rail.resumeStep(watch(), st([{ id: 7, ok: true, detail: "started rx1 in t3" }], []), 1500)
+  expect(Rail.resumeStep(never.w, st([], []), 1500 + 29000).verdict).toBe("")
+  expect(Rail.resumeStep(never.w, st([], []), 1500 + 31000).verdict).toBe("failed")
+})
+
+test("resume: listed but silent at the deadline counts as live", () => {
+  const s = Rail.resumeStep(watch(), st([{ id: 7, ok: true, detail: "started rx1 in t3" }], [{ pane: "t3", status: "unknown" }]), 1500)
+  expect(Rail.resumeStep(s.w, st([], [{ pane: "t3", status: "unknown" }]), 1500 + 31000).verdict).toBe("live")
+})

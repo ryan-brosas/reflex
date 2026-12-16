@@ -74,7 +74,7 @@ KeyboardPanel {
   readonly property var gateLast: rail ? rail.gateLast : null
   readonly property string gateMode: rail ? rail.gateMode : "off"
   readonly property string gateColour: gateLast && gateLast.shadow !== true ? Rail.gateColour(gateLast) : ""
-  readonly property string gateText: undo ? Rail.gateUndoLine(undo, t("gate.approvesIn")) : (gateLast ? Rail.gateLine(gateLast, gateWords()) : (gateMode === "off" ? t("gate.off") : ""))
+  readonly property string gateText: Rail.peekGateText(gateMode, undo ? Rail.gateUndoLine(undo, t("gate.approvesIn")) : "", gateLast ? Rail.gateLine(gateLast, gateWords()) : "")
   readonly property var gateStatus: rail ? rail.gateStatus : null
   readonly property string vetoError: rail ? rail.vetoError : ""
   readonly property string gatePane: v && v.pane ? String(v.pane) : ""
@@ -358,8 +358,8 @@ KeyboardPanel {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                width: Math.min(implicitWidth, headArea.width)
-                text: panel.v ? panel.v.kind : ""
+                width: headProfile.visible ? Math.min(implicitWidth, headArea.width) : headArea.width
+                text: !panel.v ? "" : panel.v.kind + (!headProfile.visible && panel.v.folder ? " \u00b7 " + panel.v.folder : "")
                 color: panel.foreground
                 font.family: panel.fontFamily
                 font.pixelSize: Style.font.subtitle
@@ -383,7 +383,7 @@ KeyboardPanel {
 
               Text {
                 id: headFolder
-                visible: !!panel.v && !!panel.v.folder
+                visible: headProfile.visible && !!panel.v && !!panel.v.folder
                 height: parent.height
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText

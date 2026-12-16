@@ -649,6 +649,7 @@ BarWidget {
     property string label: ""
     property bool checked: false
     property bool dim: false
+    property string hint: ""
     property color tint: Commons.Color.popups.text
     signal picked()
     width: parent ? parent.width : 0
@@ -677,7 +678,7 @@ BarWidget {
       id: labelText
       anchors.left: glyphText.right
       anchors.leftMargin: 10
-      anchors.right: checkText.visible ? checkText.left : parent.right
+      anchors.right: checkText.visible ? checkText.left : hintText.visible ? hintText.left : parent.right
       anchors.rightMargin: 10
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
@@ -698,6 +699,19 @@ BarWidget {
       textFormat: Text.PlainText
       text: "\uf00c"
       color: menuRow.tint
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    Text {
+      id: hintText
+      visible: !menuRow.checked && menuRow.hint !== ""
+      anchors.right: parent.right
+      anchors.rightMargin: 10
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: menuRow.hint
+      color: Qt.rgba(menuRow.tint.r, menuRow.tint.g, menuRow.tint.b, 0.55)
       font.family: root.bar ? root.bar.fontFamily : Style.font.family
       font.pixelSize: Style.font.bodySmall
     }
@@ -1251,13 +1265,12 @@ BarWidget {
     open: !!root.rail && root.rail.inboxScreen === root.screenName && root.screenName !== ""
   }
 
-  // The bead menu itself: a card under its bead, 280 wide (300 for another
-  // machine's bead), its rows 28 tall.
   PopupCard {
     id: menu
     anchorItem: menuAnchor
     bar: root.bar
     owner: root
+    padding: Math.max(0, 8 - Border.left(menu.borderSpec))
     open: root.menuOpen && root.menuPane !== ""
     contentWidth: menu.fittedContentWidth(root.menuMachine !== "" ? 300 : 280)
     contentHeight: menu.fittedContentHeight(menuColumn.implicitHeight)
@@ -1287,7 +1300,7 @@ BarWidget {
         Item {
           id: menuHeadArea
           anchors.left: menuMark.right
-          anchors.leftMargin: 10
+          anchors.leftMargin: 8
           anchors.right: menuMeta.left
           anchors.rightMargin: 8
           anchors.verticalCenter: parent.verticalCenter
@@ -1307,8 +1320,8 @@ BarWidget {
               verticalAlignment: Text.AlignVCenter
               textFormat: Text.PlainText
               elide: Text.ElideRight
-              width: Math.min(implicitWidth, menuHeadArea.width)
-              text: root.menuBead ? root.menuBead.kind : ""
+              width: menuProfile.visible ? Math.min(implicitWidth, menuHeadArea.width) : menuHeadArea.width
+              text: !root.menuBead ? "" : root.menuBead.kind + (!menuProfile.visible && root.menuFolder !== "" ? " \u00b7 " + root.menuFolder : "")
               color: root.popupText
               font.family: root.bar ? root.bar.fontFamily : Style.font.family
               font.pixelSize: Style.font.body
@@ -1332,7 +1345,7 @@ BarWidget {
 
             Text {
               id: menuFolderText
-              visible: root.menuFolder !== ""
+              visible: menuProfile.visible && root.menuFolder !== ""
               height: parent.height
               verticalAlignment: Text.AlignVCenter
               textFormat: Text.PlainText
@@ -1373,6 +1386,18 @@ BarWidget {
         }
       }
 
+      Item {
+        width: parent.width
+        height: 11
+
+        PanelSeparator {
+          x: 4
+          y: 5
+          width: parent.width - 8
+          foreground: root.popupText
+        }
+      }
+
       // The place a plain click runs.
       MenuRow {
         glyph: "\uf120"
@@ -1393,13 +1418,14 @@ BarWidget {
       Rectangle {
         visible: root.menuFolder !== ""
         width: parent.width
-        height: visible ? 24 : 0
+        height: visible ? 26 : 0
         color: "transparent"
 
         Text {
           x: 10
           width: parent.width - 20
-          anchors.verticalCenter: parent.verticalCenter
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: 4
           textFormat: Text.PlainText
           elide: Text.ElideRight
           font.capitalization: Font.AllUppercase
@@ -1455,13 +1481,14 @@ BarWidget {
       Rectangle {
         visible: root.menuBead !== null
         width: parent.width
-        height: visible ? 24 : 0
+        height: visible ? 26 : 0
         color: "transparent"
 
         Text {
           x: 10
           width: parent.width - 20
-          anchors.verticalCenter: parent.verticalCenter
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: 4
           textFormat: Text.PlainText
           elide: Text.ElideRight
           font.capitalization: Font.AllUppercase
@@ -1594,7 +1621,7 @@ BarWidget {
 
       // No machine to go to at all: say what would give it one.
       Text {
-        visible: !!root.moveReady && root.moveReady.state !== "kind" && root.moveReady.state !== "noSession" && root.movePlaces.length === 0
+        visible: !!root.moveReady && root.moveReady.state !== "kind" && root.movePlaces.length === 0
         x: 36
         width: parent.width - 46
         topPadding: 2
@@ -1622,16 +1649,23 @@ BarWidget {
         font.pixelSize: Style.font.bodySmall
       }
 
-      PanelSeparator {
-        x: 4
-        width: parent.width - 8
-        foreground: root.popupText
+      Item {
+        width: parent.width
+        height: 11
+
+        PanelSeparator {
+          x: 4
+          y: 5
+          width: parent.width - 8
+          foreground: root.popupText
+        }
       }
 
       // Close agent: armed, then closed (the board's two presses).
       MenuRow {
         glyph: "\uf00d"
         label: root.menuArmed ? strings.t("menu.closeArmed") : strings.t("menu.close")
+        hint: root.menuArmed ? "" : strings.t("menu.closeTwice")
         tint: root.menuArmed ? root.closeRed : root.popupText
         onPicked: root.closeAgent()
       }
