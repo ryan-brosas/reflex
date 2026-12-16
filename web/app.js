@@ -13762,12 +13762,23 @@
       if (Number.isFinite(n)) void saveGate({undoMs: n}, 'gateUndo')
     }
   })
+  // AddMachineView's TextField keeps focus through Test and Add, but render(true) rebuilds the form.
+  function renderKeepingHost() {
+    const keep = document.activeElement?.id === 'machineAddHost'
+    render(true)
+    if (!keep) return
+    const el = $('machineAddHost')
+    el?.focus?.()
+    const end = String(el?.value || '').length
+    el?.setSelectionRange?.(end, end)
+  }
+
   async function machineTestRun() {
     const host = String(machineAddHost || $('machineAddHost')?.value || '').trim()
     if (!host || machineBusy) return
     machineBusy = 'test'
     machineTestOut = null
-    render(true)
+    renderKeepingHost()
     try {
       const res = await runAction('machineTest', [host], {timeoutMs: 30000})
       const adv = machineAdviceOf(res, host)
@@ -13776,7 +13787,7 @@
       machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not test machine.'}
     } finally {
       machineBusy = ''
-      render(true)
+      renderKeepingHost()
     }
   }
 
@@ -13786,7 +13797,7 @@
     if (!(machineTestOut && machineTestOut.ok && machineTestOut.host === host)) return
     machineBusy = 'add'
     machineTestOut = null
-    render(true)
+    renderKeepingHost()
     try {
       const res = await runAction('machineAdd', [host], {timeoutMs: 120000})
       if (res && res.timedOut) {
@@ -13806,7 +13817,7 @@
       machineTestOut = {ok: false, text: err && err.message === 'token' ? 'Sign in again.' : 'Could not add machine.'}
     } finally {
       machineBusy = ''
-      render(true)
+      renderKeepingHost()
     }
   }
 

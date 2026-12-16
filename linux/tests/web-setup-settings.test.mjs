@@ -1385,13 +1385,22 @@ test('Machines: Enter in the host field tests it, and adds it once Test found it
     answers: {machineTest: {ok: true, text: 'SSH OK'}, machineAdd: {ok: true, text: 'Added'}},
   })
   await w.openPane('machines')
-  const enter = () => w.shell.dispatch('keydown', {key: 'Enter', target: {id: 'machineAddHost', value: 'root@box2'}})
+  // A rebuild drops focus as the browser does; the field must get it back so a second Enter lands.
+  let html = w.shell.innerHTML
+  Object.defineProperty(w.shell, 'innerHTML', {get: () => html, set: (v) => { html = v; w.document.activeElement = null }})
+  const host = w.document.getElementById('machineAddHost')
+  host.value = 'root@box2'
+  host.focus = () => { w.document.activeElement = host }
+  host.focus()
+  const enter = () => w.shell.dispatch('keydown', {key: 'Enter', target: w.document.activeElement || w.document.body})
   await enter()
   await new Promise((r) => setTimeout(r, 20))
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineTest', args: ['root@box2']})
+  expect(w.document.activeElement).toBe(host)
   await enter()
   await new Promise((r) => setTimeout(r, 20))
   expect(w.actionPosts.at(-1)).toEqual({action: 'machineAdd', args: ['root@box2']})
+  expect(w.document.activeElement).toBe(host)
 })
 
 test('Profiles pane renders account cards with Make default, Sign in, Remove, green current chips, and machine pickers', async () => {
