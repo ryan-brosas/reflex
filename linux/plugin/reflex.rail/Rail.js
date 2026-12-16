@@ -1191,6 +1191,15 @@ function nestBeads(beads, byPane) {
   return out
 }
 
+// The bar's glyph line, where beads, chips, badges and counts centre (board
+// Kit: "centred on the bar glyph line (y 10.5)"). Paper's bead frames are the
+// top 21 px of its 26 px bar; scaled to the bar's real height, so a smaller
+// bar (font base-size 10, about 21.7 px) keeps the same place.
+function glyphLine(barHeight) {
+  var h = Number(barHeight)
+  return h > 0 ? h * 21 / 52 : 0
+}
+
 // The marks that fold into a chip, or null while everyone keeps a bead.
 function foldedMarks(beads) {
   if (beads.length <= MAX_BEADS) return null
@@ -4038,7 +4047,7 @@ if (typeof module !== "undefined") {
     MAX_QUERY: MAX_QUERY, queryOf: queryOf, filterAdd: filterAdd, filterTrim: filterTrim,
     matches: matches, filtered: filtered, matchingIndices: matchingIndices, snapMatch: snapMatch,
     foundOf: foundOf, clampIndex: clampIndex, beadKeyStep: beadKeyStep, findVerb: findVerb, findCard: findCard,
-    ranked: ranked, stateRows: stateRows, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
+    ranked: ranked, stateRows: stateRows, glyphLine: glyphLine, stateTip: stateTip, markRank: markRank, MARK_ORDER: MARK_ORDER,
     beadKey: beadKey, freeze: freeze, newestWaiting: newestWaiting,
     parseState: parseState, parseEnv: parseEnv, socketPath: socketPath, backoff: backoff, redact: redact, awake: awake,
     bgSession: bgSession, bgRemove: bgRemove,

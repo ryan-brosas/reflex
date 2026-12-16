@@ -40,6 +40,9 @@ BarWidget {
   readonly property string screenName: QsWindow.window && QsWindow.window.screen ? QsWindow.window.screen.name : ""
   readonly property color foreground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.75)
+  // Beads, chips, badges and the count centre on the bar's glyph line, not
+  // its middle (Rail.glyphLine, board Kit).
+  readonly property real glyphLine: Rail.glyphLine(root.height)
   // A newer herdr-core, herdr or jev-fabric: Rail reads the rows
   // reflex-updates wrote (Service.qml), and none draws in a preview.
   readonly property var updateRows: rail && !preview ? rail.updateRows : []
@@ -1837,7 +1840,7 @@ BarWidget {
           visible: !!firstCell && !!lastCell && (root.vertical ? y2 > y1 : x2 > x1)
           x: root.vertical ? Math.round(Math.min(beadBox.width - 3, (beadBox.width + 12) / 2 + 3)) : Math.round(x1)
           // 3 px below the 12 px bead frame bottom, clamped >= 2 px above bar bottom.
-          y: root.vertical ? Math.round(y1) : Math.round(Math.min(beadBox.height - 3, (beadBox.height + 12) / 2 + 3))
+          y: root.vertical ? Math.round(y1) : Math.round(Math.min(beadBox.height - 3, root.glyphLine + 6 + 3))
           width: root.vertical ? 1 : Math.max(0, Math.round(x2) - Math.round(x1))
           height: root.vertical ? Math.max(0, Math.round(y2) - Math.round(y1)) : 1
           color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.28)
@@ -1858,7 +1861,7 @@ BarWidget {
         horizontalItemAlignment: Grid.AlignHCenter
         verticalItemAlignment: Grid.AlignVCenter
         x: root.vertical ? Math.round((parent.width - width) / 2) : 0
-        y: root.vertical ? 0 : Math.round((parent.height - height) / 2)
+        y: root.vertical ? 0 : root.glyphLine - height / 2
         leftPadding: !root.vertical && shown ? 6 : 0
         rightPadding: !root.vertical && shown ? 6 : 0
         topPadding: root.vertical && shown ? 6 : 0
@@ -1935,8 +1938,10 @@ BarWidget {
                 color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
               }
 
+              // Not id "bead": an id wins over cell.bead in this delegate's
+              // lookups, and isState would read the Bead item's state.
               Bead {
-                id: bead
+                id: beadMark
                 visible: !cell.isState && !!cell.bead
                 anchors.verticalCenter: parent.verticalCenter
                 width: 12
@@ -2055,7 +2060,7 @@ BarWidget {
       id: waitSlot
       readonly property bool shown: root.busWaiting.length > 0
       width: shown ? (root.vertical ? 12 : 18) : 0
-      height: shown ? (root.vertical ? 18 : 12) : 0
+      height: shown ? (root.vertical ? 18 : root.height) : 0
       visible: shown
 
       Bead {
@@ -2064,7 +2069,7 @@ BarWidget {
         anchors.left: root.vertical ? undefined : parent.left
         anchors.top: root.vertical ? parent.top : undefined
         anchors.horizontalCenter: root.vertical ? parent.horizontalCenter : undefined
-        anchors.verticalCenter: root.vertical ? undefined : parent.verticalCenter
+        y: root.vertical ? 0 : root.glyphLine - height / 2
         width: 12
         height: width
         mark: "waiting"
@@ -2161,21 +2166,24 @@ BarWidget {
     }
 
     // Unread count beside the Ask glyph (board 10): amber when questions wait,
-    // secondary otherwise.
+    // secondary otherwise. In a horizontal bar it sits 3 px after the glyph
+    // itself, inside the Ask button's slot, not after the slot.
     Item {
       id: countBadge
       readonly property bool tooltipHovered: countHover.containsMouse && !root.keysCardShown
+      readonly property real glyphWidth: ask.iconPaintedWidth > 0 ? ask.iconPaintedWidth : ask.width
+      readonly property real lead: root.vertical ? 3 : 3 - (ask.width - glyphWidth) / 2
       visible: root.countLabel !== ""
-      implicitWidth: visible ? (root.vertical ? countText.implicitWidth : countText.implicitWidth + 3) : 0
-      implicitHeight: visible ? (root.vertical ? countText.implicitHeight + 3 : countText.implicitHeight) : 0
+      implicitWidth: visible ? (root.vertical ? countText.implicitWidth : Math.max(0, countText.implicitWidth + lead)) : 0
+      implicitHeight: visible ? (root.vertical ? countText.implicitHeight + 3 : root.height) : 0
       width: implicitWidth
       height: implicitHeight
       opacity: root.stale ? 0.4 : 1
 
       Text {
         id: countText
-        x: root.vertical ? 0 : 3
-        y: root.vertical ? 3 : 0
+        x: root.vertical ? 0 : countBadge.lead
+        y: root.vertical ? 3 : root.glyphLine - implicitHeight / 2
         textFormat: Text.PlainText
         text: root.countLabel
         color: Rail.colour("waiting")
@@ -2187,7 +2195,7 @@ BarWidget {
       MouseArea {
         id: countHover
         anchors.fill: parent
-        anchors.leftMargin: root.vertical ? 0 : 3
+        anchors.leftMargin: root.vertical ? 0 : countBadge.lead
         anchors.topMargin: root.vertical ? 3 : 0
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton
