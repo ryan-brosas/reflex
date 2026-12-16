@@ -58,8 +58,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Qt 6 declarative, WebSockets and Quickshell
-        run: pacman -Syu --noconfirm --needed qt6-declarative qt6-websockets quickshell xorg-server-xvfb curl tar
+      - name: Install Qt 6 declarative, WebSockets, Quickshell and sway
+        run: pacman -Syu --noconfirm --needed qt6-declarative qt6-websockets quickshell xorg-server-xvfb sway curl tar
 
       - name: Parse rail plugin QML
         run: sh linux/tests/qml-parse.sh
@@ -84,6 +84,11 @@ jobs:
         env:
           REQUIRE_QML_LOAD: "1"
         run: sh linux/tests/qml-load.sh
+
+      - name: Draw the Ask bar's tokens and chips (real Quickshell, private headless sway)
+        env:
+          REQUIRE_QML_ASKBAR: "1"
+        run: sh linux/tests/qml-askbar.sh
 
   daemon:
     name: Daemon typecheck, tests & Linux build

@@ -103,6 +103,9 @@ linux/tests/qml-types.sh
 step "rail plugin QML load gate (real Quickshell on a private Xvfb, qs mapped to the Omarchy shell)"
 linux/tests/qml-load.sh
 
+step "rail Ask bar draw gate (real Quickshell on a private headless sway)"
+linux/tests/qml-askbar.sh
+
 step "web JS syntax checks"
 for f in \
   web/app.js \

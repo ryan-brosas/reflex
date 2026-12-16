@@ -2004,9 +2004,10 @@ Item {
                   return out
                 }
 
-                // A token and its x (hover-only, matching CommandBar.swift:1840-1867):
-                // board 18.9's 1 px border and 9 px padding; the x sits on a plate
-                // over the right end, as on an image chip, so the field never moves.
+                // A token and its x (hover-only): board 18.9's 1 px border and
+                // padding at rest; on hover the Mac's 15 px disc hangs off the
+                // top-right corner, 5 out and 5 up (CommandBar.swift:1840-1867),
+                // so it never covers the text and the field never moves.
                 Rectangle {
                   id: pill
                   required property var modelData
@@ -2053,28 +2054,32 @@ Item {
 
                   Rectangle {
                     opacity: pillHover.containsMouse ? 1 : 0
-                    anchors.right: parent.right
-                    anchors.rightMargin: 1
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: removeText.implicitWidth + 8
-                    height: parent.height - 2
-                    color: Qt.tint(root.background, pill.color)
+                    x: pill.width - width + 5
+                    y: -5
+                    width: 15
+                    height: 15
+                    radius: Style.cornerRadius > 0 ? width / 2 : 0
+                    color: Qt.rgba(0, 0, 0, 0.75)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.35)
 
                     Text {
-                      id: removeText
                       anchors.centerIn: parent
                       textFormat: Text.PlainText
                       text: "\u00d7"
-                      color: pill.modelData.tone
+                      color: "white"
                       font.family: root.fontFamily
-                      font.pixelSize: 13
+                      font.pixelSize: 11
                       font.bold: true
                     }
                   }
 
+                  // The disc's corner counts as the token, as the Mac's hover does.
                   MouseArea {
                     id: pillHover
                     anchors.fill: parent
+                    anchors.topMargin: -5
+                    anchors.rightMargin: -5
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.removeToken(pill.modelData.which)
