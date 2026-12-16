@@ -342,6 +342,7 @@ BarWidget {
   readonly property var movePlaces: rail && menuPane !== "" && rail.machineList && moveReady && moveReady.state !== "kind" && moveReady.state !== "noSession"
     ? rail.movePlacesFor(menuPane)
     : []
+  readonly property bool moveNone: Rail.moveNoMachine(moveReady, rail && menuPane !== "" && rail.machineList ? rail.movePlacesFor(menuPane) : [])
   readonly property var menuMoveMap: rail ? rail.moveNotes : ({})
   readonly property string menuMoveNote: menuPane !== "" ? Rail.moveNote(menuMoveMap, menuPane) : ""
   readonly property string menuMovePhase: menuPane !== "" && menuMoveMap[menuPane] ? String(menuMoveMap[menuPane].phase) : ""
@@ -1621,7 +1622,7 @@ BarWidget {
 
       // No machine to go to at all: say what would give it one.
       Text {
-        visible: !!root.moveReady && root.moveReady.state !== "kind" && root.movePlaces.length === 0
+        visible: root.moveNone
         x: 36
         width: parent.width - 46
         topPadding: 2

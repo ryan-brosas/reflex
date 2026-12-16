@@ -3580,6 +3580,13 @@ function movePlaces(machines, on, words) {
   return out
 }
 
+// Whether the bead menu says "No other machine": READY is moveReadiness's
+// answer, PLACES every place movePlaces lists, before any readiness gate.
+function moveNoMachine(ready, places) {
+  if (!ready || ready.state === "kind") return false
+  return !Array.isArray(places) || places.length === 0
+}
+
 // linux/bin/reflex-move's state file, as what to draw beside a bead: pane ->
 // { pane, to, phase, note, at }. A line over MAX_MOVE_NOTE is cut, and an
 // entry whose pane is not a pane is dropped (it could only reach a command
@@ -4135,7 +4142,7 @@ if (typeof module !== "undefined") {
     busPane: busPane, busRunNote: busRunNote,
     REPORTING_HARNESSES: REPORTING_HARNESSES, statusDetail: statusDetail,
     MOVE_KINDS: MOVE_KINDS, MOVE_KINDS_LIST: MOVE_KINDS_LIST, MAX_MOVE_NOTE: MAX_MOVE_NOTE,
-    moveReadiness: moveReadiness, movePlaces: movePlaces, moveNotes: moveNotes, moveNote: moveNote,
+    moveReadiness: moveReadiness, movePlaces: movePlaces, moveNoMachine: moveNoMachine, moveNotes: moveNotes, moveNote: moveNote,
     movePlaceLabel: movePlaceLabel, moveQueuedEntry: moveQueuedEntry, hasActiveMove: hasActiveMove,
     adoptMoveQueue: adoptMoveQueue, mergeMoveNotes: mergeMoveNotes, moveStep: moveStep, moveStepForState: moveStepForState,
     moveCancellablePhase: moveCancellablePhase, moveAgentLabel: moveAgentLabel,

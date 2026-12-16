@@ -53,3 +53,16 @@ test("resume: listed but silent at the deadline counts as live", () => {
   const s = Rail.resumeStep(watch(), st([{ id: 7, ok: true, detail: "started rx1 in t3" }], [{ pane: "t3", status: "unknown" }]), 1500)
   expect(Rail.resumeStep(s.w, st([], [{ pane: "t3", status: "unknown" }]), 1500 + 31000).verdict).toBe("live")
 })
+
+const box = [{ name: "box", state: "connected" }]
+
+test("bead menu: 'No other machine' only when there is none, whatever the session", () => {
+  const noSession = Rail.moveReadiness({ kind: "pi", status: "idle", session: "" }, {})
+  expect(Rail.moveNoMachine(noSession, Rail.movePlaces(box, "", {}))).toBe(false)
+  expect(Rail.moveNoMachine(noSession, Rail.movePlaces([], "", {}))).toBe(true)
+  const ready = Rail.moveReadiness({ kind: "pi", status: "idle", session: "s1" }, {})
+  expect(Rail.moveNoMachine(ready, Rail.movePlaces(box, "", {}))).toBe(false)
+  expect(Rail.moveNoMachine(ready, [])).toBe(true)
+  expect(Rail.moveNoMachine(Rail.moveReadiness({ kind: "hermes" }, {}), [])).toBe(false)
+  expect(Rail.moveNoMachine(null, [])).toBe(false)
+})
