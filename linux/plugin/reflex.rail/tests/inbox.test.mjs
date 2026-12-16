@@ -433,3 +433,13 @@ test("the ⋯ menu ends with Quit Reflex behind a gap, as the Mac's does; back g
   const failed = plain(Inbox.daemonMenu(false, 0, "failed", daemonWords)).rows[0]
   expect([failed.tone, failed.glyphTone]).toEqual(["waiting", "waiting"])
 })
+
+test("mid-restart the Inbox reads the last listing, so counts and questions survive; down, it reads none", () => {
+  expect(Inbox.listing(state, null, "")).toBe(state)
+  expect(Inbox.listing(null, state, "restarting")).toBe(state)
+  expect(Inbox.listing(null, state, "")).toBe(null)
+  expect(Inbox.listing(null, state, "failed")).toBe(null)
+  const held = Inbox.listing(null, state, "restarting")
+  expect(plain(Inbox.counts(held, feed))).toEqual(plain(Inbox.counts(state, feed)))
+  expect(Inbox.questions(held).length).toBe(2)
+})

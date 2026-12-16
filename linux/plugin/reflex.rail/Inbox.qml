@@ -366,7 +366,7 @@ KeyboardPanel {
       Item {
         visible: !panel.down
         width: parent.width
-        height: 29
+        height: panel.filtering ? 25 : 29
 
         Row {
           x: -6
@@ -513,7 +513,7 @@ KeyboardPanel {
         id: filterBox
         visible: panel.filtering
         width: parent.width
-        height: 26
+        height: 30
         radius: Style.cornerRadius > 0 ? 6 : 0
         color: panel.tint(panel.foreground, 0.07)
         border.width: 1

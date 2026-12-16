@@ -2916,12 +2916,12 @@ Item {
     onTriggered: root.updateInboxSteady()
   }
 
-  readonly property var inboxAgentChips: InboxModel.agentChips(agentState, inboxStateFilter, inboxWords)
-  readonly property var inboxQuestions: InboxModel.questions(agentState)
-  readonly property var inboxCounts: InboxModel.counts(agentState, feedPosts, pasts, Rail.stoppedRows(stopped))
+  readonly property var inboxAgentChips: InboxModel.agentChips(daemonListing, inboxStateFilter, inboxWords)
+  readonly property var inboxQuestions: InboxModel.questions(daemonListing)
+  readonly property var inboxCounts: InboxModel.counts(daemonListing, feedPosts, pasts, Rail.stoppedRows(stopped))
   readonly property var inboxRows: InboxModel.rows({
     tab: inboxTab,
-    state: agentState,
+    state: daemonListing,
     replyTexts: sessionReplies,
     replyLog: replySeen,
     posts: feedPosts,
@@ -2961,8 +2961,7 @@ Item {
   property var slowCalls: []
 
   readonly property string daemonBin: dataDir + "/bin/reflex-daemon"
-  readonly property var lastListingWhileRestarting: daemonPhase === "restarting" ? knownState : null
-  readonly property var daemonListing: agentState || lastListingWhileRestarting
+  readonly property var daemonListing: InboxModel.listing(agentState, knownState, daemonPhase)
   readonly property int daemonAgents: daemonListing && Array.isArray(daemonListing.agents) ? daemonListing.agents.length : 0
   readonly property var daemonMenuWords: ({
     running: strings.t("daemon.running"),

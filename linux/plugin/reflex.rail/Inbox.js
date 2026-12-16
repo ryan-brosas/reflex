@@ -812,6 +812,10 @@ function newestWait(beads) {
 // back, and did not come back.
 var DAEMON_GLYPH = { restart: "\uf01e", start: "\uf04b", log: "\uf0f6", quit: "\uf011", check: "\uf00c", warn: "\uf071" }
 
+function listing(state, known, phase) {
+  return state || (phase === "restarting" ? known || null : null)
+}
+
 function daemonMenu(connected, agents, phase, w) {
   var words = w || {}
   var ph = String(phase === undefined || phase === null ? "" : phase)
@@ -866,6 +870,6 @@ if (typeof module !== "undefined") {
     postRows: postRows, rows: rows, counts: counts, quiet: quiet, replyLog: replyLog,
     projectsOf: projectsOf, insideProject: insideProject, steadyUpdate: steadyUpdate, agentChips: agentChips,
     tabIndex: tabIndex, nextTab: nextTab, newestWait: newestWait, unread: unread,
-    daemonMenu: daemonMenu, DAEMON_GLYPH: DAEMON_GLYPH
+    listing: listing, daemonMenu: daemonMenu, DAEMON_GLYPH: DAEMON_GLYPH
   }
 }
