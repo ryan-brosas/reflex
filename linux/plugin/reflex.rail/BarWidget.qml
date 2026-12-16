@@ -2167,7 +2167,8 @@ BarWidget {
 
     // Unread count beside the Ask glyph (board 10): amber when questions wait,
     // secondary otherwise. In a horizontal bar it sits 3 px after the glyph
-    // itself, inside the Ask button's slot, not after the slot.
+    // itself, inside the Ask button's slot, not after the slot. Its click area
+    // stays in its own box, so the Ask button's right padding still opens Ask.
     Item {
       id: countBadge
       readonly property bool tooltipHovered: countHover.containsMouse && !root.keysCardShown
@@ -2195,7 +2196,7 @@ BarWidget {
       MouseArea {
         id: countHover
         anchors.fill: parent
-        anchors.leftMargin: root.vertical ? 0 : countBadge.lead
+        anchors.leftMargin: root.vertical ? 0 : Math.max(0, countBadge.lead)
         anchors.topMargin: root.vertical ? 3 : 0
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton
