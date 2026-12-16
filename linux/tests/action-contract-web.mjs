@@ -4,8 +4,12 @@
 // per call, what name it posts to /api/action:
 //   post<TAB>NAME<TAB>FILE:LINE     a name the call posts
 //   bad<TAB>FILE:LINE<TAB>WHY       a call or a use it cannot read
-// The rule for every case: when the value that reaches /api/action could
-// differ from what this reads, the call is unreadable.
+// The rule: when the value that reaches /api/action could differ from what
+// this reads at the call, the call is unreadable. It trusts what runs after
+// the call: the function given '/api/action' (queueAction's ask, app.js's
+// api) and every function it hands the body to must send the body as it is,
+// toJSON included. A rename written as an if, a switch or a ternary around
+// two calls fails on purpose; only the ternary forms below are read.
 // The wrappers are runAction, runHooksAction and queueAction. It reads every
 // call of them (also as a method, with ?., or by a string or hole-free
 // template key; queueAction's action is its second argument) and every call

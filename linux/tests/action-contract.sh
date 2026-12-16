@@ -9,8 +9,10 @@
 # (node --expose-internals, no install) and reads every runAction(...),
 # runHooksAction(...) and queueAction(...) call (queueAction's action is its
 # second argument), and every post to /api/action, by scope. When the value
-# that reaches /api/action could differ from what it reads, the call fails as
-# unreadable, with its file:line. The name must be a string literal, a
+# that reaches /api/action could differ from what it reads at the call, the
+# call fails as unreadable, with its file:line. Code after the call is
+# trusted: the function given '/api/action' and every function it hands the
+# body to must send the body as it is. The name must be a string literal, a
 # template without holes, a const holding one (in the call's own function or
 # an outer one), or a ternary of those. Inside a wrapper, a bare 'action' is
 # its own argument (a plain parameter, never a catch parameter), and a rename
@@ -103,7 +105,7 @@ for f in "$rail_dir"/*.qml "$rail_dir"/*.js; do
 done
 
 if [ -e "$tmp/unreadable" ]; then
-  echo "FAIL: action-contract: unreadable action name (read: a string literal, or a const holding one or a ternary of two)" >&2
+  echo "FAIL: action-contract: a call or use the scan cannot read (each is printed above)" >&2
   bad=1
 fi
 

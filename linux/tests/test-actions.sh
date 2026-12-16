@@ -1034,9 +1034,13 @@ contract_copy
 printf 'const {runAction} = api\nvoid runAction("ghostShort")\n' >> "$tmp/cc/web/app.js"
 contract_expect_text "runAction is used other than as a direct call"
 
-# Each of these mutants must fail with its text, and each passed the scanner
-# at 83ce2bc. 'honest' rows must pass with the counts unchanged. Columns:
-# FILE, a sed script that must change it, the text or 'honest'.
+# Each row must fail with its text, or pass if it says 'honest'. Most failing
+# rows passed the scanner at 83ce2bc (false greens there). The guard rows of 4
+# (a ghost or wrong mirror, a test side that is not bare, a const L of two
+# names) already failed there; they keep the wider rename reader from turning
+# into a false green. The 'honest' rows failed at 83ce2bc and must now pass
+# with the counts unchanged. Columns: FILE, a sed script that must change it,
+# the text or 'honest'.
 contract_copy
 sh "$contract" "$tmp/cc" > "$tmp/base.out" || fail "contract failed on an unchanged copy"
 tab=$(printf '\t')
