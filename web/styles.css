@@ -1004,19 +1004,6 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-.q .ask-badge {
-  display: block;
-  width: fit-content;
-  align-self: flex-start;
-  margin: 2px 0 6px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--amber) 18%, transparent);
-  color: var(--amber);
-}
-
 .key {
   flex: none;
   min-width: 26px;
@@ -5332,14 +5319,17 @@ html.feed-mode #feedTop {
   color: var(--blue);
 }
 .reel.adaptive .reel-file-chip {
-  background: var(--raise);
-  border-color: var(--hair);
-  color: var(--ink2);
+  padding: 0 9px;
+  border-radius: 12px;
+  font-family: var(--sans);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ink) 18%, transparent);
+  color: color-mix(in srgb, var(--ink) 92%, transparent);
 }
 .reel.adaptive .reel-doc-chip:hover,
 .reel.adaptive .reel-open-chip:hover,
 .reel.adaptive .reel-media-chip:hover {
-  background: var(--raise2);
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
   color: var(--ink);
 }
 .reel.adaptive .reel-files-wrap::before {
@@ -8778,3 +8768,14 @@ textarea.reel-reply-input {
 .settings .kept-disc-body { margin-top: 4px; border-top: 0; border-radius: 10px; padding: 11px 14px; gap: 3px; background: color-mix(in srgb, var(--surface) 97%, #fff); }
 .settings .kept-disc-body code { line-height: 18px; }
 .settings .sw-toggle .sw-knob { border-radius: 9px; background: #f0f0f3; }
+@media (min-width: 1044px) {
+  :root[data-posture="desktop"] { scrollbar-gutter: stable both-edges; }
+  :root[data-posture="desktop"] .top { margin-inline: calc((100% - 980px) / 2); padding-inline: 0; }
+  :root[data-posture="desktop"] .desktop-tabs { margin-left: 0; }
+  :root[data-posture="desktop"] .top .chip.sum { padding: 0 12px 0 10px; }
+  :root[data-posture="desktop"] .top .chip.sum .g { width: 12px; height: 12px; }
+  :root[data-posture="desktop"] .top .icon-btn { width: 30px; height: 30px; }
+  :root[data-posture="desktop"].agents-mode .shell { max-width: 952px; }
+  :root[data-posture="desktop"].agents-mode .compose-wrap { max-width: 920px; }
+  :root[data-posture="desktop"] .top .chip.sum .g.working i { width: 12px; height: 12px; }
+}
