@@ -8726,3 +8726,55 @@ textarea.reel-reply-input {
 .add-disc-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 13.5px; font-weight: 600; color: var(--ink); text-align: left; cursor: pointer; }
 .add-disc.open .kept-disc-chev { transform: rotate(90deg); }
 .add-disc .add-steps-open { padding-top: 0; }
+
+/* The Settings window on a desktop, as Paper board 15a draws it: a 980 px
+   column (232 px sidebar, 28 px gap, 720 px pane) under a top bar of the same
+   width, a flat pane list with one divider above Setup, and the pane title row
+   with the blurb on its own line. */
+@media (min-width: 760px) {
+  :root.settings-mode { scrollbar-gutter: stable both-edges; }
+  :root.settings-mode .shell { max-width: 1012px; }
+  :root.settings-mode .top { margin: 0; padding-left: 0; padding-right: 0; }
+  :root.settings-mode .desktop-tabs { margin-left: 0; }
+  :root.settings-mode .desktop-tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--surface) 94%, #fff); box-shadow: none; }
+  .settings:not(.set-handheld) { grid-template-columns: 232px 720px; margin-top: 16px; }
+  .settings:not(.set-handheld) .set-side { gap: 12px; padding-left: 24px; }
+  .settings:not(.set-handheld) .set-search { gap: 8px; padding: 0 10px 0 12px; background: var(--raise); }
+  .settings:not(.set-handheld) .set-ident { gap: 10px; padding: 4px 8px 6px; }
+  .settings:not(.set-handheld) .set-ident b { font-size: 13px; font-weight: 600; line-height: 17px; }
+  .settings:not(.set-handheld) .set-ident-line { height: 15px; margin-top: 1px; }
+  .settings:not(.set-handheld) .set-list { gap: 1px; padding: 0; border: 0; border-radius: 0; background: none; }
+  .settings:not(.set-handheld) .set-row { height: 34px; gap: 8px; padding: 0 8px; border-radius: 8px; }
+  .settings:not(.set-handheld) .set-row[aria-selected="true"] { background: rgba(255, 255, 255, 0.08); }
+  .settings:not(.set-handheld) .set-row-title { font-weight: 500; }
+  .settings:not(.set-handheld) .set-list-setup { position: relative; margin-top: -11px; padding-top: 14px; }
+  .settings:not(.set-handheld) .set-list-setup::before { content: ""; position: absolute; top: 6px; left: 8px; right: 8px; height: 1px; background: var(--hair); }
+  .settings:not(.set-handheld) .set-head { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 6px 10px; padding: 0 4px 4px; }
+  .settings:not(.set-handheld) .set-steps { padding-top: 0; }
+  .settings:not(.set-handheld) .set-step:disabled { opacity: 0.4; background: none; }
+  .settings:not(.set-handheld) .set-head-ico { margin-top: 0; }
+  .settings:not(.set-handheld) .set-heading { display: contents; }
+  .settings:not(.set-handheld) .set-heading h2 { line-height: 26px; }
+  .settings:not(.set-handheld) .set-blurb { grid-column: 1 / -1; margin: 0; max-width: 470px; line-height: 17px; }
+  .settings:not(.set-handheld) .set-body .section:first-child { margin-top: 16px; }
+}
+
+/* Settings cards, as the Paper boards draw them: a 12.5 px group label with a
+   hairline to its right, and the selected segment in its own raised grey. */
+.settings .section > .label { font-size: 12.5px; line-height: 18px; }
+.settings .section > .label:not(:has(.act))::after { content: ""; flex: 1; align-self: center; height: 0; border-top: 1px solid var(--hair); }
+.settings .seg button[aria-pressed="true"] { background: color-mix(in srgb, var(--surface) 94%, #fff); box-shadow: none; }
+.settings .appearance-card { padding: 14px; }
+.settings .daemon-head { display: flex; align-items: center; gap: 8px; }
+.settings .daemon-head .g { width: 9px; height: 9px; }
+.settings .daemon-head .g i { width: 7px; height: 7px; }
+.settings .sw-toggle { border: 0; border-radius: 11px; }
+.settings .set-ident-line { gap: 5px; }
+.settings .set-ident-line .g { width: 8px; height: 8px; }
+.settings .set-ident-line .g i { width: 6px; height: 6px; border-radius: 3px; }
+.settings .kept-disc { margin-top: 16px; border: 0; border-radius: 0; background: none; overflow: visible; }
+.settings .kept-disc-btn { height: 32px; gap: 6px; padding: 0 4px; font-size: 12px; font-weight: 500; color: var(--ink3); }
+.settings .kept-disc-btn:hover { background: none; color: var(--ink2); }
+.settings .kept-disc-body { margin-top: 4px; border-top: 0; border-radius: 10px; padding: 11px 14px; gap: 3px; background: color-mix(in srgb, var(--surface) 97%, #fff); }
+.settings .kept-disc-body code { line-height: 18px; }
+.settings .sw-toggle .sw-knob { border-radius: 9px; background: #f0f0f3; }

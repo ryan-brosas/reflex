@@ -1375,6 +1375,25 @@ test('Machines pane wires reconnect, confirm+remove, test-gated add, and move', 
   expect(w.actionPosts.at(-1)).toEqual({action: 'move', args: ['.', 'vps']})
 })
 
+test('Machines: Enter in the host field tests it, and adds it once Test found it ready (AddMachineView onSubmit)', async () => {
+  const w = await bootWebApp({
+    hubOs: 'linux',
+    setup: SAMPLE_SETUP,
+    state: SAMPLE_STATE,
+    config: {harness: 'pi', machines: ['vps'], machineStates: {vps: 'connected'}},
+    machines: {at: 1, rows: [{id: 'vps', key: 'vps', label: 'vps', target: 'me@vps', link: 'connected', state: 'connected'}]},
+    answers: {machineTest: {ok: true, text: 'SSH OK'}, machineAdd: {ok: true, text: 'Added'}},
+  })
+  await w.openPane('machines')
+  const enter = () => w.shell.dispatch('keydown', {key: 'Enter', target: {id: 'machineAddHost', value: 'root@box2'}})
+  await enter()
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineTest', args: ['root@box2']})
+  await enter()
+  await new Promise((r) => setTimeout(r, 20))
+  expect(w.actionPosts.at(-1)).toEqual({action: 'machineAdd', args: ['root@box2']})
+})
+
 test('Profiles pane renders account cards with Make default, Sign in, Remove, green current chips, and machine pickers', async () => {
   const w = await bootWebApp({
     hubOs: 'linux',
