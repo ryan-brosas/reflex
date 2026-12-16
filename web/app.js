@@ -1690,7 +1690,7 @@
   async function replyToFeedPost(postId, text, choiceKey = '', opts = {}) {
     const body = String(text || '').trim()
     const post = findFeedPostById(postId)
-    const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+    const visuals = postVisuals(post)
     const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
     const dKey = feedDraftKey(postId, slideIdx)
     // Mac InboxView.swift:1701 — nothing goes out before its images are copied.
@@ -2421,6 +2421,7 @@
     document.documentElement.classList.toggle('feed-snap', inFeed)
     document.documentElement.classList.toggle('feed-mode', inFeed)
     document.documentElement.classList.toggle('settings-mode', Boolean(authed && activeTab === 'settings' && !openPane))
+    document.documentElement.classList.toggle('agents-mode', Boolean(authed && activeTab === 'agents' && !openPane))
     setThemeColor()
     const qsCount = state ? state.inbox.filter(asks).length : 0
     const badge = $('tabNeedsBadge')
@@ -2613,7 +2614,6 @@
 
   function renderTopBar() {
     const qsCount = state ? state.inbox.filter(asks).length : 0
-    const feedCount = feedOpenCount() + qsCount
     const working = state ? state.agents.filter((a) => a.status === 'working').length : 0
     const liveDesktops = desktops.filter((d) => d.phase === 'running').length
     const summary = state
@@ -2636,8 +2636,8 @@
     return `<header class="top">
       <span class="brand"><img src="/favicon.png" alt=""><h1>Reflex</h1></span>
       <div class="desktop-tabs" role="tablist">
-        <button type="button" data-tab="agents" aria-selected="${activeTab === 'agents'}">Agents${qsCount ? `<span class="badge-dot">${qsCount}</span>` : ''}</button>
-        <button type="button" data-tab="feed" aria-selected="${activeTab === 'feed'}">For You${feedCount ? `<span class="badge-dot">${feedCount}</span>` : ''}</button>
+        <button type="button" data-tab="agents" aria-selected="${activeTab === 'agents'}">Agents</button>
+        <button type="button" data-tab="feed" aria-selected="${activeTab === 'feed'}">For You</button>
         <button type="button" data-tab="desktops" aria-selected="${activeTab === 'desktops'}">Desktops${liveDesktops ? `<span class="conn-dot live"></span>` : ''}</button>
         <button type="button" data-tab="settings" aria-selected="${activeTab === 'settings'}">Settings</button>
       </div>
@@ -2734,7 +2734,7 @@
               ${i.pane ? `<button type="button" class="open" data-open="${esc(i.pane)}">Open</button>` : ''}
               <button type="button" class="x" data-dismiss="${i.id}" aria-label="Dismiss">${xIcon}</button>
             </div>
-            ${ask && ask.header ? `<div class="ask-badge">${esc(ask.header)}</div>` : ''}${g ? `<div class="gist">${esc(g)}</div>` : ''}
+            ${g ? `<div class="gist">${esc(g)}</div>` : ''}
             ${
               pend
                 ? `<div class="sent">${glyph('working')} ${esc(pend.label.replace(/^→ /, ''))}</div>`
@@ -7659,6 +7659,14 @@
   }
 
   const isRichMedia = (m) => m && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio')
+  const postMedia = (post) => (Array.isArray(post?.media) ? post.media.filter(Boolean) : [])
+  const isDecisionAttachment = (post, m) => post?.kind === 'decision' && m?.kind === 'image'
+  const postVisuals = (post) => postMedia(post).filter((m) => isRichMedia(m) && !isDecisionAttachment(post, m))
+  const postFiles = (post) => postMedia(post).filter((m) => m.kind === 'file' || isDecisionAttachment(post, m))
+  const reelByline = (post, authorName) => {
+    const who = post.authorKind || authorName
+    return post.project && !who.includes(' · ') ? `${who} · ${post.project}` : who
+  }
 
   function fmtMediaTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '--:--'
@@ -7669,8 +7677,7 @@
   }
 
   function postMediaSig(post) {
-    const media = Array.isArray(post.media) ? post.media : []
-    const visuals = media.filter(isRichMedia)
+    const visuals = postVisuals(post)
     const mach = post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : '')
     return JSON.stringify(visuals.map((m) => [m.kind, m.path, m.machine || mach]))
   }
@@ -7679,15 +7686,14 @@
   // replyToFeedPost clamps it.
   function feedReelDraftKey(postId) {
     const post = findFeedPostById(postId)
-    const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+    const visuals = postVisuals(post)
     const idx = Math.min(Math.max(0, feedCarouselIdx.get(postId) || 0), Math.max(0, visuals.length - 1))
     return feedDraftKey(postId, idx)
   }
 
   function postMetaSig(post) {
-    const media = Array.isArray(post.media) ? post.media : []
-    const files = media.filter((m) => m.kind === 'file')
-    const visuals = media.filter(isRichMedia)
+    const files = postFiles(post)
+    const visuals = postVisuals(post)
     const replies = Array.isArray(post.replies) ? post.replies : []
     const options = Array.isArray(post.options) ? post.options : []
     return JSON.stringify({
@@ -7767,8 +7773,7 @@
 
   function renderReelMediaHtml(post) {
     const km = feedKindMeta(post.kind)
-    const media = Array.isArray(post.media) ? post.media : []
-    const visuals = media.filter(isRichMedia)
+    const visuals = postVisuals(post)
     const mach = post.machine || (post.authorPane && post.authorPane.includes('/') ? post.authorPane.split('/')[0] : '')
     if (!visuals.length) {
       return `<div class="reel-backdrop kind-${km.cls}" aria-hidden="true"></div>`
@@ -7848,9 +7853,8 @@
   function renderReelChromeHtml(post) {
     const km = feedKindMeta(post.kind)
     const urgent = post.userUrgency === 'urgent' || post.urgency === 'urgent' || post.userTier === 'urgent' || post.kind === 'blocker'
-    const media = Array.isArray(post.media) ? post.media : []
-    const visuals = media.filter(isRichMedia)
-    const files = media.filter((m) => m.kind === 'file')
+    const visuals = postVisuals(post)
+    const files = postFiles(post)
     const hasVisuals = visuals.length > 0
     const savedIdx = Math.min(Math.max(0, feedCarouselIdx.get(post.id) || 0), Math.max(0, visuals.length - 1))
     const activeSlide = visuals[savedIdx] || null
@@ -8111,7 +8115,7 @@
       <div class="reel-overlay${expanded ? ' expanded' : ''}${activePlayable ? ' has-vbar' : ''}">
         <div class="reel-copy">
           <div class="reel-author-line">
-            <span class="reel-handle">@${esc(authorName)}</span>
+            <span class="reel-handle">${esc(reelByline(post, authorName))}</span>
             <span class="feed-kind ${km.cls}">${esc(km.label)}</span>
             ${urgent && isOpen ? '<span class="feed-urgent-dot" title="Urgent"></span>' : ''}
             <span class="reel-age" data-ts="${ts}">${ago(ts)}</span>
@@ -8142,8 +8146,7 @@
   function renderPostReelElHtml(post) {
     const km = feedKindMeta(post.kind)
     const urgent = post.userUrgency === 'urgent' || post.urgency === 'urgent' || post.userTier === 'urgent' || post.kind === 'blocker'
-    const media = Array.isArray(post.media) ? post.media : []
-    const visuals = media.filter(isRichMedia)
+    const visuals = postVisuals(post)
     const hasVisuals = visuals.length > 0
     const savedIdx = Math.min(Math.max(0, feedCarouselIdx.get(post.id) || 0), Math.max(0, visuals.length - 1))
     const activeKind = visuals[savedIdx]?.kind || ''
@@ -8356,7 +8359,7 @@
       const pid = focusedDraft.dataset?.feedDraft || activeFeedReel()?.dataset?.postId || ''
       const post = findFeedPostById(pid)
       const inSheet = Boolean(focusedDraft.closest?.('.sheet-form')) || feedRepliesOpen.has(pid)
-      const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+      const visuals = postVisuals(post)
       const hasMedia = visuals.length > 0 || Boolean(focusedDraft.closest?.('.reel')?.classList?.contains?.('has-media'))
       const isOpen = !post || post.status === 'open'
       const modCap = /Mac|iPhone|iPad|iPod/i.test(`${navigator.platform || ''} ${navigator.userAgent || ''}`) ? '⌘' : 'Ctrl'
@@ -8407,7 +8410,7 @@
         const pid = reel.dataset?.postId || ''
         const post = findFeedPostById(pid)
         const isOpen = post ? post.status === 'open' : Boolean(reel.querySelector?.('[data-feed-dismiss]'))
-        const visuals = Array.isArray(post?.media) ? post.media.filter(isRichMedia) : []
+        const visuals = postVisuals(post)
         const slides = Array.from(reel.querySelectorAll?.('.feed-slide') || [])
         const slideIdx = Math.min(Math.max(0, feedCarouselIdx.get(pid) || 0), Math.max(0, slides.length - 1))
         const activeSlideKind = slides[slideIdx]?.dataset?.slideKind || visuals[slideIdx]?.kind || ''
@@ -9165,7 +9168,7 @@
       openFileBtn.setAttribute('aria-label', `Open ${openLabel} in a new tab`)
     }
     const postObj = findFeedPostById(postId)
-    const visuals = Array.isArray(postObj?.media) ? postObj.media.filter(isRichMedia) : []
+    const visuals = postVisuals(postObj)
     const noted = postObj ? repliedSlideIndicesForPost(postObj, visuals) : new Set()
     reel.querySelectorAll?.('.reel-story-seg')?.forEach?.((seg, i) => {
       seg.classList?.toggle('has-note', noted.has(i))

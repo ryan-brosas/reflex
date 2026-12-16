@@ -315,6 +315,21 @@ function splitParagraphs(lines) {
   return paras
 }
 
+function paragraphsOrIndentRuns(lines) {
+  var paras = splitParagraphs(lines)
+  if (paras.length !== 1) return paras
+  var base = Math.min.apply(null, paras[0].map(indentOf))
+  var out = []
+  var deep = null
+  for (var i = 0; i < paras[0].length; i++) {
+    var d = indentOf(paras[0][i]) > base
+    if (d !== deep) out.push([])
+    deep = d
+    out[out.length - 1].push(paras[0][i])
+  }
+  return out
+}
+
 function joinProse(lines) {
   return lines.map(ws).join(" ").replace(/\s+/g, " ").trim()
 }
@@ -590,7 +605,7 @@ function parseTitledBlock(lines, ruleHeader) {
     if (code) return { header: header, question: question, code: code, note: note }
   }
 
-  var paras = splitParagraphs(lines)
+  var paras = paragraphsOrIndentRuns(lines)
   if (paras.length < 2) return null
   var firstText = joinProse(paras[0])
   var lastText = joinProse(paras[paras.length - 1])
@@ -616,6 +631,10 @@ function parseTitledBlock(lines, ruleHeader) {
   var rh = canonicalHeader(ruleHeader)
   if (rh && lastText.charAt(lastText.length - 1) === "?") {
     return { header: rh, question: lastText, code: paras.slice(0, paras.length - 1).map(dedent).join("\n\n"), note: "" }
+  }
+  var titleFellOffTail = lines.every(function (l) { return ws(l) !== "" })
+  if (titleFellOffTail && paras.length === 2 && indentOf(paras[0][0]) > indentOf(paras[1][0]) && lastText.charAt(lastText.length - 1) === "?") {
+    return { header: "", question: lastText, code: dedent(paras[0]), note: "" }
   }
   return null
 }
