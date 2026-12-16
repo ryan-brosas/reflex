@@ -44,11 +44,19 @@ feedpid=
 cleanup() {
   if [ -n "$pid" ]; then
     kill "$pid" 2> /dev/null || true
+    wait "$pid" 2> /dev/null || true
   fi
   if [ -n "$feedpid" ]; then
     kill "$feedpid" 2> /dev/null || true
   fi
-  rm -rf "$d"
+  # (The helper's listeners stop on their next turn once it is gone
+  # (reflex-bus: kill -0 $$), so one may still write under $d till then.)
+  i=0
+  until rm -rf "$d" 2> /dev/null; do
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { rm -rf "$d"; return; }
+    sleep 0.1
+  done
 }
 trap cleanup EXIT
 
@@ -118,10 +126,13 @@ case ${1:-} in
             echo "reflex: bus reply: argument list too long" >&2
             exit 1
           fi
-          printf '%s\n' "$5" > "$d/in/$4.json"
+          printf '%s\n' "$5" > "$d/in/$4.json.tmp"
         else
-          cat > "$d/in/$4.json"
+          cat > "$d/in/$4.json.tmp"
         fi
+        # (Written whole, then moved in, as scripts/reflex.sh's bus_reply does:
+        # a reader that sees the answer sees all of it.)
+        mv "$d/in/$4.json.tmp" "$d/in/$4.json"
         ;;
       alive)
         # The asker's heartbeat, fresh within 15 s, as scripts/reflex.sh's
