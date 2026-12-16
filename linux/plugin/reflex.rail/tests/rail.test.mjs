@@ -271,6 +271,28 @@ test("a state row's tooltip has two lines with count, mark, and hint", () => {
   expect(Rail.stateTip(null, {})).toBe("")
 })
 
+test("the glyph line: 10.5 in Paper's 26 px bar, the same place in a smaller one", () => {
+  expect(Rail.glyphLine(26)).toBe(10.5)
+  // Bead top 4.5, child link 3 px under the bead at 19.5 (boards 1, 17.1, 17.2).
+  expect(Rail.glyphLine(26) - 6).toBe(4.5)
+  expect(Rail.glyphLine(26) + 9).toBe(19.5)
+  // font base-size 10: about a 21.7 px bar; the bead and its link still fit.
+  const h = 21.7
+  expect(Rail.glyphLine(h) - 6).toBeGreaterThan(2)
+  expect(Rail.glyphLine(h) + 9).toBeLessThanOrEqual(h - 2)
+  expect(Rail.glyphLine(0)).toBe(0)
+  expect(Rail.glyphLine(undefined)).toBe(0)
+})
+
+test("BarWidget: no id shares a name with a property, so a folded chip reads its row", () => {
+  // An id wins over a property in QML lookups: a Bead with id "bead" inside the
+  // cell made cell.isState read the Bead item's own state, so chips drew as beads.
+  const bar = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+  const ids = [...bar.matchAll(/^\s*id:\s*([A-Za-z_]\w*)\s*$/gm)].map((m) => m[1])
+  const props = new Set([...bar.matchAll(/\bproperty\s+[\w<>.]+\s+([A-Za-z_]\w*)/g)].map((m) => m[1]))
+  expect(ids.filter((id) => props.has(id))).toEqual([])
+})
+
 test("view: down or empty state draws nothing, and no count", () => {
   // herdr true is "not known to be down": reflexd never said, so no warning.
   expect(plain(Rail.view({ agents: [agent("t1", "working")] }, ["t1"], false))).toEqual({ beads: [], more: 0, down: true, stale: false, inboxCount: 0, asks: 0, posts: 0, urgent: 0, herdr: true, found: { n: 0, of: 0 } })
