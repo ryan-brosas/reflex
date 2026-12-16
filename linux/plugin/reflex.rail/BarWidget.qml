@@ -2140,6 +2140,15 @@ BarWidget {
       bar: root.bar
       text: "\uf08e"
       dimmed: root.down
+      // The unread count's ink overlaps the glyph's right padding (board 10).
+      // The bar hit-tests click targets with contains(), so that strip is
+      // left to the count, which opens the Inbox like the Mac's Inbox badge.
+      containmentMask: QtObject {
+        function contains(point: point): bool {
+          if (point.x < 0 || point.y < 0 || point.x >= ask.width || point.y >= ask.height) return false
+          return root.vertical || !countBadge.visible || point.x < ask.width + countBadge.lead
+        }
+      }
       // The chord the Ask bar is really bound to, named beside the count: it
       // comes from <data>/ask-key, which install.sh writes, so the glyph never
       // promises a key another app owns or one Hyprland never got
@@ -2167,8 +2176,8 @@ BarWidget {
 
     // Unread count beside the Ask glyph (board 10): amber when questions wait,
     // secondary otherwise. In a horizontal bar it sits 3 px after the glyph
-    // itself, inside the Ask button's slot, not after the slot. Its click area
-    // stays in its own box, so the Ask button's right padding still opens Ask.
+    // itself, inside the Ask button's slot, not after the slot. Its whole ink
+    // is its click area and opens the Inbox; Ask's mask leaves that strip.
     Item {
       id: countBadge
       readonly property bool tooltipHovered: countHover.containsMouse && !root.keysCardShown
@@ -2195,9 +2204,10 @@ BarWidget {
 
       MouseArea {
         id: countHover
-        anchors.fill: parent
-        anchors.leftMargin: root.vertical ? 0 : Math.max(0, countBadge.lead)
-        anchors.topMargin: root.vertical ? 3 : 0
+        x: root.vertical ? 0 : countBadge.lead
+        y: root.vertical ? 3 : 0
+        width: root.vertical ? countBadge.width : countText.implicitWidth
+        height: root.vertical ? Math.max(0, countBadge.height - 3) : countBadge.height
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton
         cursorShape: Qt.PointingHandCursor
