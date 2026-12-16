@@ -1878,8 +1878,12 @@ Item {
             anchors.leftMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             height: 24
-            width: chipRow.visible ? chipRow.width + (tokenRow.visible ? 6 + tokenRow.width : 0) : tokenRow.visible ? tokenRow.width : 0
-            visible: width > 0
+            // From the model, not the rows' own visibility: that is false while
+            // this item is hidden, so a width read from it would never grow.
+            readonly property bool hasChips: root.images.length > 0
+            readonly property bool hasTokens: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew || root.tokResume || root.tokTry
+            width: hasChips ? chipRow.width + (hasTokens ? 6 + tokenRow.width : 0) : hasTokens ? tokenRow.width : 0
+            visible: hasChips || hasTokens
 
             // Images pasted or dropped (Paper board 9): a 34 x 24 chip each,
             // its thumbnail, and an x plate on hover inside the top-right
@@ -1890,7 +1894,7 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               height: 24
               spacing: 6
-              visible: root.images.length > 0
+              visible: leftCluster.hasChips
 
               Repeater {
                 model: root.images
@@ -1976,14 +1980,14 @@ Item {
             }
 
             // The tokens, as on the board: @vps teal, /claude violet, /new green,
-            // /resume amber (working).
+            // /resume blue (working), /try dashed white (board 18.9).
             Row {
               id: tokenRow
-              x: chipRow.visible ? chipRow.width + 6 : 0
+              x: leftCluster.hasChips ? chipRow.width + 6 : 0
               anchors.verticalCenter: parent.verticalCenter
               height: 24
               spacing: 6
-              visible: root.tokMachine !== "" || root.tokHarness !== "" || root.tokNew || root.tokResume || root.tokTry
+              visible: leftCluster.hasTokens
 
               Repeater {
                 model: {
@@ -2000,15 +2004,18 @@ Item {
                   return out
                 }
 
-                // A token and its x (hover-only, matching CommandBar.swift:1840-1867).
+                // A token and its x (hover-only, matching CommandBar.swift:1840-1867):
+                // board 18.9's 1 px border and 9 px padding; the x sits on a plate
+                // over the right end, as on an image chip, so the field never moves.
                 Rectangle {
                   id: pill
                   required property var modelData
-                  width: tokenText.implicitWidth + removeText.implicitWidth + 22
+                  readonly property real tint: modelData.which === "try" ? 0.1 : 0.18
+                  width: tokenText.implicitWidth + 20
                   height: 24
                   radius: Style.cornerRadius > 0 ? 4 : 0
                   opacity: modelData.dim ? 0.5 : 1
-                  color: root.fade(modelData.tone, pillHover.containsMouse ? 0.28 : 0.18)
+                  color: root.fade(modelData.tone, pillHover.containsMouse ? pill.tint + 0.1 : pill.tint)
                   border.width: modelData.which === "try" ? 0 : 1
                   border.color: root.fade(modelData.tone, 0.4)
 
@@ -2034,7 +2041,7 @@ Item {
                   Text {
                     id: tokenText
                     anchors.left: parent.left
-                    anchors.leftMargin: 9
+                    anchors.leftMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: pill.modelData.text
@@ -2044,18 +2051,25 @@ Item {
                     font.bold: true
                   }
 
-                  Text {
-                    id: removeText
-                    anchors.left: tokenText.right
-                    anchors.leftMargin: 4
-                    anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: "\u00d7"
+                  Rectangle {
                     opacity: pillHover.containsMouse ? 1 : 0
-                    color: pill.modelData.tone
-                    font.family: root.fontFamily
-                    font.pixelSize: 13
-                    font.bold: true
+                    anchors.right: parent.right
+                    anchors.rightMargin: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: removeText.implicitWidth + 8
+                    height: parent.height - 2
+                    color: Qt.tint(root.background, pill.color)
+
+                    Text {
+                      id: removeText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: "\u00d7"
+                      color: pill.modelData.tone
+                      font.family: root.fontFamily
+                      font.pixelSize: 13
+                      font.bold: true
+                    }
                   }
 
                   MouseArea {
@@ -2341,7 +2355,7 @@ Item {
             readonly property bool chosen: root.selected !== null && root.selected.id === modelData.id
             readonly property bool isNaming: root.naming && modelData.kind === "newFolder"
             property alias nameField: nameEdit
-            x: 6
+            // ListView puts a delegate at x 0, so the 6 px inset is on head and body.
             width: ListView.view.width - 12
             height: head.height + body.height
 
@@ -2366,6 +2380,7 @@ Item {
             // A group's header: 8 above (12 after rows), 4 below, small caps.
             Item {
               id: head
+              x: 6
               width: parent.width
               height: entry.modelData.header !== "" ? (entry.index === 0 ? 26 : 30) : 0
               visible: height > 0
@@ -2389,6 +2404,7 @@ Item {
 
             Rectangle {
               id: body
+              x: 6
               y: head.height
               width: parent.width
               height: 46
@@ -2944,7 +2960,7 @@ Item {
                   readonly property color tone: root.dryData && root.dryData.unsure ? root.amber : Rail.colour("done")
                   anchors.verticalCenter: parent.verticalCenter
                   width: verdictRow.width + 12
-                  height: 20
+                  height: 18
                   color: root.fade(tone, 0.14)
 
                   Row {
@@ -3084,7 +3100,7 @@ Item {
                       Rectangle {
                         width: parent.width * weight.modelData.bp / 10000
                         height: 4
-                        color: weight.modelData.violet ? root.violet : root.fade(root.secondary, 0.45)
+                        color: weight.modelData.violet ? root.violet : root.fade(Qt.tint(root.background, root.secondary), 0.45)
                       }
                     }
 
@@ -3547,20 +3563,23 @@ Item {
     property color tone: "white"
     property real box: 14
     property real glyph: 12
+    readonly property size unit: Qt.size(glyph / 24, glyph / 24)
     width: box
     height: box
 
+    // Lucide's 24 grid scaled by the path, not the item, so the shape is
+    // glyph x glyph in its box (board 18.9: 14 in the 22 box, 12 in 14).
     Item {
       anchors.centerIn: parent
-      width: 24
-      height: 24
-      scale: glyph / 24
+      width: glyph
+      height: glyph
 
       Shape {
         anchors.fill: parent
         visible: kind === "sparkle"
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
+          scale: unit
           strokeWidth: -1
           fillColor: tone
           PathSvg { path: "M12 2.5C12.8 8.2 15.8 11.2 21.5 12C15.8 12.8 12.8 15.8 12 21.5C11.2 15.8 8.2 12.8 2.5 12C8.2 11.2 11.2 8.2 12 2.5Z" }
@@ -3572,8 +3591,9 @@ Item {
         visible: kind !== "sparkle"
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
+          scale: unit
           strokeColor: tone
-          strokeWidth: 38.4 / glyph
+          strokeWidth: 1.6
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
@@ -3583,8 +3603,9 @@ Item {
           }
         }
         ShapePath {
+          scale: unit
           strokeColor: tone
-          strokeWidth: 38.4 / glyph
+          strokeWidth: 1.6
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
@@ -3594,8 +3615,9 @@ Item {
           }
         }
         ShapePath {
+          scale: unit
           strokeColor: kind === "help" ? tone : "transparent"
-          strokeWidth: 38.4 / glyph
+          strokeWidth: 1.6
           fillColor: "transparent"
           PathAngleArc { centerX: 12; centerY: 12; radiusX: 10; radiusY: 10; startAngle: 0; sweepAngle: kind === "help" ? 360 : 0 }
         }
