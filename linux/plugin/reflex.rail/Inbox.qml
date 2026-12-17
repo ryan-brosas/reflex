@@ -55,6 +55,7 @@ KeyboardPanel {
   // The Agents tab types into its filter: the key catcher steps aside there
   // and the field takes the keyboard (board 11, "type to filter").
   readonly property bool filtering: !down && tab === "agents"
+  readonly property bool filterShown: filtering && !!rail && rail.inboxFilter !== ""
 
   function t(key) { return strings ? strings.t(key) : key }
   function key(k) { if (rail) rail.inboxKey(k) }
@@ -277,7 +278,7 @@ KeyboardPanel {
     Column {
       id: column
       width: parent.width
-      spacing: 12
+      spacing: panel.filtering ? 10 : 12
 
       // Header: "Inbox", the questions chip, "web ↗" for the full feed.
       Item {
@@ -398,7 +399,7 @@ KeyboardPanel {
       Item {
         visible: !panel.down
         width: parent.width
-        height: panel.filtering ? 25 : 29
+        height: 29
 
         Row {
           x: -6
@@ -540,60 +541,16 @@ KeyboardPanel {
         }
       }
 
-      // All agents' filter: always focused on that tab, so typing filters.
+      // All agents' filter box, drawn once a filter is typed.
       Rectangle {
         id: filterBox
-        visible: panel.filtering
+        visible: panel.filterShown
         width: parent.width
         height: 30
         radius: Style.cornerRadius > 0 ? 6 : 0
         color: "transparent"
         border.width: 1
         border.color: panel.tint(panel.foreground, 0.2)
-
-        TextInput {
-          id: filterField
-          anchors.fill: parent
-          anchors.leftMargin: 8
-          anchors.rightMargin: 8
-          rightPadding: 40
-          verticalAlignment: TextInput.AlignVCenter
-          clip: true
-          maximumLength: InboxModel.MAX_FILTER
-          text: panel.rail ? panel.rail.inboxFilter : ""
-          color: panel.foreground
-          selectionColor: panel.tint(panel.foreground, 0.25)
-          selectedTextColor: panel.foreground
-          font.family: panel.fontFamily
-          font.pixelSize: Style.font.body
-          focus: panel.filtering && panel.open
-          Keys.priority: Keys.BeforeItem
-          onTextEdited: if (panel.rail) {
-            panel.rail.inboxFilter = text
-            panel.rail.inboxSelect(0)
-          }
-          Keys.onPressed: function (event) {
-            if (event.key === Qt.Key_Escape) { panel.key("esc"); event.accepted = true; return }
-            if (event.key === Qt.Key_Tab) { panel.key("tab"); event.accepted = true; return }
-            if (event.key === Qt.Key_Backtab) { panel.key("backtab"); event.accepted = true; return }
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { panel.key("enter"); event.accepted = true; return }
-            if (event.key === Qt.Key_Up) { panel.key("up"); event.accepted = true; return }
-            if (event.key === Qt.Key_Down) { panel.key("down"); event.accepted = true; return }
-            if (event.key === Qt.Key_Delete) { panel.key("delete"); event.accepted = true; return }
-          }
-        }
-
-        Text {
-          anchors.left: parent.left
-          anchors.leftMargin: 8
-          anchors.verticalCenter: parent.verticalCenter
-          visible: filterField.text === "" && !filterField.activeFocus
-          textFormat: Text.PlainText
-          text: panel.t("inbox.filterHint")
-          color: panel.muted
-          font.family: panel.fontFamily
-          font.pixelSize: Style.font.body
-        }
 
         Text {
           anchors.right: parent.right
@@ -611,9 +568,9 @@ KeyboardPanel {
       }
 
       Flow {
-        visible: panel.filtering && panel.agentChips.length > 0
+        visible: panel.filtering && panel.agentChips.length > 0 && (panel.filterShown || (!!panel.rail && panel.rail.inboxStateFilter !== ""))
         width: parent.width
-        spacing: 6
+        spacing: 4
 
         Repeater {
           model: panel.agentChips
@@ -621,7 +578,7 @@ KeyboardPanel {
           delegate: Rectangle {
             id: chipBtn
             required property var modelData
-            width: chipRow.implicitWidth + 14
+            width: chipRow.implicitWidth + 10
             height: 22
             radius: 11
             color: panel.tint(panel.foreground, modelData.active ? 0.14 : (chipHit.containsMouse ? 0.1 : 0.05))
@@ -633,9 +590,9 @@ KeyboardPanel {
 
               Rectangle {
                 visible: chipBtn.modelData.tone !== ""
-                width: 6
-                height: 6
-                radius: 3
+                width: 5
+                height: 5
+                radius: 2.5
                 anchors.verticalCenter: parent.verticalCenter
                 color: chipBtn.modelData.tone !== "" ? Rail.colour(chipBtn.modelData.tone) : "transparent"
               }
@@ -1364,6 +1321,44 @@ KeyboardPanel {
             font.pixelSize: Style.font.bodySmall
           }
         }
+      }
+    }
+
+    // The Agents tab's filter field keeps the keyboard even when empty, so any
+    // letter types into it. The card draws the box (filterBox) only once
+    // something is typed: Paper's board 17.8 has none, and neither does the Mac.
+    TextInput {
+      id: filterField
+      visible: panel.filtering
+      x: panel.filterShown ? column.x + filterBox.x + 8 : 0
+      y: panel.filterShown ? column.y + filterBox.y : 0
+      width: panel.filterShown ? filterBox.width - 16 : 1
+      height: panel.filterShown ? filterBox.height : 1
+      opacity: panel.filterShown ? 1 : 0
+      rightPadding: 40
+      verticalAlignment: TextInput.AlignVCenter
+      clip: true
+      maximumLength: InboxModel.MAX_FILTER
+      text: panel.rail ? panel.rail.inboxFilter : ""
+      color: panel.foreground
+      selectionColor: panel.tint(panel.foreground, 0.25)
+      selectedTextColor: panel.foreground
+      font.family: panel.fontFamily
+      font.pixelSize: Style.font.body
+      focus: panel.filtering && panel.open
+      Keys.priority: Keys.BeforeItem
+      onTextEdited: if (panel.rail) {
+        panel.rail.inboxFilter = text
+        panel.rail.inboxSelect(0)
+      }
+      Keys.onPressed: function (event) {
+        if (event.key === Qt.Key_Escape) { panel.key("esc"); event.accepted = true; return }
+        if (event.key === Qt.Key_Tab) { panel.key("tab"); event.accepted = true; return }
+        if (event.key === Qt.Key_Backtab) { panel.key("backtab"); event.accepted = true; return }
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { panel.key("enter"); event.accepted = true; return }
+        if (event.key === Qt.Key_Up) { panel.key("up"); event.accepted = true; return }
+        if (event.key === Qt.Key_Down) { panel.key("down"); event.accepted = true; return }
+        if (event.key === Qt.Key_Delete) { panel.key("delete"); event.accepted = true; return }
       }
     }
 

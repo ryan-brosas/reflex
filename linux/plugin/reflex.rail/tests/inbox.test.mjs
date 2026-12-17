@@ -142,7 +142,9 @@ test("agents: folder grouping when >=2 share a project, question over kind, fold
   expect(waiting.head).toBe("pi \u00b7 herdr \u00b7 waiting")
   expect(rows.find((r) => r.pane === "t7").head).toBe("pi \u00b7 reflex \u00b7 working")
   expect(rows.find((r) => r.pane === "t5").head).toBe("pi \u00b7 reflex \u00b7 done, unread")
-  expect(rows.find((r) => r.pane === "vps/t3").head).toBe("hermes \u00b7 jev-plugin-restore \u00b7 vps \u00b7 working")
+  // Why: the machine is the chip beside the title (Paper's a3AT, the Mac's AgentRow), so the state line leaves it out.
+  expect(rows.find((r) => r.pane === "vps/t3").head).toBe("hermes \u00b7 jev-plugin-restore \u00b7 working")
+  expect(rows.find((r) => r.pane === "vps/t3").machine).toBe("vps")
   expect(rows.find((r) => r.pane === "t9").title).toBe("Fix the login redirect?")
   expect(rows.find((r) => r.pane === "t9").head).toBe("claude \u00b7 api \u00b7 waiting")
 })

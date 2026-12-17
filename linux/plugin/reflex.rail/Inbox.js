@@ -547,7 +547,7 @@ function agentMeta(row, w) {
     : row.mark === "working" ? (words.working || "working")
     : row.mark === "done" ? (row.unread ? (words.doneUnread || "done, unread") : (words.done || "done"))
     : (words.idle || "idle")
-  var parts = [row.spec || row.kind, row.folder, row.machine, state]
+  var parts = [row.spec || row.kind, row.folder, state]
   if (row.startedBy) parts.push(Rail.fill(words.startedBy || "started by {title}", { title: row.startedBy }))
   return parts.filter(nonEmpty).join(" \u00b7 ")
 }
@@ -655,11 +655,14 @@ function stoppedAgentRows(stoppedList, filter, stateFilter, w, opts) {
   return out.filter(matches(filter))
 }
 
-// Past CHIPS_FROM agents, All is one list with the waiting agent first (board
-// 17.8); a state chip brings the folder groups back for the agents it keeps.
-function flatByState(groups) {
+// Past CHIPS_FROM agents, or while a filter is typed (board 11 a394), All is
+// one list with the waiting agent first (board 17.8); a state chip brings the
+// folder groups back for the agents it keeps.
+function flatByState(groups, keepNesting) {
   var out = []
-  groups.forEach(function (g) { g.rows.forEach(function (r) { r.depth = 0; out.push({ row: r, at: out.length }) }) })
+  groups.forEach(function (g) { g.rows.forEach(function (r) { out.push({ row: r, at: out.length }) }) })
+  if (keepNesting && out.some(function (x) { return x.row.depth > 0 })) return out.map(function (x) { return x.row })
+  out.forEach(function (x) { x.row.depth = 0 })
   out.sort(function (x, y) {
     return AGENT_STATES.indexOf(x.row.mark) - AGENT_STATES.indexOf(y.row.mark) || x.at - y.at
   })
@@ -696,7 +699,8 @@ function agentRows(state, ord, filter, w, pasts, opts) {
       visibleGroups.push({ folder: grp.folder, rows: rowsInGroup })
     }
   }
-  if (liveAgents(state).length > CHIPS_FROM && sf === "") visibleGroups = [{ folder: null, rows: flatByState(visibleGroups) }]
+  var typed = String(filter || "").trim() !== ""
+  if (typed || (liveAgents(state).length > CHIPS_FROM && sf === "")) visibleGroups = [{ folder: null, rows: flatByState(visibleGroups, typed) }]
   var hasMulti = visibleGroups.some(function (vg) { return vg.folder !== null })
   var out = []
   for (var vg = 0; vg < visibleGroups.length && out.length < MAX_ROWS; vg++) {

@@ -3768,3 +3768,14 @@ test("inbox I2: a typed filter on a long list stays flat and keeps the state ord
   expect(rows.map((r) => r.pane)).toEqual(["t10", "t3", "t4"])
   expect(rows.every((r) => r.sectionHeader === "")).toBe(true)
 })
+
+test("inbox I2: a typed filter lists the matches flat, waiting first, even with eight agents or fewer", () => {
+  const Inbox = loadInbox()
+  const state = twelve()
+  state.agents = state.agents.slice(0, 8)
+  const rows = plain(Inbox.rows({ tab: "agents", state, ord: state.agents.map((a) => a.pane), filter: "reflex" }))
+  expect(rows.map((r) => r.pane)).toEqual(["t10", "t3", "t4"])
+  expect(rows.map((r) => r.sectionHeader)).toEqual(["", "", ""])
+  const grouped = plain(Inbox.rows({ tab: "agents", state, ord: state.agents.map((a) => a.pane), filter: "" }))
+  expect(grouped.map((r) => r.sectionHeader).filter(Boolean)).toEqual(["reflex", "Other"])
+})
