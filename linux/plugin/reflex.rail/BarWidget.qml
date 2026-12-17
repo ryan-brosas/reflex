@@ -6,6 +6,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "Rail.js" as Rail
 import "Inbox.js" as InboxModel
+import "Tree.js" as Tree
 
 // The rail: one bead per agent up to MAX_BEADS (past that, done and idle fold
 // first into one chip per state with its count, working only when waiting and
@@ -731,7 +732,9 @@ BarWidget {
     syncBeadModel()
     attach()
   }
+  function treeJson() { return Tree.walk(root) }
   Component.onDestruction: {
+    if (rail && !preview) rail.dropTree("rail", root)
     if (rail && !preview && hoveredScreen !== "") rail.railPointer(hoveredScreen, false)
     if (rail && !preview && menuOpen) rail.reportMenu(false)
     if (rail && screenName !== "") rail.report(screenName, -1)
@@ -742,6 +745,7 @@ BarWidget {
   }
   onRailChanged: {
     report()
+    if (rail && !preview) rail.addTree("rail", root)
     if (rail && !preview && railHover.hovered && screenName !== "") {
       hoveredScreen = screenName
       rail.railPointer(hoveredScreen, true)

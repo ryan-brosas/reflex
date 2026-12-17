@@ -9,6 +9,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "Ask.js" as Ask
 import "Rail.js" as Rail
+import "Tree.js" as Tree
 
 // The Ask bar (Paper boards 5 and 6, direction A), one per shell, made by
 // the service. SUPER+R runs `omarchy-shell reflex.rail ask`, which toggles
@@ -1587,6 +1588,8 @@ Item {
     if (m) return pickRow(Number(m[1]), want)
     return "no such key"
   }
+
+  function treeJson() { return root.opened && window.contentItem ? Tree.walk(window.contentItem) : "[]" }
 
   // For the e2e: text as if typed, and a key as if pressed.
   function typeIn(text) {

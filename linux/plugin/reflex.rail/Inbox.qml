@@ -6,6 +6,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "Rail.js" as Rail
 import "Inbox.js" as InboxModel
+import "Tree.js" as Tree
 
 // The Inbox popup (Paper board 11): what waits for you, opened from the count
 // on the Ask glyph or a right-click on it. The question first, then the open
@@ -17,6 +18,16 @@ KeyboardPanel {
   id: panel
 
   property var rail: null
+
+  function treeJson() { return panel.loadedContent ? Tree.walkWindow(panel.loadedContent) : "[]" }
+  function syncTree() {
+    if (!rail) return
+    if (open) rail.addTree("inbox", panel)
+    else rail.dropTree("inbox", panel)
+  }
+  onOpenChanged: syncTree()
+  onRailChanged: syncTree()
+  Component.onDestruction: if (rail) rail.dropTree("inbox", panel)
   property var strings: null
   property string fontFamily: Style.font.family
   property color foreground: Commons.Color.popups.text
