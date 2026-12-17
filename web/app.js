@@ -4095,11 +4095,11 @@
     return (
       '<div class="prof-place' +
       (place.connected ? '' : ' away') +
-      '"><span class="prof-place-main"><span class="prof-place-name">' +
-      esc(place.title || title) +
-      '</span><span class="prof-place-state"><i class="prof-dot ' +
+      '"><span class="prof-place-main"><span class="prof-place-name"><i class="prof-dot ' +
       (place.connected ? 'ok' : 'off') +
       '"></i>' +
+      esc(place.title || title) +
+      '</span><span class="prof-place-state">' +
       esc(detail) +
       '</span></span><span class="prof-picks">' +
       picks +
@@ -4150,7 +4150,7 @@
     }
     h += '<div class="section"><div class="label">Accounts'
     h +=
-      `<button type="button" class="prof-refresh" data-prof-refresh${profilesRefreshing ? ' disabled' : ''}>${profilesRefreshing ? 'Refreshing…' : 'Refresh'}</button>`
+      `<button type="button" class="prof-refresh act" data-prof-refresh${profilesRefreshing ? ' disabled' : ''}>${profilesRefreshing ? 'Refreshing…' : 'Refresh'}</button>`
     h += '</div><div class="group"><div class="prof-cards">' + cards.join('') + '</div>'
     h +=
       '<div class="prof-detail">Usage is each plan\'s, as Claude, ChatGPT and Antigravity report it, ' +
@@ -4178,12 +4178,9 @@
       const defMach = typeof s.defaultMachine === 'string' ? s.defaultMachine : (serverConfig.defaultMachine || '')
       const machChoices = ['', ...new Set([...knownMachines(), ...(defMach ? [defMach] : [])])]
       const awayNames = new Set(machinePlaces().filter((p) => p.name && !p.connected).map((p) => p.name))
-      h += `<div class="section"><div class="label">Start new sessions on</div><div class="group"><div class="pref-row">
-        <div><span>When routing or the Ask bar starts a session and you named no machine. @vps in the Ask bar picks another for one session.</span></div>
-        <div class="pref-ctl"><div class="seg">${machChoices
-          .map((m) => `<button type="button" data-default-machine="${esc(m)}" aria-pressed="${m === defMach}"${savesOff() ? ' disabled' : ''}>${esc(m || 'This desktop')}${awayNames.has(m) ? ' (away)' : ''}</button>`)
-          .join('')}</div>${rowSaveHtml('defaultMachine')}</div>
-      </div>${rowSaveErrorHtml('defaultMachine')}<div class="prof-detail">The default machine sits with the default profile; reflexd reads it live, so the Ask bar and the phone obey it.</div></div></div>`
+      h += `<div class="section"><div class="label">Start new sessions on</div><div class="group"><div class="prof-tiles prof-machines">${machChoices
+          .map((m) => `<button type="button" class="prof-tile${m === defMach ? ' on' : ''}" data-default-machine="${esc(m)}" aria-pressed="${m === defMach}"${savesOff() ? ' disabled' : ''}>${esc(m || 'This desktop')}${awayNames.has(m) ? ' (away)' : ''}</button>`)
+          .join('')}</div>${rowSaveErrorHtml('defaultMachine')}<div class="prof-detail">When routing or the Ask bar starts a session and you named no machine. @vps in the Ask bar picks another for one session. The default machine sits with the default profile; reflexd reads it live, so the Ask bar and the phone obey it.</div><div class="prof-save">${rowSaveHtml('defaultMachine')}</div></div></div>`
       h += keptDisclosureHtml('profiles', ['~/.local/share/reflex/web/profiles.json', '~/.local/share/reflex/profile-usage.json', '~/.local/share/reflex/settings.json'])
     }
     return h
@@ -4408,6 +4405,9 @@
     return `<dl class="gate-detail">${kv.map(([key, v]) => `<dt>${key}</dt><dd>${key === 'command' ? `<code>${esc(v)}</code>` : esc(v)}</dd>`).join('')}</dl>`
   }
 
+  const GATE_CHECK_SVG =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>'
+
   function renderGateSection() {
     const k = gateKnobs(gateStatus)
     const st = gateStatus || {}
@@ -4427,7 +4427,7 @@
     const cards = cardsList
       .map(
         ([v, title, detail]) =>
-          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"${off}><b>${title}</b><span>${detail}</span></button>`,
+          `<button type="button" class="gate-mode" data-gate-mode="${v}" aria-pressed="${k.mode === v}"${off} title="${esc(detail)}"><b>${title}</b></button>`,
       )
       .join('')
     const modeDetail = (cardsList.find(([v]) => v === k.mode) || cardsList[0])[2]
@@ -4443,12 +4443,12 @@
     const presence =
       k.mode === 'off' || !gateStatus
         ? ''
-        : `<span class="gate-pill" title="${esc(awayTip)}">${st.isAway ? 'Away' : 'Present'} \u00b7 idle ${esc(gateIdle(st.idleSec))}</span>`
+        : `<span class="gate-pill" title="${esc(awayTip)}">${st.isAway ? 'Away' : 'Present'}</span>`
     const pills = down
       ? '<span class="gate-pill offline">Offline</span>'
       : k.mode === 'off'
-        ? '<span class="gate-pill">Off</span>'
-        : `${k.shadow ? '<span class="gate-pill shadow">Shadow</span>' : '<span class="gate-pill on">Active</span>'}${presence}`
+        ? '<span class="gate-pill off">Off</span>'
+        : `${k.shadow ? '<span class="gate-pill shadow">Shadow</span>' : `<span class="gate-pill on">${GATE_CHECK_SVG}Active</span>`}${presence}`
 
     // The Mac's awayDetail (RoutingPane.swift:660).
     const awayDetail =
@@ -4513,8 +4513,8 @@
       ['5000', '5 s'],
     ]
 
-    return `<div class="section"><div class="label">Permission Guard<span class="gate-pills">${pills}</span></div><div class="group${down ? ' gate-down' : ''}" data-gate>
-      <div class="pref-row"><div><b>Mode</b><span${down ? ' class="gate-warn"' : ''}>${esc(down ? 'reflexd is not answering yet.' : modeDetail)}</span></div><div class="pref-ctl">${rowSaveHtml('gateMode')}</div></div>
+    return `<div class="section"><div class="group${down ? ' gate-down' : ''}" data-gate>
+      <div class="pref-row"><div><b>Mode</b><span${down ? ' class="gate-warn"' : ''}>${esc(down ? 'reflexd is not answering yet.' : modeDetail)}</span></div><div class="pref-ctl">${rowSaveHtml('gateMode')}<span class="gate-pills">${pills}</span></div></div>
       <div class="gate-modes">${cards}</div>${
         down ? '<div class="gate-down-note">The mode you chose is kept and pushed again when reflexd is back (every 15 s with your idle time).</div>' : ''
       }
@@ -4906,10 +4906,8 @@
     else if (tsOn || r.tailnet) detail = 'Encrypted over Tailscale. Works anywhere your tailnet does.'
     else detail = 'Reachable on this Wi-Fi only.'
     let h = '<div class="section" data-phone-reach><div class="label">Reach</div><div class="group">'
-    if (r) {
-      h += '<div class="pref-row"><div><b>Let your phone reach Reflex</b><span>' + esc(detail) + '</span></div><div class="pref-ctl">' +
-        swToggleHtml('data-setting-toggle="remote"', r.on, {disabled: busy, label: 'Let your phone reach Reflex'}) + rowSaveHtml('remote') + '</div></div>'
-    }
+    h += '<div class="pref-row"><div><b>Let your phone reach Reflex</b><span>' + esc(detail) + '</span></div><div class="pref-ctl">' +
+      swToggleHtml('data-setting-toggle="remote"', r ? r.on : s.remote === true, {disabled: busy, label: 'Let your phone reach Reflex'}) + rowSaveHtml('remote') + '</div></div>'
     if (daemonSettingsError) h += '<div class="pref-row"><div><span style="color:var(--amber)">' + esc(daemonSettingsError) + '</span></div></div>'
     const hostLine = ts && ts.host ? ts.host + (ts.ip ? ' · ' + ts.ip : '') : ''
     let tsLine = ''
@@ -7116,6 +7114,9 @@
   }
 
   // Board 15g: Projects (Folders: Find folders in, Added from the Ask bar, New folders, Folder index)
+  const FOLDER_SVG =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+
   function renderProjectsSection() {
     const linux = linuxHubHere()
     if (linux) ensureSettings()
@@ -7137,10 +7138,10 @@
     let h = `<div class="section" data-roots><div class="label setup-label-row"><span>Folders</span>${
       countLabel ? `<span class="setup-count">${esc(countLabel)}</span>` : ''
     }</div><div class="group">
-      <div class="pref-row"><div><b>Find folders in</b><span>${
-        rootsExplicit ? 'Only the folders listed below.' : 'Your home and every drive under /mnt and /media.'
-      }</span></div>
-        <div class="seg"><button type="button" data-roots-auto aria-pressed="${!rootsExplicit}"${savesOff() ? ' disabled' : ''}>Everywhere</button><button type="button" data-roots-explicit aria-pressed="${rootsExplicit}"${savesOff() ? ' disabled' : ''}>Only these folders</button></div>
+      <div class="pref-row"><div><b>Find folders in</b></div>
+        <div class="seg" title="${
+          rootsExplicit ? 'Only the folders listed below.' : 'Your home and every drive under /mnt and /media.'
+        }"><button type="button" data-roots-auto aria-pressed="${!rootsExplicit}"${savesOff() ? ' disabled' : ''}>Everywhere</button><button type="button" data-roots-explicit aria-pressed="${rootsExplicit}"${savesOff() ? ' disabled' : ''}>Only these folders</button></div>
       </div>`
     if (rootsExplicit) {
       for (const r of roots) {
@@ -7161,7 +7162,7 @@
         h += `<div class="pref-row"><div><b>${esc(leaf(fp) || fp)}</b><span>${esc(fp)}</span></div><button type="button" class="btn sm" data-extra-folder-remove="${esc(fp)}"${savesOff() ? ' disabled' : ''}>Remove</button></div>`
       }
     } else {
-      h += `<div class="pref-row"><div><span>None yet. A folder you start in from the Ask bar shows here.</span></div></div>`
+      h += `<div class="pref-row pref-empty">${FOLDER_SVG}<span>None yet. A folder you start in from the Ask bar shows here.</span></div>`
     }
     h += '</div></div>'
 

@@ -1980,3 +1980,31 @@ test('round 3, board 15h: the three trust pickers share one width in the stylesh
   const css = fs.readFileSync(path.join(ROOT, 'web/styles.css'), 'utf8')
   expect(css).toMatch(/\.set-select\[data-approval\]\s*\{[^}]*width:\s*230px/)
 })
+
+test('boards 15f, 15g, 15i, 15j: guard modes are one segmented row, Reach shows without remote.json, Projects and Profiles lose their duplicate copy', async () => {
+  const guard = await bootWebApp({
+    hubOs: 'linux',
+    state: SAMPLE_STATE,
+    gate: {mode: 'off', away: 'auto', undoMs: 2000, shadow: false, counts: {}, entries: []},
+  })
+  await guard.openPane('guard')
+  const g = guard.shell.innerHTML
+  expect(g).not.toContain('<div class="label">Permission Guard')
+  expect(g).toMatch(/class="pref-ctl">[^]*class="gate-pills"/)
+  expect(g).toMatch(/data-gate-mode="intent" aria-pressed="false" title="Approves safe progress &amp; workflow actions; overrides cautious harness blocks\."><b>Intent-aligned<\/b><\/button>/)
+  expect(g).not.toContain('<span>Approves clearly safe checks and read commands.</span></button>')
+
+  const phone = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE, settings: {remote: true}})
+  await phone.openPane('phone')
+  const p = phone.shell.innerHTML
+  expect(p).toContain('Let your phone reach Reflex')
+  expect(p).toMatch(/data-setting-toggle="remote"[^>]*>/)
+  expect(p).toMatch(/role="switch" aria-checked="true" data-setting-toggle="remote"/)
+
+  const proj = await bootWebApp({hubOs: 'linux', state: SAMPLE_STATE})
+  await proj.openPane('projects')
+  const j = proj.shell.innerHTML
+  expect(j).toContain('Find folders in')
+  expect(j).not.toContain('<span>Your home and every drive under /mnt and /media.</span>')
+  expect(j).toContain('class="pref-row pref-empty"')
+})
