@@ -1,0 +1,56 @@
+{
+ "config": {
+  "harness": "pi"
+ },
+ "state": {
+  "agents": [
+   {
+    "pane": "t3",
+    "name": "",
+    "kind": "pi",
+    "status": "idle",
+    "cwd": "$HOME/reflex",
+    "title": "reflex",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t4",
+    "name": "",
+    "kind": "pi",
+    "status": "idle",
+    "cwd": "$HOME/api",
+    "title": "api",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t8",
+    "name": "",
+    "kind": "claude",
+    "status": "idle",
+    "cwd": "$HOME/herdr",
+    "title": "herdr",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   }
+  ],
+  "inbox": []
+ },
+ "answer": {
+  "/api/feed": {
+   "ok": true,
+   "rev": 1,
+   "forYou": []
+  }
+ }
+}

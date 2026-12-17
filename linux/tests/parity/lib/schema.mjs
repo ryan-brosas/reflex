@@ -39,7 +39,7 @@ export const SHAPES = {
     crop: tuple(num, num), relayoutRmse: num, icons: nul(str), elements: list(paperEl),
     source: {spec: str, contentHash: str, sha256: sha},
   },
-  board: {board: str, artboard: str, surface: oneOf(...SURFACES), kind: oneOf('dom', 'qml'), tol: opt(map(num)), ptol: opt(map(num)), ignore: opt(list(str)), shift: opt(move), frame: opt(frame)},
+  board: {board: str, artboard: str, surface: oneOf(...SURFACES), kind: oneOf('dom', 'qml'), host: opt(oneOf('shell')), hyprland: opt('boolean'), session: opt(oneOf('board')), output: opt(str), bar: opt('any'), tol: opt(map(num)), ptol: opt(map(num)), ignore: opt(list(str)), shift: opt(move), frame: opt(frame)},
   states: {board: str, states: list({id: str, node: str, drive: nul('any'), world: opt(str), framed: opt('boolean'), notRun: opt({need: str, why: str}), ignore: opt(list(str))})},
   classes: {board: str, patterns: opt(map(str)), rules: list({
     match: map('any'), class: oneOf(...CLASSES), cause: opt(cause), note: str, lacks: opt(str),

@@ -1,0 +1,32 @@
+{
+ "config": {
+  "harness": "pi"
+ },
+ "state": {
+  "agents": [],
+  "inbox": []
+ },
+ "answer": {
+  "/api/stopped": {
+   "ok": true,
+   "stopped": [
+    {
+     "pane": "t8",
+     "kind": "pi",
+     "cwd": "$HOME/reflex",
+     "title": "Ask bar designs on Paper",
+     "why": "",
+     "ago": 7200
+    },
+    {
+     "pane": "vps/t9",
+     "kind": "claude",
+     "cwd": "$HOME/api",
+     "title": "Fix the login redirect",
+     "why": "signaled",
+     "ago": 840
+    }
+   ]
+  }
+ }
+}

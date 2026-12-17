@@ -143,6 +143,7 @@ async function run(pos, flags) {
 async function runQml(id, board, states, classes, out) {
   const driven = states.states.filter((s) => s.drive && !s.notRun)
   mkdirSync(out, {recursive: true})
+  if (!driven.length) { console.log('board ' + id + ': every state is notRun, nothing to capture'); return }
   const argv = [join(root, 'drivers', 'qml.sh'), join(root, 'boards', id), out, ...driven.map((s) => s.id)]
   const drove = await drive(argv, {...process.env}, DRIVER_TIMEOUT_MS * driven.length)
   if (drove.timedOut) fail('board ' + id + ': the driver timed out after ' + DRIVER_TIMEOUT_MS * driven.length + ' ms')

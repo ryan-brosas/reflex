@@ -581,6 +581,36 @@ if (!log.includes("/api/spawn")) bad("a POST is missing from the request log")
 await s.stop()
 ' "$PWD/$p"
 
+echo "-- the shell-hosted boards: ago stamps, a pane's own screen, a fake Hyprland with one focused monitor, a bar widget as the card"
+node --input-type=module -e '
+import net from "node:net"
+import {mkdtempSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {pathToFileURL} from "node:url"
+const base = pathToFileURL(process.argv[1]).href
+const {stamp, answerFor, stateOf} = await import(base + "/drivers/fake-reflexd.mjs")
+const {start, answer, SIGNATURE} = await import(base + "/drivers/fake-hyprland.mjs")
+const {normalizeQml, rulesFor} = await import(base + "/adapters/qml.mjs")
+const bad = (msg) => { console.error("FAIL: " + msg); process.exit(1) }
+const s = stamp({inbox: [{id: 1, ago: 120}], posts: [{ago: 5, title: "t"}]}, 1000000)
+if (s.inbox[0].at !== 880000 || "ago" in s.inbox[0] || s.posts[0].at !== 995000) bad("ago did not become at " + JSON.stringify(s))
+const w = {answer: {"/api/pane": {text: "any"}, "/api/pane?id=t2": {text: "t2"}}}
+if (answerFor(w, "GET", "/api/pane", "", "t2").body.text !== "t2" || answerFor(w, "GET", "/api/pane", "", "t9").body.text !== "any") bad("a pane without its own screen must fall back to the path")
+if (!(stateOf({state: {inbox: [{ago: 1}]}}).inbox[0].at > 0)) bad("stateOf does not stamp")
+const mons = JSON.parse(answer("j/monitors", {name: "HEADLESS-1"}))
+if (mons.length !== 1 || !mons[0].focused || mons[0].name !== "HEADLESS-1" || mons[0].width !== 3840) bad("monitors " + JSON.stringify(mons))
+const dir = mkdtempSync(join(tmpdir(), "fake-hypr-"))
+const h = await start({runtime: dir})
+const got = await new Promise((ok, no) => { const c = net.connect(join(dir, "hypr", SIGNATURE, ".socket.sock")); let t = ""; c.on("data", (d) => (t += d)); c.on("end", () => ok(t)); c.on("error", no); c.write("j/monitors") })
+if (JSON.parse(got)[0].name !== "HEADLESS-1") bad("the request socket answered " + got)
+h.stop(); (await import("node:fs")).rmSync(dir, {recursive: true, force: true})
+for (const surface of ["peek", "inbox", "bar"]) rulesFor(surface)
+const rows = [{i: 0, p: -1, type: "BarWidget", x: 10, y: 0, w: 123, h: 26, visible: true, effOpacity: 1}]
+const cap = normalizeQml(rows, {board: "2", state: "calm", env: {driver: "x", fonts: "y"}, surface: "bar", size: [111.2, 26]})
+if (cap.origin[0] !== 10) bad("the bar widget is not the card: " + JSON.stringify(cap.origin))
+' "$PWD/$p"
+
 echo "-- a qml state that names a world with no file fails check, and the driver says a missing tool"
 cp -R "$p" "$d/qworld"
 sed 's/"world":"s1-slash-try"/"world":"nope"/' "$d/qworld/boards/18.7/states.json" > "$d/qworld/edited.json"
@@ -593,6 +623,7 @@ OMARCHY_SHELL_DIR="$d/no-shell" sh "$p/drivers/qml.sh" "$p/boards/18.7" "$d/qml-
 case $status in 3) ;; 0) echo "SKIP-LIKE: the qml driver found every tool and no shell, which cannot happen"; exit 1 ;; *) grep -q 'missing tool' "$d/qml-tool.log" || { echo "FAIL: the qml driver exit $status without naming a missing tool"; cat "$d/qml-tool.log"; exit 1; } ;; esac
 grep -q 'missing tool' "$d/qml-tool.log" || { echo "FAIL: the qml driver did not name the missing tool"; cat "$d/qml-tool.log"; exit 1; }
 if command -v shellcheck > /dev/null 2>&1; then shellcheck "$p/drivers/qml.sh"; fi
+for f in "$p"/drivers/*.mjs; do node --check "$f"; done
 
 echo "-- speed: parity score on the saved capture"
 ms=$(node -e '

@@ -13,6 +13,10 @@ export const RULES = {
   },
 }
 
+RULES.peek = RULES.askbar
+RULES.inbox = RULES.askbar
+RULES.bar = {...RULES.askbar, cardType: 'BarWidget'}
+
 export const rulesFor = (surface) => {
   const rules = RULES[surface]
   if (!rules) throw new Error('the qml adapter has no rules for surface ' + surface)
@@ -20,6 +24,7 @@ export const rulesFor = (surface) => {
 }
 
 export function findCard(items, size, rules) {
+  if (rules.cardType) return items.find((o) => o.vis && o.type === rules.cardType) || null
   return items.find((o) => o.vis && o.w >= rules.cardMinWidth && Math.abs(o.w - size[0]) <= rules.cardWidthSlack) || null
 }
 

@@ -95,8 +95,9 @@ jobs:
         run: sh linux/tests/qml-askbar.sh
 
       # Reports and never blocks: a lower score is a number in the job summary, not a failure.
-      - name: Score the Ask bar boards 18.7 and 18.1 on the PR base and on the head
+      - name: Score the QML boards (Ask bar, Peek, Inbox, rail) on the PR base and on the head
         continue-on-error: true
+        timeout-minutes: 10
         env:
           REQUIRE_PARITY: "1"
           PARITY_KIND: qml
@@ -106,13 +107,13 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           PARITY_OUT="$RUNNER_TEMP/parity-qml" ./linux/tests/parity/ci.sh "$BASE_SHA"
 
-      - name: Ask bar parity job summary
+      - name: QML parity job summary
         if: always()
         run: |
           f="$RUNNER_TEMP/parity-qml/report/summary.md"
           if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
 
-      - name: Upload Ask bar parity report, gaps and captures
+      - name: Upload QML parity report, gaps and captures
         if: always()
         uses: actions/upload-artifact@v4
         with:

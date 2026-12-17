@@ -1,0 +1,14 @@
+{
+ "board": "17.7",
+ "states": [
+  {
+   "id": "route",
+   "node": "aDXY",
+   "drive": null,
+   "notRun": {
+    "need": "a fifth shell boot in the qml job: the world is written (ipc peekRoute 21 on a route item with three places) but the job has about 12 s of the 240 s budget left",
+    "why": "CI time budget, not a missing tool"
+   }
+  }
+ ]
+}
