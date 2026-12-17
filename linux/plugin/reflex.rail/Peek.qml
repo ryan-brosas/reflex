@@ -4,6 +4,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Rail.js" as Rail
+import "Tree.js" as Tree
 
 // Peek: the card under a waiting bead (Paper board 4). The question,
 // its choices on keycaps, "enter open terminal" and "esc close". The shell's
@@ -13,6 +14,16 @@ KeyboardPanel {
   id: panel
 
   property var rail: null
+
+  function treeJson() { return panel.loadedContent ? Tree.walkWindow(panel.loadedContent) : "[]" }
+  function syncTree() {
+    if (!rail) return
+    if (open) rail.addTree("peek", panel)
+    else rail.dropTree("peek", panel)
+  }
+  onOpenChanged: syncTree()
+  onRailChanged: syncTree()
+  Component.onDestruction: if (rail) rail.dropTree("peek", panel)
   property var strings: null
   property string fontFamily: Style.font.family
   property color foreground: Commons.Color.popups.text

@@ -4357,6 +4357,29 @@ Item {
     retry.start()
   }
 
+  property var treeOwners: ({})
+
+  function addTree(surface, owner) {
+    var next = {}
+    for (var k in treeOwners) next[k] = treeOwners[k]
+    next[surface] = owner
+    treeOwners = next
+  }
+
+  function dropTree(surface, owner) {
+    if (treeOwners[surface] !== owner) return
+    var next = {}
+    for (var k in treeOwners) if (k !== surface) next[k] = treeOwners[k]
+    treeOwners = next
+  }
+
+  function tree(surface) {
+    if (surface === "ask") return askBar.treeJson()
+    if (surface !== "rail" && surface !== "peek" && surface !== "inbox") return "refused"
+    var owner = treeOwners[surface]
+    return owner ? owner.treeJson() : "[]"
+  }
+
   function dump() {
     return JSON.stringify({
       build: build,
@@ -4641,6 +4664,7 @@ Item {
     target: "reflex.rail"
 
     function dump(): string { return root.dump() }
+    function tree(surface: string): string { return root.tree(surface) }
     function open(pane: string): string { return root.open(pane) ? "ok" : "refused" }
     // The update badge's click, for the e2e: which tool it started (or "all",
     // or "none" when nothing is behind).

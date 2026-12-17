@@ -3600,3 +3600,120 @@ test("every QML file loads in the shell: whole-pixel font sizes, and only items 
   }
   expect(bad).toEqual([])
 })
+
+const treeSource = fs.readFileSync(new URL("../Tree.js", import.meta.url), "utf8").replace(/^\.pragma library\s*/, "")
+const treeSandbox = { module: { exports: {} } }
+vm.runInNewContext(treeSource, treeSandbox, { filename: "Tree.js" })
+const Tree = treeSandbox.module.exports
+
+const rgba = (r, g, b, a = 1) => ({ r, g, b, a })
+const item = (props = {}, children = [], at = [0, 0]) => {
+  const it = { x: at[0], y: at[1], width: 10, height: 10, visible: true, opacity: 1, parent: null, children, ...props }
+  it.mapToItem = (_, x, y) => {
+    let sx = x + it.x
+    let sy = y + it.y
+    for (let p = it.parent; p; p = p.parent) {
+      sx += p.x
+      sy += p.y
+    }
+    return { x: sx, y: sy }
+  }
+  for (const c of children) c.parent = it
+  return it
+}
+const walked = (top, fn = "walk") => JSON.parse(Tree[fn](top))
+
+test("tree: one flat list, parent index, depth, scene geometry and visibility", () => {
+  const leaf = item({ width: 4, height: 6, visible: false }, [], [3, 5])
+  const mid = item({ opacity: 0.5 }, [leaf], [10, 20])
+  const root = item({ width: 200, height: 100 }, [mid, item()])
+  const out = walked(root)
+  expect(out.map((n) => [n.i, n.p, n.d])).toEqual([[0, -1, 0], [1, 0, 1], [2, 1, 2], [3, 0, 1]])
+  expect(out[2]).toMatchObject({ x: 13, y: 25, w: 4, h: 6, visible: false })
+  expect(out[0]).toMatchObject({ x: 0, y: 0, w: 200, h: 100, visible: true, opacity: 1, effOpacity: 1 })
+  expect(out[2].effOpacity).toBe(0.5)
+})
+
+test("tree: walk starts at the item, walkWindow starts at the top of its window", () => {
+  const inner = item({}, [], [1, 1])
+  item({ width: 300 }, [item({}, [inner])])
+  expect(walked(inner)).toHaveLength(1)
+  expect(walked(inner, "walkWindow")).toHaveLength(3)
+  expect(walked(inner, "walkWindow")[0].w).toBe(300)
+})
+
+test("tree: text, font, colour, border, radius, image source and shape paint", () => {
+  const label = item({ text: "Waiting", paintedWidth: 41.234, paintedHeight: 15, color: rgba(1, 0.5, 0), font: { pixelSize: 13, weight: 700, family: "Inter" } })
+  const box = item({ color: rgba(0, 0, 0, 0.25), radius: 6, border: { width: 1, color: rgba(1, 1, 1) } })
+  const icon = item({ source: "file:///usr/share/icons/a.svg?token=abc#frag" })
+  const shape = item({ fillColor: rgba(0, 1, 0), strokeColor: rgba(0, 0, 1) })
+  const out = walked(item({}, [label, box, icon, shape]))
+  expect(out[1]).toMatchObject({ text: "Waiting", painted: [41.23, 15], color: "#ff8000", px: 13, weight: 700, family: "Inter" })
+  expect(out[2]).toMatchObject({ color: "#000000 a0.25", radius: 6, borderW: 1, borderColor: "#ffffff" })
+  expect(out[3].source).toBe("file:///usr/share/icons/a.svg")
+  expect(out[4]).toMatchObject({ fill: "#00ff00", stroke: "#0000ff" })
+  expect(out[0].text).toBeUndefined()
+  expect(out[0].color).toBeUndefined()
+})
+
+test("tree: the objectName and the type name are kept", () => {
+  const it = item({ objectName: "beadRow", toString: () => "QQuickRectangle_QML_12(0x55d0c0)" })
+  expect(walked(it)[0]).toMatchObject({ name: "beadRow", type: "Rectangle" })
+  expect(walked(item({ toString: () => "Text_QMLTYPE_9(0x1)" }))[0].type).toBe("Text")
+})
+
+test("tree: text in a password or hidden field is redacted, geometry and style are kept", () => {
+  const field = item({ text: "hunter2", displayText: "*******", echoMode: 2, paintedWidth: 70, paintedHeight: 15, color: rgba(1, 1, 1), width: 120, height: 20, font: { pixelSize: 13, weight: 400, family: "Inter" } })
+  const noEcho = item({ text: "pin", echoMode: 1 })
+  const plain = item({ text: "visible", echoMode: 0 })
+  const hidden = item({ text: "seed", inputMethodHints: 0x1 | 0x2 })
+  const out = walked(item({}, [field, noEcho, plain, hidden]))
+  expect(out[1]).toMatchObject({ text: "[redacted]", redacted: true, painted: null, w: 120, h: 20, color: "#ffffff", px: 13 })
+  expect(out[1].displayText).toBeUndefined()
+  expect(out[2].text).toBe("[redacted]")
+  expect(out[3]).toMatchObject({ text: "visible" })
+  expect(out[3].redacted).toBeUndefined()
+  expect(out[4].text).toBe("[redacted]")
+  expect(JSON.stringify(out)).not.toContain("hunter2")
+  expect(JSON.stringify(out)).not.toContain("*******")
+})
+
+test("tree: an item named for a token, password, secret or key redacts its text and its children's", () => {
+  for (const name of ["token", "apiKey", "keyField", "passwordInput", "jevSecret", "api_key", "TokenBox", "credential"]) {
+    const child = item({ text: "child text" })
+    const out = walked(item({ objectName: name, text: "s3cret" }, [child]))
+    expect(out[0]).toMatchObject({ text: "[redacted]", redacted: true })
+    expect(out[1]).toMatchObject({ text: "[redacted]", redacted: true })
+    expect(JSON.stringify(out)).not.toContain("s3cret")
+  }
+})
+
+test("tree: names that only look alike keep their text", () => {
+  for (const name of ["keysCard", "monkey", "tokenizer", "beadRow", "passage", ""]) {
+    const out = walked(item({ objectName: name, text: "shown" }))
+    expect(out[0].text).toBe("shown")
+    expect(out[0].redacted).toBeUndefined()
+  }
+})
+
+test("tree: reading changes nothing and a repeat gives the same answer", () => {
+  const label = item({ text: "a", color: rgba(0, 0, 0), font: { pixelSize: 12, weight: 400, family: "x" } })
+  const root = item({}, [label])
+  const snap = () => JSON.stringify(root, (k, v) => (typeof v === "function" || k === "parent" ? undefined : v))
+  const before = snap()
+  const first = Tree.walk(root)
+  expect(Tree.walk(root)).toBe(first)
+  expect(snap()).toBe(before)
+})
+
+test("tree: a missing item is an empty list", () => {
+  expect(Tree.walk(null)).toBe("[]")
+  expect(Tree.walkWindow(undefined)).toBe("[]")
+})
+
+test("tree: Tree.js is a pragma library that every surface imports, and Service answers the tree IPC", () => {
+  const read = (f) => fs.readFileSync(new URL("../" + f, import.meta.url), "utf8")
+  expect(read("Tree.js").startsWith(".pragma library")).toBe(true)
+  for (const f of ["AskBar.qml", "Peek.qml", "Inbox.qml", "BarWidget.qml"]) expect(read(f)).toContain('import "Tree.js" as Tree')
+  expect(read("Service.qml")).toMatch(/function tree\(surface: string\): string/)
+})
