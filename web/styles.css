@@ -9021,3 +9021,39 @@ textarea.reel-reply-input {
 :root[data-posture="desktop"] .settings .setup-stat span { margin-top: 2px; font-size: 11px; line-height: 14px; color: rgba(240, 240, 243, 0.4); }
 :root[data-posture="desktop"] .settings .seg:has([data-roots-auto]) { width: 300px; border-radius: 12px; }
 :root[data-posture="desktop"] .settings .seg:has([data-roots-auto]) button { flex: 1; }
+
+/* Settings Permission Guard, Projects, Profiles and Phone as Paper boards 15f, 15g, 15i and 15j draw them.
+   Fixed sizes sit under the desktop posture, so the handheld Settings keeps its fluid rows. */
+.prof-save:empty { display: none; }
+.pref-empty { justify-content: flex-start; }
+.pref-empty svg { flex: none; color: var(--ink3); }
+:root[data-posture="desktop"] .settings .gate-pills { gap: 6px; margin-left: 0; }
+:root[data-posture="desktop"] .settings .gate-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 11px; background: none; font-size: 11.5px; line-height: 14px; color: var(--ink); }
+:root[data-posture="desktop"] .settings .gate-pill.off { background: rgba(255, 255, 255, 0.055); color: var(--ink2); }
+:root[data-posture="desktop"] .settings .gate-pill.on { background: rgba(61, 214, 140, 0.15); color: #3dd68c; }
+:root[data-posture="desktop"] .settings .gate-pill.shadow, :root[data-posture="desktop"] .settings .gate-pill.offline { background: rgba(255, 176, 33, 0.15); }
+:root[data-posture="desktop"] .settings .gate-pill svg { flex: none; }
+:root[data-posture="desktop"] .settings .gate-modes { display: flex; gap: 0; box-sizing: border-box; height: 38px; margin: 0 14px 12px; padding: 3px; border-radius: 12px; background: rgba(255, 255, 255, 0.055); }
+:root[data-posture="desktop"] .settings .gate-mode { flex: 1 1 0; display: flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 0; height: 32px; padding: 0; border: 0; border-radius: 9px; background: none; box-shadow: none; }
+:root[data-posture="desktop"] .settings .gate-mode { color: var(--ink2); }
+:root[data-posture="desktop"] .settings .gate-mode b { font-size: 13.5px; font-weight: 600; line-height: 18px; color: inherit; }
+:root[data-posture="desktop"] .settings .gate-mode[aria-pressed="true"] { background: #151518; box-shadow: none; color: var(--ink); }
+:root[data-posture="desktop"] .settings .gate-down-note { padding-top: 0; }
+:root[data-posture="desktop"] .settings [data-gate] > .prof-detail { padding: 12px 14px; line-height: 17px; color: var(--ink3); }
+:root[data-posture="desktop"] .settings .pref-empty { gap: 10px; padding: 16px 14px; }
+:root[data-posture="desktop"] .settings .pref-empty span { line-height: 17px; }
+:root[data-posture="desktop"] .settings .set-select-wrap:has(#newRoot) .set-select { box-sizing: border-box; width: 180px; min-width: 180px; background: #1c1c21; }
+:root[data-posture="desktop"] .settings .prof-tiles { display: flex; flex-wrap: wrap; gap: 0; box-sizing: border-box; margin: 14px 14px 0; padding: 3px; border-radius: 12px; background: rgba(255, 255, 255, 0.055); }
+:root[data-posture="desktop"] .settings .prof-tile { flex: 1 1 0; box-sizing: border-box; min-width: 72px; height: 32px; padding: 0 6px; border: 0; border-radius: 9px; background: none; box-shadow: none; font-size: 13.5px; line-height: 18px; color: var(--ink2); }
+:root[data-posture="desktop"] .settings .prof-tile.on { background: #151518; box-shadow: none; color: var(--ink); }
+:root[data-posture="desktop"] .settings .prof-detail { padding: 10px 14px 14px; line-height: 17px; }
+:root[data-posture="desktop"] .settings .group > .prof-detail:first-child { padding-top: 14px; padding-bottom: 10px; }
+:root[data-posture="desktop"] .settings .prof-place { gap: 12px; padding: 12px 14px; }
+:root[data-posture="desktop"] .settings .prof-place-main { gap: 2px; }
+:root[data-posture="desktop"] .settings .prof-place-name { display: flex; align-items: center; gap: 8px; font-size: 14.5px; line-height: 20px; }
+:root[data-posture="desktop"] .settings .prof-place-name .prof-dot { width: 8px; height: 8px; }
+:root[data-posture="desktop"] .settings .prof-place-state { display: block; font-size: 12.5px; line-height: 17px; }
+:root[data-posture="desktop"] .settings .prof-dot.off { background: #70707a; }
+:root[data-posture="desktop"] .settings .prof-cmd { box-sizing: border-box; height: 48px; margin: 0 14px 14px; padding: 0 12px; gap: 12px; border: 0; border-radius: 10px; background: #1c1c21; }
+:root[data-posture="desktop"] .settings .prof-cmd code { font: 12.5px/18px var(--mono); }
+:root[data-posture="desktop"] .settings .prof-cmd .btn { height: 28px; padding: 0 12px; }
