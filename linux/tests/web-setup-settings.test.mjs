@@ -600,6 +600,8 @@ test('Terminal pane wires fontsList, Terminal colours mode, Omarchy theme sync, 
   expect(html).toContain('JetBrains Mono')
   expect(html).toContain('Fira Code')
   expect(html).toContain('id="termThemeSearch"')
+  expect(html).toMatch(/<select class="set-select" data-term-font[^>]*>[\s\S]*?<\/select><span class="set-select-text"[^>]*>[^<]*<\/span><svg class="set-select-chev"/)
+  expect(html).toContain('class="pair-sw"')
   expect(html.indexOf('data-set-term="Omarchy"')).toBeLessThan(html.indexOf('data-set-term="Tokyo Night"'))
   expect(html).not.toContain('data-phone-keyboard-settings')
 
