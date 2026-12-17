@@ -38,6 +38,7 @@ Item {
   property color border: Commons.Color.menu.border
   readonly property color secondary: fade(foreground, 0.75)
   readonly property color muted: fade(foreground, 0.44)
+  readonly property color shortcutGrey: "#686163"
   readonly property color dim: fade(foreground, 0.52)
   readonly property color violet: Rail.colour("route")
   readonly property color amber: Rail.colour("waiting")
@@ -2765,7 +2766,7 @@ Item {
                   textFormat: Text.PlainText
                   text: entry.index < 9 ? "ctrl " + (entry.index + 1) : ""
                   opacity: entry.chosen || hover.containsMouse ? 1 : 0
-                  color: root.muted
+                  color: root.shortcutGrey
                   font.family: root.fontFamily
                   font.pixelSize: 11
                   font.bold: true
@@ -3504,11 +3505,11 @@ Item {
 
             // The keycap.
             Rectangle {
-              width: cap.implicitWidth + 10
+              width: cap.implicitWidth + 12
               height: 18
               color: root.fade(root.foreground, 0.16)
               border.width: 1
-              border.color: root.fade(root.foreground, 0.2)
+              border.color: root.fade(root.foreground, 0.28)
 
               Text {
                 id: cap

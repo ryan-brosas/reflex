@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
@@ -228,7 +229,8 @@ BarWidget {
   readonly property color popupText: Commons.Color.popups.text
   readonly property color popupSecondary: Qt.rgba(popupText.r, popupText.g, popupText.b, 0.75)
   // Ending an agent twice-armed is red (the Mac's CloseSessionButton).
-  readonly property color closeRed: "#E05252"
+  readonly property color closeRed: "#F25F66"
+  readonly property string closeButtonText: strings.t("menu.close").split(" ")[0]
 
   readonly property var menuBead: {
     if (menuPane === "") return null
@@ -651,7 +653,9 @@ BarWidget {
     property string label: ""
     property bool checked: false
     property bool dim: false
+    property bool armed: false
     property string hint: ""
+    property string pillText: ""
     property color tint: Commons.Color.popups.text
     signal picked()
     width: parent ? parent.width : 0
@@ -660,7 +664,7 @@ BarWidget {
 
     Rectangle {
       anchors.fill: parent
-      color: hit.containsMouse ? Style.hoverFillFor(root.popupText) : "transparent"
+      color: menuRow.armed ? Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.08) : hit.containsMouse ? Style.hoverFillFor(root.popupText) : "transparent"
     }
 
     Text {
@@ -680,7 +684,7 @@ BarWidget {
       id: labelText
       anchors.left: glyphText.right
       anchors.leftMargin: 10
-      anchors.right: checkText.visible ? checkText.left : hintText.visible ? hintText.left : parent.right
+      anchors.right: checkMark.visible ? checkMark.left : pill.visible ? pill.left : hintText.visible ? hintText.left : parent.right
       anchors.rightMargin: 10
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
@@ -692,17 +696,49 @@ BarWidget {
     }
 
     // The place a plain click runs (the Mac's check on the chosen item).
-    Text {
-      id: checkText
+    Item {
+      id: checkMark
       visible: menuRow.checked
+      width: 12
+      height: 12
       anchors.right: parent.right
       anchors.rightMargin: 10
       anchors.verticalCenter: parent.verticalCenter
-      textFormat: Text.PlainText
-      text: "\uf00c"
-      color: menuRow.tint
-      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-      font.pixelSize: Style.font.bodySmall
+
+      Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          strokeColor: menuRow.tint
+          strokeWidth: 1.6
+          fillColor: "transparent"
+          capStyle: ShapePath.RoundCap
+          joinStyle: ShapePath.RoundJoin
+          PathSvg { path: "M2.5 6.3L5 8.7L9.5 3.6" }
+        }
+      }
+    }
+
+    Rectangle {
+      id: pill
+      visible: menuRow.pillText !== ""
+      anchors.right: parent.right
+      anchors.rightMargin: 10
+      anchors.verticalCenter: parent.verticalCenter
+      width: pillLabel.implicitWidth + 16
+      height: 22
+      color: Qt.rgba(menuRow.tint.r, menuRow.tint.g, menuRow.tint.b, 0.85)
+
+      Text {
+        id: pillLabel
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: menuRow.pillText
+        color: "white"
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        font.bold: true
+      }
     }
 
     Text {
@@ -1671,6 +1707,8 @@ BarWidget {
         glyph: "\uf00d"
         label: root.menuArmed ? strings.t("menu.closeArmed") : strings.t("menu.close")
         hint: root.menuArmed ? "" : strings.t("menu.closeTwice")
+        pillText: root.menuArmed ? root.closeButtonText : ""
+        armed: root.menuArmed
         tint: root.menuArmed ? root.closeRed : root.popupText
         onPicked: root.closeAgent()
       }
@@ -1679,11 +1717,14 @@ BarWidget {
         visible: root.menuArmed
         x: 36
         width: parent.width - 46
-        bottomPadding: 8
+        topPadding: 4
+        bottomPadding: 4
+        lineHeight: 15
+        lineHeightMode: Text.FixedHeight
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         text: strings.t("menu.closeNote")
-        color: root.closeRed
+        color: root.popupSecondary
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.bodySmall
       }
