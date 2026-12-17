@@ -802,7 +802,7 @@
   }
   const glyph = (s) => `<span class="g ${s}"><i></i></span>`
   const capFirstLetter = (s) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '')
-  const chev = `<svg class="chev" viewBox="0 0 8 13" fill="none"><path d="m1.5 1.5 5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  const chev = `<svg class="chev" viewBox="0 0 14 14" fill="none"><path d="m5 2.5 4.5 4.5L5 11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`
   const xIcon = `<svg width="11" height="11" viewBox="0 0 11 11"><path d="m1.5 1.5 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`
   const machineOf = (a) => a.machine || (a.pane && a.pane.includes('/') ? a.pane.split('/')[0] : '')
 
@@ -2711,6 +2711,15 @@
     el.dataset.sig = html
   }
 
+  function askLines(ask) {
+    if (!ask || !ask.question) return ''
+    const code = String(ask.code || '')
+      .replace(/\\\s*\n\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return code ? `${ask.question}\n${code}` : ask.question
+  }
+
   function renderAgentsParts() {
     const s = state
     const qs = s.inbox.filter(asks)
@@ -2724,13 +2733,13 @@
       needsHtml += qs
         .map((i) => {
           const pend = s.pending.find((p) => p.item === i.id)
-          const g = gist(i.body)
           const ask = askViewOf(i)
+          const g = askLines(ask) || gist(i.body)
           const ag = s.agents.find((a) => a.pane === i.pane)
           const hLogo = ag ? harnessLogoTile(ag.kind, true) : harnessLogoTile((i.agent || '').split(' · ')[0], true)
           return `<div class="q${i.kind === 'route' ? ' route' : ''}${fresh('q' + i.id)}">
             <div class="head">${glyph(i.kind === 'route' ? 'route' : 'blocked')}${hLogo}
-              <div class="who"><b>${esc(i.title || i.agent)}</b><span>${esc(i.agent)}</span></div>
+              <div class="who"><b>${esc((ag && ag.title) || i.title || i.agent)}</b><span>${esc(i.agent)}</span></div>
               ${i.pane ? `<button type="button" class="open" data-open="${esc(i.pane)}">Open</button>` : ''}
               <button type="button" class="x" data-dismiss="${i.id}" aria-label="Dismiss">${xIcon}</button>
             </div>
@@ -2803,6 +2812,7 @@
         }
       }
       if (machines.length > 0) {
+        if (filtersHtml) filtersHtml += '<span class="filter-sep" aria-hidden="true"></span>'
         filtersHtml += `<button type="button" class="pill" data-fmachine="all" aria-pressed="${filterMachine === 'all'}">${linuxHubHere() ? 'All machines' : 'All Macs'}</button>`
         filtersHtml += `<button type="button" class="pill" data-fmachine="local" aria-pressed="${filterMachine === 'local'}">${linuxHubHere() ? 'This desktop' : 'This Mac'}</button>`
         for (const m of machines) {
@@ -2812,6 +2822,7 @@
       // Mac EdgeStrip: past eight agents the strip narrows the list by state,
       // each chip counted ("All 14", "Working 3", "Waiting 1", "Idle 8").
       if (s.agents.length > 8) {
+        if (filtersHtml) filtersHtml += '<span class="filter-break" aria-hidden="true"></span>'
         filtersHtml += `<button type="button" class="pill" data-fstatus="all" aria-pressed="${filterStatus === 'all'}">All ${s.agents.length}</button>`
         for (const k of ['blocked', 'working', 'done', 'idle']) {
           const n = s.agents.filter((a) => norm(a.status) === k).length
@@ -2978,7 +2989,7 @@
     } else if (!qs.length && s.agents.length) {
       bodyHtml += `<div class="section"><div class="group allclear">
         <svg width="22" height="22" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="10" stroke="currentColor" stroke-width="1.6"/><path d="m6.5 11.2 3 3 6-6.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <div><b>Nothing is waiting for you</b><span>When an agent asks or posts, it shows here.</span></div>
+        <div><b>All clear</b><span>Nothing is waiting for you.</span></div>
       </div></div>`
     }
 
@@ -7639,9 +7650,9 @@
     eye: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
     eyeOff: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`,
     film: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M17 9h5M2 15h5M17 15h5"/></svg>`,
-    photo: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/></svg>`,
+    photo: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-11 9"/></svg>`,
     audio: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 8v8M16 7v10M4 11v2M20 10v4"/></svg>`,
-    doc: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+    doc: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
     extLink: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
     copy: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     bubbleFill: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6.2l-3.6 3.2A.8.8 0 0 1 9 20.6V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>`,
@@ -7663,6 +7674,12 @@
   const isDecisionAttachment = (post, m) => post?.kind === 'decision' && m?.kind === 'image'
   const postVisuals = (post) => postMedia(post).filter((m) => isRichMedia(m) && !isDecisionAttachment(post, m))
   const postFiles = (post) => postMedia(post).filter((m) => m.kind === 'file' || isDecisionAttachment(post, m))
+  const postSubpath = (post) => {
+    const parts = String(post.cwd || '').split('/').filter(Boolean)
+    const at = post.project ? parts.indexOf(post.project) : -1
+    return at < 0 ? '' : parts.slice(at + 1).join('/')
+  }
+  const reelSubmeta = (post, mach, here) => [post.project, postSubpath(post), mach || here].filter(Boolean)
   const reelByline = (post, authorName) => {
     const who = post.authorKind || authorName
     return post.project && !who.includes(' · ') ? `${who} · ${post.project}` : who
@@ -8108,7 +8125,10 @@
         </section>
       </div>`
 
-    const metaBits = [post.project || null, mach || null, post.userReason || null].filter(Boolean).map(esc).join(' · ')
+    const metaBits = [...(isOpen ? reelSubmeta(post, mach, linuxHubHere() ? 'This desktop' : 'This Mac') : []), post.userReason || null]
+      .filter(Boolean)
+      .map(esc)
+      .join(' · ')
     const displayTitle = cleanDisplayTitle(post.title, bodyText)
 
     return `<div class="reel-rail" aria-label="Post actions">${mediaCapsuleHtml}${railBtns.join('')}</div>
