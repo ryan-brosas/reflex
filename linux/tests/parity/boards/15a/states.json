@@ -1,0 +1,15 @@
+{
+ "board": "15a",
+ "states": [
+  {
+   "id": "window",
+   "node": "a4JE",
+   "drive": {
+    "pane": "general",
+    "vw": 1420,
+    "vh": 900,
+    "actions": []
+   }
+  }
+ ]
+}

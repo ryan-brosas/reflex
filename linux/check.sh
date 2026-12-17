@@ -123,6 +123,15 @@ for f in \
   node --check "$f"
 done
 
+step "parity scorer syntax checks"
+for f in \
+  linux/tests/parity/parity.mjs \
+  linux/tests/parity/equivalence.mjs \
+  linux/tests/parity/lib/*.mjs \
+  linux/tests/parity/adapters/*.mjs; do
+  node --check "$f"
+done
+
 step "linux shell unit tests"
 # install.sh ships these 755, and `linux/bin/reflex` only runs a sibling
 # (reflex-profiles, reflex-settings) it can execute, so the checkout has to
