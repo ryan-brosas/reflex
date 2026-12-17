@@ -5920,8 +5920,8 @@
   const KEPT_GENERAL = [
     '~/.local/share/reflex/settings.json (awakeMode, awakeBattery, awakeDisplay, startCore)',
     'reflex-awake holds a logind inhibitor lock',
-    '`systemctl --user status reflexd`',
-    '`journalctl --user -u reflexd`',
+    'systemctl --user status reflexd',
+    'journalctl --user -u reflexd',
   ]
 
   const KEPT_RAIL = [
@@ -6330,7 +6330,7 @@
       h += `<div class="section" data-general-daemon data-general-settings><div class="label">Reflex</div><div class="group">
         <div class="pref-row">
           <div class="daemon-id"><span><b class="daemon-head">${glyph(dr.tone)}${esc(dr.title)}</b><span>${esc(dr.detail)}</span></span></div>
-          <div style="display:flex;gap:6px">
+          <div style="display:flex;gap:8px">
             <button type="button" class="btn sm" data-daemon="log"${daemonBusy || daemonLogBusy ? ' disabled' : ''}>${daemonLogBusy ? 'Loading…' : 'Open log'}</button>
             <button type="button" class="btn sm" data-daemon="restart"${daemonBusy ? ' disabled' : ''}>${daemonBusy ? 'Restarting…' : 'Restart'}</button>
           </div>
@@ -6371,7 +6371,7 @@
             [50, 'At 50%'],
           ], awakeBatteryVal, {disabled: noBattery || savesDown()})}${rowSaveHtml('awakeBattery')}</div>
         </div>
-        <div class="pref-row"><div><b>Keep the screen on too</b><span>Holds the screen from idling while Reflex holds the desktop awake, through Omarchy's idle toggle, and puts it back when Reflex lets go.</span></div>
+        <div class="pref-row"><div><b>Keep the screen on too</b><span>Asks the system not to idle. Omarchy may still dim and lock the screen on its own timer.</span></div>
           <div class="pref-ctl">${swToggleHtml('data-setting-toggle="awakeDisplay"', awakeDisplayOn, {disabled: savesDown(), label: 'Keep the screen on too'})}${rowSaveHtml('awakeDisplay')}</div>
         </div>
       </div><div class="awake-foot"><svg class="awake-foot-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/></svg><span data-awake-foot>${esc(awakeText(awakeState))}</span></div></div>`
