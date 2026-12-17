@@ -114,6 +114,27 @@ KeyboardPanel {
     else if (id === "quit") rail.quitReflex()
   }
 
+  component MachineChip: Rectangle {
+    property string label: ""
+    width: chipLabel.implicitWidth + 12
+    height: 16
+    radius: Style.cornerRadius > 0 ? 3 : 0
+    color: panel.tint(panel.teal, 0.18)
+    border.width: 0.5
+    border.color: panel.tint(panel.teal, 0.4)
+
+    Text {
+      id: chipLabel
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: parent.label
+      color: panel.teal
+      font.family: panel.fontFamily
+      font.pixelSize: 10
+      font.bold: true
+    }
+  }
+
   component MenuGap: Item {
     width: parent ? parent.width : 0
     height: 11
@@ -526,9 +547,9 @@ KeyboardPanel {
         width: parent.width
         height: 30
         radius: Style.cornerRadius > 0 ? 6 : 0
-        color: panel.tint(panel.foreground, 0.07)
+        color: "transparent"
         border.width: 1
-        border.color: panel.tint(panel.foreground, 0.16)
+        border.color: panel.tint(panel.foreground, 0.2)
 
         TextInput {
           id: filterField
@@ -838,21 +859,30 @@ KeyboardPanel {
               required property var modelData
               required property int index
               width: parent.width
-              spacing: 2
+              spacing: 0
 
-              Text {
+              Item {
                 visible: !!rowWrap.modelData.sectionHeader
                 width: parent.width
-                leftPadding: 4
-                topPadding: rowWrap.index > 0 ? 4 : 0
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                text: rowWrap.modelData.sectionHeader ? String(rowWrap.modelData.sectionHeader).toUpperCase() : ""
-                color: Commons.Color.accent
-                font.family: panel.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
-                font.letterSpacing: 0.7
+                height: rowWrap.index > 0 ? 16 : 14
+
+                Text {
+                  y: rowWrap.index > 0 ? 2 : 0
+                  width: parent.width
+                  height: 14
+                  leftPadding: 4
+                  verticalAlignment: Text.AlignVCenter
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  lineHeightMode: Text.FixedHeight
+                  lineHeight: 14
+                  text: rowWrap.modelData.sectionHeader ? String(rowWrap.modelData.sectionHeader).toUpperCase() : ""
+                  color: Commons.Color.accent
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                  font.letterSpacing: 0.7
+                }
               }
 
               Item {
@@ -865,10 +895,11 @@ KeyboardPanel {
                 readonly property string bgId: Rail.bgSession(rowData.pane)
                 readonly property bool hasActions: bgId !== "" || rowData.type === "stopped"
                 readonly property real removeSpace: hasActions ? 132 : 0
+                readonly property bool agentLike: rowData.type === "agent" || rowData.type === "bg" || rowData.type === "stopped"
                 readonly property int indent: rowData.type === "agent" && typeof rowData.depth === "number" && rowData.depth > 0
                   ? Math.min(Rail.MAX_DEPTH, rowData.depth) * 16 : 0
                 width: parent.width
-                height: Math.max(24, rowTexts.implicitHeight + 16)
+                height: agentLike ? Math.max(40, rowTexts.implicitHeight + 7) : Math.max(24, rowTexts.implicitHeight + 16)
                 opacity: rowData.gone ? 0.4 : 1
 
                 Rectangle {
@@ -894,7 +925,7 @@ KeyboardPanel {
                 Bead {
                   id: rowMark
                   x: rowItem.indent
-                  y: 11
+                  y: rowItem.agentLike ? Math.round((rowItem.height - 12) / 2) : 11
                   width: 12
                   height: 12
                   mark: rowItem.rowData.mark
@@ -906,30 +937,46 @@ KeyboardPanel {
                 Column {
                   id: rowTexts
                   x: 22 + rowItem.indent
-                  y: 8
+                  y: rowItem.agentLike ? (rowItem.height - implicitHeight) / 2 : 8
                   width: Math.max(0, parent.width - 22 - rowItem.indent - rowItem.removeSpace)
-                  spacing: 2
+                  spacing: rowItem.agentLike ? 1 : 2
 
-                  // An agent's own title comes first, its state under it.
-                  Text {
-                    visible: (rowItem.rowData.type === "agent" || rowItem.rowData.type === "bg" || rowItem.rowData.type === "stopped") && rowItem.rowData.title !== ""
+                  // An agent's own title comes first with its machine chip beside
+                  // it, its state under it (boards 11 and 17.8).
+                  Row {
+                    visible: rowItem.agentLike && rowItem.rowData.title !== ""
                     width: parent.width
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
-                    text: rowItem.rowData.title
-                    color: rowItem.rowData.type === "stopped" ? panel.muted : panel.foreground
-                    font.family: panel.fontFamily
-                    font.pixelSize: Style.font.body
-                    font.bold: true
+                    spacing: 6
+
+                    Text {
+                      width: Math.min(implicitWidth, Math.max(0, parent.width - (titleChip.visible ? titleChip.width + 6 : 0)))
+                      height: 17
+                      verticalAlignment: Text.AlignVCenter
+                      textFormat: Text.PlainText
+                      elide: Text.ElideRight
+                      lineHeightMode: Text.FixedHeight
+                      lineHeight: 17
+                      text: rowItem.rowData.title
+                      color: rowItem.rowData.type === "stopped" ? panel.secondary : panel.foreground
+                      font.family: panel.fontFamily
+                      font.pixelSize: Style.font.body
+                      font.bold: true
+                    }
+
+                    MachineChip {
+                      id: titleChip
+                      visible: rowItem.rowData.machine !== ""
+                      anchors.verticalCenter: parent.verticalCenter
+                      label: rowItem.rowData.machine
+                    }
                   }
 
-                  // "agent · what · folder", the machine chip and the age. A note's
-                  // own line is its title, so it is drawn as one (board 11).
+                  // "agent · what · folder" and the age; a post's or note's machine
+                  // chip follows its head. A note's own line is its title, so it is
+                  // drawn as one (board 11).
                   Item {
                     width: parent.width
-                    height: 18
+                    height: rowItem.agentLike ? 15 : 18
                     visible: rowItem.rowData.head !== ""
 
                     Text {
@@ -944,35 +991,21 @@ KeyboardPanel {
                       font.pixelSize: 11
                     }
 
-                    Rectangle {
+                    MachineChip {
                       id: rowChip
-                      visible: rowItem.rowData.machine !== ""
-                      anchors.right: rowAge.visible ? rowAge.left : parent.right
-                      anchors.rightMargin: 6
+                      visible: !rowItem.agentLike && rowItem.rowData.machine !== ""
+                      anchors.left: rowHead.right
+                      anchors.leftMargin: 6
                       anchors.verticalCenter: parent.verticalCenter
-                      width: rowChipText.implicitWidth + 8
-                      height: 14
-                      radius: Style.cornerRadius > 0 ? 3 : 0
-                      color: "transparent"
-                      border.width: 1
-                      border.color: panel.tint(panel.teal, 0.5)
-
-                      Text {
-                        id: rowChipText
-                        anchors.centerIn: parent
-                        textFormat: Text.PlainText
-                        text: rowItem.rowData.machine
-                        color: panel.teal
-                        font.family: panel.fontFamily
-                        font.pixelSize: 10
-                      }
+                      label: rowItem.rowData.machine
                     }
 
                     Text {
+                      id: rowHead
+                      readonly property real room: Math.max(0, parent.width - (rowAge.visible ? rowAge.width + 6 : 0) - (rowChip.visible ? rowChip.width + 6 : 0))
                       anchors.left: parent.left
-                      anchors.right: rowChip.visible ? rowChip.left : rowAge.visible ? rowAge.left : parent.right
-                      anchors.rightMargin: 6
                       anchors.verticalCenter: parent.verticalCenter
+                      width: rowChip.visible ? Math.min(implicitWidth, room) : room
                       textFormat: Text.PlainText
                       elide: Text.ElideRight
                       text: rowItem.rowData.head

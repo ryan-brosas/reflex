@@ -3717,3 +3717,54 @@ test("tree: Tree.js is a pragma library that every surface imports, and Service 
   for (const f of ["AskBar.qml", "Peek.qml", "Inbox.qml", "BarWidget.qml"]) expect(read(f)).toContain('import "Tree.js" as Tree')
   expect(read("Service.qml")).toMatch(/function tree\(surface: string\): string/)
 })
+
+const loadInbox = () => {
+  const src = (f) => fs.readFileSync(new URL("../" + f, import.meta.url), "utf8")
+    .replace(/^\.pragma library\s*/, "")
+    .replace(/^\.import "Rail\.js" as Rail\s*$/m, "")
+  const box = { module: { exports: {} }, Rail }
+  vm.runInNewContext(src("Inbox.js"), box, { filename: "Inbox.js" })
+  return box.module.exports
+}
+
+const twelve = () => {
+  const mk = (pane, status, cwd) => agent(pane, status, { cwd, title: pane })
+  const agents = [
+    mk("t10", "blocked", "/home/u/reflex"), mk("t3", "working", "/home/u/reflex"),
+    mk("t11", "working", "/home/u/api"), mk("t4", "done", "/home/u/reflex")
+  ]
+  for (let i = 0; i < 8; i++) agents.push(mk("t" + (20 + i), "idle", "/home/u/misc" + i))
+  return { now: 1_700_000_000_000, agents, inbox: [] }
+}
+
+test("inbox I2: past 8 agents the All list is flat, waiting first, until a state chip narrows it", () => {
+  const Inbox = loadInbox()
+  const state = twelve()
+  const ord = state.agents.map((a) => a.pane)
+  const flat = plain(Inbox.rows({ tab: "agents", state, ord }))
+  expect(flat.map((r) => r.pane)).toEqual(["t10", "t3", "t11", "t4", "t20", "t21", "t22", "t23", "t24", "t25", "t26", "t27"])
+  expect(flat.map((r) => r.sectionHeader).filter(Boolean)).toEqual([])
+  expect(flat.every((r) => r.depth === 0)).toBe(true)
+
+  const working = plain(Inbox.rows({ tab: "agents", state, ord, stateFilter: "working" }))
+  expect(working.map((r) => r.pane)).toEqual(["t3", "t11"])
+  const sameFolder = { ...state, agents: state.agents.map((a) => a.pane === "t11" ? { ...a, cwd: "/home/u/reflex" } : a) }
+  const grouped = plain(Inbox.rows({ tab: "agents", state: sameFolder, ord, stateFilter: "working" }))
+  expect(grouped.map((r) => r.sectionHeader)).toEqual(["reflex", ""])
+})
+
+test("inbox I2: eight agents or fewer keep their folder groups", () => {
+  const Inbox = loadInbox()
+  const state = twelve()
+  state.agents = state.agents.slice(0, 8)
+  const rows = plain(Inbox.rows({ tab: "agents", state, ord: state.agents.map((a) => a.pane) }))
+  expect(rows.map((r) => r.sectionHeader).filter(Boolean)).toEqual(["reflex", "Other"])
+})
+
+test("inbox I2: a typed filter on a long list stays flat and keeps the state order", () => {
+  const Inbox = loadInbox()
+  const state = twelve()
+  const rows = plain(Inbox.rows({ tab: "agents", state, ord: state.agents.map((a) => a.pane), filter: "reflex" }))
+  expect(rows.map((r) => r.pane)).toEqual(["t10", "t3", "t4"])
+  expect(rows.every((r) => r.sectionHeader === "")).toBe(true)
+})

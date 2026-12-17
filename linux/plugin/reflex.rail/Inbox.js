@@ -498,9 +498,13 @@ function buildAgentRow(a, state, byPane, projects, w, gone) {
   return row
 }
 
+function liveAgents(state) {
+  return state && Array.isArray(state.agents) ? state.agents.filter(function (a) { return a && Rail.validPane(a.pane) }) : []
+}
+
 // State filter chips shown when total live agents exceed CHIPS_FROM (EdgeStrip.swift:1285).
 function agentChips(state, stateFilter, w) {
-  var list = state && Array.isArray(state.agents) ? state.agents.filter(function (a) { return a && Rail.validPane(a.pane) }) : []
+  var list = liveAgents(state)
   if (list.length <= CHIPS_FROM) return []
   var words = w || {}
   var sf = String(stateFilter || "")
@@ -651,6 +655,17 @@ function stoppedAgentRows(stoppedList, filter, stateFilter, w, opts) {
   return out.filter(matches(filter))
 }
 
+// Past CHIPS_FROM agents, All is one list with the waiting agent first (board
+// 17.8); a state chip brings the folder groups back for the agents it keeps.
+function flatByState(groups) {
+  var out = []
+  groups.forEach(function (g) { g.rows.forEach(function (r) { r.depth = 0; out.push({ row: r, at: out.length }) }) })
+  out.sort(function (x, y) {
+    return AGENT_STATES.indexOf(x.row.mark) - AGENT_STATES.indexOf(y.row.mark) || x.at - y.at
+  })
+  return out.map(function (x) { return x.row })
+}
+
 // Board 11's All agents rows: folder-grouped live agents (with 6 s SteadyRows
 // grace), stopped agents, and claude --bg sessions.
 function agentRows(state, ord, filter, w, pasts, opts) {
@@ -681,6 +696,7 @@ function agentRows(state, ord, filter, w, pasts, opts) {
       visibleGroups.push({ folder: grp.folder, rows: rowsInGroup })
     }
   }
+  if (liveAgents(state).length > CHIPS_FROM && sf === "") visibleGroups = [{ folder: null, rows: flatByState(visibleGroups) }]
   var hasMulti = visibleGroups.some(function (vg) { return vg.folder !== null })
   var out = []
   for (var vg = 0; vg < visibleGroups.length && out.length < MAX_ROWS; vg++) {
@@ -756,7 +772,7 @@ function counts(state, postList, pasts, stopped) {
     if (list[i].kind === "ready") ready++
     else if (list[i].kind === "note") notesN++
   }
-  var live = state && Array.isArray(state.agents) ? state.agents.filter(function (x) { return x && Rail.validPane(x.pane) }).length : 0
+  var live = liveAgents(state).length
   var bgCount = bgAgentRows(pasts, "", {}).length
   var stoppedCount = Array.isArray(stopped) ? stopped.length : 0
   var open = Array.isArray(postList) ? Math.min(postList.length, MAX_POSTS) : 0
