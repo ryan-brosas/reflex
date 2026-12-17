@@ -54,7 +54,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The Qt Omarchy runs. Ubuntu's older Qt rejects QML the rail ships with.
-    container: archlinux:latest
+    container:
+      image: archlinux:latest
+      options: --shm-size=1g
     steps:
       - name: Install Qt 6 declarative, WebSockets, Quickshell, sway, and what the Ask bar parity run needs
         run: pacman -Syu --noconfirm --needed qt6-declarative qt6-websockets quickshell xorg-server-xvfb sway curl tar git nodejs jq grim ttf-liberation ttf-jetbrains-mono-nerd
@@ -98,7 +100,7 @@ jobs:
         env:
           REQUIRE_PARITY: "1"
           PARITY_KIND: qml
-          PARITY_JOBS: "2"
+          PARITY_JOBS: "1"
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
