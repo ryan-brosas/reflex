@@ -6,11 +6,13 @@ import vm from 'node:vm'
 const APP_SRC = fs.readFileSync(path.resolve(import.meta.dir, '../../web/app.js'), 'utf8')
 const start = APP_SRC.indexOf('  const isRichMedia = ')
 const end = APP_SRC.indexOf('  function fmtMediaTime(')
+expect(start).toBeGreaterThanOrEqual(0)
+expect(end).toBeGreaterThan(start)
 const block = APP_SRC.slice(start, end)
 const ctx = {}
 vm.createContext(ctx)
-vm.runInContext(`${block}\nthis.api = {postVisuals, postFiles, reelByline}`, ctx)
-const {postVisuals, postFiles, reelByline} = ctx.api
+vm.runInContext(`${block}\nthis.api = {postVisuals, postFiles, reelByline, reelSubmeta}`, ctx)
+const {postVisuals, postFiles, reelByline, reelSubmeta} = ctx.api
 
 const img = {kind: 'image', path: '/m/left.png'}
 const clip = {kind: 'video', path: '/m/clip.mp4'}
@@ -51,4 +53,17 @@ test('the byline falls back to the agent name without a harness', () => {
   expect(reelByline({authorName: 'lane-rail', project: 'reflex'}, 'lane-rail')).toBe('lane-rail · reflex')
   expect(reelByline({authorName: 'pi · box'}, 'pi · box')).toBe('pi · box')
   expect(reelByline({authorKind: 'codex'}, 'Agent')).toBe('codex')
+})
+
+test('the submeta reads project, folder inside it, then the machine', () => {
+  const post = {project: 'reflex', cwd: '/home/me/code/reflex/linux/plugin'}
+  expect(reelSubmeta(post, '', 'This desktop')).toEqual(['reflex', 'linux/plugin', 'This desktop'])
+  expect(reelSubmeta(post, 'vps', 'This desktop')).toEqual(['reflex', 'linux/plugin', 'vps'])
+})
+
+test('the submeta drops the folder at the top of the project and when the project is unknown', () => {
+  expect(reelSubmeta({project: 'reflex', cwd: '/home/me/code/reflex'}, '', 'This Mac')).toEqual(['reflex', 'This Mac'])
+  expect(reelSubmeta({project: 'api', cwd: '/home/me/api/packages/api'}, '', 'This Mac')).toEqual(['api', 'packages/api', 'This Mac'])
+  expect(reelSubmeta({project: '', cwd: '/home/me/x'}, '', 'This Mac')).toEqual(['This Mac'])
+  expect(reelSubmeta({project: 'reflex', cwd: '/srv/other'}, '', 'This Mac')).toEqual(['reflex', 'This Mac'])
 })

@@ -420,9 +420,11 @@ async function run() {
     assert.ok(!text().includes('Needs you'), 'no Needs you wording')
     const opts = app.els.get('shell').querySelectorAll('.opt')
     assert.equal(opts.length, 2, 'both choices render')
-    assert.ok(opts[1].querySelector('.detail'), 'long choice splits into a short label and a detail line')
+    assert.equal(opts[1].getAttribute('title'), 'for npm test commands in ~/code/api', 'long choice keeps its detail as the pill tooltip')
+    assert.ok(!opts[1].querySelector('.detail'), 'the pill holds a short label and no detail line')
     app.pushState({agents: [{pane: 'a1', kind: 'claude', status: 'idle', cwd: '/home/me/x', title: 'a1'}], inbox: []})
-    assert.ok(text().includes('Nothing is waiting for you'), 'all clear copy')
+    assert.ok(text().includes('All clear'), 'all clear title')
+    assert.ok(text().includes('Nothing is waiting for you.'), 'all clear line')
     const down = await bootApp({herdr: false})
     assert.ok(down.els.get('shell').textContent.includes("hc isn't running"), 'hc down chip')
   }
