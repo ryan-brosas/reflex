@@ -1,0 +1,48 @@
+{
+ "config": {
+  "harness": "pi"
+ },
+ "state": {
+  "agents": [
+   {
+    "pane": "vps/t6",
+    "name": "",
+    "kind": "hermes",
+    "status": "blocked",
+    "cwd": "$HOME/jev-plugin-restore",
+    "title": "jev-plugin-restore",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   }
+  ],
+  "inbox": [
+   {
+    "id": 12,
+    "kind": "ask",
+    "pane": "vps/t6",
+    "agent": "hermes · jev-plugin-restore",
+    "ago": 305,
+    "body": " Ready to restore the jev plugins on vps? This stops hermes-gateway, copies 3 plugins into ~/.hermes/plugins, rewrites config.yaml (your keys stay), runs hermes doctor, then starts the gateway again. If doctor fails I roll back to the 09:12 snapshot and leave the gateway stopped so you can look at it before anything else changes, and I write what happened to ~/.hermes/restore.log so the next run knows where it stopped and which plugin broke.\n ❯ 1. Yes, run it\n   2. No",
+    "options": [
+     {
+      "key": "1",
+      "label": "Yes, run it"
+     },
+     {
+      "key": "2",
+      "label": "No"
+     }
+    ]
+   }
+  ]
+ },
+ "answer": {
+  "/api/pane": {
+   "ok": true,
+   "text": " Ready to restore the jev plugins on vps? This stops hermes-gateway, copies 3 plugins into ~/.hermes/plugins, rewrites config.yaml (your keys stay), runs hermes doctor, then starts the gateway again. If doctor fails I roll back to the 09:12 snapshot and leave the gateway stopped so you can look at it before anything else changes, and I write what happened to ~/.hermes/restore.log so the next run knows where it stopped and which plugin broke.\n ❯ 1. Yes, run it\n   2. No\n"
+  }
+ }
+}

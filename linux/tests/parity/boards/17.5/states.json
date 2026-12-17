@@ -1,0 +1,72 @@
+{
+ "board": "17.5",
+ "states": [
+  {
+   "id": "dots3",
+   "node": "aD2O",
+   "drive": {
+    "surface": "peek",
+    "world": "dots3",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "peek",
+      "t1",
+      "HEADLESS-1"
+     ]
+    ],
+    "waitMs": 500,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "dots3-tab",
+   "node": "aD5A",
+   "drive": {
+    "surface": "peek",
+    "world": "dots3",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "peek",
+      "t1",
+      "HEADLESS-1"
+     ],
+     [
+      "sleep",
+      0.5
+     ],
+     [
+      "ipc",
+      "nextPeek",
+      "1"
+     ]
+    ],
+    "waitMs": 1200,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  }
+ ]
+}

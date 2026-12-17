@@ -23,8 +23,18 @@ export function loadWorld(file, home = process.env.HOME || '') {
   try { return JSON.parse(expandHome(readFileSync(file, 'utf8'), home)) } catch { return {} }
 }
 
+export function stamp(value, now) {
+  if (Array.isArray(value)) return value.map((v) => stamp(v, now))
+  if (!value || typeof value !== 'object') return value
+  const out = {}
+  for (const [k, v] of Object.entries(value)) if (k !== 'ago') out[k] = stamp(v, now)
+  if (typeof value.ago === 'number') out.at = now - value.ago * 1000
+  return out
+}
+
 export function stateOf(world) {
-  return {...EMPTY_STATE, ...(world.state || {}), now: Date.now()}
+  const now = Date.now()
+  return stamp({...EMPTY_STATE, ...(world.state || {}), now}, now)
 }
 
 export function foldersOf(world, query) {
@@ -34,9 +44,10 @@ export function foldersOf(world, query) {
   return (f.byQ && f.byQ[query]) || f.all || DEFAULTS['/api/folders']
 }
 
-export function answerFor(world, method, path, query) {
+export function answerFor(world, method, path, query, id = '') {
   if (world.offline) return {status: 502, wait: 0, body: ''}
   if (world.fail && world.fail[path]) return {status: world.fail[path][0], wait: 0, body: world.fail[path][1]}
+  if (world.answer && id && world.answer[path + '?id=' + id]) return {status: 200, wait: 0, body: world.answer[path + '?id=' + id]}
   if (world.answer && world.answer[path]) return {status: 200, wait: 0, body: world.answer[path]}
   if (method === 'GET' && path === '/api/config') return {status: 200, wait: world.configMs || 0, body: {...DEFAULTS[path], ...(world.config || {})}}
   if (method === 'GET' && path === '/api/folders') return {status: 200, wait: 0, body: foldersOf(world, query)}
@@ -76,10 +87,10 @@ export function start({world: worldFile, log, port = 0, home = process.env.HOME 
       const url = new URL(req.url, 'http://127.0.0.1')
       const body = Buffer.concat(chunks).toString()
       appendFileSync(log + '/requests.jsonl', JSON.stringify({at: Date.now(), method: req.method, path: url.pathname, body: req.method === 'GET' ? undefined : body.slice(0, 2000)}) + '\n')
-      const a = answerFor(loadWorld(worldFile, home), req.method, url.pathname, url.searchParams.get('q') || '')
+      const a = answerFor(loadWorld(worldFile, home), req.method, url.pathname, url.searchParams.get('q') || '', url.searchParams.get('id') || '')
       setTimeout(() => {
         res.writeHead(a.status, {'content-type': 'application/json'})
-        res.end(typeof a.body === 'string' ? a.body : JSON.stringify(a.body))
+        res.end(typeof a.body === 'string' ? a.body : JSON.stringify(stamp(a.body, Date.now())))
       }, a.wait)
     })
   })

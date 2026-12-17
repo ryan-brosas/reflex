@@ -1,0 +1,171 @@
+{
+ "board": "11",
+ "states": [
+  {
+   "id": "for-you",
+   "node": "a31X",
+   "drive": {
+    "surface": "inbox",
+    "world": "full",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "inbox"
+     ],
+     [
+      "sleep",
+      0.3
+     ]
+    ],
+    "waitMs": 600,
+    "after": [
+     [
+      "ipc",
+      "inboxKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "replies",
+   "node": "a34T",
+   "drive": {
+    "surface": "inbox",
+    "world": "full",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "inbox"
+     ],
+     [
+      "sleep",
+      0.3
+     ],
+     [
+      "ipc",
+      "inboxKey",
+      "tab"
+     ],
+     [
+      "ipc",
+      "inboxKey",
+      "tab"
+     ],
+     [
+      "sleep",
+      0.5
+     ]
+    ],
+    "waitMs": 600,
+    "after": [
+     [
+      "ipc",
+      "inboxKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "notes",
+   "node": "a374",
+   "drive": {
+    "surface": "inbox",
+    "world": "full",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "inbox"
+     ],
+     [
+      "sleep",
+      0.3
+     ],
+     [
+      "ipc",
+      "inboxKey",
+      "tab"
+     ],
+     [
+      "ipc",
+      "inboxKey",
+      "tab"
+     ],
+     [
+      "ipc",
+      "inboxKey",
+      "tab"
+     ],
+     [
+      "sleep",
+      0.3
+     ]
+    ],
+    "waitMs": 600,
+    "after": [
+     [
+      "ipc",
+      "inboxKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "empty",
+   "node": "a3BL",
+   "drive": {
+    "surface": "inbox",
+    "world": "empty",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "inbox"
+     ],
+     [
+      "sleep",
+      0.3
+     ]
+    ],
+    "waitMs": 600,
+    "after": [
+     [
+      "ipc",
+      "inboxKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "agents-filter",
+   "node": "a394",
+   "drive": null,
+   "notRun": {
+    "need": "an IPC that types into the Agents tab filter",
+    "why": "the filter is a TextInput and the shipped IPC has no verb that types into it (inboxKey takes tab, up, down, enter, esc, delete, remove and digits)"
+   }
+  }
+ ]
+}

@@ -1,0 +1,99 @@
+{
+ "config": {
+  "harness": "pi"
+ },
+ "state": {
+  "agents": [
+   {
+    "pane": "t1",
+    "name": "",
+    "kind": "pi",
+    "status": "working",
+    "cwd": "$HOME/reflex",
+    "title": "reflex",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t2",
+    "name": "",
+    "kind": "pi",
+    "status": "blocked",
+    "cwd": "$HOME/herdr",
+    "title": "herdr",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t4",
+    "name": "",
+    "kind": "pi",
+    "status": "working",
+    "cwd": "$HOME/site",
+    "title": "site",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t3",
+    "name": "",
+    "kind": "hermes",
+    "status": "idle",
+    "cwd": "$HOME/notes",
+    "title": "notes",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t5",
+    "name": "",
+    "kind": "pi",
+    "status": "done",
+    "cwd": "$HOME/omarchy",
+    "title": "omarchy",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   }
+  ],
+  "inbox": [
+   {
+    "id": 11,
+    "kind": "ask",
+    "pane": "t2",
+    "agent": "pi · herdr",
+    "ago": 125,
+    "body": " Allow edit to daemon/src/main.ts?\n +14 lines in load()\n ❯ 1. Yes\n   2. Yes, don’t ask again this session\n   3. No, tell pi what to do",
+    "options": [
+     {
+      "key": "1",
+      "label": "Yes"
+     },
+     {
+      "key": "2",
+      "label": "Yes, don’t ask again this session"
+     },
+     {
+      "key": "3",
+      "label": "No, tell pi what to do"
+     }
+    ]
+   }
+  ]
+ },
+ "answer": {}
+}

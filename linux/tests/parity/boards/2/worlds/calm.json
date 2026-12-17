@@ -1,0 +1,76 @@
+{
+ "config": {
+  "harness": "pi"
+ },
+ "state": {
+  "agents": [
+   {
+    "pane": "t1",
+    "name": "",
+    "kind": "pi",
+    "status": "working",
+    "cwd": "$HOME/reflex",
+    "title": "reflex",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t2",
+    "name": "",
+    "kind": "pi",
+    "status": "working",
+    "cwd": "$HOME/herdr",
+    "title": "herdr",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t3",
+    "name": "",
+    "kind": "hermes",
+    "status": "idle",
+    "cwd": "$HOME/notes",
+    "title": "notes",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t4",
+    "name": "",
+    "kind": "pi",
+    "status": "working",
+    "cwd": "$HOME/site",
+    "title": "site",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t5",
+    "name": "",
+    "kind": "pi",
+    "status": "done",
+    "cwd": "$HOME/omarchy",
+    "title": "omarchy",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   }
+  ],
+  "inbox": []
+ },
+ "answer": {}
+}

@@ -1,0 +1,41 @@
+{
+ "board": "13",
+ "states": [
+  {
+   "id": "gate-ask",
+   "node": "a3PJ",
+   "drive": null,
+   "notRun": {
+    "need": "reflexd gate status and the hook files the guard reads, served by the fake reflexd",
+    "why": "the guard line comes from reflex gate status --json, a binary the driver does not provide"
+   }
+  },
+  {
+   "id": "gate-undo",
+   "node": "a3QT",
+   "drive": null,
+   "notRun": {
+    "need": "reflexd gate status and the hook files the guard reads, served by the fake reflexd",
+    "why": "the guard line comes from reflex gate status --json, a binary the driver does not provide"
+   }
+  },
+  {
+   "id": "gate-defer",
+   "node": "a3S8",
+   "drive": null,
+   "notRun": {
+    "need": "reflexd gate status and the hook files the guard reads, served by the fake reflexd",
+    "why": "the guard line comes from reflex gate status --json, a binary the driver does not provide"
+   }
+  },
+  {
+   "id": "gate-block",
+   "node": "a3TR",
+   "drive": null,
+   "notRun": {
+    "need": "reflexd gate status and the hook files the guard reads, served by the fake reflexd",
+    "why": "the guard line comes from reflex gate status --json, a binary the driver does not provide"
+   }
+  }
+ ]
+}

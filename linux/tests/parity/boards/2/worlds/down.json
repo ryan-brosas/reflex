@@ -1,0 +1,11 @@
+{
+ "config": {
+  "harness": "pi"
+ },
+ "state": {
+  "agents": [],
+  "inbox": []
+ },
+ "answer": {},
+ "offline": true
+}

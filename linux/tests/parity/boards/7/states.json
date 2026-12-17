@@ -1,0 +1,88 @@
+{
+ "board": "7",
+ "states": [
+  {
+   "id": "stopped",
+   "node": "a1U7",
+   "drive": {
+    "surface": "peek",
+    "world": "stopped",
+    "settleMs": 700,
+    "steps": [
+     [
+      "ipc",
+      "stoppedHere",
+      "HEADLESS-1"
+     ]
+    ],
+    "waitMs": 500,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "stopped-arm",
+   "node": "a1W1",
+   "drive": {
+    "surface": "peek",
+    "world": "stopped",
+    "settleMs": 700,
+    "steps": [
+     [
+      "ipc",
+      "stoppedHere",
+      "HEADLESS-1"
+     ],
+     [
+      "sleep",
+      0.3
+     ],
+     [
+      "ipc",
+      "stoppedKey",
+      "del"
+     ]
+    ],
+    "waitMs": 300,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "resuming",
+   "node": "a1XT",
+   "drive": null,
+   "notRun": {
+    "need": "a harness stub that waits, and reflexd answering the resume through the fake core",
+    "why": "resume runs reflex-attach and hc through a real reflexd, which this driver replaces with fake-reflexd"
+   }
+  },
+  {
+   "id": "resume-failed",
+   "node": "a1ZK",
+   "drive": null,
+   "notRun": {
+    "need": "a harness stub that exits at once, and a core that reports the exit",
+    "why": "the failure comes from hc, not from a state the fake reflexd can push"
+   }
+  }
+ ]
+}

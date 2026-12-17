@@ -1,0 +1,144 @@
+{
+ "board": "4",
+ "states": [
+  {
+   "id": "ask",
+   "node": "aCF",
+   "drive": {
+    "surface": "peek",
+    "world": "ask",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "peek",
+      "t1",
+      "HEADLESS-1"
+     ]
+    ],
+    "waitMs": 500,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "long",
+   "node": "aE6",
+   "drive": {
+    "surface": "peek",
+    "world": "long",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "peek",
+      "vps/t6",
+      "HEADLESS-1"
+     ]
+    ],
+    "waitMs": 500,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "sent",
+   "node": "aFT",
+   "drive": {
+    "surface": "peek",
+    "world": "sent",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "peek",
+      "t1",
+      "HEADLESS-1"
+     ],
+     [
+      "sleep",
+      0.4
+     ],
+     [
+      "ipc",
+      "peekKey",
+      "1"
+     ],
+     [
+      "world",
+      "sent-after"
+     ]
+    ],
+    "waitMs": 250,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ],
+    "freeze": true
+   }
+  },
+  {
+   "id": "failed",
+   "node": "aGX",
+   "drive": {
+    "surface": "peek",
+    "world": "failed",
+    "settleMs": 450,
+    "steps": [
+     [
+      "ipc",
+      "peek",
+      "t1",
+      "HEADLESS-1"
+     ],
+     [
+      "sleep",
+      0.4
+     ],
+     [
+      "ipc",
+      "peekKey",
+      "1"
+     ]
+    ],
+    "waitMs": 400,
+    "after": [
+     [
+      "ipc",
+      "peekKey",
+      "esc"
+     ],
+     [
+      "sleep",
+      0.2
+     ]
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,24 @@
+{
+ "board": "2",
+ "artboard": "a1F",
+ "surface": "bar",
+ "kind": "qml",
+ "host": "shell",
+ "hyprland": true,
+ "session": "board",
+ "bar": {
+  "position": "top",
+  "background": "none",
+  "layout": {
+   "left": [],
+   "centerBegin": [],
+   "center": [],
+   "centerEnd": [],
+   "right": [
+    {
+     "id": "reflex.rail"
+    }
+   ]
+  }
+ }
+}

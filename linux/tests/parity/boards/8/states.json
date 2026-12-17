@@ -1,0 +1,32 @@
+{
+ "board": "8",
+ "states": [
+  {
+   "id": "menu",
+   "node": "a22S",
+   "drive": null,
+   "notRun": {
+    "need": "a right-click on a bead: the shipped IPC has no verb for it, and the bead sits in a bar the driver cannot click",
+    "why": "the bead menu opens from a pointer event on a BarWidget bead; no shipped IPC opens it"
+   }
+  },
+  {
+   "id": "menu-remember",
+   "node": "a24Y",
+   "drive": null,
+   "notRun": {
+    "need": "a right-click on a bead: the shipped IPC has no verb for it, and the bead sits in a bar the driver cannot click",
+    "why": "the bead menu opens from a pointer event on a BarWidget bead; no shipped IPC opens it"
+   }
+  },
+  {
+   "id": "menu-close",
+   "node": "a2BT",
+   "drive": null,
+   "notRun": {
+    "need": "a right-click on a bead: the shipped IPC has no verb for it, and the bead sits in a bar the driver cannot click",
+    "why": "the bead menu opens from a pointer event on a BarWidget bead; no shipped IPC opens it"
+   }
+  }
+ ]
+}

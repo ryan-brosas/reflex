@@ -1,0 +1,73 @@
+{
+ "board": "2",
+ "states": [
+  {
+   "id": "calm",
+   "node": "a1Q",
+   "drive": {
+    "surface": "rail",
+    "world": "calm",
+    "settleMs": 800,
+    "steps": [],
+    "waitMs": 400
+   }
+  },
+  {
+   "id": "waiting",
+   "node": "a2J",
+   "drive": {
+    "surface": "rail",
+    "world": "waiting",
+    "settleMs": 800,
+    "steps": [],
+    "waitMs": 400
+   }
+  },
+  {
+   "id": "no-agents",
+   "node": "a4N",
+   "drive": {
+    "surface": "rail",
+    "world": "none",
+    "settleMs": 800,
+    "steps": [],
+    "waitMs": 400
+   }
+  },
+  {
+   "id": "down",
+   "node": "a4Y",
+   "drive": {
+    "surface": "rail",
+    "world": "none",
+    "settleMs": 800,
+    "steps": [
+     [
+      "world",
+      "down"
+     ],
+     [
+      "sleep",
+      2
+     ]
+    ],
+    "waitMs": 400,
+    "after": [
+     [
+      "world",
+      "none"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "many",
+   "node": "a3G",
+   "drive": null,
+   "notRun": {
+    "need": "the folded agent list behind the +8 chip, and a machine row for vps",
+    "why": "Paper shows 7 beads and a +8 chip; the fold input is not in the Paper file"
+   }
+  }
+ ]
+}

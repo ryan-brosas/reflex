@@ -1,11 +1,11 @@
 {
  "board": "18.1",
  "states": [
-  {"id":"s1-slash-profiles","node":"aEVJ","drive":{"surface":"ask","world":"s1-slash-profiles","settleMs":2500,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/"]],"waitMs":1500}},
-  {"id":"s2-tom-applied","node":"aEY8","drive":{"surface":"ask","world":"s2-tom-applied","settleMs":2500,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/claude[tom] "],["sleep",1]],"waitMs":1500}},
-  {"id":"s3-request-as-tom","node":"aF0C","drive":{"surface":"ask","world":"s3-request-as-tom","settleMs":2500,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/claude[tom] "],["ipc","askType","add retries to the upload"],["sleep",2.5]],"waitMs":1500}},
+  {"id":"s1-slash-profiles","node":"aEVJ","drive":{"surface":"ask","world":"s1-slash-profiles","settleMs":1000,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/"]],"waitMs":1500}},
+  {"id":"s2-tom-applied","node":"aEY8","drive":{"surface":"ask","world":"s2-tom-applied","settleMs":1000,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/claude[tom] "],["sleep",1]],"waitMs":1500}},
+  {"id":"s3-request-as-tom","node":"aF0C","drive":{"surface":"ask","world":"s3-request-as-tom","settleMs":1000,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/claude[tom] "],["ipc","askType","add retries to the upload"],["sleep",2.5]],"waitMs":1500}},
   {"id":"s4-starting-as-tom","node":"aF2Q","drive":{"surface":"ask","world":"s4-starting-as-tom","settleMs":2500,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/claude[tom] "],["ipc","askType","add retries to the upload"],["sleep",2.5],["ipc","askEnterOn","f:/mnt/hdd2/projects/streamvault"]],"waitMs":50}},
-  {"id":"s5-vps-bare","node":"aF3J","drive":{"surface":"ask","world":"s5-vps-bare","settleMs":2500,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","@vps "],["ipc","askType","/"]],"waitMs":1500}},
-  {"id":"s6-no-tom-running","node":"aF5Y","drive":{"surface":"ask","world":"s6-no-tom-running","settleMs":2500,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/claude[tom] "],["sleep",1]],"waitMs":1500}}
+  {"id":"s5-vps-bare","node":"aF3J","drive":{"surface":"ask","world":"s5-vps-bare","settleMs":1000,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","@vps "],["ipc","askType","/"]],"waitMs":1500}},
+  {"id":"s6-no-tom-running","node":"aF5Y","drive":{"surface":"ask","world":"s6-no-tom-running","settleMs":1000,"steps":[["ipc","ask"],["sleep",1.2],["ipc","askType","/claude[tom] "],["sleep",1]],"waitMs":1500}}
  ]
 }
