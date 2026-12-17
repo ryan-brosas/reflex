@@ -135,6 +135,8 @@ function checkBoard(root, id, json, fail) {
   } catch (e) { fail(dir + ': ' + e.message) }
 }
 
+const sortKeys = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)))
+
 function checkManifest(root, manifest, json, fail, pack) {
   if (manifest.spec.contentHash !== SPEC_HASH) fail('MANIFEST spec contentHash ' + manifest.spec.contentHash + ', expected ' + SPEC_HASH)
   for (const [rel, want] of Object.entries(manifest.tool)) {
@@ -151,6 +153,11 @@ function checkManifest(root, manifest, json, fail, pack) {
     }
     const [artboard, id] = node.split('/')
     json('paper/' + artboard + '/' + id + '.json', 'paperNode')
+    try {
+      const source = readJson(join(root, 'paper', artboard, id + '.json')).source
+      if (JSON.stringify(sortKeys(entry.spec)) !== JSON.stringify(sortKeys(source.sha256))) fail('MANIFEST: ' + node + ' spec sha256 differs from the node file source, run parity freeze again')
+      if (source.contentHash !== manifest.spec.contentHash) fail('MANIFEST: ' + node + ' source contentHash ' + source.contentHash + ' differs from spec contentHash ' + manifest.spec.contentHash)
+    } catch (e) { fail('MANIFEST: ' + node + ': ' + e.message) }
   }
   const all = filesUnder(join(root, 'paper'))
   for (const f of all) if (/\.(json|png)$/.test(f) && !f.endsWith('MANIFEST.json') && !listed.has(f)) fail('paper/ holds ' + f.slice(root.length + 1) + ' that MANIFEST does not list')

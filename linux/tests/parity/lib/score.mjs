@@ -15,7 +15,11 @@ const hex = (c) => {
   return m ? {r: parseInt(m[1].slice(0, 2), 16), g: parseInt(m[1].slice(2, 4), 16), b: parseInt(m[1].slice(4, 6), 16), a: 1} : null
 }
 const over = (c, bg) => !c ? null : {r: c.r * c.a + bg.r * (1 - c.a), g: c.g * c.a + bg.g * (1 - c.a), b: c.b * c.a + bg.b * (1 - c.a)}
-const dC = (a, b) => (!a || !b) ? null : Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b))
+const dC = (a, b) => {
+  if (!a || !b) return null
+  const d = Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b))
+  return Number.isNaN(d) ? null : d
+}
 const area = (r) => Math.max(0, r.w) * Math.max(0, r.h)
 const iou = (a, b) => {
   const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y), x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h)
@@ -131,8 +135,8 @@ export function scoreState({paper, capture, tol = {}, ptol = {}, ignore = [], sh
       if (e.kind === 'text') {
         const cp = over({...hex(e.textColor), a: e.textA ?? 1}, pBg(e)), cl = over(m.textColor, bgOf(m))
         const dc = dC(cp, cl)
-        row.d.color = dc === null ? null : fixed(dc, 1)
-        if (row.d.color !== null && row.d.color > T.color) fails.push('color')
+        row.d.color = dc === null ? 255 : fixed(dc, 1)
+        if (row.d.color > T.color) fails.push('color')
         if (m.px !== undefined) { row.d.px = fixed(m.px - e.fontSize); if (Math.abs(row.d.px) > T.font) fails.push('fontSize') }
         if (m.weight !== undefined) { row.d.weight = m.weight - e.fontWeight; if (Math.abs(row.d.weight) > T.weight) fails.push('weight') }
       } else if (e.kind === 'box') {
