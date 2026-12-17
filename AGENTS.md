@@ -34,6 +34,7 @@ Before changing architecture or terminology, read:
 - `linux/systemd/` — `reflexd.service`, `reflex-machines.service`, `reflex-machines.timer`, `reflex-machines-tunnel.service`, `reflex-machines-ui.service`, `reflex-machines-ui.timer`, `reflex-profile-usage.service` (manual oneshot; `reflex-actions` `profilesRefresh` runs `reflex-profiles usage` directly), `reflex-sessions.service`, `reflex-sessions.timer`, `reflex-bus.service`, `reflex-mesh.service`, `reflex-mesh.timer` (`reflex mesh sync` every 60 s), `reflex-cam.service` (opt-in virtual camera).
 - `linux/plugin/reflex.rail/` — Omarchy QML plugin (`Service.qml`, `BarWidget.qml`, `Bead.qml`, `Peek.qml`, `Rail.js`, `manifest.json`, `i18n/en.json`, `tests/rail.test.mjs`).
 - `linux/tests/` — hermetic shell tests (`test-*.sh`, including `test-bus.sh` for the responder and `test-actions.sh`, which runs `action-contract.sh`: the web UI's `/api/action` calls (read by `action-contract-web.mjs`, which parses `web/*.js` with the acorn bundled in Node, run as `node --expose-internals`), the allowlist and `reflex-actions` must agree; the rail posts no `/api/action` today, so any mention of it in the rail's code fails until the contract is extended), static QML lint (`qml-lint.sh`), disposable & live web E2E (`e2e/web.sh --disposable` / `--live`), and live stack E2E (`e2e/rail.sh`, `e2e/ask.sh`). The rail and ask E2E act only on agents they started: `e2e/guard.sh` holds every call of `omarchy-shell`, `hc`, `curl`, `hyprctl`, `systemctl`, the pointer tools and `kill`, and `test-e2e-guard.sh` fails the scripts if they name those binaries or press a positional key.
+- `linux/tests/parity/` — the parity scorer: `parity.mjs score|report|check|freeze` scores a saved capture against the frozen Paper nodes in `paper/` (H2: every field of every element, plus icon pixels), writes gaps with a class and a cause, and reports without ever failing a run on a lower score. `boards/<id>/` holds the board, its states and its ordered class rules, `fixtures/` the saved captures with the old scorer's tables, `adapters/dom.mjs` turns a DOM capture into the scorer's input. Run output goes to `$PARITY_OUT` (default `/tmp/reflex-parity`), never into git. `paper/` is written only by `parity.mjs freeze` (see `paper/README.md`).
 - `.agents/skills/verify-reflex*` — project verification skill (`verify-reflex` + `scripts/doctor.sh` + feature maps) and ADR 0004 formal law guide (`verify-reflex-formal`).
 - `daemon/` — upstream Bun/TypeScript `reflexd` daemon + `gdp-wired` laws (`bun run check`, `bun run build:linux`). Keep diffs here minimal: an upstream bug fix, or an allowlisted endpoint under ADR 0004.
 - `web/` — shared browser UI served by `reflexd` (inbox, feed, settings, New Session folder picker).
@@ -62,6 +63,8 @@ Fast Linux-only pass (shellcheck, headless `systemd-analyze --user verify` acros
 ```sh
 ./linux/check.sh --linux-only
 ```
+
+`linux/tests/test-parity.sh` runs under `check.sh` like the other `test-*.sh`: the scorer must give the old scorer's verdict on every row of the saved 15a capture (no shift, the lane's shift, the frame shift), `parity.mjs check` validates the committed data, a worse capture must still report with exit 0, and a `shift` or `frame` in a `board.json` fails unless its proof file exists.
 
 Daemon-only checks & formal laws:
 ```sh

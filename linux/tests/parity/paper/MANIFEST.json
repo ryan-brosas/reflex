@@ -1,0 +1,24 @@
+{
+ "schema": 1,
+ "spec": {
+  "date": "2026-12-13",
+  "contentHash": "09bbad3b"
+ },
+ "tool": {
+  "lib/freeze.mjs": "f6a60897a40078510cf2898d92a3936f6ad45a39c4e7f024dfcd5270534bacd9",
+  "lib/png.mjs": "107110b6a78f831fe0c446e39b6395f4f71aad0010fe09efc5c578aeb227fb85"
+ },
+ "nodes": {
+  "a4IH/a4JE": {
+   "spec": {
+    "jsx": "26712ebb93d8425df0bcbb25b5fa09110d1c59e5e0ab96f5603afe2b5be7a31a",
+    "tree": "84bfeb2c7522d95a8ad947fec9d6e9e441124ad82e71c6b7cc616c90dcbfc16e",
+    "render15": "2cd2c1e1d9bc8b2cfd821037e6b37cd85a0b43ad0659d684ac355d6cb02eccb8"
+   },
+   "files": {
+    "a4IH/a4JE.icons.png": "2e2e87984849795351362b8c068468bd1fd9271ce5c23f22d7747cf82a7e6a0f",
+    "a4IH/a4JE.json": "5f392b9fe6c5095482d7812a7c598e28d7171866357e7dbf11ff27309461e2fd"
+   }
+  }
+ }
+}
