@@ -1,0 +1,76 @@
+{
+ "board": "16.2",
+ "states": [
+  {
+   "id": "A",
+   "node": "a86I",
+   "world": "ask-long",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 700,
+    "origin": {
+     "at": ".feed-stage"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "B",
+   "node": "a88O",
+   "world": "ask-command",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 700,
+    "origin": {
+     "at": ".feed-stage"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "C",
+   "node": "a8AO",
+   "world": "ask-sticky",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 700,
+    "origin": {
+     "at": ".feed-stage"
+    },
+    "settle": 0,
+    "actions": [
+     {
+      "click": ".reel-live .reel-opt[data-key=\"1\"]",
+      "wait": 60
+     }
+    ]
+   }
+  },
+  {
+   "id": "D",
+   "node": "a8CJ",
+   "world": "ask-overwrite",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 700,
+    "origin": {
+     "at": ".feed-stage"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "parts",
+   "node": "a8E5",
+   "drive": null,
+   "notRun": {
+    "need": "the Parts catalogue of card pieces",
+    "why": "it is a drawing of parts, not a state the page can show"
+   }
+  }
+ ]
+}

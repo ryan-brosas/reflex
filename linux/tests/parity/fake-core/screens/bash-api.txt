@@ -1,0 +1,14 @@
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   cd ~/code/api
+   npm test -- auth \
+     --runInBand \
+     --reporter=dot
+   Run the api auth tests
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for npm test commands in ~/code/api
+   3. No, and tell Claude what to do differently (esc)

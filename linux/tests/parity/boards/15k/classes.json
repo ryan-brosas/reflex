@@ -1,0 +1,55 @@
+{
+ "board": "15k",
+ "patterns": {
+  "fix": "\\d|omarchy|\\bvps\\b|\\bt7\\b|demo-box|claude\\[|codex\\[|agy\\[|\\btom\\b|\\bwork\\b|\\bmono\\b|~\\/|\\/mnt|jev-fabric|herdr-core|tail9|Catppuccin|Tokyo|Ros\\u00e9|Kanagawa|GitHub|Gruvbox|Everforest|Nord|Ayu|working|Connecting|Indexing|Rebuilding|Updating|git status|gh pr|bun test|^saved$|key saved|signed in|make default|default here|tailscale|would route|keyring|choose\\u2026|ask every time",
+  "waive": "boat|instabox|voxl"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "text": "^Search settings$"
+   },
+   "class": "annotation",
+   "note": "an input placeholder: present live, but the scorer reads text nodes only"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "text": "$fix"
+   },
+   "class": "fixture",
+   "lacks": "sample values (counts, machine and profile names, paths, versions, timings) the disposable reflexd has no data for",
+   "note": "Paper text is sample data"
+  },
+  {
+   "match": {
+    "field": [
+     "missing",
+     "text"
+    ],
+    "ancestorText": {
+     "depth": 2,
+     "re": "$fix"
+    }
+   },
+   "class": "fixture",
+   "lacks": "sample values (counts, machine and profile names, paths, versions, timings) the disposable reflexd has no data for",
+   "note": "Paper text sits in a card of sample data"
+  },
+  {
+   "match": {
+    "ctxText": "^Where this is kept$"
+   },
+   "class": "choice",
+   "note": "Paper draws a control the Mac source has no label for; keep it only if it is an Omarchy part, else follow the Mac"
+  }
+ ]
+}

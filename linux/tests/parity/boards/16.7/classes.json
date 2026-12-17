@@ -1,0 +1,52 @@
+{
+ "board": "16.7",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(9 agents · 2 starting · 4 working · 1 waiting · 3 stopped|Run the api tests after the token change|pi · reflex|pi needs approval for Bash cd ~/code/api && npm test -- auth --runInBand|vps|All 9|Working 4|Done 2|Idle 2|pi · starting…|work|claude · resuming…|Fix the stale bead tooltip|pi · linux/plugin · Working|Token in a header|pi · web · Waiting|Run the api auth tests|claude · web · Working|↳|Release notes for 0\\.9\\.4|claude · reflex · Done|Token check in the middleware|codex · api · Working|Flaky auth test|pi · tests · Idle|Port the camera relay|pi · cam-relay · Working|Hyprland bindings|codex · dotfiles · Idle|Weekly notes|claude · notes · Done)$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "agent rows (titles, harness and state words, and machine names such as vps and work) the fake core world does not carry",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "agent rows (titles, harness and state words, and machine names such as vps and work) the fake core world does not carry",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}

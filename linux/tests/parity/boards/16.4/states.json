@@ -1,0 +1,79 @@
+{
+ "board": "16.4",
+ "states": [
+  {
+   "id": "window",
+   "node": "a8U9",
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1420,
+    "vh": 904,
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel.has-media');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return [...t.querySelectorAll('.reel')].indexOf(r)})()",
+      "wait": 1500
+     },
+     {
+      "press": "r",
+      "wait": 300
+     },
+     {
+      "type": "The left side reads better. Could the waiting bead pulse once when it lands, and the done ones fade after a minute?"
+     }
+    ]
+   }
+  },
+  {
+   "id": "adding",
+   "node": "a90T",
+   "drive": null,
+   "notRun": {
+    "need": "an image upload held in flight while Return is pressed",
+    "why": "the fake core has no slow upload, and reflexd answers the upload at once"
+   }
+  },
+  {
+   "id": "sent",
+   "node": "a91Z",
+   "framed": false,
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage",
+     "stageBottom": 230
+    },
+    "settle": 200,
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel.has-media');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return [...t.querySelectorAll('.reel')].indexOf(r)})()",
+      "wait": 1500
+     },
+     {
+      "press": "r",
+      "wait": 300
+     },
+     {
+      "type": "Here is the stopped bead too"
+     },
+     {
+      "press": "Enter",
+      "wait": 400
+     }
+    ]
+   }
+  },
+  {
+   "id": "tray",
+   "node": "a947",
+   "drive": null,
+   "notRun": {
+    "need": "an image upload held in flight, so the tray shows its tiles and the send button",
+    "why": "the fake core has no slow upload, and reflexd answers the upload at once"
+   }
+  }
+ ]
+}

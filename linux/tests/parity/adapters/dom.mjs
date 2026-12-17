@@ -13,7 +13,7 @@ const color = (c) => {
 
 const kindOf = (o, fill) => o.type === 'svg' ? 'icon' : o.text ? 'text' : ((fill && fill.a > 0.01) || o.borderW > 0 ? 'box' : 'other')
 
-export function normalizeDom(rows, {board, state, env, shot = 'capture-full.png'}) {
+export function normalizeDom(rows, {board, state, env, origin = [0, 0], shot = 'capture-full.png'}) {
   const items = rows.map((o) => {
     const c = color(o.color), f = color(o.fill)
     const kind = kindOf(o, f)
@@ -29,5 +29,5 @@ export function normalizeDom(rows, {board, state, env, shot = 'capture-full.png'
     return item
   })
   const fp = createHash('sha256').update(JSON.stringify(env)).digest('hex').slice(0, 12)
-  return {schema: 1, board, state, scale: SCALE, origin: [0, 0], shot, env: {...env, fp}, items}
+  return {schema: 1, board, state, scale: SCALE, origin, shot, env: {...env, fp}, items}
 }

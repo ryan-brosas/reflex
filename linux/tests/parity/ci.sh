@@ -1,5 +1,5 @@
 #!/bin/sh
-# Everything the CI parity job does, runnable locally: capture board 15a on the PR base and on the
+# Everything the CI parity job does, runnable locally: capture every board on the PR base and on the
 # head in one run, score both with the head's scorer, write report.json and summary.md.
 # It exits nonzero for a head state that cannot be captured or has no scores, a scorer crash, a
 # schema or sum failure, and a missing tool when REQUIRE_PARITY=1. A lower score never fails it, and
@@ -7,7 +7,7 @@
 #
 # usage: ci.sh BASE_SHA
 # env:   PARITY_OUT (default /tmp/reflex-parity), REFLEXD_BIN (head reflexd, built when absent),
-#        REQUIRE_PARITY=1, PLAYWRIGHT_MODULE, PLAYWRIGHT_CHROMIUM
+#        PARITY_BOARDS (board ids, default every board), PARITY_JOBS (captures at once, default 4), REQUIRE_PARITY=1, PLAYWRIGHT_MODULE, PLAYWRIGHT_CHROMIUM
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -67,12 +67,23 @@ else
   base_bin=$work/base/build/reflexd-linux-x64
 fi
 
-for board in "$here"/boards/*; do
-  id=$(basename "$board")
-  echo "-- capture $id on the head"
-  node "$here/parity.mjs" run "$id" --web "$repo/web" --reflexd "$head_bin" --out "$out/head/$id" || exit 1
-  echo "-- capture $id on the base"
-  node "$here/parity.mjs" run "$id" --web "$work/base/web" --reflexd "$base_bin" --out "$out/base/$id" || echo "WARN: the base could not be captured for board $id, so its delta is n/a"
+mkdir -p "$work/capture"
+boards=${PARITY_BOARDS:-$(ls "$here/boards")}
+for id in $boards; do
+  printf 'head %s\nbase %s\n' "$id" "$id"
+done > "$work/jobs"
+echo "-- capture every board on the head and the base, ${PARITY_JOBS:-4} at a time"
+export here repo out work head_bin base_bin
+xargs -P "${PARITY_JOBS:-4}" -L 1 sh "$here/capture.sh" < "$work/jobs"
+for id in $boards; do
+  if [ -e "$work/capture/head-$id.failed" ]; then
+    cat "$work/capture/head-$id.log" >&2
+    exit 1
+  fi
+  if [ -e "$work/capture/base-$id.failed" ]; then
+    echo "WARN: the base could not be captured for board $id, so its delta is n/a"
+  fi
+  cat "$work/capture/head-$id.log"
 done
 
 set --

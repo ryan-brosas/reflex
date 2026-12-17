@@ -1,0 +1,75 @@
+{
+ "board": "16.6",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(back to Agents|back to Settings)$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "field": "fill"
+   },
+   "class": "annotation",
+   "note": "scorer artifact: the Paper set is drawn on a board panel, so the 6% white cap composites over a different backdrop than the live page"
+  },
+  {
+   "match": {
+    "kind": "box",
+    "field": "missing"
+   },
+   "class": "annotation",
+   "note": "scorer artifact or Paper-only: live key caps are the text element itself (no separate box), and the blue 1-3 row flash is drawn only on the board"
+  },
+  {
+   "match": {
+    "kind": "icon",
+    "field": "glyph"
+   },
+   "class": "annotation",
+   "note": "scorer artifact: aligned-pixel RMSE of the return and arrow glyphs against a Paper board panel backdrop; the box fields pass"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "a Settings link the feed page does not draw",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "a Settings link the feed page does not draw",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}

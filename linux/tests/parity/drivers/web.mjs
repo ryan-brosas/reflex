@@ -1,15 +1,17 @@
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
+import {applyWorld} from '../fake-core/world.mjs'
+import {WORLDS} from '../fake-core/worlds.mjs'
 
-const {DISPOSABLE_PORT, DISPOSABLE_TOKEN, PLAYWRIGHT_MODULE, PLAYWRIGHT_CHROMIUM} = process.env
+const {DISPOSABLE_PORT, DISPOSABLE_TOKEN, DISPOSABLE_WORK, PLAYWRIGHT_MODULE, PLAYWRIGHT_CHROMIUM} = process.env
 const SCALE = 1.5
 
 const die = (message) => { console.error(message); process.exit(1) }
 
-const arg = (name) => {
+const arg = (name, optional = false) => {
   const at = process.argv.indexOf('--' + name)
-  if (at < 0 || !process.argv[at + 1]) die('usage: web.mjs --board DIR --out DIR')
+  if (at < 0 || !process.argv[at + 1]) return optional ? null : die('usage: web.mjs --board DIR --out DIR [--state ID]')
   return process.argv[at + 1]
 }
 
@@ -61,6 +63,8 @@ const ACTIONS = {
   select: (page, v) => page.locator(v[0]).first().selectOption(v[1], {timeout: 4000}),
   fill: (page, v) => page.locator(v[0]).first().fill(v[1], {timeout: 4000}),
   press: (page, v) => page.keyboard.press(v),
+  type: (page, v) => page.keyboard.type(v),
+  hover: (page, v) => page.locator(v).first().hover({timeout: 4000}),
   eval: (page, v) => page.evaluate(v),
   wait: () => {},
 }
@@ -77,22 +81,43 @@ async function act(page, a) {
   await page.waitForTimeout(a.wait || 400)
 }
 
-async function capture(browser, state, border, out) {
+async function originOf(page, spec, paperNode) {
+  if (!spec) return [0, 0]
+  if (spec.text) {
+    const anchor = paperNode.elements.find((e) => e.id === spec.paper)
+    const live = await page.getByText(spec.text, {exact: true}).first().evaluate((el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const r = range.getBoundingClientRect()
+      return [r.x + scrollX, r.y + scrollY]
+    })
+    const at = anchor.tight || [anchor.x, anchor.y]
+    return [live[0] - at[0], live[1] - at[1]]
+  }
+  const box = await page.locator(spec.at).first().evaluate((el) => { const r = el.getBoundingClientRect(); return [r.x + scrollX, r.y + scrollY, r.width, r.height] })
+  return [box[0], box[1] + (spec.stageBottom ? box[3] - spec.stageBottom : 0)]
+}
+
+async function capture(browser, state, border, out, paperNode) {
   mkdirSync(out, {recursive: true})
+  const world = state.world ? await applyWorld(WORLDS[state.world], {port: DISPOSABLE_PORT, token: DISPOSABLE_TOKEN, work: DISPOSABLE_WORK, calls: join(out, 'core-calls.jsonl')}) : null
   const base = 'http://127.0.0.1:' + DISPOSABLE_PORT
   const grant = await (await fetch(base + '/api/auth/grant', {method: 'POST', headers: {'X-Reflex-Token': DISPOSABLE_TOKEN, 'Content-Type': 'application/json'}, body: '{}'})).json()
   const viewport = {width: (state.drive.vw || 1420) - 2 * border, height: Math.round(state.drive.vh || 900) - 2 * border}
-  const ctx = await browser.newContext({viewport, deviceScaleFactor: SCALE, colorScheme: 'dark'})
+  const ctx = await browser.newContext({viewport, deviceScaleFactor: SCALE, colorScheme: 'dark', isMobile: !!state.drive.mobile, hasTouch: !!state.drive.mobile})
   const page = await ctx.newPage()
   const log = []
   page.on('pageerror', (e) => log.push('pageerror ' + e.message))
   try {
     await page.goto(base + '/?g=' + encodeURIComponent(grant.grant), {waitUntil: 'domcontentloaded'})
     await page.waitForFunction(() => [...document.querySelectorAll('[data-tab]')].filter((e) => e.offsetParent !== null).length >= 4 && !location.search.includes('g='), null, {timeout: 15000})
-    if (state.drive.pane !== null) {
-      await page.locator('[data-tab="settings"]:visible').first().click()
-      await page.waitForSelector('[data-settings]')
+    const tab = state.drive.tab || (state.drive.pane === null ? null : 'settings')
+    if (tab) {
+      await page.locator('[data-tab="' + tab + '"]:visible').first().click()
       await page.waitForTimeout(800)
+    }
+    if (tab === 'settings') {
+      await page.waitForSelector('[data-settings]')
       if (state.drive.pane) {
         await page.locator('[data-set-pane="' + state.drive.pane + '"]:visible').first().click()
         await page.waitForTimeout(1000)
@@ -102,24 +127,30 @@ async function capture(browser, state, border, out) {
       await act(page, a)
       log.push('ok ' + JSON.stringify(a))
     }
-    await page.waitForTimeout(1500)
+    await page.waitForTimeout(state.drive.settle ?? 1500)
     await page.screenshot({path: join(out, 'capture-full.png')})
     const rows = await page.evaluate(walkDom)
     writeFileSync(join(out, 'dom.json'), JSON.stringify(rows))
+    writeFileSync(join(out, 'origin.json'), JSON.stringify({origin: await originOf(page, state.drive.origin, paperNode)}) + '\n')
     writeFileSync(join(out, 'env.json'), JSON.stringify({driver: 'playwright-dom', ...(await paintedFonts(ctx, page)), chromium: browser.version(), viewport: viewport.width + 'x' + viewport.height + '@' + SCALE}, null, 1) + '\n')
     return rows.length
   } finally {
     writeFileSync(join(out, 'actions.log'), log.join('\n') + '\n')
     await ctx.close()
+    if (world) await world.stop()
   }
 }
 
 const boardDir = arg('board'), outDir = arg('out')
 const board = readJson(join(boardDir, 'board.json'))
-const states = readJson(join(boardDir, 'states.json')).states.filter((s) => s.drive && !s.notRun)
+const only = arg('state', true)
+const states = readJson(join(boardDir, 'states.json')).states.filter((s) => s.drive && !s.notRun && (!only || s.id === only))
 if (!states.length) die('board ' + board.board + ' has no state to capture')
 try {
-  for (const s of states) for (const a of s.drive.actions || []) actionKey(a)
+  for (const s of states) {
+    for (const a of s.drive.actions || []) actionKey(a)
+    if (s.world && !WORLDS[s.world]) throw new Error('state ' + s.id + ' names world ' + s.world + ', which fake-core/worlds.mjs does not define')
+  }
 } catch (e) {
   die('board ' + board.board + ': ' + e.message)
 }
@@ -129,7 +160,7 @@ const browser = await chromium.launch({headless: true, ...(PLAYWRIGHT_CHROMIUM ?
 let failed = 0
 for (const state of states) {
   try {
-    const n = await capture(browser, state, board.frame ? board.frame.border : 0, join(outDir, state.id))
+    const n = await capture(browser, state, board.frame && state.framed !== false ? board.frame.border : 0, join(outDir, state.id), readJson(join(boardDir, '..', '..', 'paper', board.artboard, state.node + '.json')))
     console.log('captured ' + board.board + '/' + state.id + ': ' + n + ' elements')
   } catch (e) {
     failed++

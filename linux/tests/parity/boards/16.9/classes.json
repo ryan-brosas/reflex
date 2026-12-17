@@ -1,0 +1,61 @@
+{
+ "board": "16.9",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(pi · app|Working · vps|pi v0\\.71|Move the web token into a header and open a PR\\.|\\{'   '\\}1840 lines|\\{'   '\\}- fetch\\(url \\+ '\\?token=' \\+ token\\)|\\{'   '\\}\\+ fetch\\(url, \\{ headers: \\{ authorization: 'Bearer ' \\+ token \\} \\}\\)|\\{'   '\\}PASS\\{'  '\\}test/auth\\.test\\.js \\(6 tests\\)|\\{'   '\\}Tests: 6 passed, 6 total|The token now travels in a header\\. The auth tests pass\\.|Open a PR for the token change and watch CI\\.|\\{'   '\\}To github\\.com:utopia/app\\.git|\\{'    '\\}\\* \\[new branch\\]\\{'      '\\}token-header -> token-header|\\{'   '\\}|https://github\\.com/utopia/app/pull/212|I opened the PR\\. CI is running;|the run log|has the details\\.|I’ll tag the release once it is green\\.|\\{'   '\\}build\\{'   '\\}pass\\{'     '\\}1m12s|\\{'   '\\}test\\{'    '\\}pending|git sta|\\{'  '\\}~/code/app · token-header|ctx 18%\\{'  '\\})$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "missing"
+   },
+   "class": "fixture",
+   "lacks": "a live terminal stream (/ws/term) the fake core world cannot serve",
+   "note": "terminal body: xterm draws in WebGL, so its text is not in the DOM (pixel-only)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "a live terminal stream (/ws/term) the fake core world cannot serve",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "a live terminal stream (/ws/term) the fake core world cannot serve",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}

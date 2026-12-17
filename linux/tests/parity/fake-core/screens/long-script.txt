@@ -1,0 +1,30 @@
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   #!/bin/sh
+   # clear old bundles before the release build
+   set -eu
+   cd ~/code/reflex
+   for d in dist build .cache; do
+     if [ -d "$d" ]; then
+       find "$d" -mindepth 1 -not -name .keep \
+         -delete
+     fi
+   done
+   rm -f release.tar.gz release.sha256
+   echo "cleared"
+   ls -la dist
+   git status --short dist
+   test -f dist/.keep
+   mkdir -p dist
+   touch dist/.keep
+   bun run build
+   bun test scripts/release.test.ts
+   echo "release build ready"
+   exit 0
+   Clear old bundles before the release build
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No, and tell Claude what to do differently (esc)

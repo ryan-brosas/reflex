@@ -40,7 +40,7 @@ export const SHAPES = {
     source: {spec: str, contentHash: str, sha256: sha},
   },
   board: {board: str, artboard: str, surface: oneOf(...SURFACES), kind: oneOf('dom', 'qml'), tol: opt(map(num)), ptol: opt(map(num)), ignore: opt(list(str)), shift: opt(move), frame: opt(frame)},
-  states: {board: str, states: list({id: str, node: str, drive: nul('any'), notRun: opt({need: str, why: str}), ignore: opt(list(str))})},
+  states: {board: str, states: list({id: str, node: str, drive: nul('any'), world: opt(str), framed: opt('boolean'), notRun: opt({need: str, why: str}), ignore: opt(list(str))})},
   classes: {board: str, patterns: opt(map(str)), rules: list({
     match: map('any'), class: oneOf(...CLASSES), cause: opt(cause), note: str, lacks: opt(str),
   })},
@@ -127,12 +127,12 @@ function checkProof(root, dir, key, m, fields, fail) {
   for (const f of fields) if (!proof || proof[f] !== m[f]) fail(where + ': proof ' + m.proof + ' states ' + f + ' ' + (proof && proof[f]))
 }
 
-function checkBoard(root, id, json, fail) {
+function checkBoard(root, id, json, fail, worlds) {
   const dir = join('boards', id)
   json(join(dir, 'board.json'), 'board')
   json(join(dir, 'states.json'), 'states')
   json(join(dir, 'classes.json'), 'classes')
-  json(join('fixtures', id, 'env.json'), 'env')
+  if (existsSync(join(root, 'fixtures', id))) json(join('fixtures', id, 'env.json'), 'env')
   try {
     const board = readJson(join(root, dir, 'board.json'))
     for (const [key, fields] of [['shift', ['dx', 'dy']], ['frame', ['border']]]) {
@@ -143,7 +143,9 @@ function checkBoard(root, id, json, fail) {
       if (r.class === 'fixture' && !r.lacks) fail(dir + '/classes.json: a fixture rule must name what the disposable reflexd lacks (' + r.note + ')')
     }
     for (const s of readJson(join(root, dir, 'states.json')).states) {
-      if (!existsSync(join(root, 'paper', board.artboard, s.node + '.json'))) fail(dir + ': no frozen Paper node ' + board.artboard + '/' + s.node)
+      if (s.world && !worlds[s.world]) fail(dir + ': state ' + s.id + ' names world ' + s.world + ', which fake-core/worlds.mjs does not define')
+      if (!s.drive && !s.notRun) fail(dir + ': state ' + s.id + ' has no drive and no notRun')
+      if (!s.notRun && !existsSync(join(root, 'paper', board.artboard, s.node + '.json'))) fail(dir + ': no frozen Paper node ' + board.artboard + '/' + s.node)
     }
   } catch (e) { fail(dir + ': ' + e.message) }
 }
@@ -180,13 +182,13 @@ function checkManifest(root, manifest, json, fail, pack) {
   if (packed > BUDGET.packedBytes) fail('paper/ packs to ' + packed + ' bytes, budget ' + BUDGET.packedBytes)
 }
 
-export function checkRoot(root, pack) {
+export function checkRoot(root, pack, worlds) {
   const errors = []
   const fail = (msg) => errors.push(msg)
   const json = (rel, shape) => {
     try { for (const e of validate(shape, readJson(join(root, rel)))) fail(rel + ' ' + e) } catch (e) { fail(rel + ': ' + e.message) }
   }
-  for (const id of readdirSync(join(root, 'boards'))) checkBoard(root, id, json, fail)
+  for (const id of readdirSync(join(root, 'boards'))) checkBoard(root, id, json, fail, worlds)
   json('paper/MANIFEST.json', 'manifest')
   try { checkManifest(root, readJson(join(root, 'paper/MANIFEST.json')), json, fail, pack) } catch (e) { fail('paper/MANIFEST.json: ' + e.message) }
   return errors

@@ -1,0 +1,143 @@
+{
+ "board": "16.3",
+ "states": [
+  {
+   "id": "window",
+   "node": "a8ID",
+   "world": "decision",
+   "drive": {
+    "tab": "feed",
+    "vw": 1420,
+    "vh": 904,
+    "settle": 400,
+    "actions": [
+     {
+      "press": "ArrowDown",
+      "wait": 1000
+     },
+     {
+      "click": "[data-open-file*=\"report.pdf\"], [data-feed-file*=\"report.pdf\"]",
+      "wait": 300
+     },
+     {
+      "hover": "[data-open-file*=\"shot.png\"], [data-feed-file*=\"shot.png\"]"
+     }
+    ]
+   }
+  },
+  {
+   "id": "resolved",
+   "node": "a8O5",
+   "framed": false,
+   "world": "closed-resolve",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage",
+     "stageBottom": 200
+    },
+    "actions": [
+     {
+      "click": "[data-feed-subtab=\"resolved\"]",
+      "wait": 1200
+     }
+    ]
+   }
+  },
+  {
+   "id": "dismissed",
+   "node": "a8P5",
+   "framed": false,
+   "world": "closed-dismiss",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage",
+     "stageBottom": 200
+    },
+    "actions": [
+     {
+      "click": "[data-feed-subtab=\"resolved\"]",
+      "wait": 1200
+     }
+    ]
+   }
+  },
+  {
+   "id": "snoozed",
+   "node": "a8Q5",
+   "framed": false,
+   "world": "closed-snooze",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage",
+     "stageBottom": 200
+    },
+    "actions": [
+     {
+      "click": "[data-feed-subtab=\"all\"]",
+      "wait": 1200
+     }
+    ]
+   }
+  },
+  {
+   "id": "sentpill",
+   "node": "a8R6",
+   "drive": null,
+   "notRun": {
+    "need": "an image upload held in flight, so the Sent pill reads \"Reply sent (+1 image)\"",
+    "why": "the fake core has no slow upload, and reflexd answers the upload at once"
+   }
+  },
+  {
+   "id": "sentdone",
+   "node": "a8RV",
+   "framed": false,
+   "world": "fleet",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage",
+     "stageBottom": 170
+    },
+    "settle": 250,
+    "actions": [
+     {
+      "press": "ArrowDown",
+      "wait": 900
+     },
+     {
+      "press": "r",
+      "wait": 300
+     },
+     {
+      "type": "Left of the clock"
+     },
+     {
+      "press": "Enter",
+      "wait": 500
+     }
+    ]
+   }
+  },
+  {
+   "id": "failed",
+   "node": "a8SC",
+   "drive": null,
+   "notRun": {
+    "need": "a reply that fails to send",
+    "why": "reflexd would have to refuse the reply, and the disposable reflexd answers every reply"
+   }
+  }
+ ]
+}

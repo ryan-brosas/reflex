@@ -1,0 +1,15 @@
+{
+ "board": "15k",
+ "states": [
+  {
+   "id": "window",
+   "node": "a7CG",
+   "drive": {
+    "pane": "setup",
+    "vw": 1420,
+    "vh": 1381,
+    "actions": []
+   }
+  }
+ ]
+}
