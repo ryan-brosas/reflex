@@ -10,7 +10,7 @@
     "vw": 1416,
     "vh": 900,
     "origin": {
-     "text": "Nothing is waiting for you",
+     "at": ".allclear b",
      "paper": "aB21"
     },
     "actions": []

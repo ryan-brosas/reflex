@@ -83,9 +83,10 @@ async function act(page, a) {
 
 async function originOf(page, spec, paperNode) {
   if (!spec) return [0, 0]
-  if (spec.text) {
+  if (spec.paper && (spec.text || spec.at)) {
     const anchor = paperNode.elements.find((e) => e.id === spec.paper)
-    const live = await page.getByText(spec.text, {exact: true}).first().evaluate((el) => {
+    const loc = spec.text ? page.getByText(spec.text, {exact: true}).first() : page.locator(spec.at).first()
+    const live = await loc.evaluate((el) => {
       const range = document.createRange()
       range.selectNodeContents(el)
       const r = range.getBoundingClientRect()
