@@ -92,11 +92,14 @@ echo "measured on the real Omarchy window" > "$d/copy/boards/15a/proof.md"
 node "$d/copy/parity.mjs" check > /dev/null
 
 echo "-- speed: parity score on the saved capture"
-t0=$(date +%s%3N)
-node "$p/parity.mjs" score 15a "$p/fixtures/15a" --out "$d/speed" > /dev/null
-t1=$(date +%s%3N)
-ms=$((t1 - t0))
+ms=$(node -e '
+const {execFileSync} = require("child_process")
+const t = process.hrtime.bigint()
+execFileSync("node", process.argv.slice(1), {stdio: "ignore"})
+console.log(String((process.hrtime.bigint() - t) / 1000000n))
+' "$p/parity.mjs" score 15a "$p/fixtures/15a" --out "$d/speed")
 echo "parity score: $ms ms"
+case "$ms" in ''|*[!0-9]*) echo "FAIL: parity score time is not a count of ms: $ms"; exit 1;; esac
 [ "$ms" -lt 2000 ] || { echo "FAIL: parity score took $ms ms, limit 2000"; exit 1; }
 
 echo "test-parity.sh: ok"
