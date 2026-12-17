@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {execFileSync} from 'node:child_process'
+import {execFileSync, spawn} from 'node:child_process'
 import {existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {normalizeDom} from './adapters/dom.mjs'
@@ -11,11 +11,15 @@ import {checkRoot, readJson, sha256, validate} from './lib/schema.mjs'
 
 const root = new URL('.', import.meta.url).pathname.replace(/\/$/, '')
 const outRoot = () => process.env.PARITY_OUT || '/tmp/reflex-parity'
+const DRIVER_TIMEOUT_MS = +process.env.PARITY_DRIVER_TIMEOUT_MS || 90000
 
 const USAGE = `usage: parity.mjs VERB
-  score BOARD RUNDIR [--state ID] [--shift none|auto|DX,DY] [--out DIR]
+  run BOARD --web DIR --reflexd BIN --out DIR
+      boot a disposable reflexd serving DIR (a web/ tree), drive every state of BOARD, then score each capture
+      with no shift and, when the board has a frame, with the border column; needs playwright-core and Chromium
+  score BOARD RUNDIR [--state ID] [--shift none|auto|border|DX,DY] [--out DIR]
       score a saved capture (dom.json, capture-full.png, env.json in RUNDIR) against the frozen Paper node
-  report DIR... [--base DIR]... [--base-classes FILE] [--out DIR]
+  report DIR... [--base DIR]... [--base-boards DIR] [--out DIR]
       write report.json and summary.md from score output; always exits 0 on a score drop
   check
       validate the committed data: schema, MANIFEST sums, size budget, proof for any shift
@@ -45,14 +49,8 @@ function loadBoard(id) {
 
 const paperFile = (board, node) => join(root, 'paper', board.artboard, node + '.json')
 
-function score(pos, flags) {
-  const [id, runDir] = pos
-  if (!id || !runDir) fail(USAGE)
+function scoreRun({id, runDir, state, board, classes, shiftArg, out}) {
   const t0 = Date.now()
-  const {board, states, classes} = loadBoard(id)
-  const state = flags.state ? states.states.find((s) => s.id === flags.state[0]) : states.states[0]
-  if (!state || (!flags.state && states.states.length > 1)) fail('board ' + id + ' has states ' + states.states.map((s) => s.id).join(', ') + ', pick one with --state')
-  if (board.kind !== 'dom') fail('board ' + id + ' needs the ' + board.kind + ' adapter, which is not built yet')
   const paperPath = paperFile(board, state.node)
   const paper = readJson(paperPath)
   const paperErrors = validate('paperNode', paper)
@@ -61,8 +59,9 @@ function score(pos, flags) {
   const capture = normalizeDom(readJson(join(runDir, 'dom.json')), {board: id, state: state.id, env})
   const shot = decodePng(readFileSync(join(runDir, capture.shot)))
   const sprite = paper.icons ? decodePng(readFileSync(join(root, 'paper', board.artboard, paper.icons))) : null
-  const shift = parseShift(flags.shift && flags.shift[0])
-  const result = scoreState({paper, capture, tol: board.tol, ptol: board.ptol, ignore: [...(board.ignore || []), ...(state.ignore || [])], shift, shot, sprite})
+  const shift = parseShift(shiftArg)
+  if (shift === 'border' && !board.frame) fail('board ' + id + ' has no frame in board.json, so --shift border has nothing to move by')
+  const result = scoreState({paper, capture, tol: board.tol, ptol: board.ptol, ignore: [...(board.ignore || []), ...(state.ignore || [])], shift, frame: board.frame, shot, sprite})
   const gaps = buildGaps({board: id, state: state.id, rows: result.rows, paper, classes, items: capture.items})
   const classCounts = countClasses(gaps)
   const scores = {
@@ -74,13 +73,60 @@ function score(pos, flags) {
     const errors = validate(shape, value)
     if (errors.length) fail('scorer produced a bad ' + name + ': ' + errors.slice(0, 5).join('; '))
   }
-  const out = flags.out ? flags.out[0] : join(outRoot(), id, state.id, shiftLabel(shift))
   mkdirSync(out, {recursive: true})
   writeJson(join(out, 'capture.json'), capture)
   writeJson(join(out, 'table.json'), result.rows)
   writeJson(join(out, 'scores.json'), scores, 1)
   writeJson(join(out, 'gaps.json'), {schema: 1, board: id, state: state.id, shift: result.shift, counts: classCounts, gaps}, 1)
-  console.log(JSON.stringify({board: id, state: state.id, shift: scores.shiftMode, elements: scores.elements, H2: {all: result.H2.all, text: result.H2.text, box: result.H2.box, icon: result.H2.icon, kindMean: result.H2.kindMean}, classes: classCounts, ms: scores.runtimeMs, out}))
+  return scores
+}
+
+const brief = (scores, out) => JSON.stringify({board: scores.board, state: scores.state, shift: scores.shiftMode, elements: scores.elements, H2: {all: scores.H2.all, text: scores.H2.text, box: scores.H2.box, icon: scores.H2.icon, kindMean: scores.H2.kindMean}, classes: scores.classes, ms: scores.runtimeMs, out})
+
+function score(pos, flags) {
+  const [id, runDir] = pos
+  if (!id || !runDir) fail(USAGE)
+  const {board, states, classes} = loadBoard(id)
+  const state = flags.state ? states.states.find((s) => s.id === flags.state[0]) : states.states[0]
+  if (!state || (!flags.state && states.states.length > 1)) fail('board ' + id + ' has states ' + states.states.map((s) => s.id).join(', ') + ', pick one with --state')
+  if (board.kind !== 'dom') fail('board ' + id + ' needs the ' + board.kind + ' adapter, which is not built yet')
+  const shiftArg = flags.shift && flags.shift[0]
+  const out = flags.out ? flags.out[0] : join(outRoot(), id, state.id, shiftLabel(parseShift(shiftArg)))
+  console.log(brief(scoreRun({id, runDir, state, board, classes, shiftArg, out}), out))
+}
+
+function drive(argv, env) {
+  return new Promise((done) => {
+    const child = spawn('sh', argv, {env, stdio: 'inherit', detached: true})
+    const stop = (signal) => { try { process.kill(-child.pid, signal) } catch {} }
+    let timedOut = false, killer
+    const timer = setTimeout(() => { timedOut = true; stop('SIGTERM'); killer = setTimeout(() => stop('SIGKILL'), 5000) }, DRIVER_TIMEOUT_MS)
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { stop(signal); process.exit(1) })
+    child.on('close', (status) => { clearTimeout(timer); clearTimeout(killer); done({status, timedOut}) })
+  })
+}
+
+async function run(pos, flags) {
+  const [id] = pos
+  if (!id || !flags.web || !flags.reflexd || !flags.out) fail(USAGE)
+  const {board, states, classes} = loadBoard(id)
+  if (board.kind !== 'dom') fail('board ' + id + ' needs the ' + board.kind + ' driver, which is not built yet')
+  const [web, reflexd, out] = [flags.web[0], flags.reflexd[0], flags.out[0]]
+  const driver = process.env.PARITY_DRIVER || join(root, 'drivers', 'web.mjs')
+  const boot = '. "$1"; shift; pw=$(discover_playwright) || exit 3; ch=$(discover_chromium) || exit 3; ' +
+    'export PLAYWRIGHT_MODULE=$pw PLAYWRIGHT_CHROMIUM=$ch; disposable_run "$@"'
+  const repo = join(root, '..', '..', '..')
+  const drove = await drive(['-c', boot, 'sh', join(repo, 'linux/tests/e2e/disposable.sh'), web, reflexd, out, 'node', driver, '--board', join(root, 'boards', id), '--out', out], {...process.env, repo})
+  if (drove.timedOut) fail('board ' + id + ': the driver timed out after ' + DRIVER_TIMEOUT_MS + ' ms')
+  if (drove.status === 3) fail('missing tool: playwright-core or Chromium not found (set PLAYWRIGHT_MODULE, PLAYWRIGHT_CHROMIUM)')
+  if (drove.status !== 0) fail('board ' + id + ': a state could not be captured (driver exit ' + drove.status + ')')
+  for (const state of states.states.filter((s) => s.drive && !s.notRun)) {
+    for (const shiftArg of board.frame ? ['none', 'border'] : ['none']) {
+      const dir = join(out, state.id)
+      const scored = join(dir, shiftArg)
+      console.log(brief(scoreRun({id, runDir: dir, state, board, classes, shiftArg, out: scored}), scored))
+    }
+  }
 }
 
 function loadRun(dir) {
@@ -96,12 +142,13 @@ function report(pos, flags) {
   const boards = new Map(), info = {}
   for (const r of head) {
     const {board, states} = loadBoard(r.scores.board)
-    info[r.scores.board] = {surface: board.surface, notRun: states.states.filter((s) => s.notRun).length}
+    info[r.scores.board] = {surface: board.surface, notRun: states.states.filter((s) => s.notRun).length, framed: !!board.frame}
     boards.set(r.scores.board, board)
   }
   const paperOf = (r) => readJson(paperFile(boards.get(r.scores.board), r.scores.node))
-  const baseClasses = flags['base-classes'] ? readJson(flags['base-classes'][0]) : null
-  const result = buildReport({head, base, baseClasses, paperOf, info})
+  const baseFile = (id) => flags['base-boards'] && join(flags['base-boards'][0], id, 'classes.json')
+  const classesOf = (id) => baseFile(id) && existsSync(baseFile(id)) ? readJson(baseFile(id)) : null
+  const result = buildReport({head, base, classesOf, paperOf, info})
   const out = flags.out ? flags.out[0] : join(outRoot(), 'report')
   mkdirSync(out, {recursive: true})
   const {md, ...json} = result
@@ -137,8 +184,12 @@ async function freeze() {
   await freezeNodes({specDir: spec, root, nodes: [...nodes.values()], pw, chromium})
 }
 
-const verbs = {score, report, check, freeze}
+const verbs = {run, score, report, check, freeze}
 const [verb, ...rest] = process.argv.slice(2)
 if (!verbs[verb]) fail(USAGE)
 const {pos, flags} = parseArgs(rest)
-await verbs[verb](pos, flags)
+try {
+  await verbs[verb](pos, flags)
+} catch (e) {
+  fail(e.name === 'Error' ? 'parity ' + verb + ': ' + e.message : e.stack)
+}

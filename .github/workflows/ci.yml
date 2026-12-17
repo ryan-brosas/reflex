@@ -171,3 +171,49 @@ jobs:
           name: web-e2e-proof
           path: ${{ runner.temp }}/reflex-e2e
           if-no-files-found: ignore
+
+  parity:
+    name: Parity against the Paper file (reports, never blocks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # 1.65.1 bundles Chromium 159 (revision 1255). The saved 15a capture and every local run used that build.
+      - name: Install Playwright Chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright-core@1.65.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright-core" install chromium --with-deps
+
+      - name: Score board 15a on the PR base and on the head
+        env:
+          REQUIRE_PARITY: "1"
+          PARITY_OUT: ${{ runner.temp }}/parity
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright-core/index.js
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: ./linux/tests/parity/ci.sh "$BASE_SHA"
+
+      - name: Job summary
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/parity/report/summary.md"
+          if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload parity report, gaps and captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity
+          path: ${{ runner.temp }}/parity
+          if-no-files-found: ignore

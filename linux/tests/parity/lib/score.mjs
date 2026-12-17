@@ -30,13 +30,13 @@ const median = (a) => a.length ? a.sort((x, y) => x - y)[a.length >> 1] : 0
 const fixed = (v, n = 2) => +v.toFixed(n)
 
 export function shiftLabel(shift) {
-  return shift === 'none' || shift === 'auto' ? shift : 'shift-' + shift[0] + '_' + shift[1]
+  return shift === 'none' || shift === 'auto' || shift === 'border' ? shift : 'shift-' + shift[0] + '_' + shift[1]
 }
 
 export function parseShift(arg) {
-  if (!arg || arg === 'none' || arg === 'auto') return arg || 'none'
+  if (!arg || arg === 'none' || arg === 'auto' || arg === 'border') return arg || 'none'
   const m = String(arg).match(/^(-?[0-9.]+),(-?[0-9.]+)$/)
-  if (!m) throw new Error('--shift takes none, auto or DX,DY, not ' + arg)
+  if (!m) throw new Error('--shift takes none, auto, border or DX,DY, not ' + arg)
   return [+m[1], +m[2]]
 }
 
@@ -75,7 +75,7 @@ export function iconBox(e, [pnw, pnh]) {
   return [x, y, Math.max(3, Math.min(pnw - x, Math.round(e.w * SCALE))), Math.max(3, Math.min(pnh - y, Math.round(e.h * SCALE)))]
 }
 
-export function scoreState({paper, capture, tol = {}, ptol = {}, ignore = [], shift = 'none', shot = null, sprite = null}) {
+export function scoreState({paper, capture, tol = {}, ptol = {}, ignore = [], shift = 'none', frame = null, shot = null, sprite = null}) {
   const T = {...TOL, ...tol}, PT = {...PTOL, ...ptol}, S = capture.scale
   if (!capture.origin) throw new Error('capture has no origin')
   const origin = capture.origin
@@ -94,7 +94,9 @@ export function scoreState({paper, capture, tol = {}, ptol = {}, ignore = [], sh
     return fills.reverse().reduce((bg, f) => over(f, bg), {r: 0, g: 0, b: 0})
   }
   const live = liveItems(capture, origin)
-  const applied = shift === 'none' ? [0, 0] : shift === 'auto' ? autoShift(P_, live, skip, T) : shift
+  if (shift === 'border' && !frame) throw new Error('the board has no frame, so there is no border column')
+  const inset = shift === 'border' ? frame.border : 0
+  const applied = shift === 'none' ? [0, 0] : shift === 'auto' ? autoShift(P_, live, skip, T) : shift === 'border' ? [-inset, -inset] : shift
   for (const o of live) { o.rx -= applied[0]; o.ry -= applied[1] }
 
   const rows = []
@@ -151,7 +153,7 @@ export function scoreState({paper, capture, tol = {}, ptol = {}, ignore = [], sh
     rows.push(row)
   }
 
-  const card = shot && crop(shot, Math.round(origin[0] * S), Math.round(origin[1] * S), paper.px[0], paper.px[1])
+  const card = shot && crop(shot, Math.round((origin[0] - inset) * S), Math.round((origin[1] - inset) * S), paper.px[0], paper.px[1])
   const glyph = (e, dx, dy) => {
     const [x, y, w, h] = iconBox(e, paper.px)
     const ref = crop(sprite, e.sprite[0], e.sprite[1], w, h)

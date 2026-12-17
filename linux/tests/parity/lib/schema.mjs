@@ -31,6 +31,7 @@ const paperEl = {
   radius: num, border: num, borderColor: nul(str), opacity: num, sprite: nul(tuple(num, num, num, num)),
 }
 const move = {dx: num, dy: num, why: str, proof: str}
+const frame = {border: num, why: str, proof: str}
 
 export const SHAPES = {
   paperNode: {
@@ -38,15 +39,15 @@ export const SHAPES = {
     crop: tuple(num, num), relayoutRmse: num, icons: nul(str), elements: list(paperEl),
     source: {spec: str, contentHash: str, sha256: sha},
   },
-  board: {board: str, artboard: str, surface: oneOf(...SURFACES), kind: oneOf('dom', 'qml'), tol: opt(map(num)), ptol: opt(map(num)), ignore: opt(list(str)), shift: opt(move), frame: opt(move)},
+  board: {board: str, artboard: str, surface: oneOf(...SURFACES), kind: oneOf('dom', 'qml'), tol: opt(map(num)), ptol: opt(map(num)), ignore: opt(list(str)), shift: opt(move), frame: opt(frame)},
   states: {board: str, states: list({id: str, node: str, drive: nul('any'), notRun: opt({need: str, why: str}), ignore: opt(list(str))})},
   classes: {board: str, patterns: opt(map(str)), rules: list({
     match: map('any'), class: oneOf(...CLASSES), cause: opt(cause), note: str, lacks: opt(str),
   })},
-  env: {driver: str, fonts: str, chromium: opt(str), qt: opt(str)},
+  env: {driver: str, fonts: str, chromium: opt(str), qt: opt(str), viewport: opt(str), fontErrors: opt(num)},
   capture: {
     schema: 1, board: str, state: str, scale: num, origin: nul(tuple(num, num)), shot: str,
-    env: {driver: str, fonts: str, chromium: opt(str), qt: opt(str), fp: str},
+    env: {driver: str, fonts: str, chromium: opt(str), qt: opt(str), viewport: opt(str), fontErrors: opt(num), fp: str},
     items: list({i: num, p: num, kind: oneOf('text', 'box', 'icon', 'other'), type: str, text: nul(str), x: num, y: num, w: num, h: num,
       painted: opt(tuple(num, num)), textColor: rgba, fill: rgba, px: opt(num), weight: opt(num), radius: num, borderW: num, borderColor: rgba, vis: 'boolean'}),
   },
@@ -108,11 +109,23 @@ export function validate(name, value) {
 }
 
 export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
-export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
+export function readJson(file) {
+  const text = readFileSync(file, 'utf8')
+  try { return JSON.parse(text) } catch (e) { throw new Error(file + ' is not JSON: ' + e.message) }
+}
 
 const filesUnder = (dir) => readdirSync(dir, {withFileTypes: true}).flatMap((e) => e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)])
 
 export const TOOL_FILES = ['lib/freeze.mjs', 'lib/png.mjs']
+
+function checkProof(root, dir, key, m, fields, fail) {
+  const where = dir + '/board.json: ' + key + ' ' + fields.map((f) => f + ' ' + m[f]).join(', ')
+  const file = join(root, dir, m.proof)
+  if (!existsSync(file)) return fail(where + ' has no proof file ' + m.proof)
+  let proof
+  try { proof = JSON.parse(readFileSync(file, 'utf8')) } catch { return fail(where + ': proof ' + m.proof + ' is not JSON') }
+  for (const f of fields) if (!proof || proof[f] !== m[f]) fail(where + ': proof ' + m.proof + ' states ' + f + ' ' + (proof && proof[f]))
+}
 
 function checkBoard(root, id, json, fail) {
   const dir = join('boards', id)
@@ -122,9 +135,9 @@ function checkBoard(root, id, json, fail) {
   json(join('fixtures', id, 'env.json'), 'env')
   try {
     const board = readJson(join(root, dir, 'board.json'))
-    for (const key of ['shift', 'frame']) {
+    for (const [key, fields] of [['shift', ['dx', 'dy']], ['frame', ['border']]]) {
       const m = board[key]
-      if (m && (m.dx !== 0 || m.dy !== 0) && !existsSync(join(root, dir, m.proof))) fail(dir + '/board.json: ' + key + ' [' + m.dx + ',' + m.dy + '] has no proof file ' + m.proof)
+      if (m && fields.some((f) => m[f] !== 0)) checkProof(root, dir, key, m, fields, fail)
     }
     for (const r of readJson(join(root, dir, 'classes.json')).rules) {
       if (r.class === 'fixture' && !r.lacks) fail(dir + '/classes.json: a fixture rule must name what the disposable reflexd lacks (' + r.note + ')')

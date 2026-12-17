@@ -75,21 +75,219 @@ const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
 if (!(r.boards[0].delta.kindMean < 0)) { console.error("FAIL: report.json delta is not negative"); process.exit(1) }
 ' "$d/rep/report.json"
 
-echo "-- a shift or frame in board.json with no proof file fails"
-cp -R "$p" "$d/copy"
-node -e '
+echo "-- a shift or frame needs a JSON proof file that states the same value"
+mutate() {
+  cp -R "$p" "$d/$1"
+  node -e '
 const fs = require("fs")
 const f = process.argv[1] + "/boards/15a/board.json"
 const b = JSON.parse(fs.readFileSync(f, "utf8"))
-b.shift = {dx: 0, dy: -2, why: "window border", proof: "proof.md"}
+'"$2"'
 fs.writeFileSync(f, JSON.stringify(b))
-' "$d/copy"
-if node "$d/copy/parity.mjs" check > "$d/shift.log" 2>&1; then
-  echo "FAIL: a shift with no proof file passed check"; exit 1
-fi
-grep -q 'proof' "$d/shift.log" || { echo "FAIL: check did not name the missing proof"; cat "$d/shift.log"; exit 1; }
-echo "measured on the real Omarchy window" > "$d/copy/boards/15a/proof.md"
-node "$d/copy/parity.mjs" check > /dev/null
+' "$d/$1"
+}
+refuse() {
+  if node "$d/$1/parity.mjs" check > "$d/$1.log" 2>&1; then echo "FAIL: $2 passed check"; exit 1; fi
+  grep -q "$3" "$d/$1.log" || { echo "FAIL: check did not say '$3' for $2"; cat "$d/$1.log"; exit 1; }
+}
+mutate shift-none 'b.shift = {dx: 0, dy: -2, why: "window border", proof: "proof.json"}'
+refuse shift-none "a shift with no proof file" "no proof file"
+echo "measured on the real Omarchy window" > "$d/shift-none/boards/15a/proof.json"
+refuse shift-none "a proof that is not JSON" "is not JSON"
+echo '{"dx": 0, "dy": -3}' > "$d/shift-none/boards/15a/proof.json"
+refuse shift-none "a proof that states another shift" "states"
+echo '{"dx": 0, "dy": -2}' > "$d/shift-none/boards/15a/proof.json"
+node "$d/shift-none/parity.mjs" check > /dev/null
+mutate frame-other 'b.frame.border = 3'
+refuse frame-other "a frame border the proof does not state" "states"
+mutate frame-none 'b.frame.proof = "gone.json"'
+refuse frame-none "a frame with no proof file" "no proof file"
+mutate frame-zero 'b.frame = {border: 0, why: "none", proof: "gone.json"}'
+node "$d/frame-zero/parity.mjs" check > /dev/null
+
+echo "-- the border column: a capture one border in from the node scores like the node-size capture"
+mkdir "$d/inset"
+node --input-type=module -e '
+import fs from "node:fs"
+import {pathToFileURL} from "node:url"
+const [root, from, to] = process.argv.slice(1)
+const {decodePng, encodePng, crop} = await import(pathToFileURL(root + "/lib/png.mjs").href)
+const rows = JSON.parse(fs.readFileSync(from + "/dom.json", "utf8"))
+for (const o of rows) { o.x -= 2; o.y -= 2; if (o.tight) { o.tight[0] -= 2; o.tight[1] -= 2 } }
+fs.writeFileSync(to + "/dom.json", JSON.stringify(rows))
+const img = decodePng(fs.readFileSync(from + "/capture-full.png"))
+fs.writeFileSync(to + "/capture-full.png", encodePng(crop(img, 3, 3, img.w - 3, img.h - 3)))
+fs.copyFileSync(from + "/env.json", to + "/env.json")
+' "$PWD/$p" "$p/fixtures/15a" "$d/inset"
+node "$p/parity.mjs" score 15a "$p/fixtures/15a" --out "$d/node-none" > /dev/null
+node "$p/parity.mjs" score 15a "$d/inset" --out "$d/inset-none" > /dev/null
+node "$p/parity.mjs" score 15a "$d/inset" --shift border --out "$d/inset-border" > /dev/null
+node -e '
+const fs = require("fs")
+const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"))
+const [node, none, border] = process.argv.slice(1)
+const a = read(node + "/table.json"), b = read(border + "/table.json"), h = read(none + "/table.json")
+const s = read(border + "/scores.json")
+if (s.shiftMode !== "border" || s.shift[0] !== -2 || s.shift[1] !== -2) { console.error("FAIL: border mode is " + s.shiftMode + " " + JSON.stringify(s.shift)); process.exit(1) }
+const ids = Object.keys(a)
+if (ids.length !== Object.keys(b).length) { console.error("FAIL: border column scored " + Object.keys(b).length + " rows, node capture " + ids.length); process.exit(1) }
+for (const id of ids) {
+  const x = a[id], y = b[id]
+  if (x.H2.pass !== y.H2.pass) { console.error("FAIL: " + id + " " + x.text + " differs between the node capture and the border column"); process.exit(1) }
+  const rx = (x.PA || x.P || {}).rmse, ry = (y.PA || y.P || {}).rmse
+  if (rx !== undefined && Math.abs(rx - ry) > 1e-6) { console.error("FAIL: icon " + id + " rmse " + rx + " vs " + ry); process.exit(1) }
+  if (x.d && (Math.abs(x.d.x - y.d.x) > 0.01 || Math.abs(x.d.y - y.d.y) > 0.01)) { console.error("FAIL: " + id + " offset " + JSON.stringify(x.d) + " vs " + JSON.stringify(y.d)); process.exit(1) }
+}
+const moved = ids.filter((id) => a[id].d && h[id].d && Math.abs(h[id].d.x - a[id].d.x + 2) < 0.01 && Math.abs(h[id].d.y - a[id].d.y + 2) < 0.01)
+if (moved.length < 50) { console.error("FAIL: the headline carries the 2 px on " + moved.length + " rows, expected most of them"); process.exit(1) }
+' "$d/node-none" "$d/inset-none" "$d/inset-border"
+mkdir "$d/edge"
+node -e '
+const fs = require("fs")
+const rows = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+for (const o of rows) { o.x -= 2; if (o.tight) o.tight[0] -= 2 }
+fs.writeFileSync(process.argv[3] + "/dom.json", JSON.stringify(rows))
+fs.copyFileSync(process.argv[2] + "/capture-full.png", process.argv[3] + "/capture-full.png")
+fs.copyFileSync(process.argv[2] + "/env.json", process.argv[3] + "/env.json")
+' "$p/fixtures/15a/dom.json" "$p/fixtures/15a" "$d/edge"
+node "$p/parity.mjs" score 15a "$d/edge" --out "$d/edge-none" > /dev/null
+node "$p/parity.mjs" score 15a "$d/edge" --shift border --out "$d/edge-border" > /dev/null
+node "$p/parity.mjs" report "$d/edge-none" "$d/edge-border" --out "$d/frame-report" > /dev/null
+h2() { node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).H2.kindMean.toFixed(3))' "$1/scores.json"; }
+border_h2=$(h2 "$d/edge-border")
+raw_h2=$(h2 "$d/edge-none")
+[ "$border_h2" != "$raw_h2" ] || { echo "FAIL: border and raw both score $border_h2, so the headline test proves nothing"; exit 1; }
+rows() { grep '^| 15a ' "$1/summary.md"; }
+case $(rows "$d/frame-report" | sed -n 1p) in "| 15a | web | border (+2,+2) | $border_h2 |"*) ;; *) echo "FAIL: the first row is not the border score $border_h2"; cat "$d/frame-report/summary.md"; exit 1;; esac
+case $(rows "$d/frame-report" | sed -n 2p) in "| 15a | web | raw | $raw_h2 |"*) ;; *) echo "FAIL: the second row is not the raw score $raw_h2"; cat "$d/frame-report/summary.md"; exit 1;; esac
+node -e '
+const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).headline["15a"]
+if (h.shiftMode !== "border" || h.kindMean !== +process.argv[2]) { console.error("FAIL: report.json headline is " + JSON.stringify(h)); process.exit(1) }
+' "$d/frame-report/report.json" "$border_h2"
+mutate noframe 'delete b.frame'
+if node "$d/noframe/parity.mjs" score 15a "$d/inset" --shift border --out "$d/noframe-out" > "$d/noframe.log" 2>&1; then echo "FAIL: --shift border scored a board with no frame"; exit 1; fi
+grep -q 'no frame' "$d/noframe.log" || { echo "FAIL: score did not say the board has no frame"; cat "$d/noframe.log"; exit 1; }
+node "$d/noframe/parity.mjs" report "$d/edge-none" --out "$d/noframe-report" > /dev/null
+case $(rows "$d/noframe-report" | sed -n 1p) in "| 15a | web | none | $raw_h2 |"*) ;; *) echo "FAIL: a board with no frame does not headline the raw score $raw_h2"; cat "$d/noframe-report/summary.md"; exit 1;; esac
+
+echo "-- report pairs base and head by state id"
+cp -R "$p" "$d/two"
+node -e '
+const fs = require("fs")
+const f = process.argv[1] + "/boards/15a/states.json"
+const s = JSON.parse(fs.readFileSync(f, "utf8"))
+s.states.push({...s.states[0], id: "window2"})
+fs.writeFileSync(f, JSON.stringify(s))
+' "$d/two"
+two="$d/two/parity.mjs"
+node "$two" score 15a "$p/fixtures/15a" --state window --shift 0,-2 --out "$d/h1" > /dev/null
+node "$two" score 15a "$p/fixtures/15a" --state window2 --shift 0,-2 --out "$d/h2" > /dev/null
+node "$two" score 15a "$d/worse" --state window --shift 0,-2 --out "$d/b1" > /dev/null
+node "$two" score 15a "$p/fixtures/15a" --state window2 --shift 0,-2 --out "$d/b2" > /dev/null
+node "$two" report "$d/h1" "$d/h2" --base "$d/b2" --base "$d/b1" --out "$d/swapped" > /dev/null
+node -e '
+const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).boards[0]
+const w = r.perState.window, w2 = r.perState.window2
+if (!(w.delta > 0)) { console.error("FAIL: state window did not pair with its own base: " + JSON.stringify(r.perState)); process.exit(1) }
+if (w2.delta !== 0) { console.error("FAIL: state window2 did not pair with its own base: " + JSON.stringify(r.perState)); process.exit(1) }
+' "$d/swapped/report.json"
+node "$two" report "$d/h1" "$d/h2" --base "$d/b1" --out "$d/lacking" > /dev/null
+grep -q 'base has no state window2' "$d/lacking/summary.md" || { echo "FAIL: summary does not say which state the base lacks"; cat "$d/lacking/summary.md"; exit 1; }
+node -e '
+const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).boards[0]
+if (Object.keys(r.perState).join() !== "window") { console.error("FAIL: the delta covers " + Object.keys(r.perState)); process.exit(1) }
+' "$d/lacking/report.json"
+node "$two" report "$d/h1" --base "$d/b1" --base "$d/b2" --out "$d/dropped" > /dev/null
+grep -q 'head has no state window2' "$d/dropped/summary.md" || { echo "FAIL: summary does not say which state the head dropped"; cat "$d/dropped/summary.md"; exit 1; }
+
+echo "-- ci.sh: the base and head captures, the A/B summary, and what fails the run"
+ci() {
+  mkdir -p "$d/stub-$1"
+  STUB_DIR="$d/stub-$1" STUB_MODE=$2 PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs" \
+    PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PARITY_OUT="$d/ci-$1" REQUIRE_PARITY=1 sh "$p/ci.sh" "${3:-HEAD}" > "$d/ci-$1.log" 2>&1
+}
+deltas() {
+  node -e '
+const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+console.log(r.boards.map((b) => b.shiftMode + "=" + b.delta.kindMean).join(" "))
+' "$d/ci-$1/report/report.json"
+}
+ci same ok || { echo "FAIL: ci.sh failed on a base equal to the head"; cat "$d/ci-same.log"; exit 1; }
+[ "$(deltas same)" = "border=0 none=0" ] || { echo "FAIL: equal base and head gave deltas $(deltas same)"; cat "$d/ci-same.log"; exit 1; }
+grep -q 'border (+2,+2)' "$d/ci-same/report/summary.md" || { echo "FAIL: ci.sh summary has no border column"; exit 1; }
+ci worse worse || { echo "FAIL: ci.sh failed on a score drop"; cat "$d/ci-worse.log"; exit 1; }
+case $(deltas worse) in *border=-0.*) ;; *) echo "FAIL: ci.sh summary does not show the drop: $(deltas worse)"; exit 1;; esac
+if ci failhead failhead; then echo "FAIL: ci.sh passed when the head could not be captured"; exit 1; fi
+grep -q 'board 15a: a state could not be captured' "$d/ci-failhead.log" || { echo "FAIL: ci.sh did not name the board it could not capture"; cat "$d/ci-failhead.log"; exit 1; }
+ci failbase failbase || { echo "FAIL: ci.sh failed when only the base could not be captured"; cat "$d/ci-failbase.log"; exit 1; }
+grep -q 'base could not capture 15a/window, so its delta is n/a' "$d/ci-failbase/report/summary.md" || { echo "FAIL: the summary does not name the state the base could not capture"; cat "$d/ci-failbase/report/summary.md"; exit 1; }
+rows "$d/ci-failbase/report" | sed -n 1p | grep -q '| 15a | web | border (+2,+2) | 0\.' || { echo "FAIL: the head score is missing from the summary"; cat "$d/ci-failbase/report/summary.md"; exit 1; }
+rows "$d/ci-failbase/report" | sed -n 1p | grep -q '| n/a | ' || { echo "FAIL: the delta is not n/a"; cat "$d/ci-failbase/report/summary.md"; exit 1; }
+if ci ghost ghost; then echo "FAIL: ci.sh passed with a head state directory that has no scores.json"; exit 1; fi
+grep -q 'no scores for 15a/ghost' "$d/ci-ghost.log" || { echo "FAIL: ci.sh did not name the state with no scores"; cat "$d/ci-ghost.log"; exit 1; }
+if ( PARITY_DRIVER_TIMEOUT_MS=1500; export PARITY_DRIVER_TIMEOUT_MS; ci hang hang ); then echo "FAIL: ci.sh passed when the driver hung"; exit 1; fi
+grep -q 'board 15a: the driver timed out after 1500 ms' "$d/ci-hang.log" || { echo "FAIL: ci.sh did not say the driver timed out"; cat "$d/ci-hang.log"; exit 1; }
+if ci crash crash; then echo "FAIL: ci.sh passed when the scorer crashed"; exit 1; fi
+grep -q 'dom.json' "$d/ci-crash.log" || { echo "FAIL: the crash did not name the file it could not read"; cat "$d/ci-crash.log"; exit 1; }
+if REQUIRE_PARITY=1 PLAYWRIGHT_MODULE="$d/no-playwright" sh "$p/ci.sh" HEAD > "$d/ci-tool.log" 2>&1; then echo "FAIL: ci.sh passed with a missing tool under REQUIRE_PARITY=1"; exit 1; fi
+grep -q 'needs' "$d/ci-tool.log" || { echo "FAIL: ci.sh did not name the missing tool"; cat "$d/ci-tool.log"; exit 1; }
+PLAYWRIGHT_MODULE="$d/no-playwright" sh "$p/ci.sh" HEAD > "$d/ci-skip.log" 2>&1 || { echo "FAIL: ci.sh failed on a missing tool without REQUIRE_PARITY"; cat "$d/ci-skip.log"; exit 1; }
+grep -q '^SKIP' "$d/ci-skip.log" || { echo "FAIL: ci.sh did not say SKIP"; cat "$d/ci-skip.log"; exit 1; }
+if ci nobase ok 0123abcd0123abcd0123abcd0123abcd0123abcd; then echo "FAIL: ci.sh passed with a base that is no commit"; exit 1; fi
+grep -q 'no commit 0123abcd' "$d/ci-nobase.log" || { echo "FAIL: ci.sh did not name the base that is no commit"; cat "$d/ci-nobase.log"; exit 1; }
+
+echo "-- an env change between base and head prints both absolute scores"
+mkdir "$d/env"
+cp "$p/fixtures/15a/dom.json" "$p/fixtures/15a/capture-full.png" "$d/env/"
+echo '{"driver": "playwright-dom", "fonts": "Other Sans"}' > "$d/env/env.json"
+node "$p/parity.mjs" score 15a "$d/env" --shift 0,-2 --out "$d/env-head" > /dev/null
+node "$p/parity.mjs" report "$d/env-head" --base "$d/base" --out "$d/env-report" > /dev/null
+grep -q 'env changed.*base 0.617.*head 0.617' "$d/env-report/summary.md" || { echo "FAIL: summary did not print both scores for the env change"; cat "$d/env-report/summary.md"; exit 1; }
+
+echo "-- an env with font lookup errors is unknown, never a match"
+mkdir "$d/fe"
+cp "$p/fixtures/15a/dom.json" "$p/fixtures/15a/capture-full.png" "$d/fe/"
+echo '{"driver": "playwright-dom", "fonts": "Same Sans", "fontErrors": 2}' > "$d/fe/env.json"
+node "$p/parity.mjs" score 15a "$d/fe" --shift 0,-2 --out "$d/fe-base" > /dev/null
+node "$p/parity.mjs" score 15a "$d/fe" --shift 0,-2 --out "$d/fe-head" > /dev/null
+node "$p/parity.mjs" report "$d/fe-head" --base "$d/fe-base" --out "$d/fe-report" > /dev/null
+grep -q 'font lookup failed' "$d/fe-report/summary.md" || { echo "FAIL: summary did not say the fonts are unknown"; cat "$d/fe-report/summary.md"; exit 1; }
+node -e '
+const b = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).boards[0]
+if (b.envMatch !== false) { console.error("FAIL: envMatch is " + b.envMatch + " for an env with font errors"); process.exit(1) }
+' "$d/fe-report/report.json"
+
+echo "-- the web driver refuses a board it cannot drive"
+cp -R "$p/boards/15a" "$d/drv"
+refuse_board() {
+  node -e '
+const fs = require("fs")
+const f = process.argv[1] + "/states.json"
+const s = JSON.parse(fs.readFileSync(f, "utf8"))
+'"$1"'
+fs.writeFileSync(f, JSON.stringify(s))
+' "$d/drv"
+  if node "$p/drivers/web.mjs" --board "$d/drv" --out "$d/drv-out" > "$d/drv.log" 2>&1; then echo "FAIL: the driver accepted $2"; exit 1; fi
+  grep -q "$3" "$d/drv.log" || { echo "FAIL: the driver did not say '$3' for $2"; cat "$d/drv.log"; exit 1; }
+}
+refuse_board 's.states[0].drive.actions = [{bogus: 1}]' "an action with no known key" 'unknown action {"bogus":1}'
+refuse_board 's.states[0].drive.actions = []; s.states[0].notRun = {need: "x", why: "y"}' "a board with no state to capture" 'board 15a has no state to capture'
+
+echo "-- the disposable boot drops the live stack's HC_ and REFLEX_ variables"
+(
+  export repo="$PWD"
+  # shellcheck source=/dev/null
+  . linux/tests/e2e/disposable.sh
+  HC_SOCKET=/live/hc.sock REFLEX_LIVE_ONLY=1 REFLEX_DATA=/live/data STUB_ENV_OUT="$d/boot-env.json"
+  export HC_SOCKET REFLEX_LIVE_ONLY REFLEX_DATA STUB_ENV_OUT
+  disposable_boot "$p/boards" "$PWD/$p/stub/reflexd.mjs" "$d/boot.log" > /dev/null
+  disposable_stop
+)
+node -e '
+const env = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+const live = Object.keys(env).filter((k) => /^(HC|REFLEX)_/.test(k) && !["REFLEX_SCAN", "REFLEX_DATA", "REFLEX_WEB", "REFLEX_BIND", "REFLEX_PORT", "REFLEX_TOKEN", "REFLEX_EXIT_WITH_PARENT", "REFLEX_CORE_SOCKET"].includes(k))
+if (live.length || env.REFLEX_DATA.startsWith("/live")) { console.error("FAIL: the boot passed live variables on: " + live.join(", ") + " REFLEX_DATA=" + env.REFLEX_DATA); process.exit(1) }
+' "$d/boot-env.json"
 
 echo "-- speed: parity score on the saved capture"
 ms=$(node -e '

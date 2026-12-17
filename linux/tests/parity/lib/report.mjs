@@ -4,7 +4,9 @@ const KINDS = ['text', 'box', 'icon']
 const pct = (v) => v === null ? 'n/a' : v.toFixed(3)
 const signed = (v) => v === null ? 'n/a' : (v >= 0 ? '+' : '') + v.toFixed(3)
 const signedInt = (v) => v === null ? 'n/a' : (v >= 0 ? '+' : '') + v
-const shiftText = (s) => s[0] === 0 && s[1] === 0 ? 'none' : '[' + s[0] + ',' + s[1] + ']'
+const shiftText = (b) => b.shiftMode === 'border' ? 'border (+' + -b.shift[0] + ',+' + -b.shift[1] + ')' : b.shift[0] === 0 && b.shift[1] === 0 ? (b.framed ? 'raw' : 'none') : '[' + b.shift[0] + ',' + b.shift[1] + ']'
+const fontErrors = (r) => r.scores.env && r.scores.env.fontErrors > 0
+const byState = (runs) => new Map(runs.map((r) => [r.scores.state, r]))
 
 function pool(runs) {
   const n = {}
@@ -17,6 +19,8 @@ function pool(runs) {
 }
 
 function boardResult(runs, base, baseClasses, paperOf) {
+  const baseOf = base && byState(base)
+  const pairs = base ? runs.filter((r) => baseOf.has(r.scores.state)).map((r) => [r, baseOf.get(r.scores.state)]) : []
   const classes = {}, causes = new Map(), failing = new Set()
   for (const r of runs) {
     for (const [k, v] of Object.entries(r.scores.classes)) classes[k] = (classes[k] || 0) + v
@@ -29,15 +33,20 @@ function boardResult(runs, base, baseClasses, paperOf) {
     states: runs.map((r) => r.scores.state), elements: runs.reduce((a, r) => a + r.scores.elements, 0), H2, classes,
     real: classes.real || 0, roots: new Set(runs.flatMap((r) => r.gaps.filter((g) => g.class === 'real').map((g) => g.cause.root || g.cause.key))).size,
     topCauses: [...causes].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 8).map(([key, rows]) => ({key, rows})),
-    delta: null, reclassified: null, paperChanged: false,
-    envMatch: base ? base.every((b, i) => runs[i] && JSON.stringify(b.scores.env) === JSON.stringify(runs[i].scores.env)) : null,
+    delta: null, perState: null, missing: null, reclassified: null, paperChanged: false, envMatch: null, envUnknown: runs.some(fontErrors),
   }
   if (base) {
-    const bH2 = pool(base), before = new Set(base.flatMap((r) => r.scores.failing.map((id) => r.scores.state + '/' + id)))
-    const bReal = base.reduce((a, r) => a + (r.scores.classes.real || 0), 0)
-    result.delta = {kindMean: bH2.kindMean === null || H2.kindMean === null ? null : +(H2.kindMean - bH2.kindMean).toFixed(3), real: result.real - bReal,
-      fixed: [...before].filter((x) => !failing.has(x)).length, introduced: [...failing].filter((x) => !before.has(x)).length}
-    result.paperChanged = base.some((b, i) => runs[i] && b.scores.paperSha !== runs[i].scores.paperSha)
+    const heads = pairs.map(([h]) => h), bases = pairs.map(([, o]) => o)
+    const hH2 = pool(heads), bH2 = pool(bases), before = new Set(bases.flatMap((r) => r.scores.failing.map((id) => r.scores.state + '/' + id)))
+    const now = new Set(heads.flatMap((r) => r.scores.failing.map((id) => r.scores.state + '/' + id)))
+    const diff = (h, o) => h === null || o === null ? null : +(h - o).toFixed(3)
+    result.delta = {kindMean: diff(hH2.kindMean, bH2.kindMean), real: heads.reduce((a, r) => a + (r.scores.classes.real || 0), 0) - bases.reduce((a, r) => a + (r.scores.classes.real || 0), 0),
+      fixed: [...before].filter((x) => !now.has(x)).length, introduced: [...now].filter((x) => !before.has(x)).length, baseKindMean: bH2.kindMean}
+    result.perState = Object.fromEntries(pairs.map(([h, o]) => [h.scores.state, {head: h.scores.H2.kindMean, base: o.scores.H2.kindMean, delta: diff(h.scores.H2.kindMean, o.scores.H2.kindMean)}]))
+    result.missing = {inBase: runs.filter((r) => !baseOf.has(r.scores.state)).map((r) => r.scores.state), inHead: base.filter((r) => !byState(runs).has(r.scores.state)).map((r) => r.scores.state)}
+    result.envUnknown = result.envUnknown || base.some(fontErrors)
+    result.envMatch = !result.envUnknown && pairs.every(([h, o]) => JSON.stringify(h.scores.env) === JSON.stringify(o.scores.env))
+    result.paperChanged = pairs.some(([h, o]) => h.scores.paperSha !== o.scores.paperSha)
   }
   if (baseClasses) {
     const moved = {}
@@ -51,7 +60,10 @@ function boardResult(runs, base, baseClasses, paperOf) {
   return result
 }
 
-export function buildReport({head, base = null, baseClasses = null, paperOf, info}) {
+const headlineMode = (b) => b.framed ? 'border' : 'none'
+const rank = (b) => b.shiftMode === headlineMode(b) ? 0 : b.shiftMode === 'none' ? 1 : 2
+
+export function buildReport({head, base = null, classesOf = () => null, paperOf, info}) {
   const group = (runs) => {
     const by = new Map()
     for (const r of runs) { const k = r.scores.board + ' ' + r.scores.shiftMode; if (!by.has(k)) by.set(k, []); by.get(k).push(r) }
@@ -59,30 +71,36 @@ export function buildReport({head, base = null, baseClasses = null, paperOf, inf
   }
   const baseBy = base ? group(base) : new Map()
   const boards = [...group(head)].map(([key, runs]) => {
-    const b = boardResult(runs, baseBy.get(key) || null, baseClasses, paperOf)
+    const b = boardResult(runs, baseBy.get(key) || null, classesOf(runs[0].scores.board), paperOf)
     b.surface = info[b.board].surface
     b.notRun = info[b.board].notRun
+    b.framed = info[b.board].framed
     return b
-  })
-  return {schema: 1, scorer: head[0].scores.scorer, boards, md: markdown(boards)}
+  }).sort((a, b) => (a.board < b.board ? -1 : a.board > b.board ? 1 : 0) || rank(a) - rank(b))
+  const headline = {}
+  for (const b of boards) if (!headline[b.board]) headline[b.board] = {shiftMode: b.shiftMode, kindMean: b.H2.kindMean, real: b.real}
+  return {schema: 1, scorer: head[0].scores.scorer, headline, boards, md: markdown(boards)}
 }
 
 function markdown(boards) {
-  const lines = ['## Parity: Reflex against the Paper file', '', 'H2 is the share of Paper elements that match, averaged over text, boxes and icons. The headline has no shift. A row with a shift is a registration, not the headline. This report never blocks a merge.', '']
+  const lines = ['## Parity: Reflex against the Paper file', '', 'H2 is the share of Paper elements that match, averaged over text, boxes and icons. The first row of a board is its headline: the border score when the board has a measured window frame, the raw score when it has none. A raw row has no registration. This report never blocks a merge.', '']
   lines.push('| board | surface | shift | H2 kindMean | delta | real | delta | root causes | fixed | new | NOT RUN states |')
   lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const b of boards) {
     const d = b.delta
-    lines.push('| ' + [b.board, b.surface, shiftText(b.shift), pct(b.H2.kindMean), d ? signed(d.kindMean) : 'n/a', b.real, d ? signedInt(d.real) : 'n/a', b.roots, d ? d.fixed : 'n/a', d ? d.introduced : 'n/a', b.notRun].join(' | ') + ' |')
+    lines.push('| ' + [b.board, b.surface, shiftText(b), pct(b.H2.kindMean), d ? signed(d.kindMean) : 'n/a', b.real, d ? signedInt(d.real) : 'n/a', b.roots, d ? d.fixed : 'n/a', d ? d.introduced : 'n/a', b.notRun].join(' | ') + ' |')
   }
   for (const b of boards) {
-    lines.push('', '**' + b.board + '** classes: ' + Object.entries(b.classes).map(([k, v]) => k + ' ' + v).join(', ') + (b.paperChanged ? '. paper changed' : ''))
+    lines.push('', '**' + b.board + ' ' + shiftText(b) + '** classes: ' + Object.entries(b.classes).map(([k, v]) => k + ' ' + v).join(', ') + (b.paperChanged ? '. paper changed' : ''))
     if (b.topCauses.length) lines.push('Top causes by rows: ' + b.topCauses.map((c) => c.key + ' (' + c.rows + ')').join(', '))
     if (b.reclassified) {
       const moved = Object.entries(b.reclassified).map(([k, v]) => v + ' ' + k)
       lines.push('reclassified real -> ' + (moved.length ? moved.join(', ') : 'none'))
     }
-    if (b.envMatch === false) lines.push('env changed between base and head, so the delta compares different environments')
+    if (b.missing && b.missing.inBase.length) lines.push('base has no state ' + b.missing.inBase.join(', ') + ', so it is not in the delta')
+    if (b.missing && b.missing.inHead.length) lines.push('head has no state ' + b.missing.inHead.join(', ') + ' that the base has, so it is not in the delta')
+    if (b.envUnknown) lines.push('font lookup failed in a capture (fontErrors in env.json), so the environment is unknown and the fonts may differ between base and head')
+    else if (b.envMatch === false) lines.push('env changed between base and head, so the delta compares different environments (base ' + pct(b.delta.baseKindMean) + ', head ' + pct(b.H2.kindMean) + ')')
   }
   return lines.join('\n') + '\n'
 }

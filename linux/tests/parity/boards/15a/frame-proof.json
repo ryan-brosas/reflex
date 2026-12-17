@@ -1,0 +1,36 @@
+{
+ "kind": "window-border",
+ "border": 2,
+ "measuredAt": "2026-12-17",
+ "host": "this Omarchy desktop",
+ "method": "hyprctl getoption on the running Hyprland, plus one grim pixel row across the left edge of a tiled window (read only; nothing opened, focused or moved)",
+ "evidence": {
+  "border_size": 2,
+  "rounding": 0,
+  "gaps_in": "5 5 5 5",
+  "gaps_out": "10 10 10 10",
+  "inactiveBorder": "rgba(595959aa) (Omarchy default looknfeel.lua); over black = #3c3c3c",
+  "client": {
+   "class": "reflex.t482",
+   "at": [
+    2572,
+    34
+   ],
+   "size": [
+    941,
+    1034
+   ],
+   "monitor": "DP-3 (id 1, scale 1)"
+  },
+  "edgeRow": {
+   "grim": "2566,500 10x1",
+   "pixels": "x2566-2569 000000, x2570-2571 3c3c3c, x2572-2575 000000"
+  },
+  "tiledSpacing": "next client at x 3527 = 2572 + 941 + 14; 14 = 2 x gaps_in 5 + 2 x border 2",
+  "webAppRules": "no border_size override for the web app; only hermes and pip set 0 (omarchy default hypr/apps)"
+ },
+ "conclusion": "Hyprland draws a 2 px border outside the client area. Paper node a4JE \"Reflex window\" is 1420x900 with border 2 inside the box, so the page Paper draws is 1416x896 at (2,2).",
+ "notRun": [
+  "A screenshot of a real Reflex web window: Chromium app mode with no client-side title bar is assumed, not seen. Opening reflex-web needs focus on monitor 1 (Hyprland id 0, DP-1); focus was on DP-3."
+ ]
+}

@@ -2,5 +2,10 @@
  "board": "15a",
  "artboard": "a4IH",
  "surface": "web",
- "kind": "dom"
+ "kind": "dom",
+ "frame": {
+  "border": 2,
+  "why": "Hyprland draws a 2 px border outside the client area; Paper draws it inside the 1420x900 window node",
+  "proof": "frame-proof.json"
+ }
 }
