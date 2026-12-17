@@ -303,6 +303,21 @@ function splitParagraphs(lines) {
   return paras
 }
 
+function paragraphsOrIndentRuns(lines) {
+  var paras = splitParagraphs(lines)
+  if (paras.length !== 1) return paras
+  var base = Math.min.apply(null, paras[0].map(indentOf))
+  var out = []
+  var deep = null
+  for (var i = 0; i < paras[0].length; i++) {
+    var d = indentOf(paras[0][i]) > base
+    if (d !== deep) out.push([])
+    deep = d
+    out[out.length - 1].push(paras[0][i])
+  }
+  return out
+}
+
 function joinProse(lines) {
   return lines.map(ws).join(" ").replace(/\s+/g, " ").trim()
 }
@@ -542,7 +557,7 @@ function parseTitledBlock(lines, ruleHeader) {
     if (code) return { header: header, question: question, code: code, note: note }
   }
 
-  var paras = splitParagraphs(lines)
+  var paras = paragraphsOrIndentRuns(lines)
   if (paras.length < 2) return null
   var firstText = joinProse(paras[0])
   var lastText = joinProse(paras[paras.length - 1])
@@ -569,17 +584,35 @@ function parseTitledBlock(lines, ruleHeader) {
   if (rh && lastText.charAt(lastText.length - 1) === "?") {
     return { header: rh, question: lastText, code: paras.slice(0, paras.length - 1).map(dedent).join("\n\n"), note: "" }
   }
+  var titleFellOffTail = lines.every(function (l) { return ws(l) !== "" })
+  if (titleFellOffTail && paras.length === 2 && indentOf(paras[0][0]) > indentOf(paras[1][0]) && lastText.charAt(lastText.length - 1) === "?") {
+    return { header: "", question: lastText, code: dedent(paras[0]), note: "" }
+  }
   return null
 }
 
+function endsAsking(lines) {
+  var last = ws(lines[lines.length - 1])
+  return last.charAt(last.length - 1) === "?"
+}
+
+// The question as the Mac reads it, whole, and the same paragraph cut after
+// its last line that ends in "?" ("Allow edit to x?" over "+14 lines in
+// load()"), which is how Paper draws the card.
 function questionParagraph(lines) {
-  var paras = splitParagraphs(lines).map(joinProse).filter(function (s) { return s !== "" })
+  var paras = splitParagraphs(lines)
   if (!paras.length) return null
-  var lastP = paras[paras.length - 1]
-  if (lastP.charAt(lastP.length - 1) !== "?") {
-    for (var i = paras.length - 1; i >= 0; i--) if (paras[i].charAt(paras[i].length - 1) === "?") return paras[i]
+  var pick = paras[paras.length - 1]
+  if (!endsAsking(pick)) {
+    for (var i = paras.length - 1; i >= 0; i--) if (endsAsking(paras[i])) { pick = paras[i]; break }
   }
-  return lastP
+  var at = pick.length
+  for (var k = pick.length - 2; k >= 0; k--) {
+    var t = ws(pick[k])
+    if (t.charAt(t.length - 1) === "?") { at = k + 1; break }
+  }
+  var cut = at < pick.length ? { question: joinProse(pick.slice(0, at)), note: joinProse(pick.slice(at)) } : null
+  return { question: joinProse(pick), split: cut }
 }
 
 // Claude's session file
@@ -1007,7 +1040,9 @@ function detail(screen, options) {
   }
   var q = questionParagraph(sec.lines)
   if (q === null) return null
-  return { header: canonicalHeader(sec.ruleHeader) || "", question: q, code: "", note: "", choices: formatted(isPerm) }
+  var out = { header: canonicalHeader(sec.ruleHeader) || "", question: q.question, code: "", note: "", choices: formatted(isPerm) }
+  if (q.split) out.split = q.split
+  return out
 }
 
 var MAX_QUESTION = 600
@@ -1055,10 +1090,10 @@ function view(v, screen, calls, home) {
   })
   if (!d) return out
   out.header = clip(d.header, MAX_HEADER)
-  out.question = clip(d.question, MAX_QUESTION)
+  out.question = clip(d.split ? d.split.question : d.question, MAX_QUESTION)
   out.step = d.step ? { n: d.step.n, of: d.step.of } : null
   out.code = d.code && d.code.length > MAX_CODE ? d.code.slice(0, MAX_CODE - 1) + "\u2026" : (d.code || "")
-  out.note = clip(d.note, MAX_NOTE)
+  out.note = clip(d.split ? d.split.note : d.note, MAX_NOTE)
   return out
 }
 

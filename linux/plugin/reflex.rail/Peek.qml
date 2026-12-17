@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import qs.Commons
 import qs.Commons as Commons
@@ -209,105 +210,24 @@ KeyboardPanel {
       width: parent.width
       spacing: 12
 
-      // Permission Guard: a 2 px rule and a 12 px shield, then what the
-      // guard last decided on 8% of its colour. It sits above the question
-      // because the guard answered that itself; the question below is still
-      // the one waiting for you.
-      Item {
-        id: gateRule
-        visible: !panel.moveCard && !panel.isEmpty && panel.gatePane !== "" && panel.gateText !== ""
-        width: parent.width
-        height: gateRow.height + 12
-
-        Rectangle {
-          anchors.fill: parent
-          radius: Style.cornerRadius > 0 ? 4 : 0
-          color: panel.gateColour !== "" ? panel.gateColour : panel.foreground
-          opacity: 0.08
-        }
-
-        Rectangle {
-          id: gateTop
-          width: parent.width
-          height: 2
-          color: panel.gateColour !== "" ? panel.gateColour : panel.foreground
-          opacity: 0.6
-        }
-
-        Row {
-          id: gateRow
-          anchors.left: parent.left
-          anchors.leftMargin: 8
-          anchors.right: parent.right
-          anchors.rightMargin: 8
-          anchors.top: gateTop.bottom
-          anchors.topMargin: 5
-          spacing: 6
-
-          Text {
-            textFormat: Text.PlainText
-            text: "\uf132"
-            color: panel.gateColour !== "" ? panel.gateColour : panel.foreground
-            font.family: panel.fontFamily
-            font.pixelSize: 12
-          }
-
-          Text {
-            width: parent.width - 24
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            text: panel.gateText
-            color: panel.foreground
-            font.family: panel.fontFamily
-            font.pixelSize: Style.font.bodySmall
-          }
-        }
-      }
-
       Column {
         id: askColumn
         visible: !panel.stopping && !panel.isEmpty
         width: parent.width
         spacing: 12
 
-        // The kind of request ("Command", "Edit") and, when a Claude asked
-        // several questions at once, "Question 2 of 3" beside it (the Mac's
-        // header chip with its step, EdgeStrip.swift:1885).
+        // When a Claude asked several questions at once, "Question 2 of 3"
+        // (the Mac's step, EdgeStrip.swift:1885). Paper draws no kind chip
+        // above the header: the question and the command say what is asked.
         Item {
           id: chips
-          visible: !!panel.v && (!!panel.v.header || !!panel.v.step)
-          width: headerChip.width + (stepText.visible ? stepText.implicitWidth + 6 : 0)
+          visible: !!panel.v && !!panel.v.step
+          width: stepText.implicitWidth
           height: 18
-
-          Rectangle {
-            id: headerChip
-            visible: !!panel.v && !!panel.v.header
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: visible ? headerText.implicitWidth + 14 : 0
-            height: 18
-            radius: Style.cornerRadius > 0 ? 9 : 0
-            color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.12)
-
-            Text {
-              id: headerText
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: panel.v && panel.v.header ? panel.v.header : ""
-              color: panel.foreground
-              font.family: panel.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-          }
 
           Text {
             id: stepText
-            visible: !!panel.v && !!panel.v.step
-            anchors.left: headerChip.right
-            anchors.leftMargin: headerChip.visible ? 6 : 0
+            anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: panel.v && panel.v.step ? Rail.fill(panel.t("peek.step"), { n: panel.v.step.n, of: panel.v.step.of }) : ""
@@ -331,7 +251,7 @@ KeyboardPanel {
             id: mark
             anchors.left: parent.left
             anchors.top: parent.top
-            anchors.topMargin: 4
+            anchors.topMargin: 3
             width: 12
             height: 12
             mark: !panel.v ? "waiting"
@@ -723,9 +643,62 @@ KeyboardPanel {
           }
         }
 
+        // Permission Guard: what it last decided on this agent, on 8% of its
+        // colour behind a 2 px rule and a 12 px shield, between the header and
+        // the question it did not answer (Paper a3PS). A shadow verdict is grey.
+        Item {
+          id: gateRule
+          visible: !panel.moveCard && panel.gatePane !== "" && panel.gateText !== ""
+          width: parent.width
+          height: gateText.implicitHeight + 12
+          readonly property bool shadow: !!panel.gateLast && panel.gateLast.shadow === true
+          readonly property color accent: panel.gateColour !== "" ? panel.gateColour : (shadow ? panel.secondary : panel.foreground)
+
+          Rectangle {
+            anchors.fill: parent
+            color: Qt.rgba(gateRule.accent.r, gateRule.accent.g, gateRule.accent.b, 0.08)
+          }
+
+          Rectangle {
+            width: 2
+            height: parent.height
+            color: gateRule.accent
+          }
+
+          Shape {
+            x: 10
+            y: 6
+            width: 12
+            height: 12
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+              strokeWidth: -1
+              fillColor: gateRule.accent
+              PathSvg { path: "M6 1L10.5 2.8V6C10.5 8.4 8.6 10.3 6 11C3.4 10.3 1.5 8.4 1.5 6V2.8Z" }
+            }
+          }
+
+          Text {
+            id: gateText
+            x: 30
+            y: 6
+            width: parent.width - 38
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            lineHeightMode: Text.FixedHeight
+            lineHeight: 15
+            text: panel.gateText
+            color: gateRule.shadow ? panel.secondary : panel.foreground
+            font.family: panel.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+
         // Asking: what kind of request ("Command", "Edit"), the question,
-        // clamped at 6 lines (the rest is in the terminal), then the command,
-        // file or address it wants and a note beside it.
+        // clamped at 7 lines (the rest is in the terminal), then the command,
+        // file or address it wants on one line and a note under it.
         Column {
           visible: panel.phase === "ask" || panel.phase === "sending"
           width: parent.width
@@ -736,10 +709,10 @@ KeyboardPanel {
             width: parent.width
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            maximumLineCount: panel.routeCard ? 4 : 6
+            maximumLineCount: panel.routeCard ? 4 : 7
             elide: Text.ElideRight
-            lineHeightMode: Text.ProportionalHeight
-            lineHeight: 1.35
+            lineHeightMode: Text.FixedHeight
+            lineHeight: 19
             text: panel.v && panel.v.question !== "" ? panel.v.question : panel.t("peek.noQuestion")
             color: panel.foreground
             font.family: panel.fontFamily
@@ -756,101 +729,111 @@ KeyboardPanel {
             font.family: panel.fontFamily
             font.pixelSize: Style.font.bodySmall
           }
-        }
 
-        Rectangle {
-          id: codeBox
-          visible: (panel.phase === "ask" || panel.phase === "sending") && !!panel.v && (!!panel.v.code || !!panel.v.note)
-          width: parent.width
-          height: codeColumn.implicitHeight + 16
-          radius: Style.cornerRadius > 0 ? 6 : 0
-          color: Qt.rgba(panel.foreground.r, panel.foreground.g, panel.foreground.b, 0.07)
-          readonly property bool isLong: !!panel.v && !!panel.v.code && (panel.v.code.length > 160 || panel.v.code.split("\n").length > 3)
-
-          Column {
-            id: codeColumn
-            x: 10
-            y: 8
-            width: parent.width - 20
-            spacing: 6
+          Item {
+            id: codeBox
+            visible: (panel.phase === "ask" || panel.phase === "sending") && !!panel.v && (!!panel.v.code || !!panel.v.note)
+            width: parent.width
+            height: codeColumn.implicitHeight
+            readonly property bool isLong: !!panel.v && !!panel.v.code && (panel.codeOpen || panel.v.code.indexOf("\n") >= 0 || probe.implicitWidth > width)
 
             Text {
-              id: code
-              visible: !panel.codeOpen && !!panel.v && !!panel.v.code
-              width: parent.width
+              id: probe
+              visible: false
               textFormat: Text.PlainText
-              wrapMode: Text.WrapAnywhere
-              maximumLineCount: 3
-              elide: Text.ElideRight
               text: panel.v ? panel.v.code : ""
-              color: panel.foreground
               font.family: panel.fontFamily
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.body
             }
 
-            Flickable {
-              id: codeScroll
-              visible: panel.codeOpen && !!panel.v && !!panel.v.code
+            Column {
+              id: codeColumn
               width: parent.width
-              height: Math.min(contentHeight, 220)
-              contentWidth: width
-              contentHeight: codeEdit.contentHeight
-              clip: true
-              boundsBehavior: Flickable.StopAtBounds
-
-              TextEdit {
-                id: codeEdit
-                width: parent.width
-                readOnly: true
-                selectByMouse: true
-                textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.Wrap
-                text: panel.v ? panel.v.code : ""
-                color: panel.foreground
-                font.family: panel.fontFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-            }
-
-            Item {
-              visible: (!!panel.v && !!panel.v.note) || codeBox.isLong
-              width: parent.width
-              height: Math.max(note.implicitHeight, more.implicitHeight)
+              spacing: 4
 
               Text {
-                id: note
-                anchors.left: parent.left
-                anchors.right: more.visible ? more.left : parent.right
-                anchors.rightMargin: more.visible ? 8 : 0
+                id: code
+                visible: !panel.codeOpen && !!panel.v && !!panel.v.code
+                width: codeBox.isLong ? parent.width - more.width - 8 : parent.width
                 textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
+                wrapMode: Text.NoWrap
                 elide: Text.ElideRight
-                text: panel.v ? panel.v.note : ""
+                lineHeightMode: Text.FixedHeight
+                lineHeight: 17
+                height: 17
+                text: panel.v ? panel.v.code.split("\n")[0] : ""
                 color: panel.secondary
                 font.family: panel.fontFamily
-                font.pixelSize: Style.font.bodySmall
+                font.pixelSize: Style.font.body
               }
 
-              Text {
-                id: more
-                visible: codeBox.isLong
-                anchors.right: parent.right
-                anchors.top: parent.top
-                textFormat: Text.PlainText
-                text: panel.t(panel.codeOpen ? "peek.less" : "peek.showAll")
-                color: moreHit.containsMouse ? panel.foreground : panel.secondary
-                font.family: panel.fontFamily
-                font.pixelSize: Style.font.bodySmall
+              Flickable {
+                id: codeScroll
+                visible: panel.codeOpen && !!panel.v && !!panel.v.code
+                width: parent.width
+                height: Math.min(contentHeight, 220)
+                contentWidth: width
+                contentHeight: codeEdit.contentHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
 
-                MouseArea {
-                  id: moreHit
-                  anchors.fill: parent
-                  anchors.margins: -4
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: panel.codeOpen = !panel.codeOpen
+                TextEdit {
+                  id: codeEdit
+                  width: parent.width
+                  readOnly: true
+                  selectByMouse: true
+                  textFormat: TextEdit.PlainText
+                  wrapMode: TextEdit.Wrap
+                  text: panel.v ? panel.v.code : ""
+                  color: panel.secondary
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.body
                 }
+              }
+
+              Item {
+                id: noteRow
+                visible: (!!panel.v && !!panel.v.note) || (panel.codeOpen && codeBox.isLong)
+                width: parent.width
+                height: Math.max(note.implicitHeight, panel.codeOpen && codeBox.isLong ? more.implicitHeight : 0)
+
+                Text {
+                  id: note
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.rightMargin: panel.codeOpen && codeBox.isLong ? more.width + 8 : 0
+                  textFormat: Text.PlainText
+                  wrapMode: Text.Wrap
+                  maximumLineCount: 3
+                  elide: Text.ElideRight
+                  lineHeightMode: Text.FixedHeight
+                  lineHeight: 15
+                  text: panel.v ? panel.v.note : ""
+                  color: panel.secondary
+                  font.family: panel.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+            }
+
+            Text {
+              id: more
+              visible: codeBox.isLong
+              x: codeBox.width - width
+              y: panel.codeOpen ? codeColumn.y + noteRow.y : 1
+              textFormat: Text.PlainText
+              text: panel.t(panel.codeOpen ? "peek.less" : "peek.showAll")
+              color: moreHit.containsMouse ? panel.foreground : panel.secondary
+              font.family: panel.fontFamily
+              font.pixelSize: Style.font.bodySmall
+
+              MouseArea {
+                id: moreHit
+                anchors.fill: parent
+                anchors.margins: -4
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: panel.codeOpen = !panel.codeOpen
               }
             }
           }
@@ -1009,6 +992,8 @@ KeyboardPanel {
           width: parent.width
           textFormat: Text.PlainText
           elide: Text.ElideRight
+          lineHeightMode: Text.FixedHeight
+          lineHeight: 19
           text: panel.rail && panel.rail.peekSent ? Rail.fill(panel.t("peek.sent"), { key: panel.rail.peekSent.key, label: panel.rail.peekSent.label }) : ""
           color: panel.foreground
           font.family: panel.fontFamily
@@ -1025,8 +1010,8 @@ KeyboardPanel {
             width: parent.width
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            lineHeightMode: Text.ProportionalHeight
-            lineHeight: 1.35
+            lineHeightMode: Text.FixedHeight
+            lineHeight: 19
             text: !panel.rail ? "" : panel.rail.peekFailure === "moved"
               ? Rail.fill(panel.t("peek.moved"), { kind: panel.v ? panel.v.kind : "" })
               : panel.rail.peekFailure === "dismiss" ? panel.t("peek.couldNotClear")
@@ -1040,6 +1025,8 @@ KeyboardPanel {
             width: parent.width
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
+            lineHeightMode: Text.FixedHeight
+            lineHeight: 15
             text: !panel.rail ? "" : panel.rail.peekFailure === "moved" ? panel.t("peek.nothingSent")
               : panel.rail.peekDetail === "down" ? panel.t("down") : panel.rail.peekDetail
             color: panel.secondary
