@@ -46,10 +46,10 @@ export const SHAPES = {
   })},
   env: {driver: str, fonts: str, chromium: opt(str), qt: opt(str), viewport: opt(str), fontErrors: opt(num)},
   capture: {
-    schema: 1, board: str, state: str, scale: num, origin: nul(tuple(num, num)), shot: str,
+    schema: 1, board: str, state: str, scale: num, origin: nul(tuple(num, num)), shot: str, rules: opt({dotBoxMax: num}),
     env: {driver: str, fonts: str, chromium: opt(str), qt: opt(str), viewport: opt(str), fontErrors: opt(num), fp: str},
     items: list({i: num, p: num, kind: oneOf('text', 'box', 'icon', 'other'), type: str, text: nul(str), x: num, y: num, w: num, h: num,
-      painted: opt(tuple(num, num)), textColor: rgba, fill: rgba, px: opt(num), weight: opt(num), radius: num, borderW: num, borderColor: rgba, vis: 'boolean'}),
+      painted: opt(tuple(num, num)), textColor: rgba, fill: rgba, px: opt(num), weight: opt(num), anchor: opt(oneOf('topleft')), radius: num, borderW: num, borderColor: rgba, vis: 'boolean'}),
   },
   scores: {
     schema: 1, scorer: str, board: str, state: str, node: str, elements: num, shift: tuple(num, num), shiftMode: str,
@@ -144,6 +144,7 @@ function checkBoard(root, id, json, fail, worlds) {
     }
     for (const s of readJson(join(root, dir, 'states.json')).states) {
       if (s.world && !worlds[s.world]) fail(dir + ': state ' + s.id + ' names world ' + s.world + ', which fake-core/worlds.mjs does not define')
+      if (board.kind === 'qml' && s.drive && !existsSync(join(root, dir, 'worlds', s.drive.world + '.json'))) fail(dir + ': state ' + s.id + ' names world ' + s.drive.world + ', which has no file under worlds/')
       if (!s.drive && !s.notRun) fail(dir + ': state ' + s.id + ' has no drive and no notRun')
       if (!s.notRun && !existsSync(join(root, 'paper', board.artboard, s.node + '.json'))) fail(dir + ': no frozen Paper node ' + board.artboard + '/' + s.node)
     }

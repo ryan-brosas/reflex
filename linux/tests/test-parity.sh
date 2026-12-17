@@ -489,6 +489,111 @@ chmod +x "$d/hcbin/hc"
 )
 [ ! -s "$d/hc-path" ] && [ ! -e "$d/hc-ran" ] || { echo "FAIL: the boot kept the hc directory on PATH: $(cat "$d/hc-path")"; exit 1; }
 
+echo "-- the Ask bar boards: a saved tree and capture score through the qml adapter"
+node "$p/parity.mjs" score 18.7 "$p/fixtures/18.7" --state s4-would-route --out "$d/qml" > /dev/null
+node -e '
+const fs = require("fs")
+const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"))
+const s = read(process.argv[1] + "/scores.json"), c = read(process.argv[1] + "/capture.json")
+const bad = (msg) => { console.error("FAIL: " + msg); process.exit(1) }
+if (s.elements !== 39 || s.H2.kindMean !== 0.936) bad("the saved 18.7 s4 capture scored " + JSON.stringify([s.elements, s.H2]))
+if (c.origin[0] !== 940 || c.origin[1] !== 337) bad("the card origin is " + c.origin)
+if (!c.rules || c.rules.dotBoxMax !== 14 || s.shiftMode !== "none" || s.classes.real !== 3) bad("rules, shift or classes are off: " + JSON.stringify([c.rules, s.shiftMode, s.classes]))
+' "$d/qml"
+node --input-type=module -e '
+import {pathToFileURL} from "node:url"
+const {normalizeQml, findCard} = await import(pathToFileURL(process.argv[1] + "/adapters/qml.mjs").href)
+const bad = (msg) => { console.error("FAIL: " + msg); process.exit(1) }
+const row = (o) => ({i: 0, p: -1, d: 0, x: 0, y: 0, w: 10, h: 10, visible: true, opacity: 1, effOpacity: 1, ...o})
+const rows = [
+  row({i: 0, type: "ProxyWindowContentItem", w: 2560, h: 1440}),
+  row({i: 1, p: 0, type: "Column", x: 100, y: 50, w: 680, h: 300}),
+  row({i: 2, p: 1, type: "Bead", x: 110, y: 60}),
+  row({i: 3, p: 1, type: "Shape", x: 120, y: 60}),
+  row({i: 4, p: 1, type: "Text", x: 130, y: 60, text: "hello", color: "#efefef", px: 13, weight: 400}),
+  row({i: 5, p: 1, type: "Rectangle", x: 140, y: 60, color: "#ff0000", radius: 3}),
+  row({i: 6, p: 1, type: "Text", x: 150, y: 60, text: "gone", color: "#efefef", visible: false}),
+  row({i: 7, p: 1, type: "Text", x: 160, y: 60, text: "[redacted]", painted: null, color: "#efefef"}),
+]
+const cap = normalizeQml(rows, {board: "t", state: "t", env: {driver: "d", fonts: "f"}, surface: "askbar", size: [680, 300]})
+const by = (i) => cap.items.find((o) => o.i === i)
+if (cap.origin.join() !== "100,50") bad("origin " + cap.origin)
+if (by(2).kind !== "icon" || by(3).kind !== "icon" || by(3).anchor !== "topleft" || by(2).anchor) bad("icon kinds or anchors: " + JSON.stringify([by(2), by(3)]))
+if (by(4).kind !== "text" || by(5).kind !== "box" || by(5).fill.r !== 255) bad("text and box kinds")
+if (by(6).vis !== false || by(7).painted !== undefined) bad("a hidden item or a null painted size leaked through")
+if (findCard(cap.items, [300, 300], {cardMinWidth: 100, cardWidthSlack: 4})) bad("a card of another width was found")
+let failed = false
+try { normalizeQml([row({i: 0, type: "Column", w: 500})], {board: "t", state: "t", env: {}, surface: "askbar", size: [680, 300]}) } catch (e) { failed = /as wide as the Paper node/.test(e.message) }
+if (!failed) bad("a tree with no card did not fail")
+if (!normalizeQml.length && false) bad("unreachable")
+' "$PWD/$p"
+
+echo "-- fake-reflexd: one JSON world per state on a free port, never 47823"
+# shellcheck disable=SC2016 # the node script holds a literal $HOME for the world to expand
+node --input-type=module -e '
+import net from "node:net"
+import {mkdtempSync, readFileSync, writeFileSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {pathToFileURL} from "node:url"
+const {start} = await import(pathToFileURL(process.argv[1] + "/drivers/fake-reflexd.mjs").href)
+const bad = (msg) => { console.error("FAIL: " + msg); process.exit(1) }
+const dir = mkdtempSync(join(tmpdir(), "fake-reflexd-"))
+const worldFile = join(dir, "world.json")
+writeFileSync(worldFile, JSON.stringify({config: {harness: "pi", choices: ["pi"]}, folders: {byQ: {x: {ok: true, folders: [{path: "/x"}]}}, all: {ok: true, folders: []}}, candidates: "down",
+  answer: {"/api/spawn": {id: 51}}, state: {agents: [{pane: "t1", cwd: "$HOME/work"}]}}))
+let refused = false
+try { await start({world: worldFile, log: dir, port: 47823}) } catch (e) { refused = /live reflexd/.test(e.message) }
+if (!refused) bad("port 47823 was not refused")
+const s = await start({world: worldFile, log: join(dir, "log"), home: "/h/me"})
+if (s.port === 47823 || !s.port) bad("port " + s.port)
+const url = (p) => "http://127.0.0.1:" + s.port + p
+const get = async (p, init) => { const r = await fetch(url(p), init); return [r.status, await r.json().catch(() => null)] }
+let [code, v] = await get("/api/config")
+if (code !== 200 || v.harness !== "pi" || v.ok !== true || !v.machines || v.choices.length !== 1) bad("config " + JSON.stringify(v))
+;[code, v] = await get("/api/folders?q=x")
+if (v.folders[0].path !== "/x") bad("folders by query " + JSON.stringify(v))
+;[code, v] = await get("/api/folders?q=nope")
+if (v.folders.length !== 0) bad("folders fallback " + JSON.stringify(v))
+;[code, v] = await get("/api/candidates", {method: "POST", body: "{}", headers: {"X-Reflex-Token": "secret-token-value"}})
+if (code !== 502 || !/not answering/.test(v.error)) bad("candidates down " + code)
+;[code, v] = await get("/api/spawn", {method: "POST", body: "{\"cwd\":\"/x\"}"})
+if (v.id !== 51) bad("spawn answer " + JSON.stringify(v))
+;[code] = await get("/api/nothing")
+if (code !== 404) bad("an unknown GET gave " + code)
+const frames = []
+const sock = net.connect(s.port, "127.0.0.1")
+sock.on("data", (d) => frames.push(d))
+sock.write("GET /ws/state?t=x HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+await new Promise((r) => setTimeout(r, 300))
+const first = Buffer.concat(frames)
+if (!first.toString().startsWith("HTTP/1.1 101") || !first.toString().includes("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")) bad("no websocket handshake")
+const text = first.toString("latin1")
+if (!text.includes("/h/me/work") || !text.includes("\"now\":")) bad("the state frame lacks the expanded home or now")
+frames.length = 0
+writeFileSync(worldFile, JSON.stringify({state: {agents: [{pane: "t2"}]}}))
+await new Promise((r) => setTimeout(r, 700))
+if (!Buffer.concat(frames).toString("latin1").includes("t2")) bad("a rewritten world was not pushed")
+sock.destroy()
+const log = readFileSync(join(dir, "log/requests.jsonl"), "utf8")
+if (log.includes("secret-token-value")) bad("a token reached the request log")
+if (!log.includes("/api/spawn")) bad("a POST is missing from the request log")
+await s.stop()
+' "$PWD/$p"
+
+echo "-- a qml state that names a world with no file fails check, and the driver says a missing tool"
+cp -R "$p" "$d/qworld"
+sed 's/"world":"s1-slash-try"/"world":"nope"/' "$d/qworld/boards/18.7/states.json" > "$d/qworld/edited.json"
+cmp -s "$d/qworld/edited.json" "$d/qworld/boards/18.7/states.json" && { echo "FAIL: the world tamper step changed nothing"; exit 1; }
+mv "$d/qworld/edited.json" "$d/qworld/boards/18.7/states.json"
+if node "$d/qworld/parity.mjs" check > "$d/qworld.log" 2>&1; then echo "FAIL: check accepted a qml world with no file"; exit 1; fi
+grep -q 'names world nope' "$d/qworld.log" || { echo "FAIL: check did not name the world"; cat "$d/qworld.log"; exit 1; }
+status=0
+OMARCHY_SHELL_DIR="$d/no-shell" sh "$p/drivers/qml.sh" "$p/boards/18.7" "$d/qml-run" > "$d/qml-tool.log" 2>&1 || status=$?
+case $status in 3) ;; 0) echo "SKIP-LIKE: the qml driver found every tool and no shell, which cannot happen"; exit 1 ;; *) grep -q 'missing tool' "$d/qml-tool.log" || { echo "FAIL: the qml driver exit $status without naming a missing tool"; cat "$d/qml-tool.log"; exit 1; } ;; esac
+grep -q 'missing tool' "$d/qml-tool.log" || { echo "FAIL: the qml driver did not name the missing tool"; cat "$d/qml-tool.log"; exit 1; }
+if command -v shellcheck > /dev/null 2>&1; then shellcheck "$p/drivers/qml.sh"; fi
+
 echo "-- speed: parity score on the saved capture"
 ms=$(node -e '
 const {execFileSync} = require("child_process")

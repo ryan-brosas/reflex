@@ -1,0 +1,88 @@
+{
+ "config": {
+  "harness": "pi",
+  "defaultMachine": "",
+  "choices": [
+   "pi",
+   "claude[work]",
+   "claude[tom]",
+   "agy[mono]",
+   "pi-fabric",
+   "claude",
+   "codex",
+   "new"
+  ],
+  "machines": [
+   "vps"
+  ],
+  "machineStates": {
+   "vps": "connected"
+  }
+ },
+ "folders": {
+  "ok": true,
+  "folders": [
+   {
+    "path": "vps:/root/vps-hermes-migration/jev-plugin-restore/jev-fabric",
+    "name": "jev-fabric",
+    "desc": "",
+    "recent": "",
+    "branch": "",
+    "age": 1,
+    "uses": 1,
+    "short": "vps:~/vps-hermes-migration/jev-plugin-restore/jev-fabric"
+   }
+  ]
+ },
+ "sessions": {
+  "ok": true,
+  "sessions": []
+ },
+ "state": {
+  "undo": [],
+  "herdr": {},
+  "folders": [],
+  "agents": [
+   {
+    "pane": "vps/t1",
+    "name": "",
+    "kind": "pi",
+    "status": "working",
+    "cwd": "/root/vps-hermes-migration",
+    "title": "Move hermes onto the vps",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   }
+  ],
+  "inbox": [],
+  "pending": [],
+  "receipts": [],
+  "feed": {
+   "rev": 1,
+   "posts": []
+  }
+ },
+ "files": {
+  "web/profiles.json": {
+   "logins": {
+    "rows": [
+     {
+      "profile": "claude[work]",
+      "login": "ok"
+     },
+     {
+      "profile": "claude[tom]",
+      "login": "ok"
+     },
+     {
+      "profile": "agy[mono]",
+      "login": "ok"
+     }
+    ]
+   }
+  }
+ }
+}

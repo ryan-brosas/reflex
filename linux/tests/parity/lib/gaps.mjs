@@ -15,11 +15,23 @@ function context(paper) {
   return {byId, ancestors, ctxText}
 }
 
+const within = (v, range) => v !== undefined && v !== null && v >= range[0] && v <= range[1]
+
 function matches(m, c, patterns, ctx) {
+  const flags = m.cs ? '' : 'i'
   if (m.kind && m.kind !== c.row.kind) return false
+  if (m.exact !== undefined && (c.row.textState === 'exact') !== m.exact) return false
+  if (m.only && !c.row.S.fails.every((f) => m.only.includes(f))) return false
+  if (m.dx && !within(c.row.d && c.row.d.x, m.dx)) return false
+  if (m.dyAbsMin !== undefined && !(c.row.d && Math.abs(c.row.d.y) >= m.dyAbsMin)) return false
+  if (m.paper) {
+    const p = c.row.paper
+    if ((m.paper.maxY !== undefined && p.y > m.paper.maxY) || (m.paper.maxW !== undefined && p.w > m.paper.maxW) ||
+      (m.paper.maxH !== undefined && p.h > m.paper.maxH) || (m.paper.minH !== undefined && p.h < m.paper.minH)) return false
+  }
   if (m.node && m.node !== c.row.id) return false
   if (m.field && ![].concat(m.field).includes(c.field)) return false
-  if (m.text && !new RegExp(ref(m.text, patterns), 'i').test(c.row.text || '')) return false
+  if (m.text && !new RegExp(ref(m.text, patterns), flags).test(c.row.text || '')) return false
   if (m.ctxText && !new RegExp(ref(m.ctxText, patterns), 'i').test(c.ctxText)) return false
   if (m.ancestorText) {
     const re = new RegExp(ref(m.ancestorText.re, patterns), 'i')

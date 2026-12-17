@@ -77,6 +77,7 @@ export function iconBox(e, [pnw, pnh]) {
 
 export function scoreState({paper, capture, tol = {}, ptol = {}, ignore = [], shift = 'none', frame = null, shot = null, sprite = null}) {
   const T = {...TOL, ...tol}, PT = {...PTOL, ...ptol}, S = capture.scale
+  const dotMax = capture.rules ? capture.rules.dotBoxMax : null
   if (!capture.origin) throw new Error('capture has no origin')
   const origin = capture.origin
   const skip = new Set(ignore)
@@ -118,15 +119,16 @@ export function scoreState({paper, capture, tol = {}, ptol = {}, ignore = [], sh
         fails.push(m ? 'text' : 'missing')
       } else row.textState = 'exact'
     } else {
-      const kindMatch = (o) => e.kind === 'icon' ? o.kind === 'icon' || (o.kind === 'text' && norm(o.text).length <= 2) : o.kind === 'box'
+      const kindMatch = (o) => e.kind === 'icon' ? o.kind === 'icon' || (o.kind === 'text' && norm(o.text).length <= 2) || (dotMax !== null && o.kind === 'box' && o.w <= dotMax && o.h <= dotMax) : o.kind === 'box'
       const cands = live.filter(kindMatch).map((o) => ({o, v: iou(pr, {x: o.rx, y: o.ry, w: o.w, h: o.h})})).filter((c) => c.v >= (e.kind === 'icon' ? 0.2 : 0.35)).sort((a, b) => b.v - a.v)
       m = cands[0] && cands[0].o
       if (!m) fails.push('missing')
     }
     if (m) {
       const dl = m.rx - e.x, dr = (m.rx + m.w) - (e.x + e.w), dm = (m.rx + m.w / 2) - (e.x + e.w / 2)
-      const dx = e.kind === 'text' ? [dl, dr, dm].sort((a, b) => Math.abs(a) - Math.abs(b))[0] : e.kind === 'icon' ? dm : dl
-      const dy = e.kind === 'text' ? ((m.ry + m.h / 2) - (e.y + e.h / 2)) : e.kind === 'icon' ? (m.ry + m.h / 2) - (e.y + e.h / 2) : (m.ry - e.y)
+      const corner = e.kind === 'icon' && m.anchor === 'topleft'
+      const dx = e.kind === 'text' ? [dl, dr, dm].sort((a, b) => Math.abs(a) - Math.abs(b))[0] : e.kind === 'icon' ? (corner ? dl : dm) : dl
+      const dy = e.kind === 'text' ? ((m.ry + m.h / 2) - (e.y + e.h / 2)) : e.kind === 'icon' ? (corner ? m.ry - e.y : (m.ry + m.h / 2) - (e.y + e.h / 2)) : (m.ry - e.y)
       const lw = e.kind === 'text' ? (m.painted && m.painted[0] ? m.painted[0] : m.w) : m.w
       row.live = {i: m.i, type: m.type, x: fixed(m.rx), y: fixed(m.ry), w: fixed(m.w), h: fixed(m.h), text: m.text, px: m.px, weight: m.weight, radius: m.radius, textColor: m.textColor, fill: m.fill}
       row.d = {x: fixed(dx), y: fixed(dy), w: fixed(lw - e.w), h: fixed(m.h - e.h)}

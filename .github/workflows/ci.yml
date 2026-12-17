@@ -57,9 +57,11 @@ jobs:
     container: archlinux:latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Install Qt 6 declarative, WebSockets, Quickshell and sway
-        run: pacman -Syu --noconfirm --needed qt6-declarative qt6-websockets quickshell xorg-server-xvfb sway curl tar
+      - name: Install Qt 6 declarative, WebSockets, Quickshell, sway, and what the Ask bar parity run needs
+        run: pacman -Syu --noconfirm --needed qt6-declarative qt6-websockets quickshell xorg-server-xvfb sway curl tar git nodejs jq grim ttf-liberation ttf-jetbrains-mono-nerd
 
       - name: Parse rail plugin QML
         run: sh linux/tests/qml-parse.sh
@@ -89,6 +91,31 @@ jobs:
         env:
           REQUIRE_QML_ASKBAR: "1"
         run: sh linux/tests/qml-askbar.sh
+
+      # Reports and never blocks: a lower score is a number in the job summary, not a failure.
+      - name: Score the Ask bar boards 18.7 and 18.1 on the PR base and on the head
+        env:
+          REQUIRE_PARITY: "1"
+          PARITY_KIND: qml
+          PARITY_OUT: ${{ runner.temp }}/parity-qml
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ./linux/tests/parity/ci.sh "$BASE_SHA"
+
+      - name: Ask bar parity job summary
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/parity-qml/report/summary.md"
+          if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload Ask bar parity report, gaps and captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-qml
+          path: ${{ runner.temp }}/parity-qml
+          if-no-files-found: ignore
 
   daemon:
     name: Daemon typecheck, tests & Linux build
