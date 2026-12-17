@@ -1,0 +1,146 @@
+{
+ "board": "16.6",
+ "states": [
+  {
+   "id": "set1",
+   "node": "a9WZ",
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-keys"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "set2",
+   "node": "a9Y5",
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-keys"
+    },
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel[data-post-id]:has(.reel-opt)');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return 1})()",
+      "wait": 1500
+     }
+    ]
+   }
+  },
+  {
+   "id": "set3",
+   "node": "a9ZL",
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-keys"
+    },
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel.has-media');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return 1})()",
+      "wait": 1500
+     }
+    ]
+   }
+  },
+  {
+   "id": "set4",
+   "node": "aA1B",
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-keys"
+    },
+    "actions": [
+     {
+      "click": "[data-feed-subtab=\"resolved\"]",
+      "wait": 1200
+     }
+    ]
+   }
+  },
+  {
+   "id": "set5",
+   "node": "aA2A",
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-keys"
+    },
+    "actions": [
+     {
+      "press": "ArrowDown",
+      "wait": 1000
+     },
+     {
+      "press": "r",
+      "wait": 300
+     },
+     {
+      "type": "ok"
+     }
+    ]
+   }
+  },
+  {
+   "id": "set6",
+   "node": "aA33",
+   "world": "video",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-keys"
+    },
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel.has-media');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return 1})()",
+      "wait": 1500
+     },
+     {
+      "press": "r",
+      "wait": 300
+     },
+     {
+      "type": "ok"
+     }
+    ]
+   }
+  },
+  {
+   "id": "keycaps",
+   "node": "a9GD",
+   "drive": null,
+   "notRun": {
+    "need": "the key caps catalogue",
+    "why": "it is a drawing of key caps, not a state the page can show"
+   }
+  },
+  {
+   "id": "escape",
+   "node": "aA63",
+   "drive": null,
+   "notRun": {
+    "need": "the Escape ladder diagram",
+    "why": "it is an annotation diagram, not a state the page can show"
+   }
+  }
+ ]
+}

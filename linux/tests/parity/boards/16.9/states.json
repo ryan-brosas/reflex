@@ -1,0 +1,48 @@
+{
+ "board": "16.9",
+ "states": [
+  {
+   "id": "window",
+   "node": "aAUP",
+   "world": "projects",
+   "drive": {
+    "tab": "agents",
+    "vw": 1420,
+    "vh": 854,
+    "actions": [
+     {
+      "click": ".agent-row:has-text(\"cam-relay\")",
+      "wait": 2500
+     }
+    ]
+   }
+  },
+  {
+   "id": "secret",
+   "node": "aAZE",
+   "drive": null,
+   "notRun": {
+    "need": "a secret prompt in a live terminal stream (/ws/term)",
+    "why": "the fake core does not speak framed hc, so the Terminal card shows no stream"
+   }
+  },
+  {
+   "id": "phonelink",
+   "node": "aB0E",
+   "drive": null,
+   "notRun": {
+    "need": "a link printed in a live terminal stream on a phone",
+    "why": "the fake core does not speak framed hc, so the Terminal card shows no stream"
+   }
+  },
+  {
+   "id": "terminal",
+   "node": "aB0S",
+   "drive": null,
+   "notRun": {
+    "need": "the Omarchy terminal that a bead click opens",
+    "why": "it is a terminal window of this desktop, not a web surface"
+   }
+  }
+ ]
+}

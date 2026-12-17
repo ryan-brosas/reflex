@@ -1,0 +1,60 @@
+{
+ "board": "16.3",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(6 agents · 2 working · 1 waiting|pi · reflex|4m|reflex · linux/plugin · This desktop|Which side of the clock should the rail sit on\\?|The beads fit left of the clock or right of it\\. Left keeps them by the workspaces; right keeps them next to the tray\\. I tried both, the shots are attached\\.|notes\\.md|shot\\.png|report\\.pdf|Left of the clock|by the workspaces|Right of the clock|next to the tray|Reply to pi…|back to Agents|Copied where report\\.pdf is\\. This page can only open pictures, video, sound and text\\.|1h|Resolved by you|Dismissed by you|Snoozed until 3:40 PM)$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "text": "^shot\\.png$"
+   },
+   "class": "choice",
+   "note": "Paper draws shot.png as a file chip on a text card; the web turns a picture in media into a picture post (slides). Mac behavior (InboxView.swift:1150) shows pictures as media, drawn the Paper way"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "sample words of the post (times, a snooze stamp, file names and the reply box words) the seeded posts do not carry",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "sample words of the post (times, a snooze stamp, file names and the reply box words) the seeded posts do not carry",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}

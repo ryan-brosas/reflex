@@ -1,0 +1,15 @@
+{
+ "board": "15d",
+ "states": [
+  {
+   "id": "window",
+   "node": "a5G1",
+   "drive": {
+    "pane": "terminal",
+    "vw": 1420,
+    "vh": 1597,
+    "actions": []
+   }
+  }
+ ]
+}

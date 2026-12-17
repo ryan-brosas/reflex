@@ -1,0 +1,12 @@
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   reflex-rail-sync
+   systemctl --user restart reflexd
+   Restart the rail after the plugin sync
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for reflex-rail-sync commands in ~/code/reflex
+   3. No, and tell Claude what to do differently (esc)

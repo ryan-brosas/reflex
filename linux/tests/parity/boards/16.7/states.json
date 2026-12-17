@@ -1,0 +1,16 @@
+{
+ "board": "16.7",
+ "states": [
+  {
+   "id": "window",
+   "node": "aABJ",
+   "world": "projects",
+   "drive": {
+    "tab": "agents",
+    "vw": 1420,
+    "vh": 1326,
+    "actions": []
+   }
+  }
+ ]
+}

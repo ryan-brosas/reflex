@@ -1,0 +1,25 @@
+{
+ "board": "16.1",
+ "states": [
+  {
+   "id": "window",
+   "node": "a827",
+   "world": "fleet",
+   "drive": {
+    "tab": "feed",
+    "vw": 1420,
+    "vh": 904,
+    "actions": []
+   }
+  },
+  {
+   "id": "bar",
+   "node": "a81B",
+   "drive": null,
+   "notRun": {
+    "need": "the Omarchy bar with the rail beads",
+    "why": "it is a QML surface of linux/plugin that the rail boards score, not a page the web driver opens"
+   }
+  }
+ ]
+}

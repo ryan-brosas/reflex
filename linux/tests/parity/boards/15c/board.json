@@ -1,0 +1,11 @@
+{
+ "board": "15c",
+ "artboard": "a556",
+ "surface": "web",
+ "kind": "dom",
+ "frame": {
+  "border": 2,
+  "why": "Hyprland draws a 2 px border outside the client area; Paper draws it inside the 1420-wide window node",
+  "proof": "../15a/frame-proof.json"
+ }
+}

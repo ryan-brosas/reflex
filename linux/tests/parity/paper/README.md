@@ -1,6 +1,6 @@
 # Frozen Paper data
 
-`paper/` holds the Paper file "Reflex on Omarchy" in the form the scorer reads. It covers only the nodes a board scores, taken from the sealed spec `2026-12-13` (contentHash `09bbad3b`).
+`paper/` holds the Paper file "Reflex on Omarchy" in the form the scorer reads. It covers only the nodes a board scores (a state with a `notRun` has no node), taken from the sealed spec `2026-12-13` (contentHash `09bbad3b`).
 
 Each node has two files.
 

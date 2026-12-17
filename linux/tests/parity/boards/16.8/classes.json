@@ -1,0 +1,52 @@
+{
+ "board": "16.8",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(All clear|Nothing is waiting for you\\.|nothing running here or on vps|this page can’t reach Reflex|Reflex is up, hc is not|the first state after the page loads|t9|9:41|9 agents · 2 starting · 4 work…|pi · starting…|work|vps|claude · resuming…|Fix the stale bead tooltip|pi · linux/plugin · Working|Token in a header|pi · web · Waiting|Run the api auth tests|claude · web · Working|↳|Release notes for 0\\.9\\.4|claude · reflex · Done|Token check in the middleware|codex · api · Working|Done 2)$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "agent rows and page words (titles, machine names and a status bar) the fake core world does not carry",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "agent rows and page words (titles, machine names and a status bar) the fake core world does not carry",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}

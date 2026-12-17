@@ -1,0 +1,52 @@
+{
+ "board": "16.1",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(6 agents · 2 working · 1 waiting|pi · reflex|Run the api tests after the token change|I moved the web app’s token into a header\\. • web/app\\.js: the token leaves the URL • api: its auth tests should still pass|pi needs approval for Bash|cd ~/code/api|npm test -- auth \\\\|\\{'  '\\}--runInBand \\\\|\\{'  '\\}--reporter=dot|for npm test commands in ~/code/api|back to Agents)$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "the agent's own words (a session reply, a command and an approval line) the fake core world has no session file for",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "the agent's own words (a session reply, a command and an approval line) the fake core world has no session file for",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}

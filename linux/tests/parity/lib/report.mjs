@@ -29,7 +29,7 @@ function boardResult(runs, base, baseClasses, paperOf) {
   }
   const H2 = pool(runs)
   const result = {
-    board: runs[0].scores.board, shift: runs[0].scores.shift, shiftMode: runs[0].scores.shiftMode,
+    board: runs[0].scores.board, shift: runs.map((x) => x.scores.shift).sort((a, b) => Math.abs(b[0]) + Math.abs(b[1]) - Math.abs(a[0]) - Math.abs(a[1]))[0], shiftMode: runs[0].scores.shiftMode,
     states: runs.map((r) => r.scores.state), elements: runs.reduce((a, r) => a + r.scores.elements, 0), H2, classes,
     real: classes.real || 0, roots: new Set(runs.flatMap((r) => r.gaps.filter((g) => g.class === 'real').map((g) => g.cause.root || g.cause.key))).size,
     topCauses: [...causes].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 8).map(([key, rows]) => ({key, rows})),

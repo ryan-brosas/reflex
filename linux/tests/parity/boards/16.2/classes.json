@@ -1,0 +1,85 @@
+{
+ "board": "16.2",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(pi · reflex|Clear the old bundles before the release build|I cleaned up the release script so it stops leaving old bundles behind\\. • scripts/release\\.sh: removes dist/ before it builds • it keeps dist/\\.keep, so the folder stays in git Two tests failed before the change and pass now\\.|pi needs approval for Bash|#!/bin/sh|# clear old bundles before the release build|set -eu|cd ~/code/reflex|for d in dist build \\.cache; do|\\{'  '\\}if \\[ -d \"\\$d\" \\]; then|\\{'    '\\}find \"\\$d\" -mindepth 1 -not -name \\.keep \\\\|\\{'      '\\}-delete|Restart the rail after the plugin sync|pi needs approval to run a command|reflex-rail-sync|for reflex-rail-sync commands in ~/code/reflex|Run the api tests after the token change|I moved the web app’s token into a header\\. • web/app\\.js: the token leaves the URL • api: its auth tests should still pass|cd ~/code/api|npm test -- auth \\\\|\\{'  '\\}--runInBand \\\\|\\{'  '\\}--reporter=dot|Overwrite linux/plugin/reflex\\.rail/Peek\\.qml\\? It changed on disk since pi read it\\. Esc to cancel · Tab to amend)$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "text": "^(Bash|Command|Subagent · Bash|pi needs approval|Run the api tests|Clear the old bundles|Restart the rail|pi is waiting)"
+   },
+   "class": "real",
+   "note": "same cause as 16.1: reflexd drops blank lines (core.ts:358), so web/question.js finds no ask header, question or command; the card shows one bold paragraph, badge Waiting, title needs you"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "text": "^Show all \\d+ lines$"
+   },
+   "class": "real",
+   "note": "the 8-line clamp and Show all N lines never appear: no command block is read (same cause)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "text": "^Answering"
+   },
+   "class": "real",
+   "note": "Answering pill shows for under a second: reflexd drops the ask on answer and the card leaves while the agent is still blocked (function check C passes at 100 ms)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "text": "^(I cleaned up|Less$|More$|I moved)"
+   },
+   "class": "fixture",
+   "lacks": "the agent's own words (a session reply, a long command and an approval line) the fake core world has no session file for",
+   "note": "What it said needs the agent session file; the fake agent has none"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "the agent's own words (a session reply, a long command and an approval line) the fake core world has no session file for",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "the agent's own words (a session reply, a long command and an approval line) the fake core world has no session file for",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}

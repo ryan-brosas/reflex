@@ -1,0 +1,15 @@
+{
+ "board": "15i",
+ "states": [
+  {
+   "id": "window",
+   "node": "a6VS",
+   "drive": {
+    "pane": "profiles",
+    "vw": 1420,
+    "vh": 1312,
+    "actions": []
+   }
+  }
+ ]
+}

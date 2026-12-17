@@ -203,7 +203,7 @@ grep -q 'head has no state window2' "$d/dropped/summary.md" || { echo "FAIL: sum
 echo "-- ci.sh: the base and head captures, the A/B summary, and what fails the run"
 ci() {
   mkdir -p "$d/stub-$1"
-  STUB_DIR="$d/stub-$1" STUB_MODE=$2 PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs" \
+  STUB_DIR="$d/stub-$1" STUB_MODE=$2 PARITY_BOARDS=15a PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs" \
     PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PARITY_OUT="$d/ci-$1" REQUIRE_PARITY=1 sh "$p/ci.sh" "${3:-HEAD}" > "$d/ci-$1.log" 2>&1
 }
 deltas() {
@@ -248,7 +248,7 @@ fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(process.argv[3], process.
 ' "$d/tree-$1" "$2" "$3" "$4"
   cmp -s "$d/tree-$1/$2" "$2" && { echo "FAIL: the $1 tamper step changed nothing"; exit 1; }
   mkdir -p "$d/stub-tree-$1"
-  if STUB_DIR="$d/stub-tree-$1" STUB_MODE=ok PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs" \
+  if STUB_DIR="$d/stub-tree-$1" STUB_MODE=ok PARITY_BOARDS=15a PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs" \
     PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PARITY_OUT="$d/ci-tree-$1" REQUIRE_PARITY=1 sh "$d/tree-$1/$p/ci.sh" HEAD > "$d/ci-tree-$1.log" 2>&1; then
     echo "FAIL: ci.sh passed with $1"; cat "$d/ci-tree-$1.log"; exit 1
   fi
@@ -275,7 +275,7 @@ cp "$p/boards/15a/classes.json" "$d/tree-badbase/$p/boards/15a/classes.json"
 git -C "$d/tree-badbase" add "$p/boards/15a/classes.json"
 git -C "$d/tree-badbase" commit -q -m "good head classes"
 mkdir -p "$d/stub-badbase"
-if STUB_DIR="$d/stub-badbase" STUB_MODE=ok PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs"   PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PARITY_OUT="$d/ci-badbase" REQUIRE_PARITY=1 sh "$d/tree-badbase/$p/ci.sh" "$bad_base" > "$d/ci-badbase.log" 2>&1; then
+if STUB_DIR="$d/stub-badbase" STUB_MODE=ok PARITY_BOARDS=15a PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs"   PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PARITY_OUT="$d/ci-badbase" REQUIRE_PARITY=1 sh "$d/tree-badbase/$p/ci.sh" "$bad_base" > "$d/ci-badbase.log" 2>&1; then
   echo "FAIL: ci.sh passed when report failed on a malformed base classes.json"; cat "$d/ci-badbase.log"; exit 1
 fi
 grep -q 'is not JSON' "$d/ci-badbase.log" || { echo "FAIL: ci.sh did not name the malformed base classes.json"; cat "$d/ci-badbase.log"; exit 1; }
@@ -332,6 +332,162 @@ const env = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
 const live = Object.keys(env).filter((k) => /^(HC|REFLEX)_/.test(k) && !["REFLEX_SCAN", "REFLEX_DATA", "REFLEX_WEB", "REFLEX_BIND", "REFLEX_PORT", "REFLEX_TOKEN", "REFLEX_EXIT_WITH_PARENT", "REFLEX_CORE_SOCKET"].includes(k))
 if (live.length || env.REFLEX_DATA.startsWith("/live")) { console.error("FAIL: the boot passed live variables on: " + live.join(", ") + " REFLEX_DATA=" + env.REFLEX_DATA); process.exit(1) }
 ' "$d/boot-env.json"
+
+echo "-- a state that names a world nobody defines fails check and the driver"
+cp -R "$p" "$d/world"
+node -e '
+const fs = require("fs")
+const f = process.argv[1] + "/boards/16.1/states.json"
+const s = JSON.parse(fs.readFileSync(f, "utf8"))
+s.states[0].world = "nope"
+fs.writeFileSync(f, JSON.stringify(s))
+' "$d/world"
+if node "$d/world/parity.mjs" check > "$d/world.log" 2>&1; then echo "FAIL: check accepted an undefined world"; exit 1; fi
+grep -q 'names world nope' "$d/world.log" || { echo "FAIL: check did not name the world"; cat "$d/world.log"; exit 1; }
+rm -rf "$d/drv"
+cp -R "$p/boards/15a" "$d/drv"
+refuse_board 's.states[0].world = "nope"' "a state naming an undefined world" 'names world nope'
+
+echo "-- fake core: JSON-RPC over its socket, the world's agents, an ask screen, and a key that answers it"
+node --input-type=module -e '
+import net from "node:net"
+import {join} from "node:path"
+import {pathToFileURL} from "node:url"
+const [root, dir] = process.argv.slice(1)
+const {startCore} = await import(pathToFileURL(root + "/fake-core/core.mjs").href)
+const {WORLDS} = await import(pathToFileURL(root + "/fake-core/worlds.mjs").href)
+const socket = join(dir, "core.sock")
+const agents = WORLDS.fleet.agents.map((a, i) => ({address: "t" + (i + 1), name: a.name, kind: "pi", app: "pi", status: a.status, cwd: "/tmp/" + a.name, screenFile: a.screen, screen: a.screen ? undefined : "\n x\n"}))
+const core = await startCore({socket, world: {terminals: agents}, calls: join(dir, "calls.jsonl")})
+const rpc = (method, params) => new Promise((done, fail) => {
+  const c = net.connect(socket)
+  let out = ""
+  c.on("data", (d) => { out += d })
+  c.on("end", () => done(JSON.parse(out)))
+  c.on("error", fail)
+  c.write(JSON.stringify({jsonrpc: "2.0", id: 7, method, params}) + "\n")
+})
+const ok = (cond, msg) => { if (!cond) { console.error("FAIL: " + msg); process.exit(1) } }
+ok((await rpc("server.status")).result.ok, "server.status")
+const list = (await rpc("terminal.list")).result.terminals
+ok(list.length === 6 && list[0].status.state === "blocked" && list[0].status.app === "pi", "terminal.list gave " + JSON.stringify(list.map((t) => t.status)))
+ok((await rpc("terminal.read", {terminal: "t1"})).result.text.includes("Do you want to proceed?"), "the ask screen is not on t1")
+ok((await rpc("terminal.nope")).error.data.kind === "unsupported", "an unknown method is not an error")
+ok((await rpc("terminal.get", {terminal: "t9"})).error.data.kind === "not_found", "a missing terminal is not an error")
+await rpc("terminal.keys", {terminal: "t1", keys: ["1"]})
+ok((await rpc("terminal.get", {terminal: "t1"})).result.status.state === "working", "a key did not answer the ask")
+core.set({terminals: agents.slice(0, 2)})
+ok((await rpc("terminal.list")).result.terminals.length === 2, "set did not replace the world")
+await core.stop()
+const calls = (await import("node:fs")).readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+ok(calls.length === 8 && calls[3].ok === false, "the calls log has " + calls.length + " lines")
+' "$PWD/$p" "$d"
+
+echo "-- fake world: agents, git projects, media and posts reach reflexd through its API"
+node --input-type=module -e '
+import {createServer} from "node:http"
+import {existsSync, mkdirSync, mkdtempSync, readFileSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {pathToFileURL} from "node:url"
+const [root] = process.argv.slice(1)
+const {applyWorld} = await import(pathToFileURL(root + "/fake-core/world.mjs").href)
+const {WORLDS} = await import(pathToFileURL(root + "/fake-core/worlds.mjs").href)
+const seen = []
+const agents = []
+const server = createServer((req, res) => {
+  let body = ""
+  req.on("data", (d) => { body += d })
+  req.on("end", () => {
+    seen.push({method: req.method, path: req.url, body: body && JSON.parse(body), token: req.headers["x-reflex-token"]})
+    res.setHeader("Content-Type", "application/json")
+    if (req.url === "/api/state") return res.end(JSON.stringify({agents: new Array(agentCount).fill({})}))
+    res.end(JSON.stringify({ok: true, post: {id: "p" + seen.length}}))
+  })
+})
+let agentCount = 0
+await new Promise((done) => server.listen(0, "127.0.0.1", done))
+const ok = (cond, msg) => { if (!cond) { console.error("FAIL: " + msg); process.exit(1) } }
+const run = async (name) => {
+  const def = WORLDS[name]
+  agentCount = def.agents.length
+  const work = mkdtempSync(join(tmpdir(), "world-"))
+  seen.length = 0
+  const world = await applyWorld({...def, settle: 0}, {port: server.address().port, token: "t", work, calls: join(work, "calls.jsonl")})
+  await world.stop()
+  return {work, posts: seen.filter((r) => r.path === "/api/feed/post"), seen}
+}
+let w = await run("decision")
+ok(w.posts.length === 18, "the decision world posted " + w.posts.length)
+ok(w.seen.filter((r) => r.path === "/api/feed/resolve").length === 12, "12 closed decisions were not resolved")
+const files = w.posts.at(-1).body.media
+ok(files.length === 3 && files.every((f) => existsSync(f)), "the decision post media are not files: " + files)
+ok(w.posts.at(-1).body.pane === "t1" && existsSync(w.posts.at(-1).body.cwd), "the decision post has no pane or folder")
+ok(w.seen.every((r) => r.token === "t"), "a call lacked the token")
+w = await run("projects")
+ok(existsSync(join(w.work, "dirs/reflex/.git")) && existsSync(join(w.work, "dirs/api/.git")) && !existsSync(join(w.work, "dirs/cam-relay/.git")), "git projects are wrong")
+w = await run("closed-snooze")
+ok(w.seen.filter((r) => r.path === "/api/feed/reply").length === 3 && w.seen.some((r) => r.path === "/api/feed/snooze"), "the snoozed post has no replies or snooze")
+w = await run("empty")
+ok(w.seen.length === 0, "a world with no core, agents or posts called the API")
+const work = mkdtempSync(join(tmpdir(), "world-"))
+mkdirSync(join(work, "web"))
+seen.length = 0
+await (await applyWorld({core: false, agents: [], web: {"awake.json": {on: true}}, settings: {harness: "pi"}, settle: 0}, {port: server.address().port, token: "t", work})).stop()
+ok(JSON.parse(readFileSync(join(work, "web/awake.json"), "utf8")).on === true, "awake.json was not written beside the web UI")
+ok(seen.length === 1 && seen[0].path === "/api/settings" && seen[0].body.harness === "pi", "the settings were not posted: " + JSON.stringify(seen))
+server.close()
+' "$PWD/$p"
+
+echo "-- a feed board scores through the same scorer: a crop with an origin, built from its own Paper node"
+mkdir "$d/crop"
+node --input-type=module -e '
+import fs from "node:fs"
+import {pathToFileURL} from "node:url"
+const [root, p, to] = process.argv.slice(1)
+const {encodePng} = await import(pathToFileURL(root + "/lib/png.mjs").href)
+const paper = JSON.parse(fs.readFileSync(root + "/paper/a868/a86I.json", "utf8"))
+const origin = [364, 64]
+const rgba = (hex, a) => { const m = /^#(..)(..)(..)$/.exec(hex || ""); return m ? "rgba(" + parseInt(m[1], 16) + "," + parseInt(m[2], 16) + "," + parseInt(m[3], 16) + "," + a + ")" : "rgba(0,0,0,0)" }
+const index = new Map(paper.elements.map((e, i) => [e.id, i]))
+const rows = paper.elements.map((e, i) => {
+  const at = e.tight || [e.x, e.y, e.w, e.h]
+  return {i, p: index.has(e.parent) ? index.get(e.parent) : -1, type: e.kind === "icon" ? "svg" : "div", cls: "", x: origin[0] + e.x, y: origin[1] + e.y, w: e.w, h: e.h, visible: true, effOpacity: 1,
+    color: rgba(e.textColor, e.textA ?? 1), fill: rgba(e.fill, e.fillA), px: e.fontSize ?? 0, weight: e.fontWeight ?? 0, family: "x", radius: e.radius, pad: [0, 0, 0, 0],
+    borderW: e.border, borderColor: rgba(e.borderColor, e.border ? 1 : 0), ...(e.kind === "text" ? {text: e.text, tight: [origin[0] + at[0], origin[1] + at[1], at[2], at[3]]} : {})}
+})
+fs.writeFileSync(to + "/dom.json", JSON.stringify(rows))
+fs.writeFileSync(to + "/origin.json", JSON.stringify({origin}))
+fs.writeFileSync(to + "/env.json", JSON.stringify({driver: "test", fonts: "none"}))
+fs.writeFileSync(to + "/capture-full.png", encodePng({w: 1, h: 1, data: Buffer.alloc(3)}))
+' "$PWD/$p" "$p" "$d/crop"
+node "$p/parity.mjs" score 16.2 "$d/crop" --state A --out "$d/crop-out" > /dev/null
+node -e '
+const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+if (s.H2.text !== 1 || s.H2.box < 0.9 || s.board !== "16.2" || s.node !== "a86I") { console.error("FAIL: a crop drawn from its own Paper node scored " + JSON.stringify(s.H2)); process.exit(1) }
+' "$d/crop-out/scores.json"
+echo '{"origin": [0, 0]}' > "$d/crop/origin.json"
+node "$p/parity.mjs" score 16.2 "$d/crop" --state A --out "$d/crop-off" > /dev/null
+node -e '
+const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+if (s.H2.text > 0.1) { console.error("FAIL: the crop still scored " + s.H2.text + " with the wrong origin"); process.exit(1) }
+' "$d/crop-off/scores.json"
+
+echo "-- the boot path drops every directory that holds hc, so reflexd never starts the live hc"
+mkdir "$d/hcbin"
+printf '#!/bin/sh\ntouch "%s/hc-ran"\n' "$d" > "$d/hcbin/hc"
+chmod +x "$d/hcbin/hc"
+(
+  repo=$PWD
+  # shellcheck source=/dev/null
+  . linux/tests/e2e/disposable.sh
+  # shellcheck source=/dev/null
+  . "$p/boot.sh"
+  PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PATH="$d/hcbin:$PATH"
+  export PLAYWRIGHT_MODULE PLAYWRIGHT_CHROMIUM PATH
+  parity_run "$p/boards" "$PWD/$p/stub/reflexd.mjs" "$d/hc-boot.log" sh -c "command -v hc > '$d/hc-path' || :" > /dev/null
+)
+[ ! -s "$d/hc-path" ] && [ ! -e "$d/hc-ran" ] || { echo "FAIL: the boot kept the hc directory on PATH: $(cat "$d/hc-path")"; exit 1; }
 
 echo "-- speed: parity score on the saved capture"
 ms=$(node -e '

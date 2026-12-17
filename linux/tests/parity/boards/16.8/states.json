@@ -1,0 +1,108 @@
+{
+ "board": "16.8",
+ "states": [
+  {
+   "id": "allclear",
+   "node": "aB1U",
+   "world": "clear",
+   "drive": {
+    "tab": "agents",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "text": "Nothing is waiting for you",
+     "paper": "aB21"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "fleet",
+   "node": "aASU",
+   "world": "empty",
+   "drive": {
+    "tab": "agents",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "text": "hc isn't running",
+     "paper": "aATD"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "foryouempty",
+   "node": "aB27",
+   "world": "empty",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "nomatch",
+   "node": "aAM6",
+   "world": "projects",
+   "drive": {
+    "tab": "agents",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "text": "No matching agents",
+     "paper": "aAMI"
+    },
+    "actions": [
+     {
+      "fill": [
+       "#agentSearch",
+       "t9"
+      ],
+      "wait": 800
+     }
+    ]
+   }
+  },
+  {
+   "id": "phone",
+   "node": "aANL",
+   "world": "projects",
+   "drive": {
+    "tab": "agents",
+    "vw": 390,
+    "vh": 844,
+    "mobile": true,
+    "actions": []
+   }
+  },
+  {
+   "id": "pills",
+   "node": "aAMO",
+   "world": "pills",
+   "drive": {
+    "tab": "agents",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "text": "All 14",
+     "paper": "aAMR"
+    },
+    "actions": []
+   }
+  },
+  {
+   "id": "starterror",
+   "node": "aAKO",
+   "drive": null,
+   "notRun": {
+    "need": "a failed start through the New session flow",
+    "why": "the fake core starts nothing, and a started agent would run a real harness CLI"
+   }
+  }
+ ]
+}

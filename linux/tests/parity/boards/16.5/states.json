@@ -1,0 +1,88 @@
+{
+ "board": "16.5",
+ "states": [
+  {
+   "id": "window",
+   "node": "a96X",
+   "world": "pictures",
+   "drive": {
+    "tab": "feed",
+    "vw": 1420,
+    "vh": 904,
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel.has-media');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return [...t.querySelectorAll('.reel')].indexOf(r)})()",
+      "wait": 1500
+     },
+     {
+      "press": "ArrowRight",
+      "wait": 600
+     },
+     {
+      "press": "c",
+      "wait": 900
+     }
+    ]
+   }
+  },
+  {
+   "id": "chip",
+   "node": "a9CC",
+   "framed": false,
+   "world": "pictures",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage",
+     "stageBottom": 240
+    },
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel.has-media');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return [...t.querySelectorAll('.reel')].indexOf(r)})()",
+      "wait": 1500
+     },
+     {
+      "press": "ArrowRight",
+      "wait": 900
+     }
+    ]
+   }
+  },
+  {
+   "id": "empty",
+   "node": "a9E2",
+   "framed": false,
+   "world": "pictures-empty",
+   "drive": {
+    "tab": "feed",
+    "vw": 1416,
+    "vh": 900,
+    "origin": {
+     "at": ".feed-stage",
+     "stageBottom": 420
+    },
+    "actions": [
+     {
+      "eval": "(()=>{const r=document.querySelector('#feedTrack .reel.has-media');const t=document.querySelector('#feedTrack');if(!r)return 'none';t.scrollTop=r.offsetTop;return [...t.querySelectorAll('.reel')].indexOf(r)})()",
+      "wait": 1500
+     },
+     {
+      "press": "c",
+      "wait": 900
+     }
+    ]
+   }
+  },
+  {
+   "id": "sheethead",
+   "node": "a9F0",
+   "drive": null,
+   "notRun": {
+    "need": "the Resolved and Dismissed sheet heads side by side",
+    "why": "the page shows one post status at a time"
+   }
+  }
+ ]
+}

@@ -24,7 +24,8 @@ function matches(m, c, patterns, ctx) {
   if (m.ancestorText) {
     const re = new RegExp(ref(m.ancestorText.re, patterns), 'i')
     const near = ctx.ancestors(c.element).slice(0, m.ancestorText.depth)
-    if (!near.some((a) => c.paper.elements.some((q) => q.parent === a.id && q.text && re.test(q.text)))) return false
+    const under = (q, a) => q.parent === a.id || (m.ancestorText.deep && ctx.byId.get(q.parent)?.parent === a.id)
+    if (!near.some((a) => c.paper.elements.some((q) => under(q, a) && q.text && re.test(q.text)))) return false
   }
   return true
 }

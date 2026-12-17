@@ -1,0 +1,52 @@
+{
+ "board": "16.5",
+ "patterns": {
+  "waive": "boat|instabox|voxl",
+  "sample": "^(6 agents · 2 working · 1 waiting|Friday 4:12 PM|~/code/reflex ❯ reflex-rail-sync|rail: installed reflex\\.rail 0\\.9\\.4|rail: shell picked up the new build|~/code/reflex ❯|tray|wifi · vol · bat|12m|1/3 · left\\.png|Left reads better to me\\. The tray stays where it is\\.|10m|Agreed\\. I’ll keep the beads by the workspaces and put the Ask glyph after them\\.|3m|2/3 · right\\.png|On the laptop the tray starts here, so leave a gap\\.|Done: the beads stop 12 px before the tray on narrow bars\\. It’s on lane-rail\\.|Add a comment for pi…|pi · reflex|14m|Where the beads stop on a narrow bar|right\\.png|Reply on 2/3 · right\\.png…|Add a comment on 1/3 · left\\.png…)$"
+ },
+ "rules": [
+  {
+   "match": {
+    "ctxText": "$waive"
+   },
+   "class": "waived",
+   "note": "out of scope (boat, instabox, voxl)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "text",
+    "text": "^[\\d/\\s]+$"
+   },
+   "class": "fixture",
+   "lacks": "sample counts (posts, agents, positions) the seeded world does not match",
+   "note": "a count from the board sample data"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": [
+     "missing",
+     "text"
+    ],
+    "text": "$sample"
+   },
+   "class": "fixture",
+   "lacks": "sample words of the comments (times, a terminal log, tray words) the seeded picture post does not carry",
+   "note": "Paper text is sample data, not a string of the web UI"
+  },
+  {
+   "match": {
+    "field": "missing",
+    "ancestorText": {
+     "depth": 2,
+     "deep": true,
+     "re": "$sample"
+    }
+   },
+   "class": "fixture",
+   "lacks": "sample words of the comments (times, a terminal log, tray words) the seeded picture post does not carry",
+   "note": "Paper element sits in a block of sample data"
+  }
+ ]
+}
