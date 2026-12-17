@@ -257,6 +257,29 @@ fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(process.argv[3], process.
 tampered paper-node "$p/paper/a4IH/a4JE.json" '"fontSize":13' '"fontSize":14' 'does not match its sum'
 tampered frame-proof "$p/boards/15a/board.json" '"border": 2,' '"border": 3,' 'states'
 
+echo "-- ci.sh fails the job when report fails on a malformed base classes.json"
+rm -rf "$d/tree-badbase"
+git clone -q --no-hardlinks . "$d/tree-badbase"
+cp -R "$p/." "$d/tree-badbase/$p/"
+(
+  cd "$d/tree-badbase"
+  git config user.email test@local
+  git config user.name test
+  printf '{ not json
+' > "$p/boards/15a/classes.json"
+  git add "$p/boards/15a/classes.json"
+  git commit -q -m "bad base classes"
+) > /dev/null
+bad_base=$(git -C "$d/tree-badbase" rev-parse HEAD)
+cp "$p/boards/15a/classes.json" "$d/tree-badbase/$p/boards/15a/classes.json"
+git -C "$d/tree-badbase" add "$p/boards/15a/classes.json"
+git -C "$d/tree-badbase" commit -q -m "good head classes"
+mkdir -p "$d/stub-badbase"
+if STUB_DIR="$d/stub-badbase" STUB_MODE=ok PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs"   PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PARITY_OUT="$d/ci-badbase" REQUIRE_PARITY=1 sh "$d/tree-badbase/$p/ci.sh" "$bad_base" > "$d/ci-badbase.log" 2>&1; then
+  echo "FAIL: ci.sh passed when report failed on a malformed base classes.json"; cat "$d/ci-badbase.log"; exit 1
+fi
+grep -q 'is not JSON' "$d/ci-badbase.log" || { echo "FAIL: ci.sh did not name the malformed base classes.json"; cat "$d/ci-badbase.log"; exit 1; }
+
 echo "-- an env change between base and head prints both absolute scores"
 mkdir "$d/env"
 cp "$p/fixtures/15a/dom.json" "$p/fixtures/15a/capture-full.png" "$d/env/"

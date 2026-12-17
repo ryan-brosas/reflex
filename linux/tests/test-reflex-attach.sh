@@ -220,10 +220,7 @@ grep -qx 'hc env session=spare term=<unset> sock=<unset>' "$LOG" || fail "REFLEX
 $(grep 'hc env' "$LOG")"
 
 # A stuck hc is killed at its deadline and the pane is said to be unreachable,
-# instead of the click waiting for as long as the core does. The script asks hc
-# three times, 1 s each here, so a killed hc takes about 3 s and one left to
-# sleep takes 3 x 5 s. The clock counts whole seconds, which can add 1 to the
-# 3, so the bound sits between the two and not at the edge of the first.
+# instead of the click waiting for as long as the core does.
 if command -v timeout > /dev/null 2>&1; then
   reset
   start=$(date +%s)
@@ -231,7 +228,7 @@ if command -v timeout > /dev/null 2>&1; then
     fail "a stuck hc exited 0"
   fi
   end=$(date +%s)
-  [ $((end - start)) -lt 10 ] || fail "a stuck hc was not killed at its deadline"
+  [ $((end - start)) -lt 4 ] || fail "a stuck hc was not killed at its deadline"
   grep -qx 'notify Reflex cannot reach slow1' "$LOG" || fail "stuck hc notification:
 $(cat "$LOG")"
   [ "$(count '^term ')" = 0 ] || fail "a window for a pane hc never answered for"
