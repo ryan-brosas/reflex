@@ -5761,7 +5761,17 @@
     const optsHtml = (options || [])
       .map(([v, lbl]) => `<option value="${esc(v)}"${String(v) === String(current) ? ' selected' : ''}>${esc(lbl)}</option>`)
       .join('')
-    return `<select class="set-select" ${attr}${opts.disabled ? ' disabled' : ''}${opts.id ? ` id="${esc(opts.id)}"` : ''}${opts.title ? ` title="${esc(opts.title)}"` : ''}>${optsHtml}</select>`
+    return selectShellHtml(`<select class="set-select" ${attr}${opts.disabled ? ' disabled' : ''}${opts.id ? ` id="${esc(opts.id)}"` : ''}${opts.title ? ` title="${esc(opts.title)}"` : ''}>${optsHtml}</select>`)
+  }
+
+  const SELECT_CHEV =
+    '<svg class="set-select-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>'
+
+  // A native select paints its choice inside the control, where nothing can read it. The shell
+  // shows the chosen label as page text over the select, which still takes every click and key.
+  function selectShellHtml(selectHtml) {
+    const m = /<option[^>]*\sselected[^>]*>([^<]*)<\/option>/.exec(selectHtml) || /<option[^>]*>([^<]*)<\/option>/.exec(selectHtml)
+    return `<span class="set-select-wrap">${selectHtml}<span class="set-select-text" aria-hidden="true">${m ? m[1] : ''}</span>${SELECT_CHEV}</span>`
   }
 
   function setStepperHtml(valText, decAttr, incAttr, opts = {}) {
@@ -6226,8 +6236,9 @@
     return keys.map((k) => `<span class="keycap-kit${k.length > 1 ? ' wide' : ''}">${esc(k)}</span>`).join('<span class="keycap-plus">+</span>')
   }
 
-  function renderAskHotkeySection(b) {
+  function renderAskHotkeySection(b, inRailCard) {
     const ask = `<div class="pref-row"><div><b>Ask bar</b><span>Type a task. Reflex sends it to a fitting agent, or starts one. Reflex itself opens from the Omarchy launcher.</span></div><div class="pref-ctl ask-keys">${askKeycapsHtml(b && b.chord)}</div></div>`
+    if (inRailCard && (!b || b.state === 'bound')) return ask
     if (!b || b.state === 'bound') return `<div class="section" data-ask-hotkey><div class="label">Ask bar</div><div class="group">${ask}</div></div>`
     const cmd = (c) => `<code>${esc(c)}</code>`
     const bindLine = (chord) => `o.bind("${chord.split('+').join(' + ')}", "Reflex Ask", { ipc = "reflex.rail.ask" })`
@@ -6293,7 +6304,7 @@
     const pal = String((t && t[2]) || '').split(/\s+/).filter(Boolean)
     const c = (i) => pal[i] || fg
     const span = (color, text) => `<span style="color:${esc(color)}">${esc(text)}</span>`
-    return `<span class="term-preview" aria-hidden="true" style="background:${esc(bg)};color:${esc(fg)}"><span>${span(c(4), '~/VCS/jev-fabric')} ${span(c(5), 'main')}</span><span>${span(c(2), '\u276f')} claude</span><span>${span(c(2), '\u25cf')} Read ${span(c(4), 'src/follow.ts')}</span><span>${span(c(2), '  + fuel loop bounded at 64')}</span><span>${span(c(3), '?')} Run the tests now? 1 Yes  2 No</span></span>`
+    return `<span class="term-preview" aria-hidden="true" style="background:${esc(bg)};color:${esc(fg)}"><span>${span(c(2), '\u276f')} claude</span><span>${span(c(2), '\u25cf')} Read ${span(c(4), 'src/follow.ts')}</span><span>${span(c(2), '  + fuel loop bounded at 64')}</span><span>${span(c(3), '?')} Run the tests now? 1 Yes  2 No</span></span>`
   }
 
   function renderTermThemesGrid(all, editSlot, slotName, query) {
@@ -6308,7 +6319,7 @@
         const dots = [pal[1] || fg, pal[2] || fg, pal[4] || fg]
         const swatchDots = dots.map((c) => `<i style="background:${esc(c)}"></i>`).join('')
         const badge = name === 'Omarchy' ? '<span class="set-badge" style="margin-left:6px">desktop</span>' : ''
-        return `<button type="button" class="term-theme-row" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="term-theme-name"><span>${esc(name)}</span>${badge}</span><span class="term-theme-swatches" aria-hidden="true">${swatchDots}</span></button>`
+        return `<button type="button" class="term-theme-row" data-set-term="${esc(name)}" aria-pressed="${name === slotName}"><span class="term-theme-swatches" aria-hidden="true">${swatchDots}</span><span class="term-theme-name"><span>${esc(name)}</span>${badge}</span></button>`
       })
       .join('')}</div>`
   }
@@ -6423,59 +6434,62 @@
       const nerdDefault = fonts.find((f) => f === 'JetBrainsMono Nerd Font')
       const fontOpts = [['', nerdDefault || 'Default (Reflex Mono)'], ...fonts.filter((f) => f !== nerdDefault).map((f) => [f, f])]
       const slotCard = (slot, t, name) =>
-        `<button type="button" class="term-slot-card" data-term-slot="${slot}" aria-pressed="${editSlot === slot}">${termPreviewHtml(t)}<span class="term-slot-meta"><b>${esc(name)}</b><span>${slot === 'dark' ? 'Dark' : 'Light'}</span>${inUseSlot === slot ? '<span class="term-inuse">In use</span>' : ''}</span></button>`
+        `<button type="button" class="term-slot-card" data-term-slot="${slot}" aria-pressed="${editSlot === slot}">${termPreviewHtml(t)}<span class="term-slot-meta"><span class="term-slot-id"><b>${esc(name)}</b><span>${slot === 'dark' ? 'Dark' : 'Light'}</span></span>${inUseSlot === slot ? '<span class="term-inuse">In use</span>' : ''}</span></button>`
       const linkIcon =
         '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
       h += `<div class="term-intro">Terminals you open from the rail use your Omarchy terminal and its theme. These settings are for terminals inside this app.</div>`
-      h += `<div class="section"><div class="label">Terminal colours</div><div class="group">
+      h += `<div class="section"><div class="group term-slots-group">
         <div class="term-slot-cards">
           ${slotCard('dark', darkT, termDark)}
           <button type="button" class="term-link${termLinked ? ' paired' : ''}" data-toggle-term-link aria-pressed="${termLinked}" title="${termLinked ? 'Paired. Picking one picks its sibling.' : 'Not paired.'}" aria-label="Keep pairs together">${linkIcon}</button>
           ${slotCard('light', lightT, termLight)}
         </div>
+      </div></div>`
+      h += `<div class="section"><div class="group">
         <div class="pref-row"><div><b>Terminal colours</b><span>${esc(modeWords)}</span></div>
-          <div class="seg">${[
+          <div class="seg term-seg">${[
             ['follow', 'Follow the app'],
             ['dark', 'Always dark'],
             ['light', 'Always light'],
           ]
-            .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}">${l}</button>`)
+            .map(([v, l]) => `<button type="button" data-term-mode="${v}" aria-pressed="${termMode === v}"><span>${l}</span></button>`)
             .join('')}</div>
         </div>
         <div class="pref-row"><div><b>Keep pairs together</b><span>Picking Tokyo Night picks Tokyo Night Day, and back.</span></div>
           ${swToggleHtml('data-toggle-term-link', termLinked, {label: 'Keep pairs together'})}
         </div>
-        ${
-          pairs.length
-            ? `<div class="pref-row"><div><b>Start from a pair</b></div></div><div class="term-pair-chips">${pairs
-                .map(
-                  (p) =>
-                    `<button type="button" class="pair-chip${termDark === p.dark && termLight === p.light ? ' active' : ''}" data-term-pair="${esc(p.name)}" aria-pressed="${termDark === p.dark && termLight === p.light}">${esc(p.name)}</button>`,
-                )
-                .join('')}</div>`
-            : ''
-        }
       </div></div>`
-      h += `<div class="section"><div class="label">Themes</div><div class="group">
-        <div class="pref-row"><div class="seg">${[
-          ['dark', 'Dark'],
-          ['light', 'Light'],
-        ]
-          .map(([v, l]) => `<button type="button" data-term-slot="${v}" aria-pressed="${editSlot === v}">${l}</button>`)
-          .join('')}</div></div>
-        <div style="padding:0 14px 12px">
-          <input type="search" id="termThemeSearch" class="field term-theme-search" placeholder="Search ${editSlot} themes" value="${esc(termThemeQuery)}" autocomplete="off" spellcheck="false">
-          <div id="termThemesGrid">${renderTermThemesGrid(all, editSlot, slotName, termThemeQuery)}</div>
-        </div>
-        ${
-          linux
-            ? `<div class="pref-row"><div><b>Import theme\u2026</b><span>Every Ghostty theme on this desktop, and any you import here.</span></div>
-              <div style="display:flex;gap:8px;align-items:center">
-                <label class="btn sm">Import theme\u2026<input type="file" multiple data-term-import hidden></label>
-                ${desktopHere() ? '<button type="button" class="btn sm" data-term-folder>Show themes folder</button>' : ''}
-              </div></div>`
-            : ''
+      if (pairs.length) {
+        const pairDot = (name, fallback) => {
+          const t = all[name]
+          return `<i style="background:${esc((t && t[0]) || fallback)}"></i>`
         }
+        h += `<div class="section"><div class="label">Start from a pair</div><div class="group"><div class="term-pair-chips">${pairs
+          .map((p) => {
+            const on = termDark === p.dark && termLight === p.light
+            return `<button type="button" class="pair-chip${on ? ' active' : ''}" data-term-pair="${esc(p.name)}" aria-pressed="${on}"><span class="pair-sw" aria-hidden="true">${pairDot(p.dark, '#1a1b26')}${pairDot(p.light, '#e1e2e7')}</span><span class="pair-name">${esc(p.name)}</span></button>`
+          })
+          .join('')}</div></div></div>`
+      }
+      h += `<div class="section"><div class="label term-themes-label">Themes<div class="seg term-seg-sm">${[
+        ['dark', 'Dark'],
+        ['light', 'Light'],
+      ]
+        .map(([v, l]) => `<button type="button" data-term-slot="${v}" aria-pressed="${editSlot === v}"><span>${l}</span></button>`)
+        .join('')}</div></div><div class="group">
+        <div class="term-themes-body">
+          <div class="term-search"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="termThemeSearch" class="field term-theme-search" placeholder="Search ${editSlot} themes" value="${esc(termThemeQuery)}" autocomplete="off" spellcheck="false"></div>
+          <div id="termThemesGrid">${renderTermThemesGrid(all, editSlot, slotName, termThemeQuery)}</div>
+          ${
+            linux
+              ? `<div class="term-import">
+                <label class="btn sm"><span>Import theme\u2026</span><input type="file" multiple data-term-import hidden></label>
+                <span class="term-import-note">Every Ghostty theme on this desktop, and any you import here.</span>
+                ${desktopHere() ? '<button type="button" class="btn sm" data-term-folder><span>Show themes folder</span></button>' : ''}
+              </div>`
+              : ''
+          }
+        </div>
       </div></div>`
       h += `<div class="section"><div class="label">Font</div><div class="group">
         ${
@@ -6601,10 +6615,10 @@
     if (wants('routing')) h += `<div class="section" data-route><div class="label">Decision model<span id="routePill">${routePillHtml()}</span></div><div class="group">
       <div class="pref-row" id="routeDecision">${routeDecisionHtml()}</div>
       ${provTilesHtml}
-    </div></div>${keyGroupHtml}<div class="section"><div class="label">Try routing</div><div class="group">
+    </div></div>${keyGroupHtml}<div class="section"><div class="label">Try routing<span class="label-note">Dry run · nothing sent</span></div><div class="group">
       <div class="pref-row route-probe">
-        <div><b>Dry run · nothing sent</b>
-          <span class="route-field"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg><input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(probeHint)}" value="${esc(routeProbeText)}" />${routeProbeText ? '<button type="button" class="route-x" data-route-field-clear aria-label="Clear">×</button>' : ''}</span>
+        <div class="route-probe-field">
+          <div class="route-field"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg><input id="routeText" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(probeHint)}" value="${esc(routeProbeText)}" />${routeProbeText ? '<button type="button" class="route-x" data-route-field-clear aria-label="Clear">×</button>' : ''}</div>
         </div>
         <button type="button" class="btn sm${routeProbeBusy ? '' : ' primary'}" data-route-run>${routeProbeBusy ? 'Routing…' : 'Route'}</button>
       </div>
@@ -6861,6 +6875,8 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>'
     const serverIcon =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg>'
+    const moreIcon =
+      '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>'
     const dotHtml = (tone) => '<span class="machine-dot ' + esc(tone) + '" aria-hidden="true"></span>'
     const cardOf = (r) => {
       const name = r.label || r.id || r.key
@@ -6879,7 +6895,7 @@
             ? '<button type="button" class="btn sm" disabled>Reconnect</button>'
             : ''
       const menu = menuId
-        ? '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="' + esc(menuId) + '" aria-label="More for ' + esc(name) + '" aria-haspopup="menu" aria-expanded="' + Boolean(menuOpen) + '">⋯</button>' +
+        ? '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="' + esc(menuId) + '" aria-label="More for ' + esc(name) + '" aria-haspopup="menu" aria-expanded="' + Boolean(menuOpen) + '">' + moreIcon + '</button>' +
           (menuOpen
             ? '<div class="machine-menu" role="menu">' +
               (retryArg && r.enabled !== false ? '<button type="button" role="menuitem" data-machine-retry="' + esc(retryArg) + '" data-fallback-label="Copy Reconnect">Reconnect</button>' : '') +
@@ -6900,7 +6916,7 @@
     }
     const hostName = String(setupState?.host || '').trim()
     const desktopMenuOpen = machineMenuFor === '.'
-    const desktopMenu = '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="." aria-label="More for This desktop" aria-haspopup="menu" aria-expanded="' + desktopMenuOpen + '">⋯</button>' +
+    const desktopMenu = '<div class="machine-menu-wrap"><button type="button" class="machine-more" data-machine-menu="." aria-label="More for This desktop" aria-haspopup="menu" aria-expanded="' + desktopMenuOpen + '">' + moreIcon + '</button>' +
       (desktopMenuOpen ? '<div class="machine-menu" role="menu"><button type="button" role="menuitem" data-set-pane="setup" data-set-row="This desktop">Check setup</button></div>' : '') + '</div>'
     const thisDesktopCard = '<div class="machine-card machine-row"><div class="machine-card-top"><span class="machine-tile">' + monitorIcon + '</span><div class="machine-id"><b>' + esc(hostName || 'This desktop') + '</b><span class="machine-sub">This desktop · Omarchy</span></div>' + desktopMenu + '</div><div class="machine-card-foot"><span class="machine-status ok">' + dotHtml('ok') + '<span>' + esc(here === 0 ? 'No agents' : here === 1 ? '1 agent' : here + ' agents') + '</span></span></div></div>'
     const emptyNote = '<div class="machine-empty">No other machine yet. Add one below.</div>'
@@ -6921,12 +6937,12 @@
     moveToMachine = toVal
     const fromCount = fromVal === '.' ? here : (state?.agents || []).filter((a) => machineOf(a) === fromVal).length
     const optHtml = (v, label, cur, disabled) => '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + (disabled ? ' disabled' : '') + '>' + esc(label) + '</option>'
-    const fromSel = '<select class="set-select" id="moveFrom" title="Move sessions from">' + optHtml('.', 'This desktop', fromVal) + moveTargets.map((m) => optHtml(m, m, fromVal)).join('') + '</select>'
-    const toSel = '<select class="set-select" id="moveTo" title="Move sessions to">' + optHtml('', 'Choose…', toVal) + moveTargets.filter((m) => m !== fromVal).map((m) => optHtml(m, m, toVal)).join('') + (fromVal !== '.' ? optHtml('.', 'This desktop', toVal) : '') + awayTargets.map((m) => optHtml(m, m + ' (away)', toVal, true)).join('') + '</select>'
+    const fromSel = selectShellHtml('<select class="set-select" id="moveFrom" title="Move sessions from">' + optHtml('.', 'This desktop', fromVal) + moveTargets.map((m) => optHtml(m, m, fromVal)).join('') + '</select>')
+    const toSel = selectShellHtml('<select class="set-select" id="moveTo" title="Move sessions to">' + optHtml('', 'Choose…', toVal) + moveTargets.filter((m) => m !== fromVal).map((m) => optHtml(m, m, toVal)).join('') + (fromVal !== '.' ? optHtml('.', 'This desktop', toVal) : '') + awayTargets.map((m) => optHtml(m, m + ' (away)', toVal, true)).join('') + '</select>')
     const moveReady = Boolean(toVal) && toVal !== fromVal && !moveBusy
     const moveRow = moveTargets.length || awayTargets.length
       ? '<div class="section" data-move-settings><div class="label">Sessions</div><div class="group"><div class="pref-row move-pref"><div><b>Move every session</b><span>claude, pi, pi-fabric and codex sessions, each with its project and conversation. A busy one moves when its turn ends.</span></div>' +
-        '<div class="move-ctl"><label>From ' + fromSel + '</label><span class="move-arrow" aria-hidden="true">→</span><label>To ' + toSel + '</label><button type="button" class="btn sm primary move-go" data-move-run' + (moveReady ? '' : ' disabled') + '>' + (moveBusy ? 'Moving…' : 'Move ' + fromCount) + '</button></div></div>' +
+        '<div class="move-ctl"><label>From ' + fromSel + '</label><span class="move-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span><label>To ' + toSel + '</label><button type="button" class="btn sm primary move-go" data-move-run' + (moveReady ? '' : ' disabled') + '>' + (moveBusy ? 'Moving…' : 'Move ' + fromCount) + '</button></div></div>' +
         (moveLines.length ? '<div class="move-progress" data-move-progress>' + moveLines.map((l) => '<div>' + esc(l) + '</div>').join('') + '</div>' : '') +
         '</div></div>'
       : ''
@@ -7008,6 +7024,7 @@
     const nDone = s.notifyDone !== false
     const nPosts = s.notifyPosts !== false
     const rulesVal = String(feedPrefsRules || '')
+    const askRow = !askBound || askBound.state === 'bound' ? renderAskHotkeySection(askBound, true) : ''
     let h = `<div class="section" data-rail-section><div class="label">In the bar</div><div class="group">
       <div class="pref-row">
         <div><b>${railOff ? 'Not on the bar' : `On the bar \u00b7 ${beadCount}`}</b><span>${esc(
@@ -7023,8 +7040,9 @@
         <div><b>A bead\u2019s click opens</b><span>A waiting bead always opens Peek. Right-click a bead for the rest.</span></div>
         <div class="pref-ctl">${setSelectHtml('data-setting-select="openIn"', openInOpts, openInVal, {disabled: savesDown()})}${rowSaveHtml('openIn')}</div>
       </div>
+      ${askRow}
     </div></div>`
-    h += renderAskHotkeySection(askBound)
+    h += askRow ? '' : renderAskHotkeySection(askBound)
     h += `
     <div class="section" data-rail-notifications><div class="label">Notifications</div><div class="group">
       <div class="pref-row"><div><b>When an agent is waiting</b><span>${railOff ? offWhy : 'Its question in a notification. Answer it in Peek.'}</span></div>
@@ -7037,12 +7055,14 @@
         <div class="pref-ctl">${swToggleHtml('data-setting-toggle="notifyPosts"', nPosts, {disabled: notifyDisabled, label: 'For You posts notifications'})}${rowSaveHtml('notifyPosts')}</div>
       </div>
     </div></div>
-    <div class="section" data-feed-prefs><div class="label">For You</div><div class="group" style="padding:14px">
-      <div style="margin-bottom:8px"><b>What For You should show</b><span id="feedPrefsDetail" class="feed-prefs-detail" style="display:block;font-size:12.5px;color:var(--ink2)">${feedPrefsDetailInner()}</span></div>
-      <textarea id="feedPrefsRules" class="set-textarea${feedPrefsFailed() ? ' is-amber' : ''}" maxlength="1200" placeholder="Questions and failing tests first. Skip lint and formatting."${savesDown() ? ' disabled' : ''}>${esc(rulesVal)}</textarea>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
-        <span id="feedPrefsCount" style="font:500 11.5px var(--mono);color:var(--ink3)">${rulesVal.length} / 1200</span>
-        <div class="pref-ctl" id="feedPrefsStatus">${feedPrefsStatusInner()}</div>
+    <div class="section" data-feed-prefs><div class="label">For You</div><div class="group feed-prefs-card">
+      <div class="feed-prefs-head"><b>What For You should show</b><span id="feedPrefsDetail" class="feed-prefs-detail">${feedPrefsDetailInner()}</span></div>
+      <div class="feed-prefs-box">
+        <textarea id="feedPrefsRules" class="set-textarea${feedPrefsFailed() ? ' is-amber' : ''}" maxlength="1200" placeholder="Questions and failing tests first. Skip lint and formatting."${savesDown() ? ' disabled' : ''}>${esc(rulesVal)}</textarea>
+        <div class="feed-prefs-foot">
+          <div class="pref-ctl" id="feedPrefsStatus">${feedPrefsStatusInner()}</div>
+          <span id="feedPrefsCount" class="feed-prefs-count">${rulesVal.length} / 1200</span>
+        </div>
       </div>
     </div></div>
     ${keptDisclosureHtml('rail', KEPT_RAIL)}`
@@ -11787,6 +11807,12 @@
         syncFeedKeys({enteringDraft: e.target})
       }
     }
+  })
+
+  document.addEventListener('change', (e) => {
+    const sel = e.target?.closest?.('select.set-select')
+    const label = sel && sel.nextElementSibling
+    if (label && label.classList.contains('set-select-text')) label.textContent = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : ''
   })
 
   document.addEventListener('change', (e) => {
