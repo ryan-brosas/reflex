@@ -39,6 +39,7 @@ shellcheck \
   linux/bin/* \
   linux/tests/*.sh \
   linux/tests/e2e/*.sh \
+  linux/tests/parity/*.sh \
   scripts/reflex-scan.sh
 
 step "systemd unit verification"
@@ -128,7 +129,9 @@ for f in \
   linux/tests/parity/parity.mjs \
   linux/tests/parity/equivalence.mjs \
   linux/tests/parity/lib/*.mjs \
-  linux/tests/parity/adapters/*.mjs; do
+  linux/tests/parity/adapters/*.mjs \
+  linux/tests/parity/drivers/*.mjs \
+  linux/tests/parity/stub/*.mjs; do
   node --check "$f"
 done
 
