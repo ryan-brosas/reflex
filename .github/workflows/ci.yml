@@ -94,9 +94,11 @@ jobs:
 
       # Reports and never blocks: a lower score is a number in the job summary, not a failure.
       - name: Score the Ask bar boards 18.7 and 18.1 on the PR base and on the head
+        continue-on-error: true
         env:
           REQUIRE_PARITY: "1"
           PARITY_KIND: qml
+          PARITY_JOBS: "2"
           PARITY_OUT: ${{ runner.temp }}/parity-qml
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
