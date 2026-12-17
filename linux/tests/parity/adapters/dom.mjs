@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import {SCALE} from '../lib/schema.mjs'
 
-const color = (c) => {
+export const color = (c) => {
   if (!c) return null
   let m = String(c).match(/^#([0-9a-f]{6})(?: a([0-9.]+))?$/i)
   if (m) return {r: parseInt(m[1].slice(0, 2), 16), g: parseInt(m[1].slice(2, 4), 16), b: parseInt(m[1].slice(4, 6), 16), a: m[2] ? +m[2] : 1}

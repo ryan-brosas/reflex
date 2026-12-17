@@ -3,6 +3,7 @@ import {execFileSync, spawn} from 'node:child_process'
 import {existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {normalizeDom} from './adapters/dom.mjs'
+import {normalizeQml} from './adapters/qml.mjs'
 import {WORLDS} from './fake-core/worlds.mjs'
 import {buildGaps, countClasses} from './lib/gaps.mjs'
 import {decodePng} from './lib/png.mjs'
@@ -58,7 +59,9 @@ function scoreRun({id, runDir, state, board, classes, shiftArg, out}) {
   if (paperErrors.length) fail(paperErrors.join('\n'))
   const env = readJson(join(runDir, 'env.json'))
   const originFile = join(runDir, 'origin.json')
-  const capture = normalizeDom(readJson(join(runDir, 'dom.json')), {board: id, state: state.id, env, origin: existsSync(originFile) ? readJson(originFile).origin : [0, 0]})
+  const capture = board.kind === 'qml'
+    ? normalizeQml(readJson(join(runDir, 'tree.json')), {board: id, state: state.id, env, surface: board.surface, size: paper.size})
+    : normalizeDom(readJson(join(runDir, 'dom.json')), {board: id, state: state.id, env, origin: existsSync(originFile) ? readJson(originFile).origin : [0, 0]})
   const shot = decodePng(readFileSync(join(runDir, capture.shot)))
   const sprite = paper.icons ? decodePng(readFileSync(join(root, 'paper', board.artboard, paper.icons))) : null
   const shift = parseShift(shiftArg)
@@ -92,18 +95,17 @@ function score(pos, flags) {
   const {board, states, classes} = loadBoard(id)
   const state = flags.state ? states.states.find((s) => s.id === flags.state[0]) : states.states[0]
   if (!state || (!flags.state && states.states.length > 1)) fail('board ' + id + ' has states ' + states.states.map((s) => s.id).join(', ') + ', pick one with --state')
-  if (board.kind !== 'dom') fail('board ' + id + ' needs the ' + board.kind + ' adapter, which is not built yet')
   const shiftArg = flags.shift && flags.shift[0]
   const out = flags.out ? flags.out[0] : join(outRoot(), id, state.id, shiftLabel(parseShift(shiftArg)))
   console.log(brief(scoreRun({id, runDir, state, board, classes, shiftArg, out}), out))
 }
 
-function drive(argv, env) {
+function drive(argv, env, limit = DRIVER_TIMEOUT_MS) {
   return new Promise((done) => {
     const child = spawn('sh', argv, {env, stdio: 'inherit', detached: true})
     const stop = (signal) => { try { process.kill(-child.pid, signal) } catch {} }
     let timedOut = false, killer
-    const timer = setTimeout(() => { timedOut = true; stop('SIGTERM'); killer = setTimeout(() => stop('SIGKILL'), 5000) }, DRIVER_TIMEOUT_MS)
+    const timer = setTimeout(() => { timedOut = true; stop('SIGTERM'); killer = setTimeout(() => stop('SIGKILL'), 5000) }, limit)
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { stop(signal); process.exit(1) })
     child.on('close', (status) => { clearTimeout(timer); clearTimeout(killer); done({status, timedOut}) })
   })
@@ -111,10 +113,11 @@ function drive(argv, env) {
 
 async function run(pos, flags) {
   const [id] = pos
-  if (!id || !flags.web || !flags.reflexd || !flags.out) fail(USAGE)
+  if (!id || !flags.out) fail(USAGE)
   const {board, states, classes} = loadBoard(id)
-  if (board.kind !== 'dom') fail('board ' + id + ' needs the ' + board.kind + ' driver, which is not built yet')
-  const [web, reflexd, out] = [flags.web[0], flags.reflexd[0], flags.out[0]]
+  if (board.kind === 'dom' && (!flags.web || !flags.reflexd)) fail(USAGE)
+  const [web, reflexd, out] = [flags.web && flags.web[0], flags.reflexd && flags.reflexd[0], flags.out[0]]
+  if (board.kind === 'qml') return runQml(id, board, states, classes, out)
   const driver = process.env.PARITY_DRIVER || join(root, 'drivers', 'web.mjs')
   const boot = '. "$1"; . "$2"; shift 2; parity_run "$@"'
   const repo = join(root, '..', '..', '..')
@@ -134,6 +137,21 @@ async function run(pos, flags) {
       const scored = join(dir, shiftArg)
       console.log(brief(scoreRun({id, runDir: dir, state, board, classes, shiftArg, out: scored}), scored))
     }
+  }
+}
+
+async function runQml(id, board, states, classes, out) {
+  const driven = states.states.filter((s) => s.drive && !s.notRun)
+  mkdirSync(out, {recursive: true})
+  const argv = [join(root, 'drivers', 'qml.sh'), join(root, 'boards', id), out, ...driven.map((s) => s.id)]
+  const drove = await drive(argv, {...process.env}, DRIVER_TIMEOUT_MS * driven.length)
+  if (drove.timedOut) fail('board ' + id + ': the driver timed out after ' + DRIVER_TIMEOUT_MS * driven.length + ' ms')
+  if (drove.status === 3) fail('missing tool: quickshell, sway, grim or the Omarchy shell not found (set OMARCHY_SHELL_DIR)')
+  if (drove.status !== 0) fail('board ' + id + ': a state could not be captured (driver exit ' + drove.status + ')')
+  for (const state of driven) {
+    const dir = join(out, state.id)
+    const scored = join(dir, 'none')
+    console.log(brief(scoreRun({id, runDir: dir, state, board, classes, shiftArg: 'none', out: scored}), scored))
   }
 }
 

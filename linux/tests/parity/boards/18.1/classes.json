@@ -1,0 +1,145 @@
+{
+ "board": "18.1",
+ "patterns": {
+  "data": "^(?!(?:Ask|Search|Start|Bring|Find|Only|Choose|Type|Open|No |Reading|TypeSafe|Your|That|any folder|enter to))(?:.*(?:·|/mnt/|~/|vps:|t7:)|[A-Z][a-z].{12,})"
+ },
+ "rules": [
+  {
+   "match": {
+    "kind": "text",
+    "text": "^ctrl\\+backspace$"
+   },
+   "class": "choice",
+   "note": "Paper and the Mac say ctrl+backspace (⌘⌫). Omarchy uses ctrl+shift+backspace because ctrl+backspace deletes a word on Linux (Ask.js)."
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "missing",
+    "text": "^[@/][^\\s]{1,28}$|^@\\S+ · away$",
+    "paper": {
+     "maxY": 49.99
+    }
+   },
+   "class": "real",
+   "cause": {
+    "family": "missing",
+    "key": "missing:hidden"
+   },
+   "note": "token pills and image chips are built but never shown: the cluster before the text sizes itself from its children's effective visibility, false while it is hidden, so it stays 0 wide (tree.json: visible false, w 0)"
+  },
+  {
+   "match": {
+    "kind": "box",
+    "field": "missing",
+    "paper": {
+     "maxY": 49.99,
+     "maxW": 130,
+     "maxH": 24
+    }
+   },
+   "class": "real",
+   "cause": {
+    "family": "missing",
+    "key": "missing:hidden"
+   },
+   "note": "token pills and image chips are built but never shown: the cluster before the text sizes itself from its children's effective visibility, false while it is hidden, so it stays 0 wide (tree.json: visible false, w 0)"
+  },
+  {
+   "match": {
+    "kind": "icon",
+    "field": "missing",
+    "paper": {
+     "maxY": 49.99,
+     "maxW": 130,
+     "maxH": 24
+    }
+   },
+   "class": "real",
+   "cause": {
+    "family": "missing",
+    "key": "missing:hidden"
+   },
+   "note": "token pills and image chips are built but never shown: the cluster before the text sizes itself from its children's effective visibility, false while it is hidden, so it stays 0 wide (tree.json: visible false, w 0)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "exact": true,
+    "dx": [
+     -100000,
+     -30
+    ],
+    "paper": {
+     "maxY": 49.99
+    }
+   },
+   "class": "real",
+   "note": "token pills and image chips are built but never shown: the cluster before the text sizes itself from its children's effective visibility, false while it is hidden, so it stays 0 wide (tree.json: visible false, w 0)"
+  },
+  {
+   "match": {
+    "only": [
+     "x",
+     "w"
+    ],
+    "dx": [
+     -7.5,
+     -4.5
+    ]
+   },
+   "class": "real",
+   "note": "row content sits 6 px left of Paper (one list inset)"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "exact": true,
+    "only": [
+     "x",
+     "y",
+     "w"
+    ],
+    "dyAbsMin": 20
+   },
+   "class": "fixture",
+   "lacks": "the recents and rank data that order the rows (the same words sit in another row)",
+   "note": "same words, another row"
+  },
+  {
+   "match": {
+    "kind": "box",
+    "field": "missing",
+    "paper": {
+     "maxW": 3,
+     "minH": 14,
+     "maxH": 24
+    }
+   },
+   "class": "fixture",
+   "lacks": "the text caret in the item tree (Qt draws the cursor outside it; it is in the capture)",
+   "note": "measurement: the text caret"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "field": "missing",
+    "text": "$data",
+    "cs": true
+   },
+   "class": "fixture",
+   "lacks": "the agent, folder and session words of the Paper sample data",
+   "note": "a data row the world did not reproduce"
+  },
+  {
+   "match": {
+    "kind": "text",
+    "exact": false,
+    "text": "\\d+ (min|h|d) ago"
+   },
+   "class": "fixture",
+   "lacks": "session ages (sessions.tsv holds whole hours, the world sets its own)",
+   "note": "age words differ"
+  }
+ ]
+}

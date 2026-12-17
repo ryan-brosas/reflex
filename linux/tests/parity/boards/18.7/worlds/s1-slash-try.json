@@ -1,0 +1,94 @@
+{
+ "config": {
+  "harness": "pi",
+  "defaultMachine": "",
+  "choices": [
+   "pi",
+   "agy[mono]",
+   "pi-fabric",
+   "opencode",
+   "new"
+  ],
+  "machines": [],
+  "machineStates": {}
+ },
+ "folders": {
+  "ok": true,
+  "folders": [
+   {
+    "path": "/mnt/hdd2/projects/reflex",
+    "name": "reflex",
+    "desc": "",
+    "recent": "",
+    "branch": "",
+    "age": 1,
+    "uses": 1
+   },
+   {
+    "path": "/mnt/hdd2/projects/streamvault",
+    "name": "streamvault",
+    "desc": "",
+    "recent": "",
+    "branch": "",
+    "age": 1,
+    "uses": 1
+   }
+  ]
+ },
+ "sessions": {
+  "ok": true,
+  "sessions": []
+ },
+ "state": {
+  "undo": [],
+  "herdr": {},
+  "folders": [],
+  "agents": [
+   {
+    "pane": "t1",
+    "name": "",
+    "kind": "pi",
+    "status": "working",
+    "cwd": "/mnt/hdd2/projects/reflex",
+    "title": "Ask bar designs on Paper",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   },
+   {
+    "pane": "t3",
+    "name": "",
+    "kind": "pi",
+    "status": "finished",
+    "cwd": "$HOME/.pi",
+    "title": "Set runner pi-durable + transport herdr-core",
+    "seq": 1,
+    "session": "",
+    "screen": "",
+    "parent": "",
+    "profile": ""
+   }
+  ],
+  "inbox": [],
+  "pending": [],
+  "receipts": [],
+  "feed": {
+   "rev": 1,
+   "posts": []
+  }
+ },
+ "files": {
+  "web/profiles.json": {
+   "logins": {
+    "rows": [
+     {
+      "profile": "agy[mono]",
+      "login": "ok"
+     }
+    ]
+   }
+  }
+ }
+}
