@@ -2752,7 +2752,10 @@
                       const c = ask && ask.choices ? ask.choices[o.key] : null
                       const label = c ? c.label : o.label
                       const detail = c && c.detail ? c.detail : ''
-                      return `<button type="button" class="opt"${detail ? ` title="${esc(detail)}"` : ''} data-item="${i.id}" data-key="${esc(o.key)}" data-pane="${esc(i.pane || '')}"><span class="key">${esc(o.key)}</span><span>${esc(label)}</span></button>`
+                      const body = detail
+                        ? `<span class="opt-body"><span>${esc(label)}</span><span class="detail">${esc(detail)}</span></span>`
+                        : `<span>${esc(label)}</span>`
+                      return `<button type="button" class="opt" data-item="${i.id}" data-key="${esc(o.key)}" data-pane="${esc(i.pane || '')}"><span class="key">${esc(o.key)}</span>${body}</button>`
                     })
                     .join('')}</div>`
             }
@@ -8122,7 +8125,10 @@
         </section>
       </div>`
 
-    const metaBits = isOpen ? reelSubmeta(post, mach, linuxHubHere() ? 'This desktop' : 'This Mac').map(esc).join(' · ') : ''
+    const metaBits = [...(isOpen ? reelSubmeta(post, mach, linuxHubHere() ? 'This desktop' : 'This Mac') : []), post.userReason || null]
+      .filter(Boolean)
+      .map(esc)
+      .join(' · ')
     const displayTitle = cleanDisplayTitle(post.title, bodyText)
 
     return `<div class="reel-rail" aria-label="Post actions">${mediaCapsuleHtml}${railBtns.join('')}</div>
@@ -8134,7 +8140,7 @@
             ${urgent && isOpen ? '<span class="feed-urgent-dot" title="Urgent"></span>' : ''}
             <span class="reel-age" data-ts="${ts}">${ago(ts)}</span>
           </div>
-          ${metaBits ? `<div class="reel-submeta"${post.userReason ? ` title="${esc(post.userReason)}"` : ''}>${metaBits}</div>` : ''}
+          ${metaBits ? `<div class="reel-submeta">${metaBits}</div>` : ''}
           ${displayTitle ? `<h3 class="reel-title">${renderInlineMd(displayTitle)}</h3>` : ''}
           ${
             bodyText

@@ -8834,7 +8834,7 @@ textarea.reel-reply-input {
 .row + .row { margin-top: 1px; }
 .row + .row::before { top: -1px; }
 .row .chev { width: 14px; height: 14px; }
-.row-close { margin-right: -11px; }
+:root[data-posture="desktop"] .row-close { margin-right: -11px; }
 .row-close svg { width: 13px; height: 13px; }
 
 .q { padding: 14px 14px 12px; }
@@ -8844,8 +8844,8 @@ textarea.reel-reply-input {
 .q .x { width: 28px; height: 28px; margin: 0; }
 .q .x svg { width: 13px; height: 13px; }
 .q .gist { margin: 10px 0 0; line-height: 19px; color: var(--ink); -webkit-line-clamp: 2; }
-.q .opts { margin: 10px 0 0; flex-direction: row; flex-wrap: wrap; gap: 8px; }
-.q .opt {
+:root[data-posture="desktop"] .q .opts { margin: 10px 0 0; flex-direction: row; flex-wrap: wrap; gap: 8px; }
+:root[data-posture="desktop"] .q .opt {
   width: auto;
   min-height: 34px;
   height: 34px;
@@ -8857,6 +8857,7 @@ textarea.reel-reply-input {
   font-weight: 600;
   line-height: 18px;
 }
+:root[data-posture="desktop"] .q .opt .detail { display: none; }
 .q .key {
   min-width: 22px;
   height: 22px;
