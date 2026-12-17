@@ -236,6 +236,27 @@ grep -q '^SKIP' "$d/ci-skip.log" || { echo "FAIL: ci.sh did not say SKIP"; cat "
 if ci nobase ok 0123abcd0123abcd0123abcd0123abcd0123abcd; then echo "FAIL: ci.sh passed with a base that is no commit"; exit 1; fi
 grep -q 'no commit 0123abcd' "$d/ci-nobase.log" || { echo "FAIL: ci.sh did not name the base that is no commit"; cat "$d/ci-nobase.log"; exit 1; }
 
+echo "-- ci.sh fails the job when the committed data is wrong"
+tampered() {
+  rm -rf "$d/tree-$1"
+  git clone -q --no-hardlinks . "$d/tree-$1"
+  cp -R "$p/." "$d/tree-$1/$p/"
+  node -e '
+const fs = require("fs")
+const f = process.argv[1] + "/" + process.argv[2]
+fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(process.argv[3], process.argv[4]))
+' "$d/tree-$1" "$2" "$3" "$4"
+  cmp -s "$d/tree-$1/$2" "$2" && { echo "FAIL: the $1 tamper step changed nothing"; exit 1; }
+  mkdir -p "$d/stub-tree-$1"
+  if STUB_DIR="$d/stub-tree-$1" STUB_MODE=ok PARITY_DRIVER="$PWD/$p/stub/driver.mjs" REFLEXD_BIN="$PWD/$p/stub/reflexd.mjs" \
+    PLAYWRIGHT_MODULE=/bin/true PLAYWRIGHT_CHROMIUM=/bin/true PARITY_OUT="$d/ci-tree-$1" REQUIRE_PARITY=1 sh "$d/tree-$1/$p/ci.sh" HEAD > "$d/ci-tree-$1.log" 2>&1; then
+    echo "FAIL: ci.sh passed with $1"; cat "$d/ci-tree-$1.log"; exit 1
+  fi
+  grep -q "$5" "$d/ci-tree-$1.log" || { echo "FAIL: ci.sh did not say '$5' for $1"; cat "$d/ci-tree-$1.log"; exit 1; }
+}
+tampered paper-node "$p/paper/a4IH/a4JE.json" '"fontSize":13' '"fontSize":14' 'does not match its sum'
+tampered frame-proof "$p/boards/15a/board.json" '"border": 2,' '"border": 3,' 'states'
+
 echo "-- an env change between base and head prints both absolute scores"
 mkdir "$d/env"
 cp "$p/fixtures/15a/dom.json" "$p/fixtures/15a/capture-full.png" "$d/env/"
