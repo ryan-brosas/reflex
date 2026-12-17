@@ -97,6 +97,7 @@ jobs:
       # Reports and never blocks: a lower score is a number in the job summary, not a failure.
       - name: Score the QML boards (Ask bar, Peek, Inbox, rail) on the PR base and on the head
         continue-on-error: true
+        timeout-minutes: 10
         env:
           REQUIRE_PARITY: "1"
           PARITY_KIND: qml

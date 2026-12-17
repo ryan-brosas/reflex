@@ -604,7 +604,7 @@ const dir = mkdtempSync(join(tmpdir(), "fake-hypr-"))
 const h = await start({runtime: dir})
 const got = await new Promise((ok, no) => { const c = net.connect(join(dir, "hypr", SIGNATURE, ".socket.sock")); let t = ""; c.on("data", (d) => (t += d)); c.on("end", () => ok(t)); c.on("error", no); c.write("j/monitors") })
 if (JSON.parse(got)[0].name !== "HEADLESS-1") bad("the request socket answered " + got)
-h.stop()
+h.stop(); (await import("node:fs")).rmSync(dir, {recursive: true, force: true})
 for (const surface of ["peek", "inbox", "bar"]) rulesFor(surface)
 const rows = [{i: 0, p: -1, type: "BarWidget", x: 10, y: 0, w: 123, h: 26, visible: true, effOpacity: 1}]
 const cap = normalizeQml(rows, {board: "2", state: "calm", env: {driver: "x", fonts: "y"}, surface: "bar", size: [111.2, 26]})
