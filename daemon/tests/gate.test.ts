@@ -1592,3 +1592,35 @@ test('propagated subagent prompts (agy, Claude Agent-Team, Codex) and root/subag
     rmSync(dir, {recursive: true, force: true})
   }
 })
+
+test('evaluateGate treats agy_bash as a shell tool for hard-never guardrails', async () => {
+  let jevCalls = 0
+  const ev = await evaluateGate(
+    {
+      source: 'hook',
+      harness: 'pi-fabric',
+      pane: 't1',
+      profile: '',
+      session: '',
+      cwd: '/tmp',
+      machine: '',
+      tool: 'agy_bash',
+      command: 'rm -rf /',
+      reason: '',
+      truncated: false,
+      isPermPrompt: true,
+      hasOneTimeYes: true,
+    },
+    {...DEFAULT_GATE_CONFIG, mode: 'intent'},
+    true,
+    EMPTY_PANE_GATE,
+    '/tmp',
+    async () => {
+      jevCalls++
+      return ''
+    },
+  )
+  expect(ev.verdict).toBe('reject_hard')
+  expect(ev.hookDecision).toBe('deny')
+  expect(jevCalls).toBe(0)
+})

@@ -1279,7 +1279,7 @@ async function readPiContext(q: ContextQuery): Promise<RawSessionContext> {
           if (p?.type === 'toolCall' || p?.type === 'tool_use') {
             const name = typeof p.name === 'string' ? p.name : ''
             const args = (p.arguments ?? p.input) as Record<string, unknown> | undefined
-            if (name === 'bash') {
+            if (name === 'bash' || name === 'agy_bash') {
               if (typeof args?.command === 'string' && args.command.trim()) {
                 pendingCommands.push({command: args.command})
               }

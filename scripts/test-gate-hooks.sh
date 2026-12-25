@@ -226,6 +226,62 @@ assert seen[11]["harness"] == "codex" and seen[11]["hookEvent"] == "PermissionRe
 assert seen[12]["harness"] == "codex" and seen[12]["command"] == "rm -rf /", seen[12]
 PY
 
+# 2c. PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE=1 suppresses reflex-gate agy only (never standalone agy or other harnesses).
+python3 - "$d" <<'PY'
+import json, os, socket, subprocess, threading
+
+d = __import__("sys").argv[1]
+sock_path = os.path.join(d, "bridge-gate.sock")
+seen = []
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(4)
+
+def serve():
+    for _ in range(3):
+        conn, _ = srv.accept()
+        raw = conn.recv(65536).decode("utf-8").strip()
+        seen.append(json.loads(raw))
+        conn.sendall(b'{"ok":true,"decision":"deny","reason":"blocked"}\n')
+        conn.close()
+
+t = threading.Thread(target=serve, daemon=True)
+t.start()
+
+base_env = os.environ.copy()
+base_env["HC_TERMINAL_ID"] = "t11"
+base_env["REFLEX_GATE_SOCKET"] = sock_path
+base_env.pop("PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE", None)
+
+agy_payload = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /", "BypassSandbox": True}}})
+
+# With PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE=1, agy exits 0 with empty stdout and 0 socket calls.
+env_active = base_env.copy()
+env_active["PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE"] = "1"
+r_suppressed = subprocess.run(["sh", "scripts/reflex-gate.sh", "agy"], input=agy_payload, text=True, capture_output=True, env=env_active, check=True)
+assert r_suppressed.stdout == "", f"expected suppressed agy pass-through, got {r_suppressed.stdout!r}"
+
+# Without PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE=1 (unset and =0), agy runs normally and queries the daemon.
+r_unset = subprocess.run(["sh", "scripts/reflex-gate.sh", "agy"], input=agy_payload, text=True, capture_output=True, env=base_env, check=True)
+assert json.loads(r_unset.stdout)["decision"] == "deny", r_unset.stdout
+
+env_zero = base_env.copy()
+env_zero["PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE"] = "0"
+r_zero = subprocess.run(["sh", "scripts/reflex-gate.sh", "agy"], input=agy_payload, text=True, capture_output=True, env=env_zero, check=True)
+assert json.loads(r_zero.stdout)["decision"] == "deny", r_zero.stdout
+
+# PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE=1 does NOT suppress non-agy harnesses (e.g. claude).
+claude_payload = json.dumps({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "rm -rf /"}, "session_id": "s1", "cwd": d})
+r_claude = subprocess.run(["sh", "scripts/reflex-gate.sh", "claude"], input=claude_payload, text=True, capture_output=True, env=env_active, check=True)
+assert json.loads(r_claude.stdout)["hookSpecificOutput"]["decision"]["behavior"] == "deny", r_claude.stdout
+
+t.join(timeout=3)
+srv.close()
+assert len(seen) == 3, seen
+assert [s["harness"] for s in seen] == ["agy", "agy", "claude"], seen
+PY
+
 # 3. Uninstall removes ONLY Reflex hooks and leaves existing user entries intact.
 sh scripts/reflex-gate.sh uninstall >/dev/null
 st2=$(sh scripts/reflex-gate.sh status --json)

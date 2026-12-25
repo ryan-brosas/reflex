@@ -669,6 +669,11 @@ esac
 HARNESS="$SUB"
 [ -n "$HARNESS" ] || exit 0
 
+# Suppress agy hook when pi-antigravity-bridge is actively gating via Pi's tool_call boundary.
+if [ "$HARNESS" = "agy" ] && [ "${PI_ANTIGRAVITY_BRIDGE_GATE_ACTIVE:-}" = "1" ]; then
+  exit 0
+fi
+
 SOCK="${REFLEX_GATE_SOCKET:-${REFLEX_DATA:-$gate_data}/gate.sock}"
 FEED_SOCK="${REFLEX_FEED_SOCKET:-${REFLEX_DATA:-$gate_data}/feed.sock}"
 [ -S "$SOCK" ] || [ -S "$FEED_SOCK" ] || exit 0

@@ -330,7 +330,7 @@ const PERM_HEADINGS = [
 const SUBAGENT_APPROVAL_RE = /^(.+?)\s+needs approval for\s+(.+?)(?:\s+\(\+\d+\s+more\)|\s+\d+\/\d+)?$/i
 const SUBAGENT_QUESTION_RE = /^(.+?)\s+has a question\b/i
 const SUBAGENT_HOTKEY_RE = /\bctrl\+k\b.*\balt\+j\b/i
-const SUBAGENT_SHELL_TOOL_RE = /^(?:bash|command|run|run_command|shell|shell_command|exec_command|local_shell)$/i
+const SUBAGENT_SHELL_TOOL_RE = /^(?:bash|agy_bash|command|run|run_command|shell|shell_command|exec_command|local_shell)$/i
 
 function stripBoxKeepIndent(s: string): string {
   let out = s.replace(/[│┃║]\s*$/, '')
@@ -1264,7 +1264,7 @@ export async function evaluateGate(
   const resolvedHash = cmdHash32(fullCmd || req.tool)
   const sameCmdRejected = paneState.lastCmdHash !== 0 && (paneState.lastCmdHash === cmdHash || paneState.lastCmdHash === resolvedHash)
 
-  const isShellTool = !req.tool || /^(?:command|bash|run_command|shell|shell_command|exec_command|local_shell)$/i.test(req.tool)
+  const isShellTool = !req.tool || /^(?:command|bash|agy_bash|run_command|shell|shell_command|exec_command|local_shell)$/i.test(req.tool)
 
   // Inspect referenced local script file if applicable (shell tools only).
   const script = isShellTool && fullCmd && !req.machine ? await readReferencedScript(fullCmd, req.cwd, home) : undefined

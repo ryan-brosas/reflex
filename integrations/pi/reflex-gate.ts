@@ -73,7 +73,7 @@ export default function reflexGate(pi) {
 
   pi.on("tool_call", async (event, ctx) => {
     const tool = event?.toolName || event?.tool || "";
-    if (tool !== "bash") return;
+    if (tool !== "bash" && tool !== "agy_bash") return;
     const cmd = event?.input?.command || event?.args?.command || "";
     if (typeof cmd !== "string" || !cmd.trim()) return;
 
@@ -94,7 +94,7 @@ export default function reflexGate(pi) {
       session: typeof sessionId === "string" ? sessionId : "",
       transcriptPath: typeof sessionFile === "string" ? sessionFile : "",
       cwd,
-      tool: "bash",
+      tool,
       command: cmd,
       reason: "",
     });

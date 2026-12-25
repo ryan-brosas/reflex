@@ -51,6 +51,7 @@ export type GateEvent = {
   cwd: string
   harness: string
   profile?: string
+  tool?: string
   source: 'hook' | 'tui'
   verdict: GateVerdict
   rawVerdict: GateVerdict
@@ -168,6 +169,7 @@ function gateEventJson(e: GateEvent): string {
     Js.kv('cwd', Js.str(e.cwd)),
     Js.kv('harness', Js.str(e.harness)),
     ...(e.profile ? [Js.kv('profile', Js.str(e.profile))] : []),
+    ...(e.tool ? [Js.kv('tool', Js.str(e.tool))] : []),
     Js.kv('source', Js.str(e.source)),
     Js.kv('verdict', Js.str(e.verdict)),
     Js.kv('rawVerdict', Js.str(e.rawVerdict)),
@@ -199,6 +201,7 @@ function parseGateEventLine(line: string, fallbackSeq: number): GateEvent | unde
   const jevNum = numOf(Js.get(v, 'jevMs'))
   const jevMs = jevNum !== undefined ? Math.max(0, Math.floor(jevNum)) : undefined
   const profile = Js.textAt(v, 'profile') || undefined
+  const tool = Js.textAt(v, 'tool') || undefined
   const steer = Js.textAt(v, 'steer') || undefined
   return {
     id: Js.textAt(v, 'id') || `${at}-${fallbackSeq}`,
@@ -208,6 +211,7 @@ function parseGateEventLine(line: string, fallbackSeq: number): GateEvent | unde
     cwd: Js.textAt(v, 'cwd'),
     harness: Js.textAt(v, 'harness') || 'unknown',
     ...(profile ? {profile} : {}),
+    ...(tool ? {tool} : {}),
     source,
     verdict,
     rawVerdict,
@@ -983,7 +987,7 @@ export class GateRuntime {
     const lastUserInput = t('lastUserInput')
     const sandboxed = Js.asBool(Js.get(body, 'sandboxed'))
     const preOnly = Js.asBool(Js.get(body, 'preOnly')) || Js.asBool(Js.get(body, 'awayOnly'))
-    const isShellTool = !tool || /^(?:command|bash|run_command|shell|shell_command|exec_command|local_shell)$/i.test(tool)
+    const isShellTool = !tool || /^(?:command|bash|agy_bash|run_command|shell|shell_command|exec_command|local_shell)$/i.test(tool)
 
     // Cache verified hook metadata (transcriptPath/profile/session/cwd) for this pane
     // so any later TUI fallback on the same pane gets full Tier 2 context too.
@@ -1239,7 +1243,7 @@ export class GateRuntime {
       }
     }
 
-    this.afterDecision('hook', pane, rootSession || session, harness, profile, cwd, away, ev, isDeniedOverride && ev.verdict === 'approve')
+    this.afterDecision('hook', pane, rootSession || session, harness, profile, cwd, away, ev, isDeniedOverride && ev.verdict === 'approve', tool)
 
     return Js.obj([
       Js.kv('ok', 'true'),
@@ -1618,7 +1622,7 @@ export class GateRuntime {
     const away = this.isAway()
     const optsSig = Core.optsSig(opts)
     const ev = await evaluateGate(req, this.cfg, away, st0, this.host.home, this.host.callJev, undefined, this.host.decisionOpts)
-    this.afterDecision('tui', a.pane, req.session, a.kind || 'agent', req.profile, a.cwd, away, ev)
+    this.afterDecision('tui', a.pane, req.session, a.kind || 'agent', req.profile, a.cwd, away, ev, false, req.tool)
 
     if (!this.matchesPrompt(a, promptSig)) {
       this.tuiBusyUntil.delete(a.pane)
@@ -1677,6 +1681,7 @@ export class GateRuntime {
     away: boolean,
     ev: GateEvaluation,
     overrodeAutoBlock = false,
+    tool?: string,
   ) {
     const at = Date.now()
     this.recordEvent({
@@ -1687,6 +1692,7 @@ export class GateRuntime {
       cwd,
       harness,
       ...(profile ? {profile} : {}),
+      ...(tool ? {tool} : {}),
       source,
       verdict: ev.verdict,
       rawVerdict: ev.rawVerdict,
