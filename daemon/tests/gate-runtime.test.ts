@@ -635,6 +635,14 @@ test('GateRuntime skips Jev for Present deny-only/away-only hooks, dedupes Claud
     expect(rPfHard.decision).toBe('deny')
     expect(jevCalls).toBe(1)
 
+    const rAgyBashHard = await hook({harness: 'pi-fabric', tool: 'agy_bash', pane: 't1c', command: 'rm -rf /', cwd: dir})
+    expect(rAgyBashHard.decision).toBe('deny')
+    expect(jevCalls).toBe(1) // agy_bash treated as shell tool -> hard-never with 0 Jev calls
+
+    const rAgyBashRoutine = await hook({harness: 'pi-fabric', tool: 'agy_bash', pane: 't1c', command: 'git push origin main', cwd: dir})
+    expect(rAgyBashRoutine.decision).toBe('ask')
+    expect(jevCalls).toBe(1)
+
     const rPiRoutine = await hook({harness: 'pi', pane: 't1', command: 'git push origin main', cwd: dir})
     expect(rPiRoutine.decision).toBe('ask')
     expect(jevCalls).toBe(1) // 0 Jev calls, never defers!

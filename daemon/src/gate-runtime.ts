@@ -983,7 +983,7 @@ export class GateRuntime {
     const lastUserInput = t('lastUserInput')
     const sandboxed = Js.asBool(Js.get(body, 'sandboxed'))
     const preOnly = Js.asBool(Js.get(body, 'preOnly')) || Js.asBool(Js.get(body, 'awayOnly'))
-    const isShellTool = !tool || /^(?:command|bash|run_command|shell|shell_command|exec_command|local_shell)$/i.test(tool)
+    const isShellTool = !tool || /^(?:command|bash|agy_bash|run_command|shell|shell_command|exec_command|local_shell)$/i.test(tool)
 
     // Cache verified hook metadata (transcriptPath/profile/session/cwd) for this pane
     // so any later TUI fallback on the same pane gets full Tier 2 context too.
