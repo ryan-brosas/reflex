@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test'
-import {mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DEFAULT_GATE_CONFIG} from '../src/gate.ts'
@@ -1436,3 +1436,66 @@ test('gate status lists a TUI approval waiting out its undo window and drops it 
   }
 })
 
+test('gate-log persists and reloads distinct tool names for agy_bash vs bash hooks', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reflex-gate-tool-audit-'))
+  const mkRuntime = () =>
+    new GateRuntime(
+      {
+        home: dir,
+        data: dir,
+        agents: () => [],
+        callJev: okJev({}),
+        press: async () => true,
+        type: async () => true,
+        prompt: async () => true,
+        postNote: () => {},
+        postReceipt: () => {},
+        hookApproveFallbackMs: 0,
+      },
+      {...DEFAULT_GATE_CONFIG, mode: 'intent', away: 'on', undoMs: 0},
+    )
+  const rt = mkRuntime()
+  try {
+    const p1 = Js.read(
+      JSON.stringify({
+        harness: 'pi',
+        pane: 'p1',
+        session: 's1',
+        cwd: '/repo',
+        tool: 'agy_bash',
+        command: 'rm -rf /',
+      }),
+    )
+    const p2 = Js.read(
+      JSON.stringify({
+        harness: 'pi',
+        pane: 'p1',
+        session: 's1',
+        cwd: '/repo',
+        tool: 'bash',
+        command: 'rm -rf /',
+      }),
+    )
+    expect(p1.ok && p2.ok).toBe(true)
+    if (p1.ok) await rt.handleHook(p1.v)
+    if (p2.ok) await rt.handleHook(p2.v)
+
+    const rawLines = readFileSync(rt.logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(rawLines.map((row) => row.tool)).toEqual(['agy_bash', 'bash'])
+    rt.close()
+
+    const reloaded = mkRuntime()
+    try {
+      const {events} = reloaded.queryLog({})
+      expect(events.map((row) => row.tool).sort()).toEqual(['agy_bash', 'bash'])
+    } finally {
+      reloaded.close()
+    }
+  } finally {
+    rt.close()
+    rmSync(dir, {recursive: true, force: true})
+  }
+})
